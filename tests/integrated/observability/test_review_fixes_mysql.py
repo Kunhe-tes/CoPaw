@@ -36,7 +36,7 @@ def _test_db_config() -> DatabaseConfig:
         min_connections=1,
         max_connections=3,
         ssl_disabled=True,
-        time_zone="+00:00",
+        time_zone="+08:00",
         acquire_timeout=5,
         connect_timeout=5,
         read_timeout=10,

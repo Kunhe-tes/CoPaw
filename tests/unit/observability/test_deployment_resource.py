@@ -88,14 +88,22 @@ def test_worker_forwarding_preserves_only_bounded_resource_labels(monkeypatch):
 @pytest.mark.parametrize("budget", ["max_event_bytes", "max_queue_bytes"])
 def test_resource_yields_to_event_byte_budget(budget):
     event = _run_event().to_dict()
+    event["occurred_at"] = "2026-12-03T01:06:31.231456Z"
+    event["run_started_at"] = "2026-12-03T01:06:30.000789Z"
     event["links"] = [
         {"relation_type": "cause", "obs_span_id": event["event_id"]},
     ]
     historical = {
         key: value for key, value in event.items() if key != "resource"
     }
+    expected = {
+        **historical,
+        "occurred_at": "2026-12-03 09:06:31.231",
+        "occurred_at_sub_ms_us": 456,
+        "run_started_at": "2026-12-03 09:06:30.000",
+    }
     historical_size = (
-        len(json.dumps(historical, separators=(",", ":")).encode()) + 1
+        len(json.dumps(expected, separators=(",", ":")).encode()) + 1
     )
     stream = io.StringIO()
     emitter = JsonlEmitter(
@@ -106,4 +114,16 @@ def test_resource_yields_to_event_byte_budget(budget):
         assert emitter.emit(event)
     finally:
         assert emitter.close() == 0
-    assert json.loads(stream.getvalue()) == historical
+    assert json.loads(stream.getvalue()) == expected
+    projected = _validate_payload(stream.getvalue())
+    assert projected["occurred_at"] == "2026-12-03T09:06:31.231456+08:00"
+    assert projected["run_started_at"] == "2026-12-03T09:06:30.000000+08:00"
+    assert _semantic_json(projected) == _semantic_json(
+        _validate_payload(json.dumps(historical)),
+    )
+
+    later = json.loads(stream.getvalue())
+    later["occurred_at_sub_ms_us"] += 1
+    assert _validate_payload(json.dumps(later))["occurred_at"] > (
+        projected["occurred_at"]
+    )

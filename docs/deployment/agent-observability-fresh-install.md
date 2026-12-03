@@ -22,7 +22,7 @@ mysql --defaults-extra-file="$APP_DBA_CNF" --database="$SWE_DB_NAME" \
 | 配置 | 设置 |
 | --- | --- |
 | 会话目录 | 配置应用库的 `SWE_DB_*`，并设置 `SWE_CONVERSATION_STORAGE_AUTHORITY=mysql-metadata` |
-| 观测表连接 | 复用 `SWE_DB_*` 和 `SWE_DB_NAME`。观测池使用 UTC，会与应用池分别占用数据库连接 |
+| 观测表连接 | 复用 `SWE_DB_*` 和 `SWE_DB_NAME`。观测池使用北京时间（+08:00），会与应用池分别占用数据库连接 |
 | 服务单元 | 为参与同一 scope 的实例设置一致的 `CMB_CAAS_SERVICEUNITID` |
 | 观测采集 | 设置 `SWE_AGENTOBS_ENABLED=true`，使新 Run 开始采集 |
 

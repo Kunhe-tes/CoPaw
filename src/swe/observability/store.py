@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from ..database import DatabaseConnection
 from .diagnostics import POLICY_FLAG
 from .identity import tenant_scope_aliases
+from .models import OBSERVABILITY_TIMEZONE
 
 SPAN_DIAGNOSTICS_SELECT = (
     "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,attempt_id,span_id,span_type,name,duration_us,"
@@ -237,10 +238,14 @@ def _run_where_clause(
         query += " AND ended_at IS NOT NULL AND duration_us IS NOT NULL"
     if start_at is not None:
         query += " AND started_at >= %s"
-        params.append(start_at.astimezone(timezone.utc).replace(tzinfo=None))
+        params.append(
+            start_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+        )
     if end_at is not None:
         query += " AND started_at < %s"
-        params.append(end_at.astimezone(timezone.utc).replace(tzinfo=None))
+        params.append(
+            end_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+        )
     return query, params
 
 
@@ -967,8 +972,8 @@ class ObservabilityStore:
             tenant_id.encode(),
             source_id.encode(),
             agent_id.encode(),
-            start_at.astimezone(timezone.utc).replace(tzinfo=None),
-            end_at.astimezone(timezone.utc).replace(tzinfo=None),
+            start_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+            end_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
             limit + 1,
         )
         async with self.connection.acquire() as session:
@@ -1230,8 +1235,8 @@ class ObservabilityStore:
         params: list[Any] = [
             service_unit_id.encode(),
             *[item.encode() for item in source_ids],
-            start_at.astimezone(timezone.utc).replace(tzinfo=None),
-            end_at.astimezone(timezone.utc).replace(tzinfo=None),
+            start_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+            end_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
         ]
         if tenant_id is not None:
             query += " AND r.tenant_key=%s"
@@ -1283,8 +1288,8 @@ class ObservabilityStore:
         params: list[Any] = [
             service_unit_id.encode(),
             *[item.encode() for item in source_ids],
-            start_at.astimezone(timezone.utc).replace(tzinfo=None),
-            end_at.astimezone(timezone.utc).replace(tzinfo=None),
+            start_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+            end_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
         ]
         if tenant_id is not None:
             query += " AND r.tenant_key=%s"

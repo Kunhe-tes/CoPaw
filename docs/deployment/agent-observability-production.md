@@ -10,7 +10,7 @@
 
 ## 1. MySQL 建表与升级
 
-DBA 在应用库创建观测表，先在与生产同规格的 MySQL/TDSQL 上验证 DDL 和投影事务。脚本目标为 MySQL 8.0.21+、InnoDB、DYNAMIC 行格式、16 KiB 或更大的页、严格模式。重点验证 inbox 的采集 INSERT、索引长度和 `FOR UPDATE SKIP LOCKED`。SWE 使用 UTC 会话时区，采集器连接也设为 UTC 和 `utf8mb4`。[观测库建表与入库契约](agent-observability-mysql-ingestion.md)
+DBA 在应用库创建观测表，先在与生产同规格的 MySQL/TDSQL 上验证 DDL 和投影事务。脚本目标为 MySQL 8.0.21+、InnoDB、DYNAMIC 行格式、16 KiB 或更大的页、严格模式。重点验证 inbox 的采集 INSERT、索引长度和 `FOR UPDATE SKIP LOCKED`。SWE 观测池及采集器均使用北京时间会话时区（+08:00） 和 `utf8mb4`。[观测库建表与入库契约](agent-observability-mysql-ingestion.md)
 
 首次安装按顺序执行。应用库已使用 MySQL 会话目录时，跳过第一条，按下方升级规则检查索引。如果现网 authority 为 `legacy`，会话目录切换涉及迁移及核验，按既有流程单独执行。[会话目录迁移](conversation_nas_mysql_migration.md)
 
@@ -45,7 +45,7 @@ mysql --defaults-extra-file="$APP_DBA_CNF" --database="$SWE_DB_NAME" \
 | --- | --- |
 | 普通配置 | `SWE_ENV=prd`、`CMB_CAAS_SERVICEUNITID=<固定服务单元>`、`SWE_WORKING_DIR=<共享 NAS 绝对路径>` |
 | 应用 MySQL | `SWE_DB_HOST`、`SWE_DB_PORT`、`SWE_DB_NAME`、`SWE_DB_USER`，口令 `SWE_DB_ACCESS`，目录迁移验收后设置 `SWE_CONVERSATION_STORAGE_AUTHORITY=mysql-metadata` |
-| 观测表连接 | 复用 `SWE_DB_*` 和 `SWE_DB_NAME`。观测池使用 UTC，会与应用池分别占用数据库连接 |
+| 观测表连接 | 复用 `SWE_DB_*` 和 `SWE_DB_NAME`。观测池使用北京时间（+08:00），会与应用池分别占用数据库连接 |
 | 会话归档和附件 | 多副本使用同一个现有 `SWE_CONVERSATION_ARCHIVE_CURSOR_SECRET`，或共享持久化的 `SWE_SECRET_DIR`。验收跨副本及重启后的附件预览 |
 | ES 客户端 | `SWE_CONTENT_ELASTICSEARCH_URL`，使用基本认证时配置 `SWE_CONTENT_ELASTICSEARCH_USERNAME`、`SWE_CONTENT_ELASTICSEARCH_PASSWORD` |
 | 初始开关 | `SWE_AGENTOBS_ENABLED=false`、`SWE_AGENTOBS_MODEL_IO_ENABLED=false`、`SWE_CHAT_SEARCH_ENABLED=false` |
@@ -79,12 +79,12 @@ FROM (SELECT %s AS payload_text) AS incoming;
 可用下列查询检查待处理年龄和最近一小时的终态。库较大时，按同一窗口从只读监控链路取指标，并由 DBA 核对查询计划。
 
 ```sql
-SELECT COUNT(*) AS pending, MIN(received_at) AS oldest_pending_utc
+SELECT COUNT(*) AS pending, MIN(received_at) AS oldest_pending_beijing
 FROM swe_agentobs_inbox
 WHERE processing_state = 0;
 
 SELECT processing_state, reason_code, COUNT(*) AS events
 FROM swe_agentobs_inbox
-WHERE processed_at >= UTC_TIMESTAMP(6) - INTERVAL 1 HOUR
+WHERE processed_at >= UTC_TIMESTAMP(6) + INTERVAL 8 HOUR - INTERVAL 1 HOUR
 GROUP BY processing_state, reason_code;
 ```

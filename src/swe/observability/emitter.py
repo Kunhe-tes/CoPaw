@@ -9,15 +9,21 @@ import sys
 import threading
 import time
 from collections import deque
+from datetime import datetime
 from typing import Any, TextIO
 
 from .config import EmitterConfig, project_resource
-from .models import MetadataEvent, new_id
+from .models import (
+    LOG_TIMESTAMP_FIELDS,
+    OBSERVABILITY_TIMEZONE,
+    MetadataEvent,
+    new_id,
+)
 
 STDOUT_EVENT_PREFIX = "AGENTOBS "
 _HEALTH_INTERVAL_SECONDS = 30.0
 _ALLOWED_KEYS = frozenset(
-    "schema_version event_id event_name occurred_at producer_id obs_run_id obs_attempt_id obs_span_id parent_obs_span_id entity_kind entity_id phase_key local_seq scope business_ref service_unit_id source_id tenant_id agent_id chat_id session_id channel root_question_msgid current_question_msgid run_started_at attempt_started_at capture_enabled span_type operation kind name step_index started_at ended_at status technical_status has_error reason_code metrics delay_ms quality model tool asset asset_type asset_id asset_version asset_digest asset_source approval_request_id subagent links events predecessor_attempt_id attempt_index terminal_fact_source decision content_ref content_kind saved_state metadata_truncated error_type phase cause_id recovery_id event_kind event_type relation_type duration_us usage_known input_tokens output_tokens total_tokens first_chunk_us first_visible_text_us start_observed end_observed truncated provider_key request_model_key response_model_key model_key_source finish_reason streaming tool_key tool_call_id tool_execution_id executor_kind timeout_budget_ms retry_index exit_code request_attempt_index model_io_capture skill_key agent_key prompt_id prompt_version occurrence_id message_id content_type reference_id business_subagent_key result_status mode execution_agent_key attempt_ordinal retries loop_count tool_count model_io_state model_io_input_state model_io_output_state provider_request_id provider_http_status provider_error_summary hook hook_event handlers handler_id order failed failure_type failure_reason".split(),
+    "schema_version event_id event_name occurred_at occurred_at_sub_ms_us producer_id obs_run_id obs_attempt_id obs_span_id parent_obs_span_id entity_kind entity_id phase_key local_seq scope business_ref service_unit_id source_id tenant_id agent_id chat_id session_id channel root_question_msgid current_question_msgid run_started_at attempt_started_at capture_enabled span_type operation kind name step_index started_at ended_at status technical_status has_error reason_code metrics delay_ms quality model tool asset asset_type asset_id asset_version asset_digest asset_source approval_request_id subagent links events predecessor_attempt_id attempt_index terminal_fact_source decision content_ref content_kind saved_state metadata_truncated error_type phase cause_id recovery_id event_kind event_type relation_type duration_us usage_known input_tokens output_tokens total_tokens first_chunk_us first_visible_text_us start_observed end_observed truncated provider_key request_model_key response_model_key model_key_source finish_reason streaming tool_key tool_call_id tool_execution_id executor_kind timeout_budget_ms retry_index exit_code request_attempt_index model_io_capture skill_key agent_key prompt_id prompt_version occurrence_id message_id content_type reference_id business_subagent_key result_status mode execution_agent_key attempt_ordinal retries loop_count tool_count model_io_state model_io_input_state model_io_output_state provider_request_id provider_http_status provider_error_summary hook hook_event handlers handler_id order failed failure_type failure_reason".split(),
 ) | {
     "checkpoint_id",
     "compaction_strategy",
@@ -135,8 +141,12 @@ _ENUM_FIELDS = {
     ),
     "relation_type": frozenset(
         {
-            "retry_of", "retry_next", "cause", "recovered_by",
-            "starts_subagent", "started_by_tool",
+            "retry_of",
+            "retry_next",
+            "cause",
+            "recovered_by",
+            "starts_subagent",
+            "started_by_tool",
         },
     ),
 }
@@ -256,6 +266,25 @@ def _encode_event(projected: dict[str, Any]) -> bytes:
     )
 
 
+def _format_log_timestamps(event: dict[str, Any]) -> None:
+    for key in LOG_TIMESTAMP_FIELDS:
+        value = event.get(key)
+        if not isinstance(value, str):
+            continue
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if parsed.tzinfo is not None:
+            if key == "occurred_at" and parsed.microsecond % 1000:
+                event["occurred_at_sub_ms_us"] = parsed.microsecond % 1000
+            event[key] = (
+                parsed.astimezone(OBSERVABILITY_TIMEZONE)
+                .replace(tzinfo=None)
+                .isoformat(sep=" ", timespec="milliseconds")
+            )
+
+
 class JsonlEmitter:
     """Single-writer emitter with event and byte limits including in-flight data."""
 
@@ -297,6 +326,7 @@ class JsonlEmitter:
             )
             projected = _project(raw)
             _validate_projected_event(projected)
+            _format_log_timestamps(projected)
             payload = _encode_event(projected)
             limit = min(
                 self.config.max_event_bytes,
@@ -383,6 +413,7 @@ class JsonlEmitter:
                 attributes={"metrics": {"dropped_events": dropped}},
             )
             projected = _project(event.to_dict())
+            _format_log_timestamps(projected)
             limit = min(
                 self.config.max_event_bytes,
                 self.config.max_queue_bytes,

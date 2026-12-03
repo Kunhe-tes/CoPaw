@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Application MySQL configuration with a UTC observability session."""
+"""Application MySQL configuration with a Beijing-time observability session."""
 
 from __future__ import annotations
 
@@ -11,4 +11,4 @@ def get_observability_database_config() -> DatabaseConfig | None:
     config = get_database_config()
     if not config.host or config.host == "localhost":
         return None
-    return config.model_copy(update={"time_zone": "+00:00"})
+    return config.model_copy(update={"time_zone": "+08:00"})

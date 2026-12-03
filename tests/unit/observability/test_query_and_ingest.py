@@ -594,7 +594,7 @@ def test_observability_database_reuses_application_settings_with_utc(
     monkeypatch.setenv("SWE_AGENTOBS_DB_HOST", "ignored-old-db")
     config = get_observability_database_config()
     assert config == get_database_config().model_copy(
-        update={"time_zone": "+00:00"},
+        update={"time_zone": "+08:00"},
     )
 
 
@@ -1871,7 +1871,7 @@ async def test_run_assets_cursor_is_signed_and_bound_to_scope(monkeypatch):
     assert second.next_cursor is None
     assert store.list_run_assets.await_args_list[0].kwargs["before"] is None
     assert store.list_run_assets.await_args_list[1].kwargs["before"] == (
-        occurred_at.replace(tzinfo=None),
+        datetime(2026, 11, 17, 8),
         cursor_event_id,
     )
     with pytest.raises(HTTPException) as exc:

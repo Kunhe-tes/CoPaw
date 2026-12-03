@@ -7,7 +7,7 @@ LLM 节点输入输出快照由 SWE 异步写入 Elasticsearch。
 ## 建表与连接
 
 1. 为独立观测配置 MySQL 库。基础 DDL 草案目标为 MySQL 8.0.21+、InnoDB DYNAMIC、16 KiB 及以上页大小及严格模式。由 DBA 在目标 MySQL 或兼容数据库预演 DDL，并验证采集 INSERT、索引长度和 `FOR UPDATE SKIP LOCKED`。应用运行时依赖已建表。 [基础五表 DDL](../../.scratch/agent-observability/schema-draft.sql)
-2. SWE 复用 `SWE_DB_*`，观测池会话采用 UTC。采集器使用同一个 `SWE_DB_NAME` 指定的应用库、utf8mb4 和 UTC 会话时区。采集开启前准备共享 NAS 和 Service Unit。
+2. SWE 复用 `SWE_DB_*`，观测池会话采用北京时间（+08:00）。采集器使用同一个 `SWE_DB_NAME` 指定的应用库、utf8mb4 和 北京时间会话时区（+08:00）。采集开启前准备共享 NAS 和 Service Unit。
 
 | 表 | 写入者及用途 | 主键及关键索引 |
 | --- | --- | --- |

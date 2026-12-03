@@ -17,7 +17,7 @@ DBA 负责 MySQL 结构，ES 平台负责模板和过期清理，日志平台负
 
 ## 2. MySQL 建库与建表
 
-观测 DDL 的目标是 **MySQL 8.0.21+、InnoDB、DYNAMIC 行格式、16 KiB 或更大的页、严格 SQL 模式**。使用 TDSQL 或其他兼容库时，先在同规格环境验证采集 INSERT、索引长度及 `FOR UPDATE SKIP LOCKED`。应用和采集器使用 UTF-8，观测库连接使用 UTC 会话时区。采集器检查 JSON 的 UTF-8 字节上限，投影器再次校验事件大小、结构和状态字段。直接写库会绕过这些检查，SWE 负责维护投影和处理状态。
+观测 DDL 的目标是 **MySQL 8.0.21+、InnoDB、DYNAMIC 行格式、16 KiB 或更大的页、严格 SQL 模式**。使用 TDSQL 或其他兼容库时，先在同规格环境验证采集 INSERT、索引长度及 `FOR UPDATE SKIP LOCKED`。应用和采集器使用 UTF-8，观测库与采集器连接使用北京时间会话时区（+08:00）。采集器检查 JSON 的 UTF-8 字节上限，投影器再次校验事件大小、结构和状态字段。直接写库会绕过这些检查，SWE 负责维护投影和处理状态。
 
 首次部署按 **2.1 → 2.2** 执行。已使用 MySQL 会话目录的应用库按 **2.3** 检查缺失项。会话目录目前在 NAS `chats.json` 的现网，建表后还需执行 **2.4** 再切换存储模式。
 
@@ -503,7 +503,7 @@ volumes:
       claimName: swe-shared-nas
 ```
 
-- 观测池复用 `SWE_DB_*` 的地址、端口、库名、凭据、TLS、超时与连接池大小，观测会话固定为 UTC。每进程的两个连接池分别计数，连接预算纳入滚动发布新增副本。
+- 观测池复用 `SWE_DB_*` 的地址、端口、库名、凭据、TLS、超时与连接池大小，观测会话固定为北京时间（+08:00）。每进程的两个连接池分别计数，连接预算纳入滚动发布新增副本。
 - YAML 示例使用 ES Basic Auth。若现场 ES 接入层采用其他已验证的访问方式，按现场方式设置，Basic Auth 变量只在使用该认证方式时注入。通过目标 SWE 镜像验证 ES 证书信任与连接。
 - 本方案保留现有业务 Service 和存活探针。管理员健康接口用于验收观测链路。
 
@@ -518,7 +518,7 @@ NAS 正文查询依赖已投影的事件引用，并复核 Chat、Session 以及
 3. 把原始 JSON 作为绑定参数写进应用 MySQL。采集器绑定一个 JSON 参数，INSERT 同时写入 `payload_text` 和待投影索引键 `pending_run_id`。所有采集器需更新为以下 SQL。
 
 ```sql
-SET time_zone = '+00:00';
+SET time_zone = '+08:00';
 
 -- 由采集器使用驱动的参数绑定接口执行
 INSERT INTO swe_agentobs_inbox (payload_text, pending_run_id)
@@ -530,6 +530,8 @@ SELECT incoming.payload_text,
             ELSE NULL
         END
         ELSE NULL
+AGENTOBS 的 `occurred_at` 和 `run_started_at` 使用北京时间，格式为 `YYYY-MM-DD HH:mm:ss.SSS`。新投影器同时支持历史 UTC 日志，并将时间统一为北京时间入库。切换日志格式前，确保同一 inbox 的投影实例都支持新格式，或在切换期间停用旧版投影实例。采集器有字段格式校验时，也需支持这两种格式。
+
     END
 FROM (SELECT %s AS payload_text) AS incoming;
 ```
@@ -561,14 +563,14 @@ FROM (SELECT %s AS payload_text) AS incoming;
 
 ```sql
 -- 当前投影积压
-SELECT COUNT(*) AS pending, MIN(received_at) AS oldest_pending_utc
+SELECT COUNT(*) AS pending, MIN(received_at) AS oldest_pending_beijing
 FROM swe.swe_agentobs_inbox
 WHERE processing_state = 0;
 
 -- 最近一小时投影结果
 SELECT processing_state, reason_code, COUNT(*) AS event_count
 FROM swe.swe_agentobs_inbox
-WHERE processed_at >= UTC_TIMESTAMP(6) - INTERVAL 1 HOUR
+WHERE processed_at >= UTC_TIMESTAMP(6) + INTERVAL 8 HOUR - INTERVAL 1 HOUR
 GROUP BY processing_state, reason_code;
 
 -- 用测试会话的事件 ID 替换示例值

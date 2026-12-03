@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import socket
 import time
@@ -15,6 +15,8 @@ from .config import deployment_resource
 
 _PRODUCER_PID = os.getpid()
 _PRODUCER_ID = f"{socket.gethostname()[:32]}:{_PRODUCER_PID}:{uuid4()}"
+OBSERVABILITY_TIMEZONE = timezone(timedelta(hours=8))
+LOG_TIMESTAMP_FIELDS = ("occurred_at", "run_started_at")
 
 
 def producer_id() -> str:

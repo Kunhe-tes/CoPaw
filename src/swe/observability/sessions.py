@@ -28,6 +28,7 @@ from .diagnostics import POLICY_FLAG, _classify_spans, decode_diagnostics
 from .identity import service_unit_id
 from .query import (
     _authorized_sources,
+    _population_time,
     _require_observability_reader,
 )
 from .store import ObservabilityStore
@@ -191,7 +192,10 @@ async def _session_scope(
                 workspace = (
                     await request.app.state.multi_agent_manager.get_agent(
                         agent_id,
-                        tenant_id=resolve_runtime_tenant_id(tenant_id, sources[0]),
+                        tenant_id=resolve_runtime_tenant_id(
+                            tenant_id,
+                            sources[0],
+                        ),
                     )
                 )
         except Exception as exc:
@@ -291,7 +295,8 @@ async def list_sessions(
         for value in (updated_from, updated_to)
     ) or (updated_from and updated_to and updated_from > updated_to):
         raise HTTPException(
-            status_code=400, detail="Invalid update time range"
+            status_code=400,
+            detail="Invalid update time range",
         )
     only_observed = only_observed is True
     _require_observability_reader(request)
@@ -320,17 +325,20 @@ async def list_sessions(
             ],
             separators=(",", ":"),
             ensure_ascii=False,
-        ).encode()
+        ).encode(),
     ).hexdigest()
     try:
         directory_cursor = decode_presence_cursor(
-            cursor, only_observed, filter_binding
+            cursor,
+            only_observed,
+            filter_binding,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if only_observed and store is None:
         raise HTTPException(
-            status_code=503, detail="Observation filter unavailable"
+            status_code=503,
+            detail="Observation filter unavailable",
         )
 
     if runtime.storage_authority() == runtime.METADATA_AUTHORITY:
@@ -338,7 +346,8 @@ async def list_sessions(
         unit = service_unit_id()
         if runtime._metadata_database is None:
             raise HTTPException(
-                status_code=503, detail="Conversation storage unavailable"
+                status_code=503,
+                detail="Conversation storage unavailable",
             )
 
         def item_for(row):
@@ -370,7 +379,10 @@ async def list_sessions(
 
         async def present(rows):
             return await batch_run_presence(
-                store, unit, source, [item_for(row) for row in rows]
+                store,
+                unit,
+                source,
+                [item_for(row) for row in rows],
             )
 
         def anchor(row):
@@ -390,6 +402,7 @@ async def list_sessions(
 
         def key(row):
             return session_identity(item_for(row))
+
         try:
             if only_observed:
                 rows, next_cursor = await collect_observed_page(
@@ -402,7 +415,7 @@ async def list_sessions(
                 )
                 items = [
                     item_for(row).model_copy(
-                        update={"observation_status": "available"}
+                        update={"observation_status": "available"},
                     )
                     for row in rows
                 ]
@@ -423,7 +436,9 @@ async def list_sessions(
             items=items,
             next_cursor=(
                 encode_presence_cursor(
-                    next_cursor, only_observed, filter_binding
+                    next_cursor,
+                    only_observed,
+                    filter_binding,
                 )
                 if next_cursor
                 else None
@@ -436,7 +451,9 @@ async def list_sessions(
     try:
         validate_summary_page(limit, directory_cursor)
 
-        has_filters = any((tenant_id, agent_id, title, updated_from, updated_to))
+        has_filters = any(
+            (tenant_id, agent_id, title, updated_from, updated_to),
+        )
 
         async def fetch_legacy(at):
             return await _legacy_observed_candidates(
@@ -488,7 +505,10 @@ async def list_sessions(
             )
             items = page.items
             await _apply_presence(
-                items, store, scope.service_unit_id, scope.source_id
+                items,
+                store,
+                scope.service_unit_id,
+                scope.source_id,
             )
             next_cursor, history_total = page.next_cursor, page.history_total
         else:
@@ -503,7 +523,10 @@ async def list_sessions(
             )
             items = [_session_item(item, scope) for item in page.items]
             await _apply_presence(
-                items, store, scope.service_unit_id, scope.source_id
+                items,
+                store,
+                scope.service_unit_id,
+                scope.source_id,
             )
             next_cursor, history_total = page.next_cursor, page.history_total
     except HTTPException:
@@ -578,7 +601,7 @@ async def _legacy_observed_candidates(
             (
                 _session_item(chat, scope),
                 BaseChatRepository._encode_cursor((stamp, chat_id)),
-            )
+            ),
         )
     return rows, page.next_cursor
 
@@ -608,24 +631,30 @@ async def _filtered_local_sessions(
         updated_to.isoformat() if updated_to else None,
     ]
     filters = hashlib.sha256(
-        json.dumps(filters, ensure_ascii=False, separators=(",", ":")).encode()
+        json.dumps(
+            filters,
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode(),
     ).hexdigest()
     boundary = None
     if cursor:
         try:
             payload = json.loads(
-                base64.urlsafe_b64decode(cursor.encode()).decode()
+                base64.urlsafe_b64decode(cursor.encode()).decode(),
             )
             if payload["scope"] != filters:
                 raise ValueError
             boundary = (datetime.fromisoformat(payload["time"]), payload["id"])
             if boundary[0].utcoffset() is None or not isinstance(
-                boundary[1], str
+                boundary[1],
+                str,
             ):
                 raise ValueError
         except Exception as exc:
             raise HTTPException(
-                status_code=400, detail="Invalid session cursor"
+                status_code=400,
+                detail="Invalid session cursor",
             ) from exc
     items = []
     next_page = None
@@ -663,7 +692,8 @@ async def _filtered_local_sessions(
             next_page = page.next_cursor
     except Exception as exc:
         raise HTTPException(
-            status_code=503, detail="Conversation storage unavailable"
+            status_code=503,
+            detail="Conversation storage unavailable",
         ) from exc
     next_cursor = None
     if len(items) > limit:
@@ -676,7 +706,7 @@ async def _filtered_local_sessions(
                     "id": last.chat_id,
                 },
                 separators=(",", ":"),
-            ).encode()
+            ).encode(),
         ).decode()
     return SessionListResponse(
         items=items[:limit],
@@ -703,12 +733,15 @@ async def session_tenants(request: Request) -> dict[str, list[str]]:
             raise RuntimeError("Conversation metadata unavailable")
         return {
             "items": await list_source_tenants(
-                runtime._metadata_database, service_unit_id(), source
-            )
+                runtime._metadata_database,
+                service_unit_id(),
+                source,
+            ),
         }
     except Exception as exc:
         raise HTTPException(
-            status_code=503, detail="Conversation storage unavailable"
+            status_code=503,
+            detail="Conversation storage unavailable",
         ) from exc
 
 
@@ -936,12 +969,18 @@ def _observation_status(
         elif _BUSINESS_STATUS.get(turn["status"]) == "running":
             states.add("running")
         elif _BUSINESS_STATUS.get(turn["status"]) in {
-            "succeeded", "failed", "timed_out", "rejected", "cancelled",
+            "succeeded",
+            "failed",
+            "timed_out",
+            "rejected",
+            "cancelled",
         }:
             states.add(
-                "projection_pending"
-                if pending_runs and run.get("run_id") in pending_runs
-                else "terminal_unobserved"
+                (
+                    "projection_pending"
+                    if pending_runs and run.get("run_id") in pending_runs
+                    else "terminal_unobserved"
+                ),
             )
         else:
             states.add("unknown")
@@ -982,7 +1021,7 @@ def _turn_projection(
                         "obs_run_id": run["run_id"],
                         "attempt_id": span["attempt_id"],
                         "span_id": span["span_id"],
-                    }
+                    },
                 )
         flags = run.get("diagnostic_flags")
         run_anomalies, run_policy = (
@@ -1001,8 +1040,8 @@ def _turn_projection(
                 "status": run.get("status"),
                 "quality": run.get("quality"),
                 "capture_enabled": run.get("capture_enabled") in (True, 1),
-                "started_at": run.get("started_at"),
-                "ended_at": run.get("ended_at"),
+                "started_at": _population_time(run.get("started_at")),
+                "ended_at": _population_time(run.get("ended_at")),
                 "error_span_count": run.get("error_span_count"),
                 "anomalies": run_anomalies,
             },
@@ -1320,8 +1359,8 @@ async def session_unlinked_runs(
             status=run.get("status"),
             quality=run.get("quality"),
             capture_enabled=run.get("capture_enabled") in (True, 1),
-            started_at=run.get("started_at"),
-            ended_at=run.get("ended_at"),
+            started_at=_population_time(run.get("started_at")),
+            ended_at=_population_time(run.get("ended_at")),
             session_id=_run_session(run) or None,
             question_id=_run_key(run) or None,
             reason=run["_reason"],

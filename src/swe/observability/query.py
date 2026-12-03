@@ -19,6 +19,7 @@ from ..config.context import is_valid_identity_value
 from .config import EmitterConfig, capture_enabled
 from .emitter import default_emitter
 from .identity import service_unit_id
+from .models import OBSERVABILITY_TIMEZONE
 from .store import ObservabilityStore
 
 
@@ -324,7 +325,9 @@ def _population_time(value: Any) -> datetime | None:
     if not isinstance(value, datetime):
         return None
     return (
-        value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+        value.replace(tzinfo=OBSERVABILITY_TIMEZONE)
+        if value.tzinfo is None
+        else value
     )
 
 
@@ -866,7 +869,9 @@ def _decode_cursor(
         else:
             sort_value = datetime.fromisoformat(payload["started_at"])
             if sort_value.tzinfo is not None:
-                sort_value = sort_value.astimezone(timezone.utc).replace(
+                sort_value = sort_value.astimezone(
+                    OBSERVABILITY_TIMEZONE,
+                ).replace(
                     tzinfo=None,
                 )
         run_id = payload["run_id"]
@@ -1204,7 +1209,7 @@ def _serialize_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if isinstance(value, bytes):
                 value = value.decode("utf-8")
             elif isinstance(value, datetime) and value.tzinfo is None:
-                value = value.replace(tzinfo=timezone.utc)
+                value = value.replace(tzinfo=OBSERVABILITY_TIMEZONE)
             item[key] = value
         result.append(item)
     return result
