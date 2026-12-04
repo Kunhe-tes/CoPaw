@@ -224,6 +224,7 @@ async def delete_job(
 ):
     """先写逻辑删除，再停用平台定时器并清理自身执行资源，不自动级联子任务。
 
+    父任务有未逻辑删除的子任务时返回 409 cron_delete_requires_no_children。
     身份沿用可信网关 Header：X-User-Id、X-Source-Id 必填，tenant、Agent 和 scope 按现有约定解析。
     Body 带 request_id 和 expected_definition_version；在途执行正常结束，清理等待可返回 202，503 也可能已经逻辑删除。
     """

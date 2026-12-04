@@ -7,7 +7,12 @@ import type { TFunction } from "i18next";
 import type { ManagedJob } from "@/api/types/schedulerCron";
 import type { ExecutionModelOption } from "@/hooks/useExecutionModelOptions";
 import { isBroadcastChildJob } from "../CronJobs/components/columns";
-import { isBatchDispatchMode, MODE_LABELS, scheduleLabel } from "./helpers";
+import {
+  DELETE_PARENT_BLOCKED_MESSAGE,
+  isBatchDispatchMode,
+  MODE_LABELS,
+  scheduleLabel,
+} from "./helpers";
 import { dateRangeLabel, isDatePause } from "./dateRange";
 import {
   beijingRunTime,
@@ -179,9 +184,11 @@ export function createManagedColumns({
           : []),
         {
           key: "delete",
-          label: "删除",
+          label: job.has_undeleted_children
+            ? `删除（${DELETE_PARENT_BLOCKED_MESSAGE}）`
+            : "删除",
           danger: true,
-          disabled: job.deleted || busy,
+          disabled: job.deleted || busy || job.has_undeleted_children,
           onClick: () =>
             Modal.confirm({
               title: `删除任务「${job.name}」？`,
