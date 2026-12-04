@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from tests.unit.scheduler.test_managed_cron_callbacks import callback_setup
+from tests.unit.scheduler.test_managed_cron_callbacks import (
+    body,
+    callback_setup,
+    create_source,
+)
 from tests.unit.scheduler.test_managed_batch_retry import (
     failed_batch,
     retry_body,
@@ -85,6 +90,96 @@ async def test_pause_holds_queued_dispatch_until_resume(
             (execution,),
         )
     )["status"] == "accepted"
+
+
+@pytest.mark.asyncio
+async def test_paused_batch_counts_only_inflight_runs_in_worker_feedback(
+    callback_setup,
+):
+    from scheduler.app.services.cron.managed.feedback import (
+        ManagedCapacityFeedback,
+    )
+    from scheduler.app.services.cron.managed.scheduling import (
+        ManagedSchedulingService,
+    )
+    from scheduler.app.services.cron.scheduling_service import (
+        CronSchedulingService,
+    )
+    from tests.unit.scheduler.test_cron_scheduling_service import (
+        _DispatchStore,
+    )
+
+    db = callback_setup[0]
+    caller, batch = await failed_batch(callback_setup)
+    retry = BatchRetryService(db)
+    result = await retry.retry(
+        caller,
+        batch,
+        retry_body(await retry.preview(caller, batch)),
+    )
+    execution = result["results"][0]["execution_id"]
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET not_before_at=NULL, "
+        "spec_json=JSON_SET(spec_json,'$.task_type','agent') "
+        "WHERE execution_id=%s",
+        (execution,),
+    )
+    scope = await db.fetch_one(
+        "SELECT source_id,provider_id,model_id FROM swe_cron_execution_runs "
+        "WHERE execution_id=%s",
+        (execution,),
+    )
+    now = datetime(2026, 10, 19, 1, tzinfo=timezone.utc)
+    window = {
+        "since": now - timedelta(minutes=5),
+        "now_utc": now,
+        "scope": scope,
+    }
+    feedback = ManagedCapacityFeedback(db)
+    await set_batch_paused(db, caller, batch, True)
+    assert await feedback.scopes(now_utc=now) == []
+    assert (await feedback.summarize(**window))["pending_count"] == 0
+    store = _DispatchStore([])
+    store.scopes = []
+    controller = CronSchedulingService(dispatch_store=store)
+    controller.bind_managed_feedback(feedback)
+    assert not await controller.adjust_worker_capacity_if_due(now_utc=now)
+    assert not await controller.adjust_worker_capacity_if_due(
+        now_utc=now + timedelta(minutes=5),
+    )
+    assert store.capacity == []
+
+    created = await create_source(callback_setup, "batch_enabled")
+    command = body(db, created, kind="batch", trigger="other-batch")
+    command["scheduled_fire_at"] = "2026-10-19T09:00:00+08:00"
+    other = await ManagedSchedulingService(db, clock=lambda: now).accept(
+        caller,
+        command,
+        "batch",
+    )
+    assert other.get("batch_id"), other
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET spec_json=JSON_SET(spec_json,'$.task_type','agent') "
+        "WHERE execution_id IN (SELECT current_execution_id "
+        "FROM swe_cron_managed_batch_members WHERE batch_id=%s)",
+        (other["batch_id"],),
+    )
+    assert await feedback.scopes(now_utc=now) == [scope]
+    assert (await feedback.summarize(**window))["pending_count"] == 1
+
+    await set_batch_paused(db, caller, batch, False)
+    assert (await feedback.summarize(**window))["pending_count"] == 2
+
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET status='accepted' WHERE execution_id=%s",
+        (execution,),
+    )
+    await set_batch_paused(db, caller, batch, True)
+    await set_batch_paused(db, caller, other["batch_id"], True)
+    assert await feedback.scopes(now_utc=now) == [scope]
+    summary = await feedback.summarize(**window)
+    assert summary["pending_count"] == 0
+    assert summary["running_count"] == 1
 
 
 @pytest.mark.asyncio
