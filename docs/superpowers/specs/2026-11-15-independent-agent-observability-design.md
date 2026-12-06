@@ -5,6 +5,8 @@
 决策：[ADR 0047](../../adr/0047-independent-agent-observability-uses-metadata-logs.md)、[ADR 0048](../../adr/0048-independent-observability-metadata-uses-mysql.md)。
 背景：[能力蓝图](../../../Agent_可观测增强设计_Span与五大能力.md)、[逐轮决策](../../../.scratch/agent-observability/map.md)。本文为收敛后的实施设计入口；过程草案只用于核查证据。
 
+2026-12-06 设计决策：当前有效的存储、写入、ES 正文及查询方案见[确认版设计](../../../.scratch/agent-observability/storage-and-query-design.md)。本文后续章节是早期方案记录，其中 inbox、投影器、NAS 正文读取、独立连接配置及 Chat 级授权均已废止，不作为实施依据。
+
 视图对照修订（2026-11-15）：已核查 [Trace 视图方案](../../Agent_Observability_Trace_视图设计方案.md)。交互按该方案适配，领域/采集边界以本文与 ADR 为准；[差异清单](../../../.scratch/agent-observability/trace-view-review.md)记录存储、埋点与查询调整。原 worktree 已合入当前分支，交付物位于当前仓库同名路径。本轮只做分析与设计，不实施功能。
 
 ## 1. 已确认范围

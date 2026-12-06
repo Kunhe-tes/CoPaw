@@ -1,43 +1,21 @@
 # Agent 可观测首次安装
 
-适用于首次启用 Agent 可观测、采用 MySQL 会话目录和共享 NAS 的 SWE 部署。建表命令从待发布版本的仓库根目录执行。
+本文适用于新环境。历史 inbox、SWE 投影器和 NAS 原文方案已废止。
 
-## 1. 准备 MySQL 和 NAS
+## MySQL
 
-- 准备 SWE 应用库，确认目标会话目录表和观测表尚未创建。观测库基础 DDL 的目标版本为 MySQL 8.0.21+。
-- 将共享 NAS 挂载到 SWE 实例一致的绝对路径，配置 `SWE_WORKING_DIR` 指向挂载上的工作目录。确认应用进程可以读写会话、归档和工作区文件。
-- 为 DBA 准备应用库的 MySQL 客户端配置文件。下列变量指向现场配置和库名。
+使用 SWE 已配置的 `SWE_DB_*` 应用数据库，由 DBA 执行[四表 DDL](../../scripts/sql/agent_observability_schema.sql)。该脚本只创建 Runs、Attempts、Spans 和 Events，不执行生产数据迁移或历史回填。
 
-```bash
-mysql --defaults-extra-file="$APP_DBA_CNF" --database="$SWE_DB_NAME" \
-  < scripts/sql/conversation_mysql_metadata_install.sql
-mysql --defaults-extra-file="$APP_DBA_CNF" --database="$SWE_DB_NAME" \
-  < .scratch/agent-observability/schema-draft.sql
-```
+应用部署继续使用现有数据库配置。启动后检查 `/agent-observability/health` 的 `storage_ready`。未创建四张表或缺少合同索引时，健康结果会显示未就绪。
 
-应用库完整安装脚本会建立会话目录的 Source 和 Session ID 查询索引。观测库基础 DDL 已包含 Run 诊断索引，以及 inbox 的 `pending_run_id` 普通列和 `ix_agentobs_inbox_pending_run` 索引。
+## 日志采集
 
-## 2. 配置应用与采集器
+采集器读取 SWE stdout，筛选 `AGENTOBS ` 行并解析 schema version 2 JSON。按 `record_type` 将 Run、Attempt、Span 快照完整 UPSERT 到对应表，按 `event_id` 幂等插入 Event。详情和列映射见[日志与采集契约](../agent-observability-events.md)。采集器按同一租户、同一 Pod 的产生日志顺序串行写入。
 
-| 配置 | 设置 |
-| --- | --- |
-| 会话目录 | 配置应用库的 `SWE_DB_*`，并设置 `SWE_CONVERSATION_STORAGE_AUTHORITY=mysql-metadata` |
-| 观测表连接 | 复用 `SWE_DB_*` 和 `SWE_DB_NAME`。观测池使用北京时间（+08:00），会与应用池分别占用数据库连接 |
-| 服务单元 | 为参与同一 scope 的实例设置一致的 `CMB_CAAS_SERVICEUNITID` |
-| 观测采集 | 设置 `SWE_AGENTOBS_ENABLED=true`，使新 Run 开始采集 |
+## Elasticsearch 与开关
 
-采集器从应用 stdout 读取完整日志行。采用仓库的 Supervisor 模板时，入口为容器内 `/var/log/app.out.log`。匹配行首 `AGENTOBS `（包含末尾空格），移除一次前缀，将剩余单行 JSON 作为一个参数，使用[采集 SQL](../../scripts/sql/agent_observability_inbox_insert.sql) 同时填充 `payload_text` 和 `pending_run_id`。投影器记录 `processing_state` 并清空这两列。
+配置 `SWE_CONTENT_ELASTICSEARCH_URL` 和 `SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE`，默认索引模板名为 `swe-content-v1`。部署阶段先保持 `SWE_AGENTOBS_ENABLED=false` 和 `SWE_AGENTOBS_CONTENT_ENABLED=false`。启用元数据后再按需打开正文采集。统一正文开关受元数据总开关约束，控制模型、工具和审批正文。
 
-## 3. 启用模型快照
+## 验收
 
-1. 若启用模型输入输出正文，在目标 Elasticsearch 6.6 安装[共享索引模板](../superpowers/specs/elasticsearch-content-index-template.json)，确认覆盖 `swe-content-v1-*`，并配置索引保留策略。
-2. 设置 `SWE_CONTENT_ELASTICSEARCH_URL`。需要认证时，通过部署 Secret 设置 `SWE_CONTENT_ELASTICSEARCH_USERNAME` 和 `SWE_CONTENT_ELASTICSEARCH_PASSWORD`。
-3. 设置 `SWE_AGENTOBS_MODEL_IO_ENABLED=true`。会话正文搜索独立由 `SWE_CHAT_SEARCH_ENABLED=true` 启用。
-
-## 4. 首次启动验收
-
-1. 使用管理员身份检查观测健康接口 `/agent-observability/health`，确认 `capture_enabled`、`storage_ready` 和 `projector_running`。
-2. 发起含模型和工具调用的受控会话。确认 collector 入库、inbox 处理状态变为 `1`、Console 可从 Source 会话列表打开时间线和节点详情，并读取已提交的正文证据。
-3. 启用模型快照后，分别查验输入和输出。使用同 Source 的另一位管理者验证对目标用户已留存快照的读取，再验证其他 Source 的管理者无法读取。
-
-日志协议、证据查询与故障处理见[Agent 可观测运维手册](agent-observability-operations.md)。
+确认健康接口显示 `storage_ready=true`，然后用当前 Source 的管理员账号发起执行中、审批等待和终态 Run。Run 行入库后应立即出现在 Console，列表覆盖当前 Source 的所有租户。读取正文时检查 Run、Span 或 Event 关联、当前 Source 和 ES 文档身份。

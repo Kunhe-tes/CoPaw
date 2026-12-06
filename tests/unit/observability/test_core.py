@@ -164,10 +164,27 @@ def test_span_emits_self_contained_end_and_preserves_exception():
     ended = next(
         record for record in records if record["event_name"] == "span.ended"
     )
+    span_start = next(
+        record for record in records if record["event_name"] == "span.started"
+    )
+    attempt_start = next(
+        record
+        for record in records
+        if record["event_name"] == "attempt.started"
+    )
     assert ended["obs_span_id"] == ended["entity_id"]
     assert ended["started_at"]
     assert ended["ended_at"]
     assert ended["status"] == "failed"
+    assert span_start["record_type"] == "span_snapshot"
+    assert span_start["status"] == "running"
+    assert span_start["ended_at"] is None
+    assert ended["record_type"] == "span_snapshot"
+    assert ended["duration_us"] is not None
+    assert ended["quality"] == "complete"
+    assert attempt_start["record_type"] == "attempt_snapshot"
+    assert attempt_start["attempt_index"] == 1
+    assert attempt_start["ended_at"] is None
     assert ended["error_type"] == "RuntimeError"
     assert "business failure" not in stream.getvalue()
     assert records[-1]["event_name"] == "run.ended"
@@ -1346,7 +1363,8 @@ def test_nested_metrics_survive_projection_and_optional_metadata_truncates():
     stream = io.StringIO()
     emitter = JsonlEmitter(EmitterConfig(), stream=stream)
     event = {
-        "schema_version": 1,
+        "schema_version": 2,
+        "record_type": "span_snapshot",
         "event_id": "event",
         "event_name": "span.ended",
         "occurred_at": "now",
@@ -1355,9 +1373,18 @@ def test_nested_metrics_survive_projection_and_optional_metadata_truncates():
         "entity_id": "span",
         "phase_key": "ended",
         "local_seq": 0,
+        "obs_span_id": "span",
         "obs_run_id": "run",
         "run_started_at": "now",
         "capture_enabled": True,
+        "span_type": "LLM",
+        "operation": "chat",
+        "kind": "CLIENT",
+        "name": "chat",
+        "started_at": "now",
+        "ended_at": "now",
+        "status": "succeeded",
+        "duration_us": 123,
         "scope": {
             "service_unit_id": "service",
             "source_id": "source",
@@ -1365,7 +1392,8 @@ def test_nested_metrics_survive_projection_and_optional_metadata_truncates():
             "agent_id": "agent",
         },
         "metrics": {"duration_us": 123, "usage_known": False},
-        "quality": {"start_observed": False, "end_observed": True},
+        "quality": "complete",
+        "capture_quality": {"start_observed": False, "end_observed": True},
         "model": {"provider_key": "provider", "request_model_key": "model"},
         "business_ref": {"chat_id": "chat"},
     }
@@ -1373,11 +1401,11 @@ def test_nested_metrics_survive_projection_and_optional_metadata_truncates():
     emitter.close()
     record = json.loads(stream.getvalue())
     assert record["metrics"] == {"duration_us": 123, "usage_known": False}
-    assert record["quality"]["end_observed"] is True
+    assert record["capture_quality"]["end_observed"] is True
 
     truncated_stream = io.StringIO()
     truncated_emitter = JsonlEmitter(
-        EmitterConfig(max_event_bytes=600),
+        EmitterConfig(max_event_bytes=1200),
         stream=truncated_stream,
     )
     assert truncated_emitter.emit(
@@ -1425,7 +1453,8 @@ def test_event_attributes_cannot_replace_envelope_identity():
     assert end["obs_run_id"] == context.obs_run_id
     assert end["started_at"] != "forged"
     assert end["metrics"]["duration_us"] > 0
-    assert end["quality"]["start_observed"] is True
+    assert end["quality"] == "complete"
+    assert end["capture_quality"]["start_observed"] is True
 
 
 def test_stdout_write_failure_is_contained():
@@ -1622,7 +1651,7 @@ def test_health_reports_accumulated_drops_after_writer_unblocks(monkeypatch):
             context.obs_run_id,
             "accepted",
             0,
-            {"started_at": context.run_started_at},
+            {"started_at": context.run_started_at, "status": "accepted"},
         )
         assert emitter.emit(event)
         assert stream.entered.wait(1)
@@ -1761,8 +1790,8 @@ def test_service_unit_prefers_business_env_then_legacy(monkeypatch):
     assert identity.service_unit_id() == "swe"
 
 
-def test_run_state_events_get_distinct_slots(monkeypatch):
-    """同一 Run 重复上报同一状态时不能命中同一槽位。"""
+def test_run_state_events_are_complete_snapshots(monkeypatch):
+    """Run 状态日志携带完整快照并使用稳定 Run ID 覆盖。"""
     from swe.observability import instrumentation
     from swe.observability.models import ObservabilityContext, Scope
 
@@ -1780,12 +1809,24 @@ def test_run_state_events_get_distinct_slots(monkeypatch):
     emitter.close()
 
     events = [json.loads(line) for line in stream.getvalue().splitlines()]
-    assert [event["local_seq"] for event in events] == [1, 2]
+    assert [event["record_type"] for event in events] == [
+        "run_snapshot",
+        "run_snapshot",
+    ]
+    assert [event["entity_id"] for event in events] == [
+        context.obs_run_id,
+        context.obs_run_id,
+    ]
+    assert all(event["local_seq"] == 0 for event in events)
     assert all(event["phase_key"] == "state:running" for event in events)
+    assert all(
+        event["started_at"] == context.run_started_at for event in events
+    )
+    assert all(event["status"] == "running" for event in events)
 
 
-def test_end_run_clears_state_sequence(monkeypatch):
-    """Run 终结后必须释放进程内的状态槽位计数。"""
+def test_end_run_emits_terminal_snapshot(monkeypatch):
+    """Run 终态仍以完整状态快照输出。"""
     from swe.observability import instrumentation
     from swe.observability.models import ObservabilityContext, Scope
 
@@ -1799,10 +1840,15 @@ def test_end_run_clears_state_sequence(monkeypatch):
     observability = instrumentation.Observability()
 
     assert observability.run_state(context, status="running")
-    assert context.obs_run_id in instrumentation._run_state_sequences
     assert observability.end_run(context, status="succeeded")
-    assert context.obs_run_id not in instrumentation._run_state_sequences
     emitter.close()
+    events = [json.loads(line) for line in stream.getvalue().splitlines()]
+    ended = next(
+        event for event in events if event["event_name"] == "run.ended"
+    )
+    assert ended["record_type"] == "run_snapshot"
+    assert ended["status"] == "succeeded"
+    assert ended["started_at"] == context.run_started_at
 
 
 def test_events_example_matches_ingest_contract():

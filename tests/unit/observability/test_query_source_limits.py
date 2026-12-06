@@ -7,18 +7,15 @@ from fastapi import HTTPException
 from swe.observability.query import _authorized_sources
 
 
-def test_admin_source_filter_caps_unique_authorized_sources_at_32():
+def test_admin_source_filter_is_limited_to_the_current_source():
     admin = SimpleNamespace(
         headers={"X-User-Role": "admin"},
         state=SimpleNamespace(source_id="source-current"),
     )
-    sources = [f"source-{index}" for index in range(32)]
-
-    assert _authorized_sources(admin, sources) == sources
-    assert _authorized_sources(admin, [*sources, sources[0]]) == sources
+    assert _authorized_sources(admin, ["source-current"]) == ["source-current"]
 
     with pytest.raises(HTTPException) as error:
-        _authorized_sources(admin, [*sources, "source-over-limit"])
+        _authorized_sources(admin, ["source-other"])
 
-    assert error.value.status_code == 400
-    assert error.value.detail == "Too many Source filters"
+    assert error.value.status_code == 403
+    assert error.value.detail == "Source scope denied"

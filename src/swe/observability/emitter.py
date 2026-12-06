@@ -18,12 +18,13 @@ from .models import (
     OBSERVABILITY_TIMEZONE,
     MetadataEvent,
     new_id,
+    record_type_for,
 )
 
 STDOUT_EVENT_PREFIX = "AGENTOBS "
 _HEALTH_INTERVAL_SECONDS = 30.0
 _ALLOWED_KEYS = frozenset(
-    "schema_version event_id event_name occurred_at occurred_at_sub_ms_us producer_id obs_run_id obs_attempt_id obs_span_id parent_obs_span_id entity_kind entity_id phase_key local_seq scope business_ref service_unit_id source_id tenant_id agent_id chat_id session_id channel root_question_msgid current_question_msgid run_started_at attempt_started_at capture_enabled span_type operation kind name step_index started_at ended_at status technical_status has_error reason_code metrics delay_ms quality model tool asset asset_type asset_id asset_version asset_digest asset_source approval_request_id subagent links events predecessor_attempt_id attempt_index terminal_fact_source decision content_ref content_kind saved_state metadata_truncated error_type phase cause_id recovery_id event_kind event_type relation_type duration_us usage_known input_tokens output_tokens total_tokens first_chunk_us first_visible_text_us start_observed end_observed truncated provider_key request_model_key response_model_key model_key_source finish_reason streaming tool_key tool_call_id tool_execution_id executor_kind timeout_budget_ms retry_index exit_code request_attempt_index model_io_capture skill_key agent_key prompt_id prompt_version occurrence_id message_id content_type reference_id business_subagent_key result_status mode execution_agent_key attempt_ordinal retries loop_count tool_count model_io_state model_io_input_state model_io_output_state provider_request_id provider_http_status provider_error_summary hook hook_event handlers handler_id order failed failure_type failure_reason".split(),
+    "schema_version record_type event_id event_name occurred_at occurred_at_sub_ms_us producer_id obs_run_id obs_attempt_id obs_span_id parent_obs_span_id entity_kind entity_id phase_key local_seq scope business_ref service_unit_id source_id tenant_id agent_id chat_id session_id channel root_question_msgid current_question_msgid run_started_at attempt_started_at capture_enabled content_capture_enabled span_type operation kind name step_index started_at ended_at status technical_status has_error reason_code metrics delay_ms quality capture_quality model tool asset asset_type asset_id asset_version asset_digest asset_source approval_request_id content_state es_doc_id subagent links events predecessor_run_id predecessor_attempt_id attempt_index terminal_fact_source decision content_ref content_kind saved_state metadata_truncated error_type phase cause_id recovery_id event_kind event_type relation_type duration_us usage_known input_tokens output_tokens total_tokens first_chunk_us first_visible_text_us start_observed end_observed truncated provider_key request_model_key response_model_key model_key_source finish_reason streaming tool_key tool_call_id tool_execution_id executor_kind timeout_budget_ms retry_index exit_code request_attempt_index model_io_capture skill_key agent_key prompt_id prompt_version occurrence_id message_id content_type reference_id business_subagent_key result_status mode execution_agent_key attempt_ordinal retries loop_count tool_count model_io_state model_io_input_state model_io_output_state model_io_input_es_doc_id model_io_output_es_doc_id tool_input_state tool_input_es_doc_id tool_output_state tool_output_es_doc_id provider_request_id provider_http_status provider_error_summary hook hook_event handlers handler_id order failed failure_type failure_reason".split(),
 ) | {
     "checkpoint_id",
     "compaction_strategy",
@@ -36,9 +37,28 @@ _ALLOWED_KEYS = frozenset(
 _FORBIDDEN_KEYS = frozenset(
     "prompt messages input output content body text query parameters arguments result exception traceback api_key password secret".split(),
 )
+_EVENT_NAMES = frozenset(
+    {
+        "run.accepted",
+        "run.state",
+        "run.ended",
+        "attempt.started",
+        "attempt.ended",
+        "span.started",
+        "span.ended",
+        "span.event",
+        "approval.requested",
+        "approval.resolved",
+        "subagent.started",
+        "subagent.ended",
+        "asset.used",
+        "observer.health",
+    },
+)
 _REQUIRED_FIELDS = frozenset(
     {
         "schema_version",
+        "record_type",
         "event_id",
         "event_name",
         "occurred_at",
@@ -50,8 +70,18 @@ _REQUIRED_FIELDS = frozenset(
     },
 )
 _TOKEN_FIELDS = frozenset(
-    "event_name producer_id obs_run_id obs_attempt_id obs_span_id parent_obs_span_id entity_kind entity_id phase_key service_unit_id source_id tenant_id agent_id chat_id session_id channel root_question_msgid current_question_msgid span_type operation kind name status technical_status reason_code decision error_type phase provider_key request_model_key response_model_key model_key_source finish_reason tool_key tool_call_id tool_execution_id executor_kind event_type relation_type skill_key agent_key prompt_id prompt_version occurrence_id message_id content_type reference_id business_subagent_key result_status mode execution_agent_key attempt_ordinal terminal_fact_source saved_state asset_type asset_id asset_version asset_digest asset_source model_io_capture model_io_state model_io_input_state model_io_output_state provider_request_id provider_http_status".split(),
+    "event_name record_type producer_id obs_run_id obs_attempt_id obs_span_id parent_obs_span_id entity_kind entity_id phase_key service_unit_id source_id tenant_id agent_id chat_id session_id channel root_question_msgid current_question_msgid span_type operation kind name status technical_status reason_code decision error_type phase provider_key request_model_key response_model_key model_key_source finish_reason tool_key tool_call_id tool_execution_id executor_kind event_type relation_type skill_key agent_key prompt_id prompt_version occurrence_id message_id content_type reference_id business_subagent_key result_status mode execution_agent_key attempt_ordinal terminal_fact_source saved_state asset_type asset_id asset_version asset_digest asset_source model_io_capture model_io_state model_io_input_state model_io_output_state provider_request_id provider_http_status quality".split(),
 ) | {"checkpoint_id", "compaction_strategy"}
+_TOKEN_FIELDS |= frozenset(
+    {
+        "model_io_input_es_doc_id",
+        "model_io_output_es_doc_id",
+        "es_doc_id",
+        "content_state",
+        "tool_input_es_doc_id",
+        "tool_output_es_doc_id",
+    },
+)
 _TOKEN_PATTERN = re.compile(r"^[A-Za-z0-9_.:@/-]{1,256}$")
 COMPACTION_STRATEGIES = frozenset(
     {"summary", "checkpoint_ready", "checkpoint_degraded"},
@@ -231,8 +261,69 @@ def _validate_projected_event(projected: Any) -> None:
         raise ValueError("event must be an object")
     if not _REQUIRED_FIELDS.issubset(projected):
         raise ValueError("event is missing required protocol fields")
-    if projected["schema_version"] != 1:
+    if projected["schema_version"] != 2:
         raise ValueError("unsupported event schema")
+    if projected["record_type"] not in {
+        "run_snapshot",
+        "attempt_snapshot",
+        "span_snapshot",
+        "fact_event",
+    }:
+        raise ValueError("unsupported observability record type")
+    if projected["event_name"] not in _EVENT_NAMES:
+        raise ValueError("unsupported observability event")
+    snapshot_fields = {
+        "run_snapshot": (
+            {"run.accepted", "run.state", "run.ended"},
+            "run",
+            "obs_run_id",
+            ("started_at", "status", "content_capture_enabled", "quality"),
+            ("ended_at", "duration_us", "terminal_fact_source"),
+        ),
+        "attempt_snapshot": (
+            {"attempt.started", "attempt.ended"},
+            "attempt",
+            "obs_attempt_id",
+            (
+                "attempt_index",
+                "started_at",
+                "status",
+                "content_capture_enabled",
+            ),
+            ("ended_at", "duration_us"),
+        ),
+        "span_snapshot": (
+            {"span.started", "span.ended"},
+            "span",
+            "obs_span_id",
+            (
+                "span_type",
+                "operation",
+                "kind",
+                "name",
+                "started_at",
+                "status",
+                "quality",
+            ),
+            ("ended_at", "duration_us"),
+        ),
+    }
+    if projected["record_type"] != "fact_event":
+        (
+            event_names,
+            entity_kind,
+            identity_field,
+            fields,
+            present_fields,
+        ) = snapshot_fields[projected["record_type"]]
+        if (
+            projected["event_name"] not in event_names
+            or projected["entity_kind"] != entity_kind
+            or projected.get(identity_field) != projected["entity_id"]
+            or any(projected.get(field) is None for field in fields)
+            or any(field not in projected for field in present_fields)
+        ):
+            raise ValueError("incomplete observability snapshot")
     if projected["event_name"] != "observer.health":
         if not {
             "obs_run_id",
@@ -322,7 +413,15 @@ class JsonlEmitter:
     def emit(self, event: MetadataEvent | dict[str, Any]) -> bool:
         try:
             raw = (
-                event.to_dict() if isinstance(event, MetadataEvent) else event
+                event.to_dict()
+                if isinstance(event, MetadataEvent)
+                else dict(event)
+            )
+            if raw.get("schema_version") == 1:
+                raw["schema_version"] = 2
+            raw.setdefault(
+                "record_type",
+                record_type_for(str(raw.get("event_name", ""))),
             )
             projected = _project(raw)
             _validate_projected_event(projected)
@@ -385,13 +484,13 @@ class JsonlEmitter:
             self._drop()
             return False
         try:
-            from .projector import _validate_payload
-
             raw = line.decode("utf-8")
             if "\n" in raw.removesuffix("\n") or "\r" in raw:
                 raise ValueError("worker event is not a single JSONL record")
-            event = _validate_payload(raw)
-        except (TypeError, ValueError, RecursionError):
+            event = json.loads(raw)
+            if not isinstance(event, dict):
+                raise ValueError("invalid worker event")
+        except (TypeError, ValueError, RecursionError, UnicodeDecodeError):
             self._drop()
             return False
         return self.emit(event)

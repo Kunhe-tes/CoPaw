@@ -340,7 +340,6 @@ async def _initialize_agent_observability_storage(app: FastAPI) -> None:
 
     app.state.agent_observability_connection = None
     app.state.agent_observability_store = None
-    app.state.agent_observability_projector = None
     connection = None
     try:
         config = get_observability_database_config()
@@ -353,12 +352,7 @@ async def _initialize_agent_observability_storage(app: FastAPI) -> None:
         store = ObservabilityStore(connection)
         readiness = await store.readiness()
         if readiness["ready"]:
-            from ..observability.projector import InboxProjector
-
-            projector = InboxProjector(store)
-            await projector.start()
             app.state.agent_observability_store = store
-            app.state.agent_observability_projector = projector
         else:
             logger.warning(
                 "Agent observability database schema is not ready: tables=%s columns=%s indexes=%s",
@@ -1036,19 +1030,6 @@ async def _close_lifespan_observability(app: FastAPI) -> None:
         "agent_observability_connection",
         None,
     )
-    agent_observability_projector = getattr(
-        app.state,
-        "agent_observability_projector",
-        None,
-    )
-    if agent_observability_projector is not None:
-        try:
-            await agent_observability_projector.stop()
-        except Exception as e:
-            logger.warning(
-                "Error stopping Agent observability projector: %s",
-                e,
-            )
     if agent_observability_connection is not None:
         try:
             await agent_observability_connection.close()
@@ -1056,10 +1037,9 @@ async def _close_lifespan_observability(app: FastAPI) -> None:
             logger.warning("Error closing Agent observability database: %s", e)
 
 
-async def _start_observability_projector(app):
-    """Retry projector initialization without delaying conversation startup."""
+async def _start_agent_observability_storage(app):
+    """Retry read-only observability storage initialization in the background."""
     from ..observability.store import ObservabilityStore
-    from ..observability.projector import InboxProjector
 
     while True:
         try:
@@ -1082,10 +1062,7 @@ async def _start_observability_projector(app):
             ):
                 store = ObservabilityStore(connection)
                 if (await store.readiness())["ready"]:
-                    projector = InboxProjector(store)
-                    await projector.start()
                     app.state.agent_observability_store = store
-                    app.state.agent_observability_projector = projector
             if (
                 getattr(app.state, "agent_observability_store", None)
                 is not None
@@ -1095,7 +1072,7 @@ async def _start_observability_projector(app):
             raise
         except Exception as exc:
             logger.warning(
-                "Agent observability projector unavailable: %s",
+                "Agent observability storage unavailable: %s",
                 type(exc).__name__,
             )
         await asyncio.sleep(5)
@@ -1186,7 +1163,7 @@ async def lifespan(
 
         await configure_runtime(db_connection)
         app.state.agent_observability_start = asyncio.create_task(
-            _start_observability_projector(app),
+            _start_agent_observability_storage(app),
         )
         await _initialize_tracing_manager(db_connection)
         logger.info("Instance module initialized")

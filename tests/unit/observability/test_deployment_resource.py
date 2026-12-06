@@ -25,6 +25,9 @@ def _run_event() -> MetadataEvent:
         local_seq=0,
         attributes={
             "started_at": context.run_started_at,
+            "status": "accepted",
+            "content_capture_enabled": context.model_io_enabled,
+            "quality": "complete",
             "resource": {"service_name": "spoofed"},
         },
     )

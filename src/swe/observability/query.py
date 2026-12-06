@@ -101,7 +101,6 @@ class CapabilitiesResponse(BaseModel):
     capture_enabled: bool
     storage_configured: bool
     storage_ready: bool
-    projector_running: bool
     queue_events: int
     queue_bytes: int
     max_event_bytes: int
@@ -110,7 +109,6 @@ class CapabilitiesResponse(BaseModel):
 class HealthResponse(BaseModel):
     capture_enabled: bool
     storage_ready: bool
-    projector_running: bool
     dropped_events: int | None
     generated_at: datetime
 
@@ -226,17 +224,6 @@ async def capabilities(request: Request) -> CapabilitiesResponse:
         )
         is not None,
         storage_ready=await _storage_ready(request),
-        projector_running=bool(
-            getattr(
-                getattr(
-                    request.app.state,
-                    "agent_observability_projector",
-                    None,
-                ),
-                "running",
-                False,
-            ),
-        ),
         queue_events=config.max_queue_events,
         queue_bytes=config.max_queue_bytes,
         max_event_bytes=config.max_event_bytes,
@@ -256,17 +243,6 @@ async def health(request: Request) -> HealthResponse:
     return HealthResponse(
         capture_enabled=capture_enabled(),
         storage_ready=await _storage_ready(request),
-        projector_running=bool(
-            getattr(
-                getattr(
-                    request.app.state,
-                    "agent_observability_projector",
-                    None,
-                ),
-                "running",
-                False,
-            ),
-        ),
         dropped_events=dropped_events,
         generated_at=datetime.now(timezone.utc),
     )
@@ -282,18 +258,14 @@ def _authorized_sources(
         raise HTTPException(status_code=403, detail="Manager role required")
     if not isinstance(current, str) or not current:
         raise HTTPException(status_code=403, detail="Source scope required")
-    if role == "manager":
-        if requested and any(source != current for source in requested):
-            raise HTTPException(status_code=403, detail="Source scope denied")
-        return [current]
-    sources = list(dict.fromkeys(requested or [current]))
+    if requested and any(source != current for source in requested):
+        raise HTTPException(status_code=403, detail="Source scope denied")
+    sources = [current]
     if not sources or any(
         not is_valid_identity_value(source) or len(source.encode()) > 256
         for source in sources
     ):
         raise HTTPException(status_code=400, detail="Invalid Source filter")
-    if len(sources) > 32:
-        raise HTTPException(status_code=400, detail="Too many Source filters")
     return sources
 
 
@@ -1005,7 +977,6 @@ async def list_runs(
         "kind": "runs",
         "role": request.headers.get("X-User-Role", "").strip().lower(),
         "sources": sources,
-        "tenant_id": _request_tenant_id(request),
         "sort_by": sort_by,
     }
     decoded = _decode_cursor(cursor, authority) if cursor else None
@@ -1170,7 +1141,6 @@ async def _load_run_list_page(
         candidate_count = await store.count_run_candidates(
             service_unit_id=service_unit_id(),
             source_ids=sources,
-            tenant_id=_request_tenant_id(request),
             **query_filters,
             max_candidates=_MAX_RUN_CANDIDATES,
         )
@@ -1182,7 +1152,6 @@ async def _load_run_list_page(
         return await store.list_runs(
             service_unit_id=service_unit_id(),
             source_ids=sources,
-            tenant_id=_request_tenant_id(request),
             limit=limit + 1,
             before=before,
             **query_filters,
@@ -1324,7 +1293,6 @@ async def run_detail(
         "kind": "spans",
         "role": role,
         "sources": sources,
-        "tenant_id": _request_tenant_id(request),
         "run_id": run_id,
         "attempt_id": attempt_id,
     }
@@ -1513,7 +1481,6 @@ async def run_events(
         "kind": "events",
         "role": role,
         "sources": sources,
-        "tenant_id": _request_tenant_id(request),
         "run_id": run_id,
         "span_id": span_id,
         "view": view,
@@ -1593,6 +1560,99 @@ async def run_events(
         next_cursor=next_cursor,
         generated_at=datetime.now(timezone.utc),
     )
+
+
+@router.get("/runs/{run_id}/events/{event_id}/content")
+async def approval_event_content(
+    run_id: str,
+    event_id: str,
+    request: Request,
+    response: Response,
+):
+    response.headers["Cache-Control"] = "no-store"
+    _require_observability_reader(request)
+    try:
+        UUID(run_id)
+        UUID(event_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    store = _request_observability_store(request)
+    sources = _authorized_sources(request, None)
+    run = await store.get_run(
+        service_unit_id=service_unit_id(),
+        run_id=run_id,
+        source_ids=sources,
+    )
+    event = await store.get_event(
+        run_id=run_id,
+        event_id=event_id,
+        source_ids=sources,
+    )
+    if (
+        run is None
+        or event is None
+        or event.get("event_name")
+        not in {
+            "approval.requested",
+            "approval.resolved",
+        }
+        or not event.get("approval_request_id")
+    ):
+        raise HTTPException(status_code=404, detail="Not found")
+    from ..content.store import (
+        ApprovalDocument,
+        ContentIdentityMismatch,
+        ContentScope,
+        ContentUnavailable,
+        get_content_store,
+    )
+
+    def text(value):
+        return value.decode("utf-8") if isinstance(value, bytes) else value
+
+    if event.get("content_state") == "oversize":
+        return {"status": "not_saved", "reason": "oversize"}
+    document_id = text(event.get("es_doc_id"))
+    if not document_id:
+        return {
+            "status": "not_saved",
+            "reason": text(event.get("content_state")) or "unknown",
+        }
+    fact_type = (
+        "requested"
+        if event["event_name"] == "approval.requested"
+        else "resolved"
+    )
+    occurred_at = _population_time(event.get("occurred_at"))
+    chat_id = text(run.get("chat_key"))
+    if occurred_at is None or not chat_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    document = ApprovalDocument(
+        scope=ContentScope(
+            text(run["service_unit_key"]),
+            text(run["source_key"]),
+            text(run["tenant_key"]),
+            text(run["agent_key"]),
+        ),
+        chat_id=chat_id,
+        approval_request_id=text(event["approval_request_id"]),
+        fact_type=fact_type,
+        occurred_at=occurred_at,
+    )
+    if document.document_id != document_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    content_store = get_content_store()
+    if content_store is None:
+        return {"status": "unavailable", "reason": "storage_unavailable"}
+    try:
+        payload = await content_store.read_approval(document)
+    except ContentIdentityMismatch as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    except ContentUnavailable:
+        return {"status": "unavailable", "reason": "storage_unavailable"}
+    if payload is None:
+        return {"status": "unavailable", "reason": "document_missing"}
+    return {"status": "available", "payload": payload}
 
 
 def _evidence_status(value: Any) -> str:
@@ -2381,13 +2441,17 @@ def _model_io_missing_reason(
         return {"status": "not_saved", "reason": "capture_disabled"}
     if state == "dropped":
         return {"status": "not_saved", "reason": "capture_dropped"}
+    if state == "oversize":
+        return {"status": "not_saved", "reason": "oversize"}
     if state == "unavailable":
         return {"status": "not_saved", "reason": "capture_context_missing"}
+    if state == "saved":
+        return {"status": "not_saved", "reason": "snapshot_missing"}
     current = now or datetime.now(timezone.utc)
     recent = ended_at is None or current - ended_at < timedelta(minutes=2)
     if capture == "enabled" and recent:
         return {"status": "pending", "reason": "write_pending"}
-    if state in {"saved", "partial"}:
+    if state in {"queued", "partial"}:
         return {"status": "not_saved", "reason": "snapshot_missing"}
     return {"status": "not_saved", "reason": "unknown"}
 
@@ -2520,6 +2584,37 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
             direction=direction,
             occurred_at=started_at,
         )
+        stored_document_id = text(
+            span.get(f"model_io_{direction}_es_doc_id"),
+        )
+        capture = span.get("model_io_capture")
+        # 输入与输出分别记录状态；旧数据退回总体状态。
+        state = span.get(f"model_io_{direction}_state")
+        if all(
+            span.get(f"model_io_{name}_state") is None
+            for name in ("input", "output")
+        ):
+            state = span.get("model_io_state")
+        if state in {"disabled", "oversize", "dropped"}:
+            return (
+                _model_io_missing_reason(
+                    capture,
+                    state,
+                    _population_time(span.get("ended_at")),
+                ),
+                None,
+            )
+        if not stored_document_id:
+            return (
+                _model_io_missing_reason(
+                    capture,
+                    state,
+                    _population_time(span.get("ended_at")),
+                ),
+                None,
+            )
+        if stored_document_id != document.document_id:
+            raise HTTPException(status_code=404, detail="Not found")
         content_store = get_content_store()
         unavailable = {
             "status": "unavailable",
@@ -2551,14 +2646,6 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
             raise HTTPException(status_code=404, detail="Not found")
         if reference is not None:
             return {}, (workspace, chat_id, session_id, owner)
-        capture = span.get("model_io_capture")
-        # 输入与输出分别记录状态；旧数据退回总体状态。
-        state = span.get(f"model_io_{direction}_state")
-        if all(
-            span.get(f"model_io_{name}_state") is None
-            for name in ("input", "output")
-        ):
-            state = span.get("model_io_state")
         if payload is not None:
             return {
                 "status": "available",
@@ -2573,6 +2660,92 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
             ),
             None,
         )
+
+
+@router.get("/runs/{run_id}/spans/{span_id}/tool-io")
+async def span_tool_io(
+    run_id: str,
+    span_id: str,
+    request: Request,
+    response: Response,
+    direction: Literal["input", "output"] = Query(...),
+):
+    response.headers["Cache-Control"] = "no-store"
+    _require_observability_reader(request)
+    try:
+        UUID(run_id)
+        UUID(span_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    store = _request_observability_store(request)
+    run = await store.get_run(
+        service_unit_id=service_unit_id(),
+        run_id=run_id,
+        source_ids=_authorized_sources(request, None),
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    result = await store.list_span_ancestors(
+        run_id=run_id,
+        span_id=span_id,
+        limit=1,
+    )
+    spans = result.get("items", [])
+    if not spans or spans[0].get("span_type") != "Tool":
+        raise HTTPException(status_code=404, detail="Not found")
+    span = spans[0]
+    state = span.get(f"tool_{direction}_state")
+    document_id = span.get(f"tool_{direction}_es_doc_id")
+    if state == "oversize":
+        return {"status": "not_saved", "reason": "oversize"}
+    if not document_id:
+        return {"status": "not_saved", "reason": state or "unknown"}
+    from ..content.store import (
+        ContentIdentityMismatch,
+        ContentScope,
+        ContentUnavailable,
+        ToolDocument,
+        get_content_store,
+    )
+
+    def text(value):
+        return value.decode("utf-8") if isinstance(value, bytes) else value
+
+    tool_key = text(span.get("tool_key"))
+    attempt_id = text(span.get("attempt_id"))
+    chat_id = text(run.get("chat_key"))
+    started_at = _population_time(span.get("started_at"))
+    if not tool_key or not attempt_id or not chat_id or started_at is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    document = ToolDocument(
+        scope=ContentScope(
+            text(run["service_unit_key"]),
+            text(run["source_key"]),
+            text(run["tenant_key"]),
+            text(run["agent_key"]),
+        ),
+        chat_id=chat_id,
+        run_id=run_id,
+        attempt_id=attempt_id,
+        span_id=span_id,
+        direction=direction,
+        occurred_at=started_at,
+        tool_key=tool_key,
+    )
+    if document.document_id != text(document_id):
+        raise HTTPException(status_code=404, detail="Not found")
+    content_store = get_content_store()
+    if content_store is None:
+        return {"status": "unavailable", "reason": "storage_unavailable"}
+    try:
+        payload = await content_store.read_tool(document)
+    except ContentIdentityMismatch as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    except ContentUnavailable:
+        return {"status": "unavailable", "reason": "storage_unavailable"}
+    if payload is None:
+        return {"status": "unavailable", "reason": "document_missing"}
+    return {"status": "available", "payload": payload}
 
 
 @router.get("/runs/{run_id}/spans/{span_id}/model-io/media")
@@ -2929,7 +3102,7 @@ async def _load_performance_samples(
     run_status: str | None,
     span_type: str | None,
     operation: str | None,
-    tenant_id: str | None,
+    tenant_id: str | None = None,
 ) -> list[dict[str, Any]]:
     try:
         candidate_count = await store.count_performance_candidates(
@@ -3004,7 +3177,6 @@ async def performance_overview(
         run_status=run_status,
         span_type=span_type,
         operation=operation,
-        tenant_id=_request_tenant_id(request),
     )
     return _performance_response(rows, window_start, window_end, run_status)
 

@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Bounded inbox validation and idempotent event projection."""
+"""Deprecated legacy inbox projector retained for old test compatibility.
+
+The application runtime no longer starts this projector. Current metadata
+ingestion writes complete snapshots directly to the four observability tables.
+"""
 
 from __future__ import annotations
 
@@ -250,11 +254,17 @@ def _validate_event_fields(event: dict[str, Any]) -> None:
     if name == "approval.resolved":
         if event["decision"] not in _APPROVAL_DECISIONS:
             raise ValueError("invalid_approval_decision")
-    if name == "span.ended":
+    if name == "span.ended" and event["schema_version"] == 1:
         quality = event.get("quality")
         if not isinstance(quality, dict) or any(
             key in quality and not isinstance(quality[key], bool)
             for key in ("start_observed", "end_observed")
+        ):
+            raise ValueError("invalid_span_quality")
+    if name == "span.ended" and event["schema_version"] == 2:
+        if event.get("quality") != "complete" or not isinstance(
+            event.get("capture_quality"),
+            dict,
         ):
             raise ValueError("invalid_span_quality")
     if name in {"attempt.ended", "span.ended", "subagent.ended"}:
@@ -296,8 +306,19 @@ def _project_payload(raw: str) -> dict[str, Any]:
 
 
 def _validate_protocol(event: dict[str, Any]) -> None:
-    if event["schema_version"] != 1:
+    if event["schema_version"] not in {1, 2}:
         raise ValueError("unsupported_schema")
+    if event["schema_version"] == 2 and event.get("record_type") not in {
+        "run_snapshot",
+        "attempt_snapshot",
+        "span_snapshot",
+        "fact_event",
+    }:
+        raise ValueError("invalid_record_type")
+    if event["schema_version"] == 2:
+        from .emitter import _validate_projected_event
+
+        _validate_projected_event(event)
     if event["event_name"] not in _EVENT_NAMES:
         raise ValueError("unsupported_event")
     for key in (
