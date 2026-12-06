@@ -14,7 +14,7 @@
 
 ## Elasticsearch 与开关
 
-配置 `SWE_CONTENT_ELASTICSEARCH_URL` 和 `SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE`，默认索引模板名为 `swe-content-v1`。部署阶段先保持 `SWE_AGENTOBS_ENABLED=false` 和 `SWE_AGENTOBS_CONTENT_ENABLED=false`。启用元数据后再按需打开正文采集。统一正文开关受元数据总开关约束，控制模型、工具和审批正文。
+配置 `SWE_CONTENT_ELASTICSEARCH_URL` 和 `SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE`，默认索引模板名为 `swe-content-v1`。安装[共享正文索引映射](../superpowers/specs/elasticsearch-content-index-template.json)，保留 `dynamic: strict` 和 `payload` 的 `enabled: false`，使不同模型、工具和审批原始结构可安全共存于共享索引。ES 平台还需把 SWE 的 `/{SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE}/_doc/{id}` 逻辑入口按 `partition_at` 路由至匹配 `index_patterns` 的 UTC 日分区物理索引；Elasticsearch 6.6 的模板不会单独提供这套路由。模型、工具和审批请求输入类文档请求体上限为 16 MiB，模型、工具和审批决定输出类文档上限为 4 MiB。超过上限不写入、不截断正文。部署阶段先保持 `SWE_AGENTOBS_ENABLED=false` 和 `SWE_AGENTOBS_CONTENT_ENABLED=false`。启用元数据后再按需打开正文采集。统一正文开关受元数据总开关约束，控制模型、工具和审批正文。
 
 ## 验收
 

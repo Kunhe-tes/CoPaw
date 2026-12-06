@@ -8,7 +8,11 @@ DBA 在 `SWE_DB_NAME` 指定的应用数据库执行[四表 DDL](../../scripts/s
 
 ## Elasticsearch
 
-配置 `SWE_CONTENT_ELASTICSEARCH_URL`、`SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE`，以及部署环境需要的认证 Secret。索引映射需接纳 `doc_kind`、稳定内容身份、`partition_at`、`occurred_at` 和原始 `payload`。模型与工具输入文档请求体上限为 16 MiB，输出和审批决定文档为 4 MiB。超过上限时跳过写入，不截断正文。
+配置 `SWE_CONTENT_ELASTICSEARCH_URL`、`SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE`，以及部署环境需要的认证 Secret。安装[共享正文索引映射](../superpowers/specs/elasticsearch-content-index-template.json)，保留 `dynamic: strict` 和 `payload` 的 `enabled: false`。正文载荷包含模型、工具和审批的不同原始结构，禁用其子字段映射可避免不同载荷形状在共享索引中发生动态映射冲突。映射须接纳 `doc_kind`、稳定内容身份、`partition_at`、`occurred_at` 和原始 `payload`。
+
+ES 平台需将 SWE 写入的逻辑入口 `/{SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE}/_doc/{id}` 按文档 `partition_at` 路由到对应 UTC 自然日的物理索引，并让物理索引名匹配模板 `index_patterns`（默认 `swe-content-v1-*`）。在 Elasticsearch 6.6 中安装共享映射模板本身不会创建该逻辑入口或按 `partition_at` 路由；部署时需同时配置平台的入口路由和日分区策略，并验收写入后可按同一逻辑入口读取。
+
+模型、工具和审批请求输入类文档请求体上限为 16 MiB。模型、工具输出和审批决定文档上限为 4 MiB。超过上限时跳过写入，不截断正文。
 
 ES 写入使用有界异步队列。采集状态和文档 ID 会进入 MySQL 快照或 Event，但队列接受不代表 ES 已持久化。读取时以 ES 实际结果和文档身份校验为准。
 
