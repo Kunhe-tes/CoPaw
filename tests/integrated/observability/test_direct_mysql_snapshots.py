@@ -3,12 +3,19 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 import os
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
 
+from swe.content.store import (
+    ApprovalDocument,
+    ContentScope,
+    ModelDocument,
+    ToolDocument,
+)
 from swe.database import DatabaseConfig, DatabaseConnection
 from swe.observability.store import ObservabilityStore, REQUIRED_TABLES
 
@@ -104,6 +111,8 @@ def _span_snapshot(
     output_tokens=None,
     duration_us=None,
     quality="complete",
+    model_input_es_doc_id=None,
+    tool_input_es_doc_id=None,
 ):
     snapshot = dict.fromkeys(_SPAN_COLUMNS)
     snapshot.update(
@@ -123,6 +132,10 @@ def _span_snapshot(
         duration_us=duration_us,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        model_input_state="queued" if model_input_es_doc_id else None,
+        model_input_es_doc_id=model_input_es_doc_id,
+        tool_input_state="queued" if tool_input_es_doc_id else None,
+        tool_input_es_doc_id=tool_input_es_doc_id,
         metadata_text="{}",
     )
     return tuple(snapshot[column] for column in _SPAN_COLUMNS)
@@ -162,6 +175,46 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
     )
     event_id = str(uuid4())
     approval_id = str(uuid4())
+    content_scope = ContentScope(
+        "swe",
+        "agentobs-integration",
+        "tenant-test",
+        "agent-test",
+    )
+    snapshot_time = datetime(2026, 12, 6, 12, 0, 1)
+    model_input = ModelDocument(
+        content_scope,
+        "chat-test",
+        run_id,
+        attempt_id,
+        logical_span_id,
+        "input",
+        snapshot_time,
+    )
+    tool_input = ToolDocument(
+        content_scope,
+        "chat-test",
+        run_id,
+        attempt_id,
+        tool_span_id,
+        "input",
+        snapshot_time,
+        "shell",
+    )
+    approval_request = ApprovalDocument(
+        content_scope,
+        "chat-test",
+        approval_id,
+        "requested",
+        snapshot_time,
+    )
+    approval_decision = ApprovalDocument(
+        content_scope,
+        "chat-test",
+        approval_id,
+        "resolved",
+        datetime(2026, 12, 6, 12, 0, 3),
+    )
     schema_ready = False
     try:
         await _install_schema_if_missing(connection)
@@ -261,6 +314,7 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
                     status="succeeded",
                     ended_at="2026-12-06 12:00:02.000000",
                     duration_us=1_000_000,
+                    model_input_es_doc_id=model_input.document_id,
                 ),
                 _span_snapshot(
                     request_span_id,
@@ -301,6 +355,7 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
                     has_error=1,
                     error_type="RuntimeError",
                     duration_us=1_000_000,
+                    tool_input_es_doc_id=tool_input.document_id,
                 ),
             )
             for snapshot in span_snapshots:
@@ -332,7 +387,7 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
                 "2026-12-06 12:00:01.000000",
                 "mysql-integration-test",
                 "queued",
-                "approval-content-document-id",
+                approval_request.document_id,
                 '{"fact_type":"requested"}',
             )
             assert await tx.execute(event_sql, event_values) == 1
@@ -355,7 +410,7 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
                 "2026-12-06 12:00:03.000000",
                 "mysql-integration-test",
                 "queued",
-                "approval-decision-document-id",
+                approval_decision.document_id,
                 '{"decision":"approved"}',
             )
             assert await tx.execute(event_sql, resolved_event_values) == 1
@@ -395,7 +450,18 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
         )
         attempts = await store.list_attempts(run_id=run_id)
         assert attempts[0]["approval_request_key"].decode() == approval_id
-        assert len(await store.list_spans(run_id=run_id)) == 3
+        spans = await store.list_spans(run_id=run_id)
+        assert len(spans) == 3
+        logical_span = next(
+            span for span in spans if span["span_id"] == logical_span_id
+        )
+        tool_span = next(
+            span for span in spans if span["span_id"] == tool_span_id
+        )
+        assert logical_span["model_input_state"] == "queued"
+        assert logical_span["model_input_es_doc_id"] == model_input.document_id
+        assert tool_span["tool_input_state"] == "queued"
+        assert tool_span["tool_input_es_doc_id"] == tool_input.document_id
         events = await store.list_events(
             run_id=run_id,
             source_ids=["agentobs-integration"],
@@ -412,7 +478,8 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
         assert len(previous_page) == 1
         assert previous_page[0]["event_id"] == event_id
         assert previous_page[0]["content_state"] == "queued"
-        assert previous_page[0]["es_doc_id"] == "approval-content-document-id"
+        assert previous_page[0]["es_doc_id"] == approval_request.document_id
+        assert events[0]["es_doc_id"] == approval_decision.document_id
     finally:
         if connection.is_connected and schema_ready:
             async with connection.transaction() as tx:
