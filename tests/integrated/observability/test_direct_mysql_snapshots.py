@@ -452,6 +452,14 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract(
                 "duration_us=VALUES(duration_us),metadata_text=VALUES(metadata_text)"
             )
             await tx.execute(run_sql, run_values)
+            accepted_runs = await store.list_runs(
+                service_unit_id="swe",
+                source_ids=["agentobs-integration"],
+                limit=10,
+            )
+            assert len(accepted_runs) == 1
+            assert accepted_runs[0]["run_id"] == run_id
+            assert accepted_runs[0]["status"] == "running"
             attempt_values = (
                 attempt_id,
                 run_id,
@@ -584,6 +592,16 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract(
             )
             assert await tx.execute(event_sql, event_values) == 1
             assert await tx.execute(event_sql, event_values) == 0
+            waiting_values = list(run_values)
+            waiting_values[13] = "waiting_approval"
+            await tx.execute(run_sql, tuple(waiting_values))
+            waiting_runs = await store.list_runs(
+                service_unit_id="swe",
+                source_ids=["agentobs-integration"],
+                limit=10,
+            )
+            assert waiting_runs[0]["status"] == "waiting_approval"
+
             resolved_event_id = str(uuid4())
             resolved_event_values = (
                 resolved_event_id,
