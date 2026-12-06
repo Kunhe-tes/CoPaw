@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
 import ModelIO from "./ModelIO";
+import ToolIO from "./ToolIO";
 import { useRunRefresh, type PageState } from "./useRunRefresh";
 import SpanRecords from "./SpanRecords";
 import styles from "./attempt.module.less";
@@ -178,7 +179,6 @@ export default function AttemptView({
   sourceKey = "",
   exceptionRequest = 0,
   runStatus,
-  projectedAt,
   onRunRefresh,
 }: {
   runId: string;
@@ -186,7 +186,6 @@ export default function AttemptView({
   sourceKey?: string;
   exceptionRequest?: number;
   runStatus: string | null;
-  projectedAt: string | null;
   onRunRefresh: (run: unknown, attempts: Attempt[]) => void;
 }) {
   const ordered = useMemo(
@@ -733,7 +732,9 @@ export default function AttemptView({
     setTab(
       spans.find((span) => span.span_id === id)?.span_type === "LLM"
         ? "model-io"
-        : "details",
+        : spans.find((span) => span.span_id === id)?.span_type === "Tool"
+          ? "tool-io"
+          : "details",
     );
     setDrawerDismissed(false);
     setSelected(id);
@@ -770,8 +771,12 @@ export default function AttemptView({
           ...(selectedSpan.span_type === "LLM"
             ? [{ key: "model-io", label: "模型输入输出" }]
             : []),
+          ...(selectedSpan.span_type === "Tool"
+            ? [{ key: "tool-io", label: "工具输入输出" }]
+            : []),
           { key: "evidence", label: "正文证据" },
           { key: "events", label: "事件与关联" },
+          { key: "run-events", label: "Run 事件" },
           { key: "assets", label: "资产" },
         ]}
       />
@@ -929,6 +934,21 @@ export default function AttemptView({
           spanId={selectedSpan.span_id}
           sourceKey={sourceKey}
         />
+      ) : tab === "tool-io" ? (
+        <ToolIO
+          key={JSON.stringify([runId, selectedSpan.span_id, sourceKey])}
+          runId={runId}
+          spanId={selectedSpan.span_id}
+          sourceKey={sourceKey}
+        />
+      ) : tab === "run-events" ? (
+        <SpanRecords
+          runId={runId}
+          spanId={undefined}
+          sourceKey={sourceKey}
+          tab="events"
+          active
+        />
       ) : tab === "evidence" ? (
         <SpanEvidence
           runId={runId}
@@ -986,7 +1006,6 @@ export default function AttemptView({
         <span>
           刷新时间：{refreshedAt ? new Date(refreshedAt).toLocaleString() : "—"}
         </span>
-        <span>投影时间：{time(projectedAt)}</span>
       </div>
       {refresh.error && <Alert type="error" message="刷新失败，请重试" />}
       {refreshIncomplete && (

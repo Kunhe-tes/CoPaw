@@ -1,11 +1,12 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import SpanRecords from "./SpanRecords";
 
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../../api/request", () => ({ request }));
 beforeEach(() => request.mockReset());
+afterEach(cleanup);
 
 function Destination() {
   const location = useLocation();
@@ -123,6 +124,40 @@ it("shows background SubAgent links and unavailable targets", async () => {
   ).toHaveAttribute("href", "/agent-observability/runs/run?span=child");
   expect(screen.getByText("发起工具 · 目标不可用")).toBeInTheDocument();
   view.unmount();
+});
+
+it("shows Run approval events and loads their stored content on demand", async () => {
+  request
+    .mockResolvedValueOnce({
+      items: [
+        {
+          event_id: "approval-event",
+          event_name: "approval.requested",
+          approval_request_id: "approval-id",
+          occurred_at: "2026-12-06T12:00:00Z",
+        },
+      ],
+      next_cursor: null,
+    })
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: { content: { tool_name: "shell", tool_input: { command: "pwd" } } },
+    });
+  render(
+    <MemoryRouter>
+      <SpanRecords
+        runId="run"
+        sourceKey="source"
+        tab="events"
+        active
+      />
+    </MemoryRouter>,
+  );
+  expect(await screen.findByText("approval.requested")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "查看审批内容" }));
+  expect(await screen.findByText(/tool_name/)).toBeInTheDocument();
+  expect(request.mock.calls[0][0]).toBe("/agent-observability/runs/run/events");
+  expect(request.mock.calls[1][0]).toContain("events/approval-event/content");
 });
 
 it("paginates assets and discards a late page after switching spans", async () => {

@@ -32,7 +32,6 @@ const run = {
   tool_calls: null,
   input_tokens: 0,
   output_tokens: 0,
-  projected_at: "2025-12-01T00:00:00Z",
 };
 function mount(path = "/agent-observability/runs?hideMenu=true") {
   return render(
@@ -358,9 +357,6 @@ it("refreshes loaded pages and keeps the selected attempt and span when a new at
     "first",
     "second",
   ]);
-  expect(screen.getByText(/投影时间：/)).toHaveTextContent(
-    new Date(run.projected_at).toLocaleString(),
-  );
   fireEvent.click(screen.getByRole("button", { name: "切换查看" }));
   expect(screen.getByRole("button", { name: /Attempt 2/ })).toHaveClass(
     "ant-btn-primary",

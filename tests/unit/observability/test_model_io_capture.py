@@ -21,6 +21,10 @@ async def test_model_io_capture_preserves_input_and_result(monkeypatch):
     documents = []
 
     class Reservation:
+        def __init__(self, document):
+            self.document = document
+            self.oversize = False
+
         def grow(self, size):
             return True
 
@@ -33,9 +37,9 @@ async def test_model_io_capture_preserves_input_and_result(monkeypatch):
 
     class Store:
         def reserve(self, document):
-            return Reservation()
+            return Reservation(document)
 
-    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "true")
+    monkeypatch.setenv("SWE_AGENTOBS_CONTENT_ENABLED", "true")
     monkeypatch.setattr(model_io, "get_content_store", Store)
     monkeypatch.setattr(
         "swe.observability.instrumentation.default_emitter",
@@ -97,6 +101,10 @@ async def test_failed_stream_retains_only_delivered_output(monkeypatch):
     documents = []
 
     class Reservation:
+        def __init__(self, document):
+            self.document = document
+            self.oversize = False
+
         def grow(self, size):
             return True
 
@@ -112,7 +120,7 @@ async def test_failed_stream_retains_only_delivered_output(monkeypatch):
 
     class Store:
         def reserve(self, document):
-            return Reservation()
+            return Reservation(document)
 
     monkeypatch.setattr(model_io, "get_content_store", Store)
     monkeypatch.setattr(
@@ -126,7 +134,7 @@ async def test_failed_stream_retains_only_delivered_output(monkeypatch):
         async def __call__(self, messages):
             async def chunks():
                 yield SimpleNamespace(
-                    content=[{"type": "text", "text": "partial"}]
+                    content=[{"type": "text", "text": "partial"}],
                 )
                 record_model_response_observation(SimpleNamespace(content=[]))
                 raise RuntimeError("failure")
@@ -141,7 +149,9 @@ async def test_failed_stream_retains_only_delivered_output(monkeypatch):
     ).new_attempt()
     with bind_context(context):
         stream = await ObservabilityModelWrapper(
-            Model(), provider_key="p", model_key="m"
+            Model(),
+            provider_key="p",
+            model_key="m",
         )([])
         with pytest.raises(RuntimeError):
             async for _ in stream:
@@ -160,13 +170,16 @@ async def test_failed_stream_retains_only_delivered_output(monkeypatch):
     ],
 )
 def test_admission_freezes_both_switches(
-    monkeypatch, observability, model_io, expected
+    monkeypatch,
+    observability,
+    model_io,
+    expected,
 ):
     monkeypatch.setenv("SWE_AGENTOBS_ENABLED", str(observability))
-    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", str(model_io))
+    monkeypatch.setenv("SWE_AGENTOBS_CONTENT_ENABLED", str(model_io))
     context = Observability().prepare_run(
-        scope=Scope("svc", "source", "tenant", "agent")
+        scope=Scope("svc", "source", "tenant", "agent"),
     )
-    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "false")
+    monkeypatch.setenv("SWE_AGENTOBS_CONTENT_ENABLED", "false")
     restored = ObservabilityContext.from_carrier(context.to_carrier())
     assert restored.new_attempt().model_io_enabled is expected

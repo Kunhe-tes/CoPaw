@@ -23,6 +23,26 @@ async def api(monkeypatch):
 
     run_id, span_id, attempt_id = (str(uuid4()) for _ in range(3))
     now = datetime.now(timezone.utc)
+    from swe.content.store import ContentScope, ModelDocument
+
+    input_document = ModelDocument(
+        ContentScope("svc", "source", "tenant", "agent"),
+        "chat",
+        run_id,
+        attempt_id,
+        span_id,
+        "input",
+        now,
+    )
+    output_document = ModelDocument(
+        input_document.scope,
+        "chat",
+        run_id,
+        attempt_id,
+        span_id,
+        "output",
+        now,
+    )
     run = {
         "service_unit_key": b"svc",
         "source_key": b"source",
@@ -38,6 +58,8 @@ async def api(monkeypatch):
         "span_type": "LLM",
         "started_at": now,
         "model_io_capture": "enabled",
+        "model_io_input_es_doc_id": input_document.document_id,
+        "model_io_output_es_doc_id": output_document.document_id,
     }
     obs = ObservabilityStore.__new__(ObservabilityStore)
 

@@ -14,6 +14,7 @@ from swe.observability.instrumentation import (
     record_model_retry,
 )
 from swe.observability.model_io import ModelCapture, RequestCapture
+from swe.content.store import ModelDocument
 from swe.observability.emitter import _project
 from swe.observability.query import _model_io_missing_reason
 from swe.observability.store import _span_for_api
@@ -22,9 +23,11 @@ NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
 
 class Reservation:
-    def __init__(self):
+    def __init__(self, document=None):
         self.payload = None
         self.discarded = False
+        self.oversize = False
+        self.document = document or SimpleNamespace(document_id="document")
 
     def grow(self, _size):
         return True
@@ -70,7 +73,7 @@ def _span(*, model_io_enabled=True, streaming=False):
 
 
 def test_model_capture_marks_disabled_without_store(monkeypatch):
-    monkeypatch.setattr(model_io, "get_content_store", lambda: Store())
+    monkeypatch.setattr(model_io, "get_content_store", Store)
     capture = ModelCapture(_span(model_io_enabled=False))
     capture.input([], (), {})
     assert capture.finish(True) == "disabled"
@@ -104,7 +107,7 @@ def test_model_capture_reports_saved_and_partial(monkeypatch):
     capture = ModelCapture(_span())
     capture.input([], (), {})
     capture.observe({"content": "answer"})
-    assert capture.finish(True) == "saved"
+    assert capture.finish(True) == "queued"
     assert reservation.payload["completeness"] == "complete"
 
     reservation = Reservation()
@@ -147,23 +150,25 @@ def test_model_capture_records_input_and_output_states_separately(monkeypatch):
             }
 
         def reserve(self, document):
-            return self.items[document.direction]
+            reservation = self.items[document.direction]
+            reservation.document = document
+            return reservation
 
     monkeypatch.setattr(
         model_io,
         "get_content_store",
-        lambda: DirectionStore(),
+        DirectionStore,
     )
     capture = ModelCapture(_span())
     capture.input([], (), {})
     capture.observe({"content": "answer"})
 
     # 输入方向提交失败不应被输出方向的成功状态覆盖。
-    assert capture.finish(True) == "saved"
-    assert capture.direction_states() == {
-        "model_io_input_state": "dropped",
-        "model_io_output_state": "saved",
-    }
+    assert capture.finish(True) == "queued"
+    states = capture.direction_states()
+    assert states["model_io_input_state"] == "dropped"
+    assert states["model_io_output_state"] == "queued"
+    assert states["model_io_output_es_doc_id"]
 
 
 def test_request_capture_marks_stream_concat_partial(monkeypatch):

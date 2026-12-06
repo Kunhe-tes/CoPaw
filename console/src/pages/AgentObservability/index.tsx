@@ -22,9 +22,9 @@ type Run = {
   llm_calls: number | null;
   request_attempt_count?: number | null;
   tool_calls: number | null;
+  error_span_count?: number | null;
   input_tokens: number | null;
   output_tokens: number | null;
-  projected_at?: string | null;
 };
 type RunList = {
   capture_enabled: boolean;
@@ -456,6 +456,10 @@ function ObservabilityView({
               <strong>{value(detail.run.tool_calls)}</strong>
             </div>
             <div>
+              <span>异常节点</span>
+              <strong>{value(detail.run.error_span_count)}</strong>
+            </div>
+            <div>
               <span>输入 Tokens</span>
               <strong>{observedTokens(detail.run.input_tokens)}</strong>
             </div>
@@ -494,7 +498,6 @@ function ObservabilityView({
             sourceKey={scope}
             exceptionRequest={exceptionRequest}
             runStatus={detail.run.status}
-            projectedAt={detail.run.projected_at || null}
             onRunRefresh={(run, attempts) =>
               setDetail((old) =>
                 old ? { ...old, run: run as Run, attempts } : old,
