@@ -4,22 +4,28 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
+from fastapi import FastAPI, Request
 
 from swe.content.store import (
     ApprovalDocument,
     ContentScope,
+    ContentStore,
     ModelDocument,
     ToolDocument,
 )
 from swe.database import DatabaseConfig, DatabaseConnection
+from swe.observability.query import router
 from swe.observability.store import ObservabilityStore, REQUIRED_TABLES
 
 _DB_HOST = os.getenv("SWE_AGENTOBS_TEST_DB_HOST")
+_ES_URL = os.getenv("SWE_AGENTOBS_TEST_ES_URL")
 pytestmark = pytest.mark.skipif(
     not _DB_HOST,
     reason="set SWE_AGENTOBS_TEST_DB_HOST to a disposable MySQL *_test database",
@@ -172,9 +178,165 @@ async def _install_schema_if_missing(connection: DatabaseConnection) -> None:
             await connection.execute(statement)
 
 
+async def _assert_api_content(api, path, expected):
+    response = await api.get(path)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "available"
+    assert expected in json.dumps(response.json()["payload"])
+
+
+async def _assert_source_denied(api, path):
+    response = await api.get(
+        path,
+        headers={"X-Test-Source": "other-source"},
+    )
+    assert response.status_code == 404
+
+
+async def _verify_content_api(
+    monkeypatch,
+    store,
+    run_id,
+    logical_span_id,
+    tool_span_id,
+    event_ids,
+    documents,
+):
+    if not _ES_URL:
+        return
+    index_name = f"swe-agentobs-contract-test-{uuid4().hex}"
+    username = os.getenv("SWE_AGENTOBS_TEST_ES_USERNAME")
+    auth = (
+        (username, os.getenv("SWE_AGENTOBS_TEST_ES_PASSWORD", ""))
+        if username
+        else None
+    )
+    async with httpx.AsyncClient(
+        base_url=_ES_URL,
+        auth=auth,
+        transport=httpx.AsyncHTTPTransport(retries=0),
+        follow_redirects=False,
+        timeout=5,
+        trust_env=False,
+    ) as client:
+        try:
+            response = await client.put(f"/{index_name}")
+            response.raise_for_status()
+            async with ContentStore(
+                client,
+                index_template=index_name,
+                timeout=5,
+            ) as content_store:
+                payloads = (
+                    {"messages": [{"role": "user", "content": "api input"}]},
+                    {"choices": [{"message": {"content": "api output"}}]},
+                    {"arguments": {"command": "api tool input"}},
+                    {"result": "api tool output"},
+                    {"content": {"request": "api approval request"}},
+                    {"content": {"decision": "approved"}},
+                )
+                for document, payload in zip(documents, payloads):
+                    reservation = content_store.reserve(document)
+                    assert reservation is not None
+                    assert reservation.grow(len(json.dumps(payload)) + 256)
+                    assert reservation.submit(payload)
+                await content_store.join()
+
+                monkeypatch.setattr(
+                    "swe.content.store.get_content_store",
+                    lambda: content_store,
+                )
+                monkeypatch.setenv("CMB_CAAS_SERVICEUNITID", "swe")
+                app = FastAPI()
+                app.state.agent_observability_store = store
+
+                @app.middleware("http")
+                async def bind_source(request: Request, call_next):
+                    request.state.source_id = request.headers.get(
+                        "X-Test-Source",
+                        "agentobs-integration",
+                    )
+                    return await call_next(request)
+
+                app.include_router(router)
+                async with httpx.AsyncClient(
+                    transport=httpx.ASGITransport(app=app),
+                    base_url="http://test",
+                    headers={"X-User-Role": "manager"},
+                ) as api:
+                    detail = await api.get(
+                        f"/agent-observability/runs/{run_id}",
+                    )
+                    assert detail.status_code == 200, detail.text
+                    assert len(detail.json()["spans"]) == 3
+                    for direction, expected in (
+                        ("input", "api input"),
+                        ("output", "api output"),
+                    ):
+                        await _assert_api_content(
+                            api,
+                            f"/agent-observability/runs/{run_id}/spans/"
+                            f"{logical_span_id}/model-io?direction={direction}",
+                            expected,
+                        )
+                    for direction, expected in (
+                        ("input", "api tool input"),
+                        ("output", "api tool output"),
+                    ):
+                        await _assert_api_content(
+                            api,
+                            f"/agent-observability/runs/{run_id}/spans/"
+                            f"{tool_span_id}/tool-io?direction={direction}",
+                            expected,
+                        )
+                    for event_id, expected in zip(
+                        event_ids,
+                        ("api approval request", "approved"),
+                    ):
+                        await _assert_api_content(
+                            api,
+                            f"/agent-observability/runs/{run_id}/events/"
+                            f"{event_id}/content",
+                            expected,
+                        )
+                    await _assert_source_denied(
+                        api,
+                        f"/agent-observability/runs/{run_id}/spans/"
+                        f"{tool_span_id}/tool-io?direction=input",
+                    )
+                    await _assert_source_denied(
+                        api,
+                        f"/agent-observability/runs/{run_id}/events/"
+                        f"{event_ids[0]}/content",
+                    )
+                    await _assert_source_denied(
+                        api,
+                        f"/agent-observability/runs/{run_id}/spans/"
+                        f"{logical_span_id}/model-io?direction=input",
+                    )
+                    missing = await client.delete(
+                        f"/{index_name}/_doc/{documents[1].document_id}",
+                    )
+                    missing.raise_for_status()
+                    missing_snapshot = await api.get(
+                        f"/agent-observability/runs/{run_id}/spans/"
+                        f"{logical_span_id}/model-io?direction=output",
+                    )
+                    assert missing_snapshot.status_code == 200
+                    assert missing_snapshot.json() == {
+                        "status": "not_saved",
+                        "reason": "snapshot_missing",
+                    }
+        finally:
+            deleted = await client.delete(f"/{index_name}")
+            assert deleted.is_success or deleted.status_code == 404
+
+
 # pylint: disable=too-many-statements
 @pytest.mark.asyncio
-async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
+async def test_direct_mysql_snapshot_upsert_and_run_query_contract(
+    monkeypatch,
+):
     connection = DatabaseConnection(_test_db_config())
     await connection.connect()
     run_id, attempt_id = str(uuid4()), str(uuid4())
@@ -422,8 +584,9 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
             )
             assert await tx.execute(event_sql, event_values) == 1
             assert await tx.execute(event_sql, event_values) == 0
+            resolved_event_id = str(uuid4())
             resolved_event_values = (
-                str(uuid4()),
+                resolved_event_id,
                 2,
                 "approval.resolved",
                 "approval",
@@ -517,6 +680,22 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
         assert previous_page[0]["content_state"] == "queued"
         assert previous_page[0]["es_doc_id"] == approval_request.document_id
         assert events[0]["es_doc_id"] == approval_decision.document_id
+        await _verify_content_api(
+            monkeypatch,
+            store,
+            run_id,
+            logical_span_id,
+            tool_span_id,
+            (event_id, resolved_event_id),
+            (
+                model_input,
+                model_output,
+                tool_input,
+                tool_output,
+                approval_request,
+                approval_decision,
+            ),
+        )
     finally:
         if connection.is_connected and schema_ready:
             async with connection.transaction() as tx:
