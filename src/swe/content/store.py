@@ -419,7 +419,8 @@ class ContentStore:
             self.reserved_bytes + delta > self._budget
             or (
                 kind != "chat_message"
-                and self.reserved_bytes + delta > self._model_budget
+                and self.reserved_bytes - self._used["chat_message"] + delta
+                > self._model_budget
             )
         ):
             return False

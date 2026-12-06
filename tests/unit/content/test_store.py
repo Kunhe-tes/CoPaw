@@ -274,6 +274,21 @@ async def test_tool_content_cannot_use_capacity_reserved_for_chat():
             chat_reservation = store.reserve(chat())
             assert chat_reservation.grow(1300)
             assert chat_reservation.submit({"text": "visible"})
+
+            remaining_tool = store.reserve(
+                ToolDocument(
+                    SCOPE,
+                    "chat",
+                    "run",
+                    "attempt",
+                    "second-span",
+                    "input",
+                    NOW,
+                    "shell",
+                ),
+            )
+            assert remaining_tool.grow(100)
+            assert remaining_tool.submit({"command": "pwd"})
             await store.join()
 
 
