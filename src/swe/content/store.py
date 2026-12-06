@@ -418,8 +418,8 @@ class ContentStore:
         if delta > 0 and (
             self.reserved_bytes + delta > self._budget
             or (
-                kind == "model_io"
-                and self._used[kind] + delta > self._model_budget
+                kind != "chat_message"
+                and self.reserved_bytes + delta > self._model_budget
             )
         ):
             return False

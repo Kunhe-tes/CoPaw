@@ -248,6 +248,36 @@ async def test_releases_budget_after_timeout_and_reserves_capacity_for_chat():
 
 
 @pytest.mark.asyncio
+async def test_tool_content_cannot_use_capacity_reserved_for_chat():
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(lambda _: httpx.Response(201)),
+    ) as client:
+        async with ContentStore(
+            client,
+            budget_bytes=8192,
+            chat_reserve_bytes=4096,
+        ) as store:
+            tool = ToolDocument(
+                SCOPE,
+                "chat",
+                "run",
+                "attempt",
+                "span",
+                "input",
+                NOW,
+                "shell",
+            )
+            tool_reservation = store.reserve(tool)
+            assert not tool_reservation.grow(1400)
+
+            chat_reservation = store.reserve(chat())
+            assert chat_reservation.grow(1300)
+            assert chat_reservation.submit({"text": "visible"})
+            await store.join()
+
+
+@pytest.mark.asyncio
 async def test_missing_document_is_distinct_from_missing_service_route():
     responses = iter(
         [

@@ -2696,6 +2696,11 @@ async def span_tool_io(
     span = spans[0]
     state = span.get(f"tool_{direction}_state")
     document_id = span.get(f"tool_{direction}_es_doc_id")
+    if state in {"disabled", "dropped"}:
+        reason = (
+            "capture_disabled" if state == "disabled" else "capture_dropped"
+        )
+        return {"status": "not_saved", "reason": reason}
     if state == "oversize":
         return {"status": "not_saved", "reason": "oversize"}
     if not document_id:

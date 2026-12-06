@@ -248,6 +248,43 @@ async def test_model_io_missing_and_backend_failure_states(api):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("state", "reason"),
+    [("disabled", "capture_disabled"), ("dropped", "capture_dropped")],
+)
+async def test_tool_io_does_not_read_documents_for_disabled_capture(
+    api,
+    state,
+    reason,
+):
+    from swe.content.store import ContentScope, ToolDocument
+
+    api.span.update(span_type="Tool", tool_key="shell")
+    document = ToolDocument(
+        scope=ContentScope("svc", "source", "tenant", "agent"),
+        chat_id="chat",
+        run_id=api.span["run_id"],
+        attempt_id=api.span["attempt_id"],
+        span_id=api.span["span_id"],
+        direction="input",
+        occurred_at=api.now,
+        tool_key="shell",
+    )
+    api.span["tool_input_state"] = state
+    api.span["tool_input_es_doc_id"] = document.document_id
+    api.content_store.read_tool = AsyncMock(return_value={"command": "pwd"})
+    path = api.path.replace("model-io?", "tool-io?")
+
+    response = await api.client.get(
+        path,
+        headers={"X-User-Role": "manager"},
+    )
+
+    assert response.json() == {"status": "not_saved", "reason": reason}
+    api.content_store.read_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_media_read_rechecks_chat_and_limits_reference(
     api,
     tmp_path,
