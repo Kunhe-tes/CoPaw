@@ -7,6 +7,8 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import re
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -16,6 +18,7 @@ from swe.content.store import (
     ContentIdentityMismatch,
     ContentScope,
     ContentStore,
+    ContentUnavailable,
     ModelDocument,
     ToolDocument,
 )
@@ -92,99 +95,156 @@ def _documents():
     )
 
 
+def _es_auth():
+    username = os.getenv("SWE_AGENTOBS_TEST_ES_USERNAME")
+    return (
+        (username, os.getenv("SWE_AGENTOBS_TEST_ES_PASSWORD", ""))
+        if username
+        else None
+    )
+
+
+async def _assert_oversize_is_not_saved(store, document):
+    if isinstance(document, ToolDocument):
+        oversized = ToolDocument(
+            _SCOPE,
+            "contract-test-chat",
+            f"oversize-{document.run_id}",
+            "attempt",
+            f"oversize-{document.span_id}",
+            document.direction,
+            _NOW,
+            document.tool_key,
+        )
+    elif isinstance(document, ModelDocument):
+        oversized = ModelDocument(
+            _SCOPE,
+            "contract-test-chat",
+            f"oversize-{document.run_id}",
+            "attempt",
+            f"oversize-{document.span_id}",
+            document.direction,
+            _NOW,
+        )
+    else:
+        oversized = ApprovalDocument(
+            _SCOPE,
+            "contract-test-chat",
+            f"oversize-{document.approval_request_id}",
+            document.fact_type,
+            _NOW,
+        )
+    body_limit = document.body_limit
+    reservation = store.reserve(oversized)
+    assert reservation is not None
+    assert reservation.grow(body_limit + 256)
+    assert not reservation.submit({"content": "x" * (body_limit + 1)})
+    assert reservation.oversize
+    assert store.reserved_bytes == 0
+    if isinstance(oversized, ToolDocument):
+        assert await store.read_tool(oversized) is None
+    elif isinstance(oversized, ApprovalDocument):
+        assert await store.read_approval(oversized) is None
+    else:
+        assert await store.read_model(oversized) is None
+
+
 @pytest.mark.asyncio
 async def test_elasticsearch_content_write_read_identity_limits_and_failure_contract():
-    template = os.getenv(
+    index_prefix = os.getenv(
         "SWE_AGENTOBS_TEST_ES_INDEX_TEMPLATE",
-        "swe-agentobs-contract-test-v1",
+        "swe-agentobs-contract-test",
     )
-    if not template.startswith("swe-agentobs-contract-test"):
+    if not re.fullmatch(
+        r"swe-agentobs-contract-test[a-z0-9_-]*",
+        index_prefix,
+    ):
         raise RuntimeError(
-            "Elasticsearch integration index template must use the disposable test prefix",
+            "Elasticsearch integration index must use the disposable test prefix",
         )
+    index_name = f"{index_prefix}-{uuid4().hex}"
 
     async with httpx.AsyncClient(
         base_url=_ES_URL,
-        auth=(
-            (
-                os.environ["SWE_AGENTOBS_TEST_ES_USERNAME"],
-                os.environ["SWE_AGENTOBS_TEST_ES_PASSWORD"],
-            )
-            if os.getenv("SWE_AGENTOBS_TEST_ES_USERNAME")
-            else None
-        ),
+        auth=_es_auth(),
         transport=httpx.AsyncHTTPTransport(retries=0),
         follow_redirects=False,
         timeout=3,
         trust_env=False,
     ) as client:
-        async with ContentStore(
-            client,
-            index_template=template,
-            timeout=3,
-        ) as store:
-            documents = _documents()
-            payloads = (
-                {"messages": [{"role": "user", "content": "raw model input"}]},
-                {"choices": [{"message": {"content": "raw model output"}}]},
-                {"payload": {"command": "contract-test-command"}},
-                {"payload": {"stdout": "contract-test-output"}},
-                {"content": {"request": "contract-test-approval"}},
-                {"content": {"decision": "approved"}},
-            )
-            for document, payload in zip(documents, payloads):
-                reservation = store.reserve(document)
-                assert reservation is not None
-                assert reservation.grow(len(json.dumps(payload)) + 256)
-                assert reservation.submit(payload)
-            await asyncio.wait_for(store.join(), 30)
-            assert store.reserved_bytes == 0
-            assert await store.read_model(documents[0]) == payloads[0]
-            assert await store.read_model(documents[1]) == payloads[1]
-            assert await store.read_tool(documents[2]) == payloads[2]
-            assert await store.read_tool(documents[3]) == payloads[3]
-            assert await store.read_approval(documents[4]) == payloads[4]
-            assert await store.read_approval(documents[5]) == payloads[5]
+        response = await client.put(f"/{index_name}")
+        response.raise_for_status()
+        try:
+            async with ContentStore(
+                client,
+                index_template=index_name,
+                timeout=3,
+            ) as store:
+                documents = _documents()
+                payloads = (
+                    {
+                        "messages": [
+                            {"role": "user", "content": "raw model input"},
+                        ],
+                    },
+                    {
+                        "choices": [
+                            {"message": {"content": "raw model output"}},
+                        ],
+                    },
+                    {"payload": {"command": "contract-test-command"}},
+                    {"payload": {"stdout": "contract-test-output"}},
+                    {"content": {"request": "contract-test-approval"}},
+                    {"content": {"decision": "approved"}},
+                )
+                for document, payload in zip(documents, payloads):
+                    reservation = store.reserve(document)
+                    assert reservation is not None
+                    assert reservation.grow(len(json.dumps(payload)) + 256)
+                    assert reservation.submit(payload)
+                await asyncio.wait_for(store.join(), 30)
+                assert store.reserved_bytes == 0
+                assert await store.read_model(documents[0]) == payloads[0]
+                assert await store.read_model(documents[1]) == payloads[1]
+                assert await store.read_tool(documents[2]) == payloads[2]
+                assert await store.read_tool(documents[3]) == payloads[3]
+                assert await store.read_approval(documents[4]) == payloads[4]
+                assert await store.read_approval(documents[5]) == payloads[5]
 
-            mismatched = ModelDocument(
-                _SCOPE,
-                "contract-test-chat",
-                "run-model",
-                "another-attempt",
-                "span-model",
-                "input",
-                _NOW,
-            )
-            with pytest.raises(ContentIdentityMismatch):
-                await store.read_model(mismatched)
+                mismatched = ModelDocument(
+                    _SCOPE,
+                    "contract-test-chat",
+                    "run-model",
+                    "another-attempt",
+                    "span-model",
+                    "input",
+                    _NOW,
+                )
+                with pytest.raises(ContentIdentityMismatch):
+                    await store.read_model(mismatched)
 
-            oversized = ModelDocument(
-                _SCOPE,
-                "contract-test-chat",
-                "run-oversized",
-                "attempt",
-                "span-oversized",
-                "input",
-                _NOW,
-            )
-            oversized_reservation = store.reserve(oversized)
-            assert oversized_reservation is not None
-            oversized_size = 17 * 1024 * 1024
-            assert oversized_reservation.grow(oversized_size)
-            assert not oversized_reservation.submit(
-                {"content": "x" * oversized_size},
-            )
-            assert oversized_reservation.oversize
-            assert store.reserved_bytes == 0
-            assert await store.read_model(oversized) is None
+                for document in documents:
+                    await _assert_oversize_is_not_saved(store, document)
 
-            missing = ModelDocument(
-                _SCOPE,
-                "contract-test-chat",
-                "run-missing",
-                "attempt",
-                "span-missing",
-                "input",
-                _NOW,
-            )
-            assert await store.read_model(missing) is None
+                missing = ModelDocument(
+                    _SCOPE,
+                    "contract-test-chat",
+                    "run-missing",
+                    "attempt",
+                    "span-missing",
+                    "input",
+                    _NOW,
+                )
+                assert await store.read_model(missing) is None
+
+            unavailable_index = f"{index_prefix}-missing-{uuid4().hex}"
+            async with ContentStore(
+                client,
+                index_template=unavailable_index,
+                timeout=3,
+            ) as store:
+                with pytest.raises(ContentUnavailable):
+                    await store.read_model(documents[0])
+        finally:
+            deleted = await client.delete(f"/{index_name}")
+            assert deleted.is_success or deleted.status_code == 404
