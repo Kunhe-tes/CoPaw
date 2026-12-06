@@ -1,7 +1,7 @@
 # 定位路径
 
 ## 独立 Agent 可观测与会话检索
-- 建表、ES 索引、服务配置、灰度验收和回退见 [Agent 可观测生产部署](../../docs/deployment/agent-observability-production.md)。时间线缺少待投影状态时，检查 inbox 的 `pending_run_id`、联合索引及采集器使用的 INSERT 语句。
+- 建表、ES 索引、服务配置、灰度验收和故障排查见 [Agent 可观测生产部署](../../docs/deployment/agent-observability-production.md)。时间线缺少 Run 或 Event 时，检查四张目标表的 Source/Run 关联、采集器的完整快照 UPSERT 或 `event_id` 幂等 INSERT，以及 ES 文档标识和读取状态。
 - 会话/时间线/诊断：`src/swe/observability/{sessions,query,diagnostics,projector,store,emitter,runner_lifecycle}.py`；路由 `/agent-observability/sessions`、`/runs`、`/runs/{run_id}`、`/performance`。
 - Console：`console/src/pages/AgentObservability/{Sessions,SessionTimeline,AttemptView,index}.tsx`。
 - 正文证据查询见 `src/swe/observability/query.py` 和 `docs/deployment/agent-observability-operations.md`。

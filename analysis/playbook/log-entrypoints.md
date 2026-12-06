@@ -28,9 +28,9 @@ Hook 机制的埋点以运行时日志为入口，不写入 `swe_tracing_spans`�
 
 ## 独立 Agent 可观测
 
-独立 Agent 可观测事件在 stdout 中以固定前缀 `AGENTOBS `（末尾一个空格）开头，后接单行 JSON。采集器解开容器日志封装后按 `^AGENTOBS ` 过滤，移除前缀并把 JSON 写入 `swe_agentobs_inbox.payload_text`。执行链路使用 `obs_run_id` 和 `obs_attempt_id` 定位。排查时分别核对入库状态、父节点关联和 NAS 正文保存状态。部署和恢复步骤见[正文证据运维](../../docs/deployment/agent-observability-operations.md)。
+独立 Agent 可观测事件在 stdout 中以固定前缀 `AGENTOBS `（末尾一个空格）开头，后接单行 JSON。采集器解开容器日志封装后按 `^AGENTOBS ` 过滤，移除前缀并按[日志与采集写入契约](../../docs/agent-observability-events.md)直接写入四张 `swe_agentobs_*` 目标表。执行链路使用 `obs_run_id` 和 `obs_attempt_id` 定位。排查时分别核对目标表中的 Run、Attempt、Span、Event 行及 Source 关联，再按 ES 文档标识检查正文状态。部署和运维步骤见[正文证据运维](../../docs/deployment/agent-observability-operations.md)。
 
-`occurred_at` 和 `run_started_at` 在日志中使用北京时间，格式为 `YYYY-MM-DD HH:mm:ss.SSS`，例如 `2026-12-03 09:06:31.231`。可选字段 `occurred_at_sub_ms_us` 保存毫秒以下的微秒余数（1–999），投影器据此保留同一毫秒内的事件顺序。投影器按北京时间入库，也支持历史日志中带 `Z` 或时区偏移的时间。
+`occurred_at` 和 `run_started_at` 在日志中使用北京时间，格式为 `YYYY-MM-DD HH:mm:ss.SSS`，例如 `2026-12-03 09:06:31.231`。目标表使用 `DATETIME(6)` 保存完整微秒精度，采集器按记录字段直接映射并保持同一租户的产生日志顺序。历史日志中的 `Z` 或时区偏移值不属于当前 schema version 2 契约。
 
 ## query error dump
 

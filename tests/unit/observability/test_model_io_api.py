@@ -166,50 +166,29 @@ async def test_model_io_public_authorization_and_deleted_chat(api):
         )
         assert allowed.status_code == 200
         assert allowed.json()["payload"]["messages"] == ["secret"]
-    chat = api.chat_manager.get_chat.return_value
-    api.chat_manager.get_chat.side_effect = [chat, None]
-    assert (
-        await get(api.path, headers={"X-User-Role": "manager"})
-    ).status_code == 404
-    api.chat_manager.get_chat.side_effect = None
     api.chat_manager.get_chat.return_value = None
     assert (
         await get(api.path, headers={"X-User-Role": "manager"})
-    ).status_code == 404
+    ).status_code == 200
+    api.chat_manager.get_chat.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("direction", ["input", "output"])
-async def test_model_io_allows_chat_updates_during_cross_agent_read(
-    api,
-    direction,
-):
-    chat = api.chat_manager.get_chat.return_value
-    api.chat_manager.get_chat.side_effect = [
-        chat,
-        SimpleNamespace(**vars(chat), name="改名后的会话", updated_at=api.now),
-    ]
-    response = await api.client.get(
-        api.path.replace("direction=input", f"direction={direction}"),
-        headers={"X-User-Role": "manager", "X-Agent-Id": "other-agent"},
+async def test_model_io_does_not_require_chat_or_workspace(api):
+    api.chat_manager.get_chat.side_effect = AssertionError(
+        "chat is not needed",
     )
-    assert response.status_code == 200
-    assert response.json()["status"] == "available"
-
-
-@pytest.mark.asyncio
-async def test_model_io_rejects_session_change_after_snapshot_read(api):
-    chat = api.chat_manager.get_chat.return_value
-    api.chat_manager.get_chat.side_effect = [
-        chat,
-        SimpleNamespace(**{**vars(chat), "session_id": "another-session"}),
-    ]
+    api.agent_manager.get_agent.side_effect = AssertionError(
+        "tenant workspace is not needed",
+    )
     response = await api.client.get(
         api.path,
         headers={"X-User-Role": "manager"},
     )
-    assert response.status_code == 404
+    assert response.status_code == 200
     api.content_store.read_model.assert_awaited_once()
+    api.chat_manager.get_chat.assert_not_awaited()
+    api.agent_manager.get_agent.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -407,17 +386,12 @@ async def test_model_io_direction_missing_does_not_inherit_other_direction_state
     ["logical", "runtime", "legacy", "default", "foreign"],
 )
 @pytest.mark.parametrize("request_tenant", ["target", "operator"])
-async def test_model_io_binds_logical_workspace_scope(
+async def test_model_io_uses_run_scope_without_chat_workspace_lookup(
     api,
     stored_kind,
     request_tenant,
 ):
-    from swe.config.context import (
-        encode_scope_id,
-        get_current_scope_id,
-        get_current_tenant_id,
-        resolve_runtime_tenant_id,
-    )
+    from swe.config.context import encode_scope_id, resolve_runtime_tenant_id
 
     target = "default" if stored_kind == "default" else "target"
     runtime = resolve_runtime_tenant_id(target, "source")
@@ -429,15 +403,6 @@ async def test_model_io_binds_logical_workspace_scope(
         "foreign": encode_scope_id(target, "other-source"),
     }[stored_kind]
     api.run["tenant_key"] = stored.encode()
-    api.workspace.tenant_id = runtime
-    original_chat = api.chat_manager.get_chat.return_value
-
-    async def get_chat(_chat_id):
-        assert get_current_tenant_id() == target
-        assert get_current_scope_id() == encode_scope_id(target, "source")
-        return original_chat
-
-    api.chat_manager.get_chat.side_effect = get_chat
     response = await api.client.get(
         api.path,
         headers={
@@ -451,13 +416,8 @@ async def test_model_io_binds_logical_workspace_scope(
         api.content_store.read_model.assert_not_awaited()
         return
     assert response.status_code == 200, response.text
-    if target != request_tenant:
-        api.agent_manager.get_agent.assert_awaited_once_with(
-            "agent",
-            tenant_id=runtime,
-        )
-    else:
-        api.agent_manager.get_agent.assert_not_awaited()
+    api.chat_manager.get_chat.assert_not_awaited()
+    api.agent_manager.get_agent.assert_not_awaited()
     assert (
         api.content_store.read_model.await_args.args[0].scope.tenant_id
         == stored

@@ -2488,7 +2488,6 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     *,
     reference: str | None = None,
 ):
-    from ..app.conversation_storage.runtime import resolved_scope
     from ..content.store import (
         ContentIdentityMismatch,
         ContentScope,
@@ -2496,7 +2495,7 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
         ModelDocument,
         get_content_store,
     )
-    from .identity import same_tenant_scope
+    from .identity import logical_run_tenant
 
     _require_observability_reader(request)
     try:
@@ -2517,7 +2516,6 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     )
     if run is None:
         raise HTTPException(status_code=404, detail="Not found")
-    from ..config.context import tenant_context
 
     ancestors = await store.list_span_ancestors(
         run_id=run_id,
@@ -2528,130 +2526,53 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     if not spans or spans[0].get("span_type") != "LLM":
         raise HTTPException(status_code=404, detail="Not found")
     span = spans[0]
-
-    def text(value):
-        return value.decode("utf-8") if isinstance(value, bytes) else value
-
+    scope = ContentScope(
+        _population_identity(run.get("service_unit_key")),
+        _population_identity(run.get("source_key")),
+        _population_identity(run.get("tenant_key")),
+        _population_identity(run.get("agent_key")),
+    )
+    chat_id = _population_identity(run.get("chat_key"))
+    attempt_id = _population_identity(span.get("attempt_id"))
+    started_at = _population_time(span.get("started_at"))
     try:
-        workspace = await _workspace_for_run(request, run)
-        scope = resolved_scope(
-            workspace,
-            service_unit_id=text(run.get("service_unit_key")),
-        )
-        if any(
-            getattr(scope, field) != text(run.get(column))
-            for field, column in (
-                ("service_unit_id", "service_unit_key"),
-                ("source_id", "source_key"),
-                ("agent_id", "agent_key"),
-            )
-        ) or not same_tenant_scope(
-            scope.tenant_id,
-            text(run.get("tenant_key")),
-            scope.source_id,
-        ):
-            raise KeyError("scope mismatch")
-        chat_id = text(run.get("chat_key"))
-        session_id = text(run.get("session_key"))
-    except Exception as exc:
+        logical_run_tenant(scope.tenant_id, scope.source_id)
+    except ValueError as exc:
         raise HTTPException(status_code=404, detail="Not found") from exc
-    with tenant_context(
-        tenant_id=scope.tenant_id,
-        source_id=scope.source_id,
-        workspace_dir=getattr(workspace, "workspace_dir", None),
+    if not all(
+        (
+            scope.service_unit_id,
+            scope.source_id,
+            scope.agent_id,
+            chat_id,
+            attempt_id,
+            started_at,
+        ),
     ):
-        chat = await _authorized_model_chat(
-            request,
-            workspace,
-            chat_id,
-            session_id,
-        )
-        owner = chat.user_id
-        started_at = _population_time(span.get("started_at"))
-        if started_at is None or not span.get("attempt_id"):
-            raise HTTPException(status_code=404, detail="Not found")
-        document = ModelDocument(
-            scope=ContentScope(
-                text(run["service_unit_key"]),
-                text(run["source_key"]),
-                text(run["tenant_key"]),
-                text(run["agent_key"]),
-            ),
-            chat_id=chat_id,
-            run_id=run_id,
-            attempt_id=span["attempt_id"],
-            span_id=span_id,
-            direction=direction,
-            occurred_at=started_at,
-        )
-        stored_document_id = text(
-            span.get(f"model_io_{direction}_es_doc_id"),
-        )
-        capture = span.get("model_io_capture")
-        # 输入与输出分别记录状态；旧数据退回总体状态。
-        state = span.get(f"model_io_{direction}_state")
-        if all(
-            span.get(f"model_io_{name}_state") is None
-            for name in ("input", "output")
-        ):
-            state = span.get("model_io_state")
-        if state in {"disabled", "oversize", "dropped"}:
-            return (
-                _model_io_missing_reason(
-                    capture,
-                    state,
-                    _population_time(span.get("ended_at")),
-                ),
-                None,
-            )
-        if not stored_document_id:
-            return (
-                _model_io_missing_reason(
-                    capture,
-                    state,
-                    _population_time(span.get("ended_at")),
-                ),
-                None,
-            )
-        if stored_document_id != document.document_id:
-            raise HTTPException(status_code=404, detail="Not found")
-        content_store = get_content_store()
-        unavailable = {
-            "status": "unavailable",
-            "reason": "storage_unavailable",
-        }
-        if content_store is None:
-            return unavailable, None
-        try:
-            if reference is None:
-                payload = await content_store.read_model(document)
-            else:
-                if not await content_store.model_contains_media(
-                    document,
-                    reference,
-                ):
-                    raise HTTPException(status_code=404, detail="Not found")
-                payload = None
-        except ContentIdentityMismatch as exc:
-            raise HTTPException(status_code=404, detail="Not found") from exc
-        except ContentUnavailable:
-            return unavailable, None
-        current_chat = await _authorized_model_chat(
-            request,
-            workspace,
-            chat_id,
-            session_id,
-        )
-        if current_chat.user_id != owner:
-            raise HTTPException(status_code=404, detail="Not found")
-        if reference is not None:
-            return {}, (workspace, chat_id, session_id, owner)
-        if payload is not None:
-            return {
-                "status": "available",
-                "payload": payload,
-                "model_io_state": state,
-            }, (workspace, chat_id, session_id, owner)
+        raise HTTPException(status_code=404, detail="Not found")
+    if scope.source_id not in _authorized_sources(request, None):
+        raise HTTPException(status_code=404, detail="Not found")
+    document = ModelDocument(
+        scope=scope,
+        chat_id=chat_id,
+        run_id=run_id,
+        attempt_id=attempt_id,
+        span_id=span_id,
+        direction=direction,
+        occurred_at=started_at,
+    )
+    stored_document_id = _population_identity(
+        span.get(f"model_io_{direction}_es_doc_id"),
+    )
+    capture = span.get("model_io_capture")
+    # 输入与输出分别记录状态；旧数据退回总体状态。
+    state = span.get(f"model_io_{direction}_state")
+    if all(
+        span.get(f"model_io_{name}_state") is None
+        for name in ("input", "output")
+    ):
+        state = span.get("model_io_state")
+    if state in {"disabled", "oversize", "dropped"}:
         return (
             _model_io_missing_reason(
                 capture,
@@ -2660,6 +2581,54 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
             ),
             None,
         )
+    if not stored_document_id:
+        return (
+            _model_io_missing_reason(
+                capture,
+                state,
+                _population_time(span.get("ended_at")),
+            ),
+            None,
+        )
+    if stored_document_id != document.document_id:
+        raise HTTPException(status_code=404, detail="Not found")
+    content_store = get_content_store()
+    unavailable = {
+        "status": "unavailable",
+        "reason": "storage_unavailable",
+    }
+    if content_store is None:
+        return unavailable, None
+    try:
+        if reference is None:
+            payload = await content_store.read_model(document)
+        else:
+            if not await content_store.model_contains_media(
+                document,
+                reference,
+            ):
+                raise HTTPException(status_code=404, detail="Not found")
+            payload = None
+    except ContentIdentityMismatch as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    except ContentUnavailable:
+        return unavailable, None
+    if reference is not None:
+        return {}, (run, document)
+    if payload is not None:
+        return {
+            "status": "available",
+            "payload": payload,
+            "model_io_state": state,
+        }, None
+    return (
+        _model_io_missing_reason(
+            capture,
+            state,
+            _population_time(span.get("ended_at")),
+        ),
+        None,
+    )
 
 
 @router.get("/runs/{run_id}/spans/{span_id}/tool-io")
@@ -2777,19 +2746,29 @@ async def span_model_io_media(
     )
     if context is None:
         raise HTTPException(status_code=404, detail="Not found")
-    workspace, chat_id, session_id, owner = context
+    run, document = context
+    workspace = await _workspace_for_run(request, run)
     from ..app.conversation_storage.runtime import resolved_scope
     from ..config.context import tenant_context
 
     scope = resolved_scope(workspace, service_unit_id=service_unit_id())
+    chat_id = document.chat_id
+    session_id = _population_identity(run.get("session_key"))
+    if not session_id:
+        raise HTTPException(status_code=404, detail="Not found")
     with tenant_context(
         tenant_id=scope.tenant_id,
         source_id=scope.source_id,
         workspace_dir=getattr(workspace, "workspace_dir", None),
     ):
         try:
-            if not owner:
-                raise ValueError("Chat missing")
+            chat = await _authorized_model_chat(
+                request,
+                workspace,
+                chat_id,
+                session_id,
+            )
+            owner = chat.user_id
             data = await run_file_manager_read(
                 read_owned_upload,
                 Path(reference),
