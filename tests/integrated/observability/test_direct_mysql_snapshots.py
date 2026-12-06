@@ -103,6 +103,7 @@ def _span_snapshot(
     kind,
     name,
     *,
+    tool_key=None,
     status,
     ended_at,
     has_error=None,
@@ -112,7 +113,9 @@ def _span_snapshot(
     duration_us=None,
     quality="complete",
     model_input_es_doc_id=None,
+    model_output_es_doc_id=None,
     tool_input_es_doc_id=None,
+    tool_output_es_doc_id=None,
 ):
     snapshot = dict.fromkeys(_SPAN_COLUMNS)
     snapshot.update(
@@ -123,6 +126,7 @@ def _span_snapshot(
         operation=operation,
         kind=kind,
         name=name,
+        tool_key=tool_key,
         started_at="2026-12-06 12:00:01.000000",
         ended_at=ended_at,
         status=status,
@@ -134,8 +138,12 @@ def _span_snapshot(
         output_tokens=output_tokens,
         model_input_state="queued" if model_input_es_doc_id else None,
         model_input_es_doc_id=model_input_es_doc_id,
+        model_output_state="queued" if model_output_es_doc_id else None,
+        model_output_es_doc_id=model_output_es_doc_id,
         tool_input_state="queued" if tool_input_es_doc_id else None,
         tool_input_es_doc_id=tool_input_es_doc_id,
+        tool_output_state="queued" if tool_output_es_doc_id else None,
+        tool_output_es_doc_id=tool_output_es_doc_id,
         metadata_text="{}",
     )
     return tuple(snapshot[column] for column in _SPAN_COLUMNS)
@@ -191,6 +199,15 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
         "input",
         snapshot_time,
     )
+    model_output = ModelDocument(
+        content_scope,
+        "chat-test",
+        run_id,
+        attempt_id,
+        logical_span_id,
+        "output",
+        snapshot_time,
+    )
     tool_input = ToolDocument(
         content_scope,
         "chat-test",
@@ -198,6 +215,16 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
         attempt_id,
         tool_span_id,
         "input",
+        snapshot_time,
+        "shell",
+    )
+    tool_output = ToolDocument(
+        content_scope,
+        "chat-test",
+        run_id,
+        attempt_id,
+        tool_span_id,
+        "output",
         snapshot_time,
         "shell",
     )
@@ -315,6 +342,7 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
                     ended_at="2026-12-06 12:00:02.000000",
                     duration_us=1_000_000,
                     model_input_es_doc_id=model_input.document_id,
+                    model_output_es_doc_id=model_output.document_id,
                 ),
                 _span_snapshot(
                     request_span_id,
@@ -350,12 +378,14 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
                     "tool",
                     "internal",
                     "shell",
+                    tool_key="shell",
                     status="failed",
                     ended_at="2026-12-06 12:00:02.000000",
                     has_error=1,
                     error_type="RuntimeError",
                     duration_us=1_000_000,
                     tool_input_es_doc_id=tool_input.document_id,
+                    tool_output_es_doc_id=tool_output.document_id,
                 ),
             )
             for snapshot in span_snapshots:
@@ -460,8 +490,15 @@ async def test_direct_mysql_snapshot_upsert_and_run_query_contract():
         )
         assert logical_span["model_input_state"] == "queued"
         assert logical_span["model_input_es_doc_id"] == model_input.document_id
+        assert logical_span["model_output_state"] == "queued"
+        assert (
+            logical_span["model_output_es_doc_id"] == model_output.document_id
+        )
         assert tool_span["tool_input_state"] == "queued"
         assert tool_span["tool_input_es_doc_id"] == tool_input.document_id
+        assert tool_span["tool_output_state"] == "queued"
+        assert tool_span["tool_output_es_doc_id"] == tool_output.document_id
+        assert tool_span["tool_key"].decode() == "shell"
         events = await store.list_events(
             run_id=run_id,
             source_ids=["agentobs-integration"],
