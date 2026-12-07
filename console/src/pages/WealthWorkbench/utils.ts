@@ -19,6 +19,11 @@ export function planPublishLabel(plan: Plan): string {
   }
 }
 
+/** 规划创建人展示：优先姓名，缺失时回退用户 ID。 */
+export function planCreator(plan: Plan): string {
+  return plan.createdUserName ?? plan.createdUserId ?? "—";
+}
+
 export function calendarDate(value: string): Date {
   return new Date(value + "T12:00:00");
 }
