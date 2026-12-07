@@ -30,6 +30,7 @@ const PLAN: Plan = {
   id: "plan-1",
   name: "九月重点规划",
   source: "我的关注",
+  createdUserName: "张三",
   desc: "测试规划",
   customers: 10,
   tasks: 2,
@@ -151,6 +152,7 @@ describe("Calendar", () => {
         expect(
           screen.getAllByText("经营场景：高净值客户经营，理财到期提醒"),
         ).toHaveLength(2);
+        expect(screen.getAllByText("创建人：张三")).toHaveLength(2);
         expect(screen.queryByLabelText("2 个技能")).toBeNull();
       } else {
         expect(screen.getAllByLabelText("2 个技能")).toHaveLength(2);
@@ -158,6 +160,7 @@ describe("Calendar", () => {
           expect(count).toHaveTextContent("2");
         }
         expect(screen.queryByText(/^经营场景：/)).toBeNull();
+        expect(screen.queryByText("创建人：张三")).toBeNull();
       }
       fireEvent.mouseEnter(events[0]);
       const tooltip = await screen.findByRole("tooltip");
@@ -167,6 +170,9 @@ describe("Calendar", () => {
       expect(
         within(tooltip).getByText("经营场景：高净值客户经营，理财到期提醒"),
       ).toBeInTheDocument();
+      if (dimension === "month") {
+        expect(within(tooltip).getByText("创建人：张三")).toBeInTheDocument();
+      }
       fireEvent.click(events[0]);
       expect(onShowDetails).toHaveBeenCalledWith("2026-09-14", PLAN.id);
       fireEvent.click(events[1]);

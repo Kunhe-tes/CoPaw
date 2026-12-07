@@ -178,12 +178,17 @@ describe("Board", () => {
       fireEvent.click(screen.getByRole("button", { name: "列表模式" }));
       const list = within(screen.getByRole("article"));
       expect(list.getByText(label)).toBeInTheDocument();
-      expect(list.getByText(`下发人：${sender}`)).toBeInTheDocument();
+      expect(
+        list.getByText("创建人", { selector: "small" }),
+      ).toBeInTheDocument();
+      expect(
+        list.getByText(sender, { selector: "strong" }),
+      ).toBeInTheDocument();
       if (status !== label)
         expect(list.queryByText(status)).not.toBeInTheDocument();
       view.unmount();
       render(<>{detail}</>);
-      expect(screen.getByText(`下发人：${sender}`)).toBeInTheDocument();
+      expect(screen.getByText(`创建人：${sender}`)).toBeInTheDocument();
       expect(
         screen.getByRole("columnheader", { name: "发布状态" }),
       ).toBeInTheDocument();
