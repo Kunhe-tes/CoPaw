@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, TextIO
 
 from .config import EmitterConfig, project_resource
@@ -368,14 +368,20 @@ def _format_log_timestamps(event: dict[str, Any]) -> None:
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
         except ValueError:
             continue
+        if key == "occurred_at":
+            sub_ms = event.pop("occurred_at_sub_ms_us", 0)
+            if (
+                parsed.tzinfo is None
+                and parsed.microsecond % 1000 == 0
+                and type(sub_ms) is int
+                and 0 < sub_ms < 1000
+            ):
+                parsed += timedelta(microseconds=sub_ms)
         if parsed.tzinfo is not None:
-            if key == "occurred_at" and parsed.microsecond % 1000:
-                event["occurred_at_sub_ms_us"] = parsed.microsecond % 1000
-            event[key] = (
-                parsed.astimezone(OBSERVABILITY_TIMEZONE)
-                .replace(tzinfo=None)
-                .isoformat(sep=" ", timespec="milliseconds")
+            parsed = parsed.astimezone(OBSERVABILITY_TIMEZONE).replace(
+                tzinfo=None,
             )
+        event[key] = parsed.isoformat(sep=" ", timespec="microseconds")
 
 
 class JsonlEmitter:

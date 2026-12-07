@@ -16,6 +16,8 @@ SWE 输出元数据日志，外部采集器直接写 MySQL 目标表，Console �
 
 列映射、稳定身份、ES 文档 ID 及失败边界以[字段契约](../agent-observability-events.md)和[DDL](../../scripts/sql/agent_observability_schema.sql)为准。采集数据库账号只需获得四张目标表所需的直接写入权限。
 
+SWE 输出的时间已转换为可直接绑定到 MySQL `DATETIME(6)` 的北京时间，例如 UTC 时间 `2026-12-07T11:04:08.517000Z` 输出为 `2026-12-07 19:04:08.517000`。可空时间字段保持 SQL `NULL`，输出的时间字符串随完整 JSON 保留在 `metadata_text`。
+
 ## 查询与范围
 
 Run API 读取当前 Source 下所有租户的 Run。Source 过滤由请求上下文确定，拒绝跨 Source 查询。Run 详情、审批 Event 和正文读取继续验证 Run 与 Attempt、Span、Event 的关联。

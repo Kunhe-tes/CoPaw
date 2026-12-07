@@ -93,6 +93,9 @@ def test_resource_yields_to_event_byte_budget(budget):
     event = _run_event().to_dict()
     event["occurred_at"] = "2026-12-03T01:06:31.231456Z"
     event["run_started_at"] = "2026-12-03T01:06:30.000789Z"
+    event["started_at"] = "2026-12-03T01:06:30.000789Z"
+    event["attempt_started_at"] = "2026-12-03T09:06:30.100000+08:00"
+    event["ended_at"] = None
     event["links"] = [
         {"relation_type": "cause", "obs_span_id": event["event_id"]},
     ]
@@ -101,9 +104,10 @@ def test_resource_yields_to_event_byte_budget(budget):
     }
     expected = {
         **historical,
-        "occurred_at": "2026-12-03 09:06:31.231",
-        "occurred_at_sub_ms_us": 456,
-        "run_started_at": "2026-12-03 09:06:30.000",
+        "occurred_at": "2026-12-03 09:06:31.231456",
+        "run_started_at": "2026-12-03 09:06:30.000789",
+        "started_at": "2026-12-03 09:06:30.000789",
+        "attempt_started_at": "2026-12-03 09:06:30.100000",
     }
     historical_size = (
         len(json.dumps(expected, separators=(",", ":")).encode()) + 1
@@ -120,13 +124,37 @@ def test_resource_yields_to_event_byte_budget(budget):
     assert json.loads(stream.getvalue()) == expected
     projected = _validate_payload(stream.getvalue())
     assert projected["occurred_at"] == "2026-12-03T09:06:31.231456+08:00"
-    assert projected["run_started_at"] == "2026-12-03T09:06:30.000000+08:00"
+    assert projected["run_started_at"] == "2026-12-03T09:06:30.000789+08:00"
     assert _semantic_json(projected) == _semantic_json(
         _validate_payload(json.dumps(historical)),
     )
 
-    later = json.loads(stream.getvalue())
-    later["occurred_at_sub_ms_us"] += 1
-    assert _validate_payload(json.dumps(later))["occurred_at"] > (
-        projected["occurred_at"]
+
+def test_forwarding_preserves_time_in_legacy_and_current_logs():
+    event = _run_event().to_dict()
+    event.update(
+        occurred_at="2026-12-07 19:04:08.517",
+        occurred_at_sub_ms_us=456,
+        ended_at="2026-12-07T11:04:08.517000Z",
     )
+    stream = io.StringIO()
+    emitter = JsonlEmitter(stream=stream)
+    try:
+        assert emitter.emit_raw(json.dumps(event).encode())
+    finally:
+        assert emitter.close() == 0
+    normalized = json.loads(stream.getvalue())
+    assert normalized["occurred_at"] == "2026-12-07 19:04:08.517456"
+    assert normalized["ended_at"] == "2026-12-07 19:04:08.517000"
+    assert "occurred_at_sub_ms_us" not in normalized
+    assert _validate_payload(stream.getvalue()) == _validate_payload(
+        json.dumps(event),
+    )
+
+    forwarded = io.StringIO()
+    emitter = JsonlEmitter(stream=forwarded)
+    try:
+        assert emitter.emit_raw(stream.getvalue().encode())
+    finally:
+        assert emitter.close() == 0
+    assert forwarded.getvalue() == stream.getvalue()

@@ -1847,7 +1847,7 @@ def test_run_state_events_are_complete_snapshots(monkeypatch):
     assert all(event["local_seq"] == 0 for event in events)
     assert all(event["phase_key"] == "state:running" for event in events)
     assert all(
-        event["started_at"] == context.run_started_at for event in events
+        event["started_at"] == event["run_started_at"] for event in events
     )
     assert all(event["status"] == "running" for event in events)
 
@@ -1875,7 +1875,7 @@ def test_end_run_emits_terminal_snapshot(monkeypatch):
     )
     assert ended["record_type"] == "run_snapshot"
     assert ended["status"] == "succeeded"
-    assert ended["started_at"] == context.run_started_at
+    assert ended["started_at"] == ended["run_started_at"]
 
 
 def test_events_example_matches_ingest_contract():

@@ -32,7 +32,7 @@ Hook 机制的埋点以运行时日志为入口，不写入 `swe_tracing_spans`�
 
 镜像使用 [Supervisor 模板](../../deploy/config/supervisord.conf.template) 时，应用 stdout 写入 `/var/log/app.out.log`。先核实现场是否把这个文件转发到容器 stdout。若直接采集该文件，需处理轮转并保存读取位置。
 
-`occurred_at` 和 `run_started_at` 在日志中使用北京时间，格式为 `YYYY-MM-DD HH:mm:ss.SSS`，例如 `2026-12-03 09:06:31.231`。写入 Events 的 `DATETIME(6)` 时，可将可选的 `occurred_at_sub_ms_us` 加到 `occurred_at` 以保留亚毫秒精度。采集器需让失败重试与同一租户的正常写入保持原顺序，避免旧快照在终态写入后覆盖新状态。
+`occurred_at`、`run_started_at`、`attempt_started_at`、`started_at` 和 `ended_at` 在日志中使用北京时间，格式为 `YYYY-MM-DD HH:mm:ss.SSSSSS`，例如 `2026-12-03 09:06:31.231456`，可直接写入 `DATETIME(6)`。采集器需让失败重试与同一租户的正常写入保持原顺序，避免旧快照在终态写入后覆盖新状态。
 
 ## query error dump
 
