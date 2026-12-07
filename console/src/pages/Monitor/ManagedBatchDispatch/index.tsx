@@ -402,8 +402,8 @@ function Board({ source, actor }: { source: string; actor: string }) {
           }
         />
       )}
-      <section className={styles.workspace}>
-        <article className={styles.batchPane}>
+      <section className={`${styles.workspace} ${styles.workspaceWithTimes}`}>
+        <article className={`${styles.batchPane} ${styles.batchPaneWithTimes}`}>
           <div className={styles.paneHeader}>
             <div>
               <h2>所有批次</h2>
@@ -422,7 +422,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
           />
           <div className={styles.batchListHeader}>
             <span>任务 / 批次</span>
-            <span>计划 / 回调</span>
+            <span>批次时间</span>
             <span>状态 / 进度</span>
           </div>
           <Spin
@@ -511,19 +511,37 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         item.batch_follow_level,
                         item.batch_worker_ratio,
                       )}
-                      <em title={item.batch_id}>{item.batch_id}</em>
                       <small>{item.job_id}</small>
-                    </span>
-                    <span className={styles.batchTiming}>
-                      <strong>{timeText(item.logical_fire_at)}</strong>
-                      <em>回调 {timeText(item.created_at)}</em>
-                      {["completed", "failed"].includes(item.status) &&
-                        item.finished_at && (
-                          <em>完成 {timeText(item.finished_at)}</em>
-                        )}
                       <small title="父任务本次执行的冻结模型；各成员模型见成员列表">
                         {item.provider_id || "-"} / {item.model_id || "-"}
                       </small>
+                      <small
+                        className={styles.batchPlannedTime}
+                        title={`计划 ${timeText(item.logical_fire_at)}`}
+                      >
+                        计划 {timeText(item.logical_fire_at)}
+                      </small>
+                    </span>
+                    <span className={styles.batchTiming}>
+                      <em title={`回调 ${timeText(item.created_at)}`}>
+                        回调 {timeText(item.created_at)}
+                      </em>
+                      <em title={`开始运行 ${timeText(item.started_at)}`}>
+                        开始 {timeText(item.started_at)}
+                      </em>
+                      <em
+                        title={`首次完成 ${timeText(item.first_finished_at)}`}
+                      >
+                        首次完成 {timeText(item.first_finished_at)}
+                      </em>
+                      <em>
+                        结束{" "}
+                        {timeText(
+                          ["completed", "failed"].includes(item.status)
+                            ? item.finished_at
+                            : undefined,
+                        )}
+                      </em>
                     </span>
                     <span className={styles.batchProgress}>
                       {batchStatusTag(item)}

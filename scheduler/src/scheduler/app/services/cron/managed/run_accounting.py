@@ -4,6 +4,13 @@
 import json
 
 DIRECT_DISPATCH_KINDS = ("ordinary", "manual")
+RUN_NOT_IN_PAUSED_BATCH_SQL = (
+    "NOT EXISTS (SELECT 1 FROM swe_cron_managed_trigger_receipts p "
+    "JOIN swe_cron_managed_batch_members pm ON pm.batch_id=p.batch_id AND pm.source_id=p.source_id "
+    "WHERE pm.current_execution_id=r.execution_id "
+    "AND p.source_id=r.source_id AND p.kind='batch' "
+    "AND p.status='accepted' AND p.batch_paused=1)"
+)
 
 
 def occupied_run_sql(alias=""):

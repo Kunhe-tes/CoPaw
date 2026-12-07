@@ -318,6 +318,18 @@ export const schedulerCronApi = {
       context,
       `${jobPath(id)}/broadcast/tasks/current?limit=200`,
     ),
+  retryBroadcast: (
+    context: ManagedCronContext,
+    id: string,
+    taskId: string,
+    requestId: string,
+  ) =>
+    write<ManagedBroadcastTask>(
+      context,
+      `${jobPath(id)}/broadcast/tasks/${encodeURIComponent(taskId)}/retry`,
+      "POST",
+      { request_id: requestId },
+    ),
   broadcastTask: (
     context: ManagedCronContext,
     id: string,

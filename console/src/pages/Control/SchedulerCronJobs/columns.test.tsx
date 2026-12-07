@@ -138,6 +138,31 @@ it("父任务批入口暂停时，菜单显示不可用的运行整批", async (
     await screen.findByRole("menuitem", { name: "运行整批" }),
   ).toHaveAttribute("aria-disabled", "true");
 });
+
+it.each([true, false])(
+  "父任务删除入口按未删除子任务判断（%s）",
+  async (hasChildren) => {
+    const parent = {
+      ...job("ordinary", false),
+      has_distributed_children: true,
+      has_undeleted_children: hasChildren,
+    };
+    render(<>{column("action").render?.(null, parent, 0)}</>);
+    fireEvent.click(screen.getByRole("button", { name: "更多操作 任务" }));
+    if (hasChildren) {
+      expect(
+        await screen.findByRole("menuitem", {
+          name: /删除.*请先删除全部子任务/,
+        }),
+      ).toHaveAttribute("aria-disabled", "true");
+    } else {
+      expect(
+        await screen.findByRole("menuitem", { name: "删除" }),
+      ).not.toHaveAttribute("aria-disabled", "true");
+    }
+  },
+);
+
 it("操作菜单可以确认后把当前任务推入临时队列", async () => {
   const confirm = Modal.confirm;
   vi.spyOn(Modal, "confirm").mockImplementation((options) =>

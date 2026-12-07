@@ -77,6 +77,14 @@ export function ManagedBroadcastModal({
   const panel = useManagedPanel(load, unfinished);
   const task = panel.value?.task;
   const locked = Boolean(task) || attempted;
+  const finished = Boolean(task && !unfinished({ task }));
+  const showRound = (result: ManagedBroadcastTask) => {
+    if (!panel.alive.current) return;
+    request.current.reset();
+    taskId.current = result.task_id;
+    panel.replaceValue({ task: result });
+    void panel.reload();
+  };
   const submit = async () => {
     if (!panel.alive.current || sending) return;
     setSending(true);
@@ -108,11 +116,27 @@ export function ManagedBroadcastModal({
         job.id,
         requestBody,
       );
-      if (!panel.alive.current) return;
-      taskId.current = result.task_id;
-      panel.setValue({ task: result });
-      panel.setError(null);
-      void panel.reload();
+      showRound(result);
+    } catch (failure) {
+      if (panel.alive.current) panel.setError(failureMessage(failure));
+    } finally {
+      if (panel.alive.current) setSending(false);
+    }
+  };
+  const retryFailed = async () => {
+    if (!task || !finished || !task.failed_count || sending || panel.loading)
+      return;
+    setSending(true);
+    try {
+      const requestId = request.current.for({ retryTaskId: task.task_id });
+      showRound(
+        await schedulerCronApi.retryBroadcast(
+          context,
+          job.id,
+          task.task_id,
+          requestId,
+        ),
+      );
     } catch (failure) {
       if (panel.alive.current) panel.setError(failureMessage(failure));
     } finally {
@@ -133,19 +157,29 @@ export function ManagedBroadcastModal({
       width={800}
       onCancel={onClose}
       footer={
-        <Space>
+        <Space wrap>
           <Button onClick={() => void panel.reload()} loading={panel.loading}>
             刷新进度
           </Button>
-          {!syncTaskId && task && !unfinished({ task }) && (
+          {!syncTaskId && finished && (
             <Button disabled={panel.loading || sending} onClick={newRound}>
               新一轮分发
+            </Button>
+          )}
+          {!syncTaskId && finished && Boolean(task?.failed_count) && (
+            <Button
+              type="primary"
+              loading={sending}
+              disabled={panel.loading}
+              onClick={() => void retryFailed()}
+            >
+              重新分发失败项
             </Button>
           )}
           {!syncTaskId && (
             <Button
               type="primary"
-              loading={sending}
+              loading={sending && !task}
               disabled={!panel.value || Boolean(task)}
               onClick={() => void submit()}
             >
@@ -160,7 +194,7 @@ export function ManagedBroadcastModal({
         {!syncTaskId && (
           <Alert
             type="info"
-            message="未选择接收人时，只调整已有子任务的散列时间。失败目标可在新一轮分发。"
+            message="未选择接收人时，只调整已有子任务的散列时间。"
           />
         )}
         {panel.error && <Alert type="error" showIcon message={panel.error} />}

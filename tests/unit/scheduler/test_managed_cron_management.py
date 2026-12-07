@@ -544,6 +544,61 @@ async def test_update_source_with_children_and_legacy_takeover_are_rejected(
 
 
 @pytest.mark.asyncio
+async def test_delete_parent_requires_its_children_to_be_logically_deleted(
+    setup,
+):
+    from scheduler.app.services.cron.managed.management import (
+        ManagementConflict,
+    )
+
+    db, resources, platform, caller, service = setup
+    created = await service.create(caller, create_payload())
+    parent_id = created["job_id"]
+    db.add(
+        "child",
+        tenant="bob",
+        parent=caller.job_key(parent_id),
+        enabled=False,
+    )
+    db.add(
+        "other-child",
+        parent=("alice", "other-source", "default", parent_id),
+    )
+    command = {"request_id": "delete-parent", "expected_definition_version": 1}
+    platform_calls = list(platform.calls)
+
+    with pytest.raises(
+        ManagementConflict,
+        match="cron_delete_requires_no_children",
+    ):
+        await service.delete(caller, parent_id, command)
+
+    parent = await db.fetch_one(
+        "SELECT deleted_at,definition_version FROM swe_cron_jobs_v2 WHERE job_id=%s",
+        (parent_id,),
+    )
+    assert parent == {"deleted_at": None, "definition_version": 1}
+    assert (
+        await db.fetch_one(
+            "SELECT operation_id FROM swe_cron_registration_journal "
+            "WHERE job_id=%s AND action='delete'",
+            (parent_id,),
+        )
+        is None
+    )
+    assert platform.calls == platform_calls
+    assert resources.cleaned == []
+
+    await db.execute(
+        "UPDATE swe_cron_jobs_v2 SET deleted_at='2026-12-01' WHERE job_id='child'",
+    )
+    assert (await service.delete(caller, parent_id, command))[
+        "status"
+    ] == "completed"
+    assert resources.cleaned == [parent_id]
+
+
+@pytest.mark.asyncio
 async def test_delete_tombstone_survives_platform_failure_then_cleans_once(
     setup,
 ):

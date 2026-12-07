@@ -114,6 +114,31 @@ async def submit_broadcast(
         raise broadcast_error(exc) from exc
 
 
+@router.post(
+    "/{job_id}/broadcast/tasks/{task_id}/retry",
+    status_code=202,
+    summary="重新分发最近一轮的失败目标",
+    dependencies=[Depends(require_managed_runtime)],
+)
+async def retry_broadcast(
+    job_id: str,
+    task_id: str,
+    body: OperationRequest,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    try:
+        result = await BroadcastStore(db).retry_failed(
+            caller,
+            job_id,
+            task_id,
+            body.request_id,
+        )
+        return JSONResponse(status_code=202, content=result)
+    except Exception as exc:
+        raise broadcast_error(exc) from exc
+
+
 @router.get(
     "/{job_id}/broadcast/tasks/current",
     summary="查询最近创建的一轮分发",

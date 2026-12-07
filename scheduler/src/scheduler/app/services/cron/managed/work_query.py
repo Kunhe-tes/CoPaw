@@ -5,6 +5,7 @@ from .executions import RUN_TABLE
 from .batch_worker_ratio import BATCH_LINK, EXECUTION_LINK, PARENT_FIELDS
 from .operations import IDENTITY_FIELDS, utc_now
 from .run_accounting import (
+    RUN_NOT_IN_PAUSED_BATCH_SQL,
     direct_dispatch_sql,
     occupied_run_sql,
     standalone_direct_sql,
@@ -96,14 +97,7 @@ def _base(running, now=None, *, direct=False, with_parent=False):
         direction = "" if direct else "NOT "
         sql += f" AND {direction}{direct_dispatch_sql('r')}"
         # 两条派发路径均须在分页前排除已暂停的批次。
-        sql += (
-            " AND (r.status='accepted' OR NOT EXISTS ("
-            "SELECT 1 FROM swe_cron_managed_trigger_receipts p "
-            "JOIN swe_cron_managed_batch_members pm ON pm.batch_id=p.batch_id AND pm.source_id=p.source_id "
-            "WHERE pm.current_execution_id=r.execution_id "
-            "AND p.source_id=r.source_id AND p.kind='batch' "
-            "AND p.status='accepted' AND p.batch_paused=1))"
-        )
+        sql += f" AND (r.status='accepted' OR {RUN_NOT_IN_PAUSED_BATCH_SQL})"
         sql += f" AND (r.not_before_at<=%s OR r.not_before_at IS NULL OR {INVALIDATED})"
         today = moment.astimezone(BEIJING).date().isoformat()
         params.extend((timestamp, today, today))
