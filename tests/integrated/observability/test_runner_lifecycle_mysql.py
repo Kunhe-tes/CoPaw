@@ -21,6 +21,7 @@ from swe.database import DatabaseConfig, DatabaseConnection
 from swe.observability import Scope
 from swe.observability.emitter import JsonlEmitter
 from swe.observability.instrumentation import Observability
+from swe.observability.models import OBSERVABILITY_TIMEZONE
 from swe.observability.projector import InboxProjector, _validate_payload
 from swe.observability.query import router as observability_router
 from swe.observability.store import ObservabilityStore
@@ -51,7 +52,7 @@ def _config() -> DatabaseConfig:
         min_connections=1,
         max_connections=3,
         ssl_disabled=True,
-        time_zone="+00:00",
+        time_zone="+08:00",
         acquire_timeout=5,
         connect_timeout=5,
         read_timeout=10,
@@ -140,15 +141,15 @@ async def _assert_projected_run_available(
     window_end = (
         run_end_event["ended_at"]
         if run_end_event
-        else records[-1]["occurred_at"]
+        else records[-1]["occurred_at"] + "+08:00"
     )
     rows = await store.list_runs(
         service_unit_id="swe",
         source_ids=["runner-integration"],
         limit=20,
         start_at=datetime.fromisoformat(
-            records[0]["run_started_at"].replace("Z", "+00:00"),
-        ),
+            records[0]["run_started_at"],
+        ).replace(tzinfo=OBSERVABILITY_TIMEZONE),
         end_at=datetime.fromisoformat(window_end.replace("Z", "+00:00")),
     )
     row = next(item for item in rows if item["run_id"] == run_id)
@@ -157,9 +158,13 @@ async def _assert_projected_run_available(
         assert row["quality"] == "observed"
         assert row["ended_at"] is not None
         assert row["duration_us"] > 0
-        expected_run_end = datetime.fromisoformat(
-            run_end_event["ended_at"].replace("Z", "+00:00"),
-        ).replace(tzinfo=None)
+        expected_run_end = (
+            datetime.fromisoformat(
+                run_end_event["ended_at"].replace("Z", "+00:00"),
+            )
+            .astimezone(OBSERVABILITY_TIMEZONE)
+            .replace(tzinfo=None)
+        )
         assert row["ended_at"] == expected_run_end
     else:
         assert row["quality"] == "partial"
@@ -265,9 +270,13 @@ async def _assert_attempt_projection(
         predecessor = row["predecessor_attempt_id"]
         predecessor_id = _identity_text(predecessor) if predecessor else None
         assert predecessor_id == (attempt_ids[index - 1] if index else None)
-    expected_attempt_end = datetime.fromisoformat(
-        attempt_ends[-1]["ended_at"].replace("Z", "+00:00"),
-    ).replace(tzinfo=None)
+    expected_attempt_end = (
+        datetime.fromisoformat(
+            attempt_ends[-1]["ended_at"].replace("Z", "+00:00"),
+        )
+        .astimezone(OBSERVABILITY_TIMEZONE)
+        .replace(tzinfo=None)
+    )
     assert attempts[-1]["ended_at"] == expected_attempt_end
     assert attempts[-1]["status"] == expected_status
     if run_end_event:

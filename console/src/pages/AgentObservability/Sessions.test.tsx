@@ -70,8 +70,16 @@ it("lists authorized chats with source and agent", async () => {
   mount();
   expect(await screen.findByText("会话标题唯一")).toBeInTheDocument();
   expect(screen.getByText("session-1")).toBeInTheDocument();
-  expect(screen.getAllByText("source-a").length).toBeGreaterThan(0);
+  expect(screen.getByText("当前 Source：source-a")).toBeInTheDocument();
   expect(screen.getByText("agent-a")).toBeInTheDocument();
+  expect(screen.getByText("最近 24 小时")).toBeInTheDocument();
+  const listRequest = request.mock.calls.find(([path]) =>
+    path.includes("sessions?"),
+  );
+  const query = new URLSearchParams(listRequest?.[0].split("?")[1]);
+  const from = Date.parse(query.get("updated_from") || "");
+  const to = Date.parse(query.get("updated_to") || "");
+  expect(to - from).toBe(24 * 60 * 60 * 1000);
 });
 
 it("opens the unique session match directly", async () => {
@@ -109,8 +117,7 @@ it("navigates to a chat timeline when a row is selected", async () => {
 
 it("pages the session list with the repository cursor", async () => {
   let pageNumber = 0;
-  request.mockImplementation((path: string) => {
-    if (path.endsWith("/tenants")) return Promise.resolve({ items: [] });
+  request.mockImplementation(() => {
     pageNumber += 1;
     return Promise.resolve(
       pageNumber === 1
@@ -177,15 +184,15 @@ it("opens the selected tenant and agent when chat IDs overlap", async () => {
 });
 
 it("combines tenant, agent, title and local update time filters", async () => {
-  request.mockImplementation((path: string) =>
-    path.endsWith("/tenants")
-      ? Promise.resolve({ items: ["tenant-a"] })
-      : Promise.resolve({ items: [], next_cursor: null, history_total: null }),
-  );
+  request.mockResolvedValue({
+    items: [],
+    next_cursor: null,
+    history_total: null,
+  });
   mount("/agent-observability/sessions?cursor=old");
   await screen.findByText("没有可查看的会话");
-  fireEvent.change(screen.getByLabelText("租户"), {
-    target: { value: "tenant-a" },
+  fireEvent.change(screen.getByRole("textbox", { name: "租户 ID" }), {
+    target: { value: " tenant-a " },
   });
   fireEvent.change(screen.getByLabelText("Agent"), {
     target: { value: "specialist" },
@@ -207,18 +214,24 @@ it("combines tenant, agent, title and local update time filters", async () => {
   expect(request.mock.calls[request.mock.calls.length - 1]?.[0]).not.toContain(
     "cursor=old",
   );
+  fireEvent.click(screen.getByRole("button", { name: /重\s*置/ }));
+  expect(screen.getByRole("textbox", { name: "租户 ID" })).toHaveValue("");
+  await waitFor(() =>
+    expect(request).toHaveBeenLastCalledWith(
+      expect.not.stringContaining("tenant_id="),
+    ),
+  );
+  expect(request).not.toHaveBeenCalledWith(
+    expect.stringContaining("/sessions/tenants"),
+  );
 });
 
 it("keeps a unique match visible when returning from the timeline", async () => {
-  request.mockImplementation((path: string) =>
-    path.endsWith("/tenants")
-      ? Promise.resolve({ items: [] })
-      : Promise.resolve({
-          items: [session],
-          next_cursor: null,
-          history_total: null,
-        }),
-  );
+  request.mockResolvedValue({
+    items: [session],
+    next_cursor: null,
+    history_total: null,
+  });
   render(
     <MemoryRouter
       initialEntries={[
@@ -245,7 +258,6 @@ it("keeps a unique match visible when returning from the timeline", async () => 
 it("ignores a late response from the old filter", async () => {
   let resolveOld!: (value: unknown) => void;
   request.mockImplementation((path: string) => {
-    if (path.endsWith("/tenants")) return Promise.resolve({ items: [] });
     if (!path.includes("title="))
       return new Promise((resolve) => {
         resolveOld = resolve;
@@ -268,8 +280,7 @@ it("ignores a late response from the old filter", async () => {
 
 it("shows observation states and retries the observed-only filter", async () => {
   let listCalls = 0;
-  request.mockImplementation((path: string) => {
-    if (path.endsWith("/tenants")) return Promise.resolve({ items: [] });
+  request.mockImplementation(() => {
     listCalls++;
     if (listCalls === 1)
       return Promise.resolve({
@@ -298,20 +309,18 @@ it("shows observation states and retries the observed-only filter", async () => 
   fireEvent.click(screen.getByRole("checkbox", { name: "仅看有观测记录" }));
   expect(await screen.findByText("观测筛选暂不可用")).toBeInTheDocument();
   expect(request).toHaveBeenLastCalledWith(
-    "/agent-observability/sessions?limit=50&only_observed=true",
+    expect.stringContaining("only_observed=true"),
   );
   fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
   expect(await screen.findByText("没有可查看的会话")).toBeInTheDocument();
 });
 
 it("keeps unsubmitted filter drafts when observation filter changes", async () => {
-  request.mockImplementation((path: string) =>
-    Promise.resolve(
-      path.endsWith("/tenants")
-        ? { items: ["tenant-a"] }
-        : { items: [], next_cursor: null, history_total: null },
-    ),
-  );
+  request.mockResolvedValue({
+    items: [],
+    next_cursor: null,
+    history_total: null,
+  });
   mount();
   await screen.findByText("没有可查看的会话");
   fireEvent.change(screen.getByLabelText("标题"), {
@@ -356,7 +365,6 @@ it("continues an empty observed-only page", async () => {
 it("drops the old Source cursor before fetching under the new Source", async () => {
   let resolveOld!: (value: unknown) => void;
   request.mockImplementation((path: string) => {
-    if (path.endsWith("/tenants")) return Promise.resolve({ items: [] });
     if (state.source === "source-a")
       return new Promise((resolve) => {
         resolveOld = resolve;

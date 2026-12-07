@@ -20,6 +20,8 @@ type RecordItem = {
   event_id?: string;
   event_name?: string;
   occurred_at?: string;
+  approval_request_id?: string | null;
+  content_state?: string | null;
   metadata?: { event_type?: string; links?: Relation[] };
   asset_ref?: string;
   asset_type?: string;
@@ -33,7 +35,7 @@ type Result = Page & { identity: string };
 
 type Props = {
   runId: string;
-  spanId: string;
+  spanId?: string;
   sourceKey: string;
   tab: "events" | "assets";
   active: boolean;
@@ -110,7 +112,7 @@ function RecordList({
   const generation = useRef(0);
   const base = `/agent-observability/runs/${encodeURIComponent(
     runId,
-  )}/${tab}?span_id=${encodeURIComponent(spanId)}${
+  )}/${tab}${spanId ? `?span_id=${encodeURIComponent(spanId)}` : ""}${
     tab === "events" && view === "links" ? "&view=links" : ""
   }`;
 
@@ -201,6 +203,9 @@ function RecordList({
           <div className={styles.row} key={item.event_id}>
             <div>{item.metadata?.event_type || item.event_name || "事件"}</div>
             {item.occurred_at && <small>{item.occurred_at}</small>}
+            {item.approval_request_id && (
+              <ApprovalContent runId={runId} eventId={item.event_id || ""} />
+            )}
             {item.metadata?.links?.map((relation, index) => (
               <div key={`${relation.relation_type}-${index}`}>
                 {relation.target_unavailable ||
@@ -242,5 +247,38 @@ function RecordList({
         </Button>
       )}
     </section>
+  );
+}
+
+function ApprovalContent({ runId, eventId }: { runId: string; eventId: string }) {
+  const [payload, setPayload] = useState<unknown>();
+  const [status, setStatus] = useState("");
+  const [loading, setLoading] = useState(false);
+  const load = async () => {
+    setLoading(true);
+    try {
+      const result = await request<{
+        status: string;
+        reason?: string;
+        payload?: unknown;
+      }>(
+        `/agent-observability/runs/${encodeURIComponent(runId)}/events/${encodeURIComponent(eventId)}/content`,
+      );
+      setPayload(result.payload);
+      setStatus(result.status === "available" ? "" : result.reason || result.status);
+    } catch {
+      setStatus("unavailable");
+    } finally {
+      setLoading(false);
+    }
+  };
+  return (
+    <div>
+      <Button size="small" disabled={loading} onClick={() => void load()}>
+        {loading ? "正在读取" : "查看审批内容"}
+      </Button>
+      {status && <small role="status">{status}</small>}
+      {payload !== undefined && <pre>{JSON.stringify(payload, null, 2)}</pre>}
+    </div>
   );
 }

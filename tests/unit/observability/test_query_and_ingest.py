@@ -21,6 +21,7 @@ from swe.observability.query import (
     _decode_cursor,
     _encode_cursor,
     _is_mysql_query_timeout,
+    _load_run_list_page,
     _read_admitted_question,
     _read_pending_online,
     capabilities,
@@ -594,11 +595,11 @@ def test_observability_database_reuses_application_settings_with_utc(
     monkeypatch.setenv("SWE_AGENTOBS_DB_HOST", "ignored-old-db")
     config = get_observability_database_config()
     assert config == get_database_config().model_copy(
-        update={"time_zone": "+00:00"},
+        update={"time_zone": "+08:00"},
     )
 
 
-def test_manager_cannot_expand_source_scope_and_admin_can_be_explicit():
+def test_source_filter_is_limited_to_current_source_for_manager_and_admin():
     manager = SimpleNamespace(
         headers={"X-User-Role": "manager"},
         state=SimpleNamespace(
@@ -610,7 +611,6 @@ def test_manager_cannot_expand_source_scope_and_admin_can_be_explicit():
     with pytest.raises(HTTPException) as error:
         _authorized_sources(manager, ["source-b"])
     assert error.value.status_code == 403
-
     admin = SimpleNamespace(
         headers={"X-User-Role": "admin"},
         state=SimpleNamespace(
@@ -618,10 +618,39 @@ def test_manager_cannot_expand_source_scope_and_admin_can_be_explicit():
             effective_tenant_id="tenant-a",
         ),
     )
-    assert _authorized_sources(admin, ["source-b", "source-a"]) == [
-        "source-b",
-        "source-a",
-    ]
+    assert _authorized_sources(admin, ["source-a"]) == ["source-a"]
+    with pytest.raises(HTTPException) as error:
+        _authorized_sources(admin, ["source-b", "source-a"])
+    assert error.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_run_list_queries_all_tenants_in_the_current_source():
+    from swe.observability.store import ObservabilityStore
+
+    store = ObservabilityStore(SimpleNamespace())
+    store.count_run_candidates = AsyncMock(return_value=1)
+    store.list_runs = AsyncMock(return_value=[])
+    request = SimpleNamespace(
+        state=SimpleNamespace(effective_tenant_id="tenant-a"),
+    )
+    filters = {
+        "start_at": None,
+        "end_at": None,
+        "run_id": None,
+        "attempt_id": None,
+        "session_id": None,
+        "agent_id": None,
+        "status": None,
+        "min_duration_us": None,
+        "sort_by": "started_at",
+    }
+
+    await _load_run_list_page(store, request, ["source-a"], filters, 50, None)
+
+    for query in (store.count_run_candidates, store.list_runs):
+        assert query.await_args.kwargs["source_ids"] == ["source-a"]
+        assert "tenant_id" not in query.await_args.kwargs
 
 
 def test_cursor_validates_format_and_current_filters():
@@ -1068,7 +1097,7 @@ async def test_readiness_rejects_existing_tables_with_missing_schema_parts():
                     "SEQ_IN_INDEX": position,
                     "COLUMN_NAME": (
                         "wrong_column"
-                        if name == "uq_agentobs_event_slot"
+                        if name == "ix_agentobs_runs_source_time"
                         else column
                     ),
                 }
@@ -1090,8 +1119,8 @@ async def test_readiness_rejects_existing_tables_with_missing_schema_parts():
     readiness = await ObservabilityStore(connection).readiness()
     assert not readiness["ready"]
     assert readiness["missing_columns"]["swe_agentobs_runs"] == ["status"]
-    assert readiness["invalid_indexes"]["swe_agentobs_events"] == [
-        "uq_agentobs_event_slot",
+    assert readiness["invalid_indexes"]["swe_agentobs_runs"] == [
+        "ix_agentobs_runs_source_time",
     ]
 
 
@@ -1871,7 +1900,7 @@ async def test_run_assets_cursor_is_signed_and_bound_to_scope(monkeypatch):
     assert second.next_cursor is None
     assert store.list_run_assets.await_args_list[0].kwargs["before"] is None
     assert store.list_run_assets.await_args_list[1].kwargs["before"] == (
-        occurred_at.replace(tzinfo=None),
+        datetime(2026, 11, 17, 8),
         cursor_event_id,
     )
     with pytest.raises(HTTPException) as exc:

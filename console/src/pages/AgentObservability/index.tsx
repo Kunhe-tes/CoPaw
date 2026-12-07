@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, Select, Spin, Table, Tag } from "antd";
+import { Database, RefreshCw, Search } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { DEFAULT_SOURCE_ID } from "../../constants/identity";
+import ObservabilityNav from "./ObservabilityNav";
 import styles from "./index.module.less";
 import AttemptView from "./AttemptView";
 import RunOverview from "./RunOverview";
@@ -12,6 +14,7 @@ import RunOverview from "./RunOverview";
 type Run = {
   run_id: string;
   agent_key: string | null;
+  tenant_key?: string | null;
   chat_key?: string | null;
   session_key?: string | null;
   root_question_key?: string | null;
@@ -22,9 +25,9 @@ type Run = {
   llm_calls: number | null;
   request_attempt_count?: number | null;
   tool_calls: number | null;
+  error_span_count?: number | null;
   input_tokens: number | null;
   output_tokens: number | null;
-  projected_at?: string | null;
 };
 type RunList = {
   capture_enabled: boolean;
@@ -66,6 +69,29 @@ let returnPosition: {
   runId: string;
   scrollY: number;
 } | null = null;
+
+const runStatuses: Record<string, { color: string; label: string }> = {
+  running: { color: "processing", label: "执行中" },
+  waiting_approval: { color: "warning", label: "等待审批" },
+  succeeded: { color: "success", label: "成功" },
+  failed: { color: "error", label: "失败" },
+  timed_out: { color: "error", label: "超时" },
+  cancelled: { color: "default", label: "已取消" },
+};
+
+function RunStatus({ status }: { status: string | null | undefined }) {
+  const presentation = status ? runStatuses[status] : undefined;
+  return (
+    <Tag
+      color={presentation?.color}
+      title={status || undefined}
+      className={styles.runStatus}
+    >
+      <span aria-hidden="true" />
+      {presentation?.label ?? value(status)}
+    </Tag>
+  );
+}
 
 export default function AgentObservability() {
   const source = useIframeStore((s) => s.source);
@@ -276,24 +302,39 @@ function ObservabilityView({
     );
   return (
     <main ref={pageRef} className={styles.page}>
-      {runId ? (
-        <>
+      <ObservabilityNav
+        embedded={embedded}
+        source={source}
+        active={timelineReturn ? "sessions" : undefined}
+      />
+      {runId && (
+        <div className={styles.breadcrumb}>
           {back}
-          <h1>Run 摘要</h1>
-        </>
-      ) : (
-        <>
-          <h1>智能体观测</h1>
-          <p className={styles.viewSwitch}>
-            <span aria-current="page">执行记录</span>
-            <Link to={`/agent-observability/sessions${embedded}`}>
-              会话列表
-            </Link>
-          </p>
-          <p>执行记录 · 默认最近 24 小时，精确 ID 可查询历史</p>
-        </>
+          <span aria-hidden="true">/</span>执行详情
+        </div>
       )}
-      <p>当前 Source：{source}</p>
+      <div className={styles.sectionHead}>
+        <div>
+          <h1>{runId ? "Run 执行详情" : "执行记录"}</h1>
+          {detail && (
+            <p className={styles.subtitle}>
+              <code>{detail.run.run_id}</code> · Agent：
+              {value(detail.run.agent_key)} · 开始 {date(detail.run.started_at)}
+            </p>
+          )}
+          {!runId && (
+            <p className={styles.subtitle}>按完整 ID、状态或时间查找 Run</p>
+          )}
+        </div>
+        {!runId && (
+          <Button
+            icon={<RefreshCw size={14} />}
+            onClick={() => setRetry((count) => count + 1)}
+          >
+            刷新
+          </Button>
+        )}
+      </div>
       {(list ?? detail)?.capture_enabled === false && (
         <Alert
           type="info"
@@ -302,85 +343,127 @@ function ObservabilityView({
         />
       )}
       {!runId && (
-        <form className={styles.filters} onSubmit={submit}>
-          <label>
-            标识类型
-            <Select
-              aria-label="标识类型"
-              value={draft.idType}
-              onChange={(v) => setDraft({ ...draft, idType: v })}
-              options={["run_id", "attempt_id", "session_id"].map((v) => ({
-                value: v,
-                label: v
-                  .replace("_id", " ID")
-                  .replace(/^./, (c) => c.toUpperCase()),
-              }))}
-            />
-          </label>
-          <label>
-            完整 ID
-            <Input
-              value={draft.id}
-              onChange={(e) => setDraft({ ...draft, id: e.target.value })}
-            />
-          </label>
-          <label>
-            开始时间
-            <Input
-              type="datetime-local"
-              value={draft.start}
-              onChange={(e) => setDraft({ ...draft, start: e.target.value })}
-            />
-          </label>
-          <label>
-            结束时间
-            <Input
-              type="datetime-local"
-              value={draft.end}
-              onChange={(e) => setDraft({ ...draft, end: e.target.value })}
-            />
-          </label>
-          <label>
-            Run 状态
-            <Select
-              aria-label="Run 状态"
-              value={draft.status}
-              onChange={(v) => setDraft({ ...draft, status: v })}
-              options={[
-                { value: "", label: "全部" },
-                ...statuses.map((v) => ({ value: v, label: v })),
-              ]}
-            />
-          </label>
-          <label>
-            最短已知耗时（ms）
-            <Input
-              type="number"
-              min={0}
-              step={1}
-              value={draft.min_duration_ms}
-              onChange={(e) =>
-                setDraft({ ...draft, min_duration_ms: e.target.value })
+        <>
+          <div className={styles.scopeBar} aria-label="当前查询范围">
+            <Database size={15} aria-hidden="true" />
+            <strong>当前范围</strong>
+            <span>Source：{source}</span>
+            <span>
+              {params.get("id")
+                ? `完整 ID：${params.get("id")}`
+                : list?.window_start && list.window_end
+                ? `${date(list.window_start)} 至 ${date(list.window_end)}`
+                : "默认最近 24 小时"}
+            </span>
+          </div>
+          <form
+            className={`${styles.resultsPanel} ${styles.filters}`}
+            onSubmit={submit}
+          >
+            <h2 className={styles.filterHeading}>
+              <Search size={16} aria-hidden="true" />
+              执行查询
+            </h2>
+            <label>
+              标识类型
+              <Select
+                aria-label="标识类型"
+                value={draft.idType}
+                onChange={(v) => setDraft({ ...draft, idType: v })}
+                options={["run_id", "attempt_id", "session_id"].map((v) => ({
+                  value: v,
+                  label: v
+                    .replace("_id", " ID")
+                    .replace(/^./, (c) => c.toUpperCase()),
+                }))}
+              />
+            </label>
+            <label>
+              完整 ID
+              <Input
+                value={draft.id}
+                onChange={(e) => setDraft({ ...draft, id: e.target.value })}
+              />
+            </label>
+            <label>
+              Run 状态
+              <Select
+                aria-label="Run 状态"
+                value={draft.status}
+                onChange={(v) => setDraft({ ...draft, status: v })}
+                options={[
+                  { value: "", label: "全部" },
+                  ...statuses.map((v) => ({ value: v, label: v })),
+                ]}
+              />
+            </label>
+            <div className={styles.actions}>
+              <Button type="primary" htmlType="submit">
+                查询
+              </Button>
+              <Button onClick={reset}>重置</Button>
+            </div>
+            <details
+              className={styles.moreFilters}
+              open={
+                Boolean(
+                  params.get("start") ||
+                    params.get("end") ||
+                    params.get("min_duration_ms") ||
+                    params.get("sort_by") === "duration_us",
+                ) || undefined
               }
-            />
-          </label>
-          <label>
-            排序
-            <Select
-              aria-label="排序"
-              value={draft.sort_by}
-              onChange={(v) => setDraft({ ...draft, sort_by: v })}
-              options={[
-                { value: "started_at", label: "开始时间倒序" },
-                { value: "duration_us", label: "已知耗时倒序" },
-              ]}
-            />
-          </label>
-          <Button type="primary" htmlType="submit">
-            查询
-          </Button>
-          <Button onClick={reset}>重置</Button>
-        </form>
+            >
+              <summary>时间、耗时与排序</summary>
+              <div className={styles.advancedFields}>
+                <label>
+                  开始时间
+                  <Input
+                    type="datetime-local"
+                    value={draft.start}
+                    onChange={(e) =>
+                      setDraft({ ...draft, start: e.target.value })
+                    }
+                  />
+                </label>
+                <label>
+                  结束时间
+                  <Input
+                    type="datetime-local"
+                    value={draft.end}
+                    onChange={(e) =>
+                      setDraft({ ...draft, end: e.target.value })
+                    }
+                  />
+                </label>
+                <label>
+                  最短已知耗时（ms）
+                  <Input
+                    type="number"
+                    min={0}
+                    step={1}
+                    value={draft.min_duration_ms}
+                    onChange={(e) =>
+                      setDraft({ ...draft, min_duration_ms: e.target.value })
+                    }
+                  />
+                </label>
+                <label>
+                  排序
+                  <Select
+                    aria-label="排序"
+                    value={draft.sort_by}
+                    onChange={(v) => setDraft({ ...draft, sort_by: v })}
+                    options={[
+                      { value: "started_at", label: "开始时间倒序" },
+                      { value: "duration_us", label: "已知耗时倒序" },
+                    ]}
+                  />
+                </label>
+              </div>
+            </details>
+          </form>
+        </>
       )}
       {error === "missing" ? (
         <div className={styles.state}>
@@ -412,89 +495,79 @@ function ObservabilityView({
       ) : detail ? (
         <>
           <section className={styles.summary} aria-label="Run 摘要">
-            <div className={styles.runIdentity}>
-              <span>Run ID</span>
-              <strong className={styles.mono}>{detail.run.run_id}</strong>
+            <div>
+              <span>状态与数据质量</span>
+              <div className={styles.statusGroup}>
+                <RunStatus status={detail.run.status} />
+                <Tag>{value(detail.run.quality)}</Tag>
+              </div>
             </div>
             <div>
-              <span>状态</span>
-              <Tag
-                color={
-                  detail.run.status === "failed" ||
-                  detail.run.status === "timed_out"
-                    ? "error"
-                    : detail.run.status === "succeeded"
-                    ? "success"
-                    : "default"
-                }
-              >
-                {value(detail.run.status)}
-              </Tag>
-            </div>
-            <div>
-              <span>Agent</span>
-              <strong>{value(detail.run.agent_key)}</strong>
-            </div>
-            <div>
-              <span>开始时间</span>
-              <strong>{date(detail.run.started_at)}</strong>
-            </div>
-            <div>
-              <span>耗时</span>
+              <span>已知耗时</span>
               <strong>{duration(detail.run.duration_us)}</strong>
             </div>
             <div>
               <span>模型逻辑调用</span>
               <strong>{value(detail.run.llm_calls)}</strong>
-            </div>
-            <div>
-              <span>模型请求次数</span>
-              <strong>{value(detail.run.request_attempt_count)}</strong>
+              <small>
+                <span>模型请求次数</span>
+                <b>{value(detail.run.request_attempt_count)}</b>
+              </small>
             </div>
             <div>
               <span>工具调用</span>
               <strong>{value(detail.run.tool_calls)}</strong>
             </div>
             <div>
-              <span>输入 Tokens</span>
-              <strong>{observedTokens(detail.run.input_tokens)}</strong>
+              <span>Tokens</span>
+              <small>
+                <span>输入 Tokens</span>
+                <b>{observedTokens(detail.run.input_tokens)}</b>
+              </small>
+              <small>
+                <span>输出 Tokens</span>
+                <b>{observedTokens(detail.run.output_tokens)}</b>
+              </small>
             </div>
             <div>
-              <span>输出 Tokens</span>
-              <strong>{observedTokens(detail.run.output_tokens)}</strong>
+              <span>异常节点</span>
+              <strong>{value(detail.run.error_span_count)}</strong>
             </div>
-            <footer className={styles.summaryActions}>
-              <Button danger onClick={() => setExceptionRequest((n) => n + 1)}>
-                查看异常列表
-              </Button>
-              {detail.run.chat_key && (
-                <Button
-                  onClick={() => {
-                    const query = new URLSearchParams(
-                      embedded ? { hideMenu: "true" } : {},
-                    );
-                    if (detail.run.root_question_key) {
-                      query.set("focus", detail.run.root_question_key);
-                    }
-                    navigate(
-                      `/agent-observability/sessions/${encodeURIComponent(
-                        detail.run.chat_key || "",
-                      )}?${query}`,
-                    );
-                  }}
-                >
-                  打开会话时间线
-                </Button>
-              )}
-            </footer>
           </section>
+          <div className={styles.summaryActions}>
+            <Button danger onClick={() => setExceptionRequest((n) => n + 1)}>
+              查看异常列表
+            </Button>
+            {detail.run.chat_key && (
+              <Button
+                onClick={() => {
+                  const query = new URLSearchParams(embedded);
+                  if (detail.run.tenant_key && detail.run.agent_key) {
+                    query.set("tenant_id", detail.run.tenant_key);
+                    query.set("agent_id", detail.run.agent_key);
+                  }
+                  if (detail.run.root_question_key)
+                    query.set("focus", detail.run.root_question_key);
+                  navigate(
+                    `/agent-observability/sessions/${encodeURIComponent(
+                      detail.run.chat_key || "",
+                    )}?${query}`,
+                  );
+                }}
+              >
+                打开会话时间线
+              </Button>
+            )}
+          </div>
+          {detail.run.status === "waiting_approval" && (
+            <Alert showIcon type="warning" message="Run 正在等待审批" />
+          )}
           <AttemptView
             runId={detail.run.run_id}
             attempts={detail.attempts}
             sourceKey={scope}
             exceptionRequest={exceptionRequest}
             runStatus={detail.run.status}
-            projectedAt={detail.run.projected_at || null}
             onRunRefresh={(run, attempts) =>
               setDetail((old) =>
                 old ? { ...old, run: run as Run, attempts } : old,
@@ -509,98 +582,112 @@ function ObservabilityView({
             start={list?.window_start || ""}
             end={list?.window_end || ""}
           />
-          <Table<Run>
-            rowKey="run_id"
-            dataSource={list?.items}
-            onRow={(run) => ({
-              tabIndex: 0,
-              "aria-label": `打开 Run ${run.run_id}`,
-              className: styles.runRow,
-              onClick: () => openRun(run.run_id),
-              onKeyDown: (event) => {
-                if (event.target !== event.currentTarget) return;
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  openRun(run.run_id);
-                }
-              },
-            })}
-            pagination={false}
-            scroll={{ x: 960 }}
-            locale={{
-              emptyText: (
-                <span>
-                  当前时间范围内暂无执行记录{" "}
-                  <Button onClick={reset}>清除筛选</Button>
-                </span>
-              ),
-            }}
-            columns={[
-              { title: "开始时间", render: (_, r) => date(r.started_at) },
-              { title: "Agent", render: (_, r) => value(r.agent_key) },
-              { title: "状态", render: (_, r) => <Tag>{value(r.status)}</Tag> },
-              {
-                title: "数据质量",
-                render: (_, r) => <Tag>{value(r.quality)}</Tag>,
-              },
-              { title: "耗时", render: (_, r) => duration(r.duration_us) },
-              { title: "调用", render: (_, r) => calls(r) },
-              { title: "Tokens", render: (_, r) => tokens(r) },
-              {
-                title: "Run ID",
-                render: (_, r) => (
-                  <Link
-                    id={`run-${r.run_id}`}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      openRun(r.run_id);
-                    }}
-                    to={`/agent-observability/runs/${encodeURIComponent(
-                      r.run_id,
-                    )}${embedded}`}
-                  >
-                    {r.run_id}
-                  </Link>
+          <section className={styles.resultsPanel} aria-label="Run 列表">
+            <div className={styles.tableBar}>
+              <strong>Run 查询结果</strong>
+              <span>
+                {params.get("sort_by") === "duration_us"
+                  ? "已知耗时倒序"
+                  : "开始时间倒序"}
+              </span>
+              <span>本页 {list?.items.length || 0} 条</span>
+            </div>
+            <Table<Run>
+              rowKey="run_id"
+              dataSource={list?.items}
+              onRow={(run) => ({
+                tabIndex: 0,
+                "aria-label": `打开 Run ${run.run_id}`,
+                className: styles.runRow,
+                onClick: () => openRun(run.run_id),
+                onKeyDown: (event) => {
+                  if (event.target !== event.currentTarget) return;
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    openRun(run.run_id);
+                  }
+                },
+              })}
+              pagination={false}
+              scroll={{ x: 960 }}
+              locale={{
+                emptyText: (
+                  <span>
+                    当前时间范围内暂无执行记录{" "}
+                    <Button onClick={reset}>清除筛选</Button>
+                  </span>
                 ),
-              },
-            ]}
-          />
-          <div className={styles.pagination}>
-            <span>本页 {list?.items.length || 0} 条</span>
-            <Button
-              disabled={!params.has("previous")}
-              onClick={() => {
-                const next = new URLSearchParams(location.search);
-                const previous = next.getAll("previous");
-                const cursor = previous.pop();
-                next.delete("previous");
-                previous.forEach((v) => next.append("previous", v));
-                if (cursor) next.set("cursor", cursor);
-                else next.delete("cursor");
-                updateQuery(next);
               }}
-            >
-              上一页
-            </Button>
-            <Button
-              disabled={!list?.next_cursor}
-              onClick={() => {
-                const next = new URLSearchParams(location.search);
-                next.append("previous", next.get("cursor") || "");
-                if (!next.get("id")) {
-                  if (!next.get("start") && list?.window_start)
-                    next.set("window_start", list.window_start);
-                  if (!next.get("end") && list?.window_end)
-                    next.set("window_end", list.window_end);
-                }
-                next.set("cursor", list!.next_cursor!);
-                updateQuery(next);
-              }}
-            >
-              下一页
-            </Button>
-          </div>
+              columns={[
+                {
+                  title: "Run ID",
+                  render: (_, r) => (
+                    <Link
+                      className={styles.mono}
+                      id={`run-${r.run_id}`}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        openRun(r.run_id);
+                      }}
+                      to={`/agent-observability/runs/${encodeURIComponent(
+                        r.run_id,
+                      )}${embedded}`}
+                    >
+                      {r.run_id}
+                    </Link>
+                  ),
+                },
+                { title: "开始时间", render: (_, r) => date(r.started_at) },
+                { title: "Agent", render: (_, r) => value(r.agent_key) },
+                {
+                  title: "状态",
+                  render: (_, r) => <RunStatus status={r.status} />,
+                },
+                {
+                  title: "数据质量",
+                  render: (_, r) => <Tag>{value(r.quality)}</Tag>,
+                },
+                { title: "耗时", render: (_, r) => duration(r.duration_us) },
+                { title: "调用", render: (_, r) => calls(r) },
+                { title: "Tokens", render: (_, r) => tokens(r) },
+              ]}
+            />
+            <div className={styles.pagination}>
+              <Button
+                disabled={!params.has("previous")}
+                onClick={() => {
+                  const next = new URLSearchParams(location.search);
+                  const previous = next.getAll("previous");
+                  const cursor = previous.pop();
+                  next.delete("previous");
+                  previous.forEach((v) => next.append("previous", v));
+                  if (cursor) next.set("cursor", cursor);
+                  else next.delete("cursor");
+                  updateQuery(next);
+                }}
+              >
+                上一页
+              </Button>
+              <Button
+                disabled={!list?.next_cursor}
+                onClick={() => {
+                  const next = new URLSearchParams(location.search);
+                  next.append("previous", next.get("cursor") || "");
+                  if (!next.get("id")) {
+                    if (!next.get("start") && list?.window_start)
+                      next.set("window_start", list.window_start);
+                    if (!next.get("end") && list?.window_end)
+                      next.set("window_end", list.window_end);
+                  }
+                  next.set("cursor", list!.next_cursor!);
+                  updateQuery(next);
+                }}
+              >
+                下一页
+              </Button>
+            </div>
+          </section>
         </>
       )}
     </main>

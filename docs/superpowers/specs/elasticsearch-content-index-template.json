@@ -44,6 +44,15 @@
         "span_id": {
           "type": "keyword"
         },
+        "tool_key": {
+          "type": "keyword"
+        },
+        "approval_request_id": {
+          "type": "keyword"
+        },
+        "fact_type": {
+          "type": "keyword"
+        },
         "direction": {
           "type": "keyword"
         },

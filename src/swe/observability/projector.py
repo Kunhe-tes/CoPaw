@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Bounded inbox validation and idempotent event projection."""
+"""Deprecated legacy inbox projector retained for old test compatibility.
+
+The application runtime no longer starts this projector. Current metadata
+ingestion writes complete snapshots directly to the four observability tables.
+"""
 
 from __future__ import annotations
 
@@ -7,16 +11,20 @@ import asyncio
 import json
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from .emitter import COMPACTION_STRATEGIES, _project
 from .diagnostics import diagnostic_flags
+from .models import LOG_TIMESTAMP_FIELDS, OBSERVABILITY_TIMEZONE
 from .store import ObservabilityStore, SPAN_DIAGNOSTICS_SELECT
 
 _MAX_BATCH = 32
 _BACKFILL_INTERVAL_BATCHES = 8
+_LOCAL_LOG_TIMESTAMP = re.compile(
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}",
+)
 _EVENT_NAMES = frozenset(
     {
         "run.accepted",
@@ -136,13 +144,15 @@ class _RowWriteError(Exception):
         self.errno = errno
 
 
-def _timestamp(value: Any) -> datetime:
+def _timestamp(value: Any, *, allow_log_time: bool = False) -> datetime:
     if not isinstance(value, str):
         raise ValueError("timestamp missing")
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.tzinfo is None:
-        raise ValueError("timestamp timezone missing")
-    return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        if not allow_log_time or not _LOCAL_LOG_TIMESTAMP.fullmatch(value):
+            raise ValueError("timestamp timezone missing")
+        parsed = parsed.replace(tzinfo=OBSERVABILITY_TIMEZONE)
+    return parsed.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None)
 
 
 def _attempt_interval_union_us(rows: list[dict[str, Any]]) -> int | None:
@@ -203,6 +213,23 @@ def _validate_payload(raw: str) -> dict[str, Any]:
     event = _project_payload(raw)
     _validate_protocol(event)
     _validate_event_fields(event)
+    sub_ms = event.pop("occurred_at_sub_ms_us", 0)
+    if type(sub_ms) is not int or not 0 <= sub_ms < 1000:
+        raise ValueError("invalid_occurred_at_sub_ms_us")
+    for key in LOG_TIMESTAMP_FIELDS:
+        if key in event:
+            timestamp = _timestamp(event[key], allow_log_time=True)
+            if key == "occurred_at" and sub_ms:
+                if not _LOCAL_LOG_TIMESTAMP.fullmatch(event[key]):
+                    raise ValueError("invalid_occurred_at_sub_ms_us")
+                timestamp = timestamp.replace(
+                    microsecond=timestamp.microsecond + sub_ms,
+                )
+            event[key] = timestamp.replace(
+                tzinfo=OBSERVABILITY_TIMEZONE,
+            ).isoformat(
+                timespec="microseconds",
+            )
     if event["event_name"] == "observer.health":
         _validate_health_event(event)
         return event
@@ -227,11 +254,17 @@ def _validate_event_fields(event: dict[str, Any]) -> None:
     if name == "approval.resolved":
         if event["decision"] not in _APPROVAL_DECISIONS:
             raise ValueError("invalid_approval_decision")
-    if name == "span.ended":
+    if name == "span.ended" and event["schema_version"] == 1:
         quality = event.get("quality")
         if not isinstance(quality, dict) or any(
             key in quality and not isinstance(quality[key], bool)
             for key in ("start_observed", "end_observed")
+        ):
+            raise ValueError("invalid_span_quality")
+    if name == "span.ended" and event["schema_version"] == 2:
+        if event.get("quality") != "complete" or not isinstance(
+            event.get("capture_quality"),
+            dict,
         ):
             raise ValueError("invalid_span_quality")
     if name in {"attempt.ended", "span.ended", "subagent.ended"}:
@@ -273,8 +306,19 @@ def _project_payload(raw: str) -> dict[str, Any]:
 
 
 def _validate_protocol(event: dict[str, Any]) -> None:
-    if event["schema_version"] != 1:
+    if event["schema_version"] not in {1, 2}:
         raise ValueError("unsupported_schema")
+    if event["schema_version"] == 2 and event.get("record_type") not in {
+        "run_snapshot",
+        "attempt_snapshot",
+        "span_snapshot",
+        "fact_event",
+    }:
+        raise ValueError("invalid_record_type")
+    if event["schema_version"] == 2:
+        from .emitter import _validate_projected_event
+
+        _validate_projected_event(event)
     if event["event_name"] not in _EVENT_NAMES:
         raise ValueError("unsupported_event")
     for key in (
@@ -632,6 +676,14 @@ def _semantic_json(event: dict[str, Any]) -> str:
     semantic = {
         key: value for key, value in event.items() if key not in provenance
     }
+    # The log format preserves event order and rounds Run start to milliseconds.
+    for key in LOG_TIMESTAMP_FIELDS:
+        if key in semantic:
+            timestamp = _timestamp(semantic[key], allow_log_time=True)
+            precision = (
+                "microseconds" if key == "occurred_at" else "milliseconds"
+            )
+            semantic[key] = timestamp.isoformat(timespec=precision)
     return json.dumps(
         semantic,
         sort_keys=True,
@@ -733,7 +785,7 @@ class InboxProjector:
             async with self.connection.transaction() as session:
                 return await session.execute(
                     "UPDATE swe_agentobs_inbox SET processing_state=2, "
-                    "processed_at=UTC_TIMESTAMP(6), reason_code=%s, "
+                    "processed_at=CURRENT_TIMESTAMP(6), reason_code=%s, "
                     "payload_text=NULL, pending_run_id=NULL "
                     "WHERE ingest_id=%s AND processing_state=0",
                     (f"projection_sql_error:{exc.errno}", exc.ingest_id),
@@ -841,7 +893,7 @@ class InboxProjector:
         elif event is not None and state == 2 and reason is None:
             reason = "event_not_inserted"
         await session.execute(
-            "UPDATE swe_agentobs_inbox SET processing_state = %s, processed_at = UTC_TIMESTAMP(6), "
+            "UPDATE swe_agentobs_inbox SET processing_state = %s, processed_at = CURRENT_TIMESTAMP(6), "
             "reason_code = %s, event_id = %s, payload_text = NULL, pending_run_id = NULL "
             "WHERE ingest_id = %s",
             (

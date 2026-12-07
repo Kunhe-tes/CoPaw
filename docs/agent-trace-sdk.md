@@ -30,7 +30,7 @@ AGENT_TRACE_EXPORTER=console
 swe.admission；语义装饰器继续自动设置操作名。scheduled 和缺少业务标识的
 请求通过统一策略跳过嵌套 SDK 采集。
 
-主 Agent chat 在实际模型调用处采集 messages、tools、tool_choice，成功输出
+主 Agent chat 在实际模型调用处采集最后一条格式化消息、tools、tool_choice，成功输出
 保留 text/tool_use 结构（ID、名称、参数），异常或取消保留最后有界快照。
 流式快照只保留一份，收尾时脱敏与序列化。二进制、多模态载荷和 Msg.metadata
 不导出。根 Span 另记录整轮输入与按消息 ID 更新的 assistant 输出，忽略工具

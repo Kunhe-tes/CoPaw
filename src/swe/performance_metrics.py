@@ -48,7 +48,12 @@ _SESSION_QUANTITIES = (
 _COUNTERS += tuple(
     f"{operation}_failures" for operation in _STORAGE_OPERATIONS
 )
-_CONTENT_KINDS = ("chat_message", "model_io")
+_CONTENT_KINDS = (
+    "chat_message",
+    "model_io",
+    "tool_io",
+    "approval_context",
+)
 _COUNTERS += tuple(f"content_{kind}_written" for kind in _CONTENT_KINDS)
 _CONTENT_DROP_REASONS = (
     "budget",
@@ -56,6 +61,7 @@ _CONTENT_DROP_REASONS = (
     "connection",
     "encoding",
     "http",
+    "oversize",
     "shutdown",
     "timeout",
     "unexpected",
@@ -80,6 +86,8 @@ _STREAM_STAGES = (
 _STREAM_STAGES += (
     "content_chat_message_write",
     "content_model_io_write",
+    "content_tool_io_write",
+    "content_approval_context_write",
     "content_chat_message_search_visible",
 )
 
