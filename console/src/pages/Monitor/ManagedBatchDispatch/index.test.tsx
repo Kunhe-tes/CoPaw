@@ -605,7 +605,20 @@ it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async ()
   const row = matches.map((node) => node.closest("button")).find(Boolean);
   expect(row).not.toBeNull();
   fireEvent.contextMenu(row as HTMLElement);
-  fireEvent.click(await screen.findByText("关注 L4"));
+  const menu = await screen.findByRole("menu", { name: "右键测试任务" });
+  const priority = within(menu).getByRole("menuitem", { name: "设置优先级" });
+  expect(within(menu).getAllByRole("menuitem")).toHaveLength(2);
+  expect(screen.queryByRole("menuitem", { name: "关注 L4" })).toBeNull();
+  fireEvent.mouseEnter(priority);
+  expect(
+    within(
+      await screen.findByRole("menuitem", { name: /不关注/ }),
+    ).getByLabelText("当前等级"),
+  ).toBeInTheDocument();
+  expect(
+    within(menu).getByRole("menuitem", { name: /设置占用 Worker 比例.*100%/ }),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("menuitem", { name: "关注 L4" }));
   await waitFor(() =>
     expect(api.follow).toHaveBeenCalledWith("bank", "batch-ctx", 4),
   );
@@ -622,7 +635,9 @@ it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async ()
     key: "F10",
     shiftKey: true,
   });
-  fireEvent.click(await screen.findByText("最大占用 Worker 比例…"));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: /设置占用 Worker 比例/ }),
+  );
   const input = await screen.findByLabelText("最大占用 Worker 比例");
   expect(input).toHaveValue("100");
   fireEvent.change(input, { target: { value: "37" } });

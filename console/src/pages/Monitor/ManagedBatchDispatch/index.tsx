@@ -16,11 +16,13 @@ import {
   Spin,
   Tag,
   message,
+  type MenuProps,
 } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
-import { RefreshCw } from "lucide-react";
+import { Check, ChevronRight, RefreshCw } from "lucide-react";
 import {
   managedBatchBoard,
+  type ManagedBatch,
   type ManagedRetryResult,
 } from "../../../api/modules/managedBatchBoard";
 import { useIframeStore } from "../../../stores/iframeStore";
@@ -28,6 +30,7 @@ import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
+import actionStyles from "./batchActions.module.less";
 import { batchPriority, batchStatusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
 import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
@@ -47,6 +50,48 @@ const followFilterOptions = [
   { value: "4", label: "关注 L4" },
   { value: "5", label: "关注 L5" },
 ];
+
+function editableWorkerRatio(item: ManagedBatch) {
+  return item.batch_worker_ratio_editable ? item.batch_worker_ratio : undefined;
+}
+
+function canOpenBatchMenu(item: ManagedBatch, temporary: boolean) {
+  return (
+    !temporary &&
+    (typeof item.batch_follow_level === "number" ||
+      typeof editableWorkerRatio(item) === "number")
+  );
+}
+
+function batchMenuItems(item: ManagedBatch): MenuProps["items"] {
+  const items: NonNullable<MenuProps["items"]> = [];
+  if (typeof item.batch_follow_level === "number") {
+    items.push({
+      key: "priority",
+      label: "设置优先级",
+      popupClassName: actionStyles.priority,
+      children: followLevelOptions.map(({ value, label }) => ({
+        key: String(value),
+        label,
+        className:
+          value === item.batch_follow_level ? actionStyles.current : undefined,
+        extra:
+          value === item.batch_follow_level ? (
+            <Check size={16} role="img" aria-label="当前等级" />
+          ) : null,
+      })),
+    });
+  }
+  const ratio = editableWorkerRatio(item);
+  if (typeof ratio === "number") {
+    items.push({
+      key: "worker-ratio",
+      label: "设置占用 Worker 比例",
+      extra: <span className={actionStyles.ratio}>{ratio}%</span>,
+    });
+  }
+  return items;
+}
 
 /** 关注筛选转成看板接口的等级区间；空值表示不筛选。 */
 function followRange(value: string) {
@@ -435,7 +480,12 @@ function Board({ source, actor }: { source: string; actor: string }) {
                   key={item.batch_id}
                   trigger={["contextMenu"]}
                   autoFocus
-                  open={!temporary && menuBatch === item.batch_id}
+                  destroyOnHidden
+                  overlayClassName={actionStyles.menu}
+                  open={
+                    canOpenBatchMenu(item, temporary) &&
+                    menuBatch === item.batch_id
+                  }
                   onOpenChange={(open) =>
                     setMenuBatch((current) =>
                       open
@@ -445,31 +495,24 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         : current,
                     )
                   }
-                  disabled={
-                    temporary ||
-                    (typeof item.batch_follow_level !== "number" &&
-                      !item.batch_worker_ratio_editable)
-                  }
+                  disabled={!canOpenBatchMenu(item, temporary)}
                   menu={{
-                    items: [
-                      ...(typeof item.batch_follow_level === "number"
-                        ? followLevelOptions.map((option) => ({
-                            key: String(option.value),
-                            label: option.label,
-                          }))
-                        : []),
-                      ...(item.batch_worker_ratio_editable &&
-                      typeof item.batch_worker_ratio === "number"
-                        ? [
-                            {
-                              key: "worker-ratio",
-                              label: "最大占用 Worker 比例…",
-                            },
-                          ]
-                        : []),
-                    ],
+                    "aria-label": item.job_name || "未命名任务",
+                    items: batchMenuItems(item),
+                    expandIcon: <ChevronRight size={14} aria-hidden="true" />,
+                    triggerSubMenuAction: "hover",
                     selectable: true,
                     selectedKeys: [String(item.batch_follow_level ?? 0)],
+                    onKeyDown: (event) => {
+                      if (
+                        event.key === "Escape" &&
+                        event.target instanceof Node &&
+                        !event.currentTarget.contains(event.target)
+                      ) {
+                        // The submenu handles Escape before the outer Dropdown.
+                        event.stopPropagation();
+                      }
+                    },
                     onClick: ({ key }: { key: string }) => {
                       setMenuBatch(null);
                       if (
@@ -488,10 +531,18 @@ function Board({ source, actor }: { source: string; actor: string }) {
                 >
                   <button
                     type="button"
+                    aria-haspopup={
+                      canOpenBatchMenu(item, temporary) ? "menu" : undefined
+                    }
+                    aria-expanded={
+                      canOpenBatchMenu(item, temporary)
+                        ? menuBatch === item.batch_id
+                        : undefined
+                    }
                     onClick={() => setSelected(item.batch_id)}
                     onKeyDown={(event) => {
                       if (
-                        !temporary &&
+                        canOpenBatchMenu(item, temporary) &&
                         (event.key === "ContextMenu" ||
                           (event.shiftKey && event.key === "F10"))
                       ) {
