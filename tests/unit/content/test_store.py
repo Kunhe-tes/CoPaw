@@ -89,6 +89,9 @@ async def test_tool_and_approval_documents_round_trip_with_stable_identity():
         "tool_io",
         "approval_context",
     ]
+    assert {item["partition_at"] for item in writes} == {
+        "2026-11-30T17:00:00",
+    }
     assert writes[0]["tool_key"] == "shell"
     assert writes[1]["approval_request_id"] == "approval-id"
     assert writes[1]["fact_type"] == "requested"
@@ -118,12 +121,15 @@ async def test_conditionally_writes_chat_before_model_and_reads_by_template():
     ) as client:
         async with ContentStore(client) as store:
             contents = {"messages": [{"content": "原值"}]}
+            occurred_at = NOW.replace(microsecond=123456)
             for document, payload in [
                 (model(), contents),
                 (chat(), {"text": "visible"}),
                 (model(), contents),
             ]:
-                lease = store.reserve(document)
+                lease = store.reserve(
+                    replace(document, occurred_at=occurred_at),
+                )
                 assert lease.grow(256)
                 assert lease.submit(payload)
             await store.join()
@@ -133,7 +139,10 @@ async def test_conditionally_writes_chat_before_model_and_reads_by_template():
                 "model_io",
             ]
             assert {item["partition_at"] for item in writes} == {
-                "2026-11-30T17:00:00+00:00",
+                "2026-11-30T17:00:00",
+            }
+            assert {item["occurred_at"] for item in writes} == {
+                "2026-11-30T17:00:00.123456+00:00",
             }
             assert await store.read_model(model()) == contents
             stored[f"/swe-content-v1/_doc/{model().document_id}"][
@@ -386,7 +395,7 @@ async def test_cross_day_revision_sends_original_partition_and_external_version(
             {"op_type": "create"},
         ]
         assert {item["partition_at"] for _, item in writes} == {
-            "2026-11-30T17:00:00+00:00",
+            "2026-11-30T17:00:00",
         }
         assert writes[0][1]["occurred_at"] == "2026-12-01T17:00:00+00:00"
     finally:

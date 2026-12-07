@@ -89,8 +89,10 @@ COMPACTION_STRATEGIES = frozenset(
 MODEL_IO_STATES = frozenset(
     {
         "saved",
+        "queued",
         "partial",
         "dropped",
+        "oversize",
         "disabled",
         "unsupported",
         "unavailable",

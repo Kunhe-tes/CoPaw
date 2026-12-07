@@ -1746,6 +1746,33 @@ def test_nested_metrics_preserve_delay_ms_but_drop_unknown_keys():
     assert record["metrics"] == {"delay_ms": 250}
 
 
+def test_emitter_preserves_model_io_capture_states():
+    stream = io.StringIO()
+    emitter = JsonlEmitter(EmitterConfig(), stream=stream)
+    obs = Observability(emitter)
+    context = obs.prepare_run(
+        scope=Scope("service", "source", "tenant", "agent"),
+        enabled=True,
+    )
+    with bind_context(context):
+        span = obs.span("LLM", "chat", name="model.call")
+        assert span is not None
+        span.end(
+            status="succeeded",
+            model_io_state="queued",
+            model_io_input_state="oversize",
+            model_io_output_state="queued",
+            model_io_output_es_doc_id="a" * 64,
+        )
+    assert emitter.close() == 0
+    ended = json.loads(stream.getvalue().splitlines()[-1])
+    assert ended["event_name"] == "span.ended"
+    assert ended["model_io_state"] == "queued"
+    assert ended["model_io_input_state"] == "oversize"
+    assert ended["model_io_output_state"] == "queued"
+    assert ended["model_io_output_es_doc_id"] == "a" * 64
+
+
 def test_emit_raw_forwards_child_lines_and_rejects_bad_payloads():
     """worker 转发验证正式协议，并再次应用元数据白名单。"""
     stream = io.StringIO()
