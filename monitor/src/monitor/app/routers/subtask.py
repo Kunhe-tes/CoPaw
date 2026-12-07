@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from ..models.subtask import (
     ExecutionAsyncStatusResponse,
+    FactoryStatisticsSyncResponse,
     FailedExecutionRerunRequest,
     FailedExecutionRerunResponse,
     SubtaskCreateRequest,
@@ -68,6 +69,7 @@ async def create_subtask(
             notification_content_zhaohu=request.notification_content_zhaohu,
             need_notification=request.need_notification,
             has_main_task=request.has_main_task,
+            has_plan_task=request.has_plan_task,
             template_id=request.template_id,
             result_id=request.result_id,
             status=request.status,
@@ -126,6 +128,21 @@ async def sync_execution_async_status(
         return await sync_service.sync_execution_async_status()
     except Exception as e:
         logger.error("Failed to sync execution async_status: %s", e)
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.post(
+    "/executions/sync-factory-statistics",
+    response_model=FactoryStatisticsSyncResponse,
+)
+async def sync_factory_execution_statistics(
+    sync_service: SyncService = Depends(get_sync_service),
+) -> FactoryStatisticsSyncResponse:
+    """Sync recent execution time and token statistics from factory logs."""
+    try:
+        return await sync_service.sync_factory_execution_statistics()
+    except Exception as e:
+        logger.error("Failed to sync factory execution statistics: %s", e)
         raise HTTPException(status_code=500, detail=str(e))
 
 
