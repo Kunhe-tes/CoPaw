@@ -36,6 +36,16 @@ def pool_name(pool):
     return f"{label(pool['provider_id'])} / {label(pool['model_id'])}"
 
 
+def batch_time(value, slot, clock_format):
+    if not value:
+        return "—"
+    local = datetime.fromisoformat(value).astimezone(ZONE)
+    clock = local.strftime(clock_format)
+    return (
+        clock if local.date() == slot.date() else f"{local:%Y-%m-%d} {clock}"
+    )
+
+
 def batch_lines(batch):
     slot = datetime.fromisoformat(batch["logical_fire_at"]).astimezone(ZONE)
     level = int(batch.get("follow_level") or 0)
@@ -46,20 +56,26 @@ def batch_lines(batch):
     )
     finished_at = batch.get("finished_at")
     if batch["status"] in {"completed", "failed"} and finished_at:
-        finished = datetime.fromisoformat(finished_at).astimezone(ZONE)
-        time_format = (
-            "%H:%M" if finished.date() == slot.date() else "%Y-%m-%d %H:%M"
-        )
-        first += f" · 结束 {finished:{time_format}}"
+        first += f" · 结束 {batch_time(finished_at, slot, '%H:%M')}"
     if batch["status"] == "unavailable":
         return [first]
+    started = batch_time(batch.get("started_at"), slot, "%H:%M:%S")
+    first_finished = batch_time(
+        batch.get("first_finished_at"),
+        slot,
+        "%H:%M:%S",
+    )
     done, total = batch["done_count"], batch["member_count"]
     rate = f"{done / total * 100:.1f}".removesuffix(".0")
     progress = " · ".join(
         f"{name} {batch[key]}" for key, name in PROGRESS_FIELDS
     )
     workers = batch["workers"]
-    lines = [first, f"进度 {done}/{total}（{rate}%） · {progress}"]
+    lines = [
+        first,
+        f"开始 {started} · 首次完成 {first_finished}",
+        f"进度 {done}/{total}（{rate}%） · {progress}",
+    ]
     lines.extend(
         [
             f"本批 Worker 占用 · {pool_name(pool)} {pool['occupied']}"

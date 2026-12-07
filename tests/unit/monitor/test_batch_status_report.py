@@ -9,6 +9,11 @@ from monitor.app.services.cron.batch_status_report import (
     report_window,
     reportable,
 )
+from tests.unit.scheduler.test_managed_batch_retry import (
+    failed_batch,
+    retry_body,
+)
+from tests.unit.scheduler.test_managed_cron_callbacks import callback_setup
 
 
 @pytest.mark.asyncio
@@ -72,6 +77,55 @@ async def test_snapshot_preserves_batch_finished_at():
         datetime(2026, 11, 24, 4, tzinfo=timezone.utc),
     )
     assert snapshot["batches"][0]["finished_at"] == "2026-11-24T03:25:00+00:00"
+
+
+@pytest.mark.asyncio
+async def test_snapshot_keeps_initial_batch_timings_during_retry(
+    callback_setup,
+    monkeypatch,
+):
+    from monitor.app.services.cron import batch_status_report
+    from scheduler.app.services.cron.managed.batch_retry import (
+        BatchRetryService,
+    )
+
+    db = callback_setup[0]
+    caller, batch_id = await failed_batch(callback_setup)
+    await db.execute("UPDATE swe_cron_job_states SET batch_follow_level=3")
+    await db.execute(
+        "UPDATE swe_cron_managed_dispatch_events SET occurred_at='2026-10-16 01:02:30' "
+        "WHERE event_type='dispatching'",
+    )
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET finished_at='2026-10-16 01:29:07', settled_at=NULL",
+    )
+    monkeypatch.setattr(
+        batch_status_report,
+        "batch_activity",
+        AsyncMock(return_value={}),
+    )
+    monkeypatch.setattr(
+        batch_status_report,
+        "model_pools",
+        AsyncMock(return_value=[]),
+    )
+    retry = BatchRetryService(db)
+    await retry.retry(
+        caller,
+        batch_id,
+        retry_body(await retry.preview(caller, batch_id)),
+    )
+    snapshot = await collect(
+        db,
+        "bank",
+        date(2026, 10, 16),
+        datetime(2026, 10, 16, 3, tzinfo=timezone.utc),
+    )
+    (batch,) = snapshot["batches"]
+    assert batch["status"] == "pending"
+    assert batch["started_at"] == "2026-10-16T01:02:30+00:00"
+    assert batch["first_finished_at"] == "2026-10-16T01:29:07+00:00"
+    assert batch["finished_at"] is None
 
 
 def test_business_window_preserves_original_day():

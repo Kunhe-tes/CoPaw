@@ -251,6 +251,18 @@ export default function BatchDetail({
     [source, batch.batch_id, filters, refresh],
   );
   const [pausing, setPausing] = useState(false);
+  const changePause = async (paused: boolean) => {
+    setPausing(true);
+    try {
+      await managedBatchBoard.pause(source, batch.batch_id, paused);
+      setFilters((value) => ({ ...value }));
+      onPauseChanged?.();
+    } catch {
+      message.error("批次暂停状态更新失败，请重试");
+    } finally {
+      setPausing(false);
+    }
+  };
   const detail = useBoardResource(load);
   const data = detail.value;
   const skipped = data?.skipped_members;
@@ -330,34 +342,26 @@ export default function BatchDetail({
                 </Button>
               </Popconfirm>
             )
-          ) : (
+          ) : current.batch_paused ? (
             <>
-              {current.batch_paused && <span>本批已暂停</span>}
-              <Tooltip title="暂停本批后续派发和重试；已交接的执行继续完成，后续新批次不受影响">
-                <Button
-                  aria-label={current.batch_paused ? "恢复本批" : "暂停本批"}
-                  loading={pausing}
-                  onClick={async () => {
-                    setPausing(true);
-                    try {
-                      await managedBatchBoard.pause(
-                        source,
-                        batch.batch_id,
-                        !current.batch_paused,
-                      );
-                      setFilters((value) => ({ ...value }));
-                      onPauseChanged?.();
-                    } catch {
-                      message.error("批次暂停状态更新失败，请重试");
-                    } finally {
-                      setPausing(false);
-                    }
-                  }}
-                >
-                  {current.batch_paused ? "恢复本批" : "暂停本批"}
-                </Button>
-              </Tooltip>
+              <span>本批已暂停</span>
+              <Button loading={pausing} onClick={() => void changePause(false)}>
+                恢复本批
+              </Button>
             </>
+          ) : (
+            <Popconfirm
+              title="确认暂停本批？"
+              description="仅暂停本批后续派发和重试。已派发的执行继续，后续批次照常。"
+              okText="确认暂停"
+              cancelText="取消暂停"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => changePause(true)}
+            >
+              <Button type="primary" danger loading={pausing}>
+                暂停本批
+              </Button>
+            </Popconfirm>
           )}
         </Space>
       </div>

@@ -126,6 +126,12 @@
   border-radius: 8px;
 }
 
+.workspaceWithTimes {
+  --batch-row-height: 116px;
+  --batch-list-height: calc(4 * var(--batch-row-height));
+  height: calc(212px + var(--batch-list-height));
+}
+
 .batchPane,
 .detailPane {
   min-width: 0;
@@ -229,6 +235,27 @@
   cursor: pointer;
 }
 
+.batchPaneWithTimes .batchListHeader,
+.batchPaneWithTimes .batchRow {
+  grid-template-columns: minmax(0, 1.15fr) minmax(156px, 1fr) 104px;
+}
+
+.batchPaneWithTimes {
+  .batchListSpin {
+    flex-basis: var(--batch-list-height);
+    height: var(--batch-list-height);
+  }
+
+  .batchList {
+    grid-template-rows: repeat(4, var(--batch-row-height));
+    height: var(--batch-list-height);
+  }
+
+  .batchRow {
+    height: var(--batch-row-height);
+  }
+}
+
 .batchRow:hover {
   background: #f8fbff;
 }
@@ -287,6 +314,14 @@
   margin-top: 4px;
   color: #98a2b3;
   font-size: 10px;
+}
+
+.batchIdentity .batchPlannedTime {
+  white-space: normal;
+}
+
+.batchPaneWithTimes .batchTiming > em:first-child {
+  margin-top: 0;
 }
 
 .batchIdentity em,
@@ -1044,6 +1079,10 @@
     border-bottom: 1px solid #e4e7ec;
   }
 
+  .batchPaneWithTimes {
+    height: calc(212px + var(--batch-list-height));
+  }
+
   .detailPane {
     height: 620px;
   }
@@ -1110,6 +1149,17 @@
   .batchRow {
     height: 136px;
     grid-template-columns: minmax(0, 1fr) 96px;
+  }
+
+  .workspaceWithTimes {
+    --batch-row-height: 204px;
+  }
+
+  .batchPaneWithTimes {
+    height: calc(168px + var(--batch-list-height));
+    .batchRow {
+      grid-template-columns: minmax(0, 1fr) 96px;
+    }
   }
 
   .batchTiming {
