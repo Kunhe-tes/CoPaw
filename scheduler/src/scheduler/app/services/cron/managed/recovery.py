@@ -213,21 +213,38 @@ class ManagedRecoveryWorker:
         return await self.work.rows(running=running, scope=scope)
 
     async def _dispatch(self):
+        deliveries = []
+
+        def submit_delivery(deliver):
+            deliveries.append(
+                asyncio.create_task(self._isolated("model_delivery", deliver)),
+            )
+
         checked = 0
-        for scope in await self.work.scopes():
-            try:
-                checked += await self._dispatch_scope(scope)
-            except Exception as exc:
-                logger.warning(
-                    "模型池本轮未完成，其他池继续 source_id=%s provider_id=%s model_id=%s error_type=%s",
-                    scope["source_id"],
-                    scope["provider_id"],
-                    scope["model_id"],
-                    type(exc).__name__,
-                )
+        try:
+            for scope in await self.work.scopes():
+                try:
+                    checked += await self._dispatch_scope(
+                        scope,
+                        submit_delivery,
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "模型池本轮未完成，其他池继续 source_id=%s provider_id=%s model_id=%s error_type=%s",
+                        scope["source_id"],
+                        scope["provider_id"],
+                        scope["model_id"],
+                        type(exc).__name__,
+                    )
+            await asyncio.gather(*deliveries)
+        except BaseException:
+            for delivery in deliveries:
+                delivery.cancel()
+            await asyncio.gather(*deliveries, return_exceptions=True)
+            raise
         return checked
 
-    async def _dispatch_scope(self, scope):
+    async def _dispatch_scope(self, scope, submit_delivery=None):
         capacity = self.dispatcher.capacity
         if capacity is None:
             rows = await self._execution_rows(running=False, scope=scope)
@@ -279,6 +296,7 @@ class ManagedRecoveryWorker:
                         execution_id,
                         capacity_permit=permit,
                         report_capacity=True,
+                        submit_delivery=submit_delivery,
                     )
                 except ModelPoolFull:
                     # 满池时仍需投递已有占位并清理失效工作。
