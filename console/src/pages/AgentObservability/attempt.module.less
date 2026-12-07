@@ -34,7 +34,10 @@
 .header,
 .row {
   display: grid;
-  grid-template-columns: minmax(200px, 35%) 108px minmax(210px, 1fr);
+  grid-template-columns: var(--span-name-width) var(--span-duration-width) minmax(
+      210px,
+      1fr
+    );
   min-width: 535px;
 }
 .header {
@@ -281,4 +284,69 @@
 }
 .axis span:last-child {
   transform: translateX(-100%);
+}
+
+.attempts {
+  align-items: center;
+  > strong {
+    margin-right: 4px;
+  }
+}
+.attemptMeta {
+  margin-left: auto;
+  color: #52647d;
+  font-size: 12px;
+}
+.layout {
+  margin-top: 12px;
+}
+.layout[data-narrow="true"] {
+  flex-direction: column;
+}
+.timeline {
+  overflow: hidden;
+}
+.chartToolbar {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--obs-border);
+  gap: 10px;
+}
+.legend {
+  padding: 8px 12px;
+}
+.chartFooter {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  color: #52647d;
+  font-size: 12px;
+}
+.spanGrid {
+  --span-name-width: 240px;
+  --span-duration-width: 108px;
+  --span-fixed-width: calc(var(--span-name-width) + var(--span-duration-width));
+  width: calc(
+    var(--span-fixed-width) + (100% - var(--span-fixed-width)) *
+      var(--timeline-zoom)
+  );
+  min-width: calc(var(--span-fixed-width) + 210px * var(--timeline-zoom));
+}
+.inspector {
+  flex-basis: clamp(310px, 34%, 495px);
+}
+.emptyTrace {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+  padding: 24px 12px;
+}
+.emptyEvents {
+  margin-top: 12px;
+  text-align: left;
+}
+.timeline .results {
+  padding: 8px 12px;
+  margin-bottom: 0;
 }

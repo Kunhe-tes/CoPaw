@@ -1,6 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Input, Spin, Table, Tag } from "antd";
-import { CalendarDays, MessagesSquare, RefreshCw } from "lucide-react";
+import {
+  CalendarDays,
+  ChevronRight,
+  Database,
+  Filter,
+  MessagesSquare,
+  RefreshCw,
+} from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
@@ -267,7 +274,10 @@ function SessionListView({
     <main className={styles.page}>
       <ObservabilityNav embedded={embedded} source={source} />
       <div className={styles.sectionHead}>
-        <h1>会话列表</h1>
+        <div>
+          <h1>会话列表</h1>
+          <p className={styles.subtitle}>按租户与更新时间查找会话</p>
+        </div>
         <Button
           icon={<RefreshCw size={14} />}
           onClick={() => {
@@ -283,8 +293,27 @@ function SessionListView({
           刷新
         </Button>
       </div>
-      <section className={styles.resultsPanel} aria-label="会话查询">
+      <div className={styles.scopeBar} aria-label="当前查询范围">
+        <Database size={15} aria-hidden="true" />
+        <strong>当前范围</strong>
+        <span>Source：{source}</span>
+        <span>租户：{appliedTenant || "全部租户"}</span>
+        <span>
+          <CalendarDays size={14} aria-hidden="true" />
+          {customTime
+            ? `${date(appliedStart)} 至 ${date(appliedEnd)}`
+            : "最近 24 小时"}
+        </span>
+      </div>
+      <section
+        className={`${styles.resultsPanel} ${styles.sessionFilters}`}
+        aria-label="会话查询"
+      >
         <form className={styles.filters} onSubmit={submit}>
+          <h2 className={styles.filterHeading}>
+            <Filter size={16} aria-hidden="true" />
+            筛选条件
+          </h2>
           <label>
             租户 ID
             <Input
@@ -311,10 +340,12 @@ function SessionListView({
               onChange={(e) => setEnd(e.target.value)}
             />
           </label>
-          <Button type="primary" htmlType="submit">
-            查找
-          </Button>
-          <Button onClick={clearFilters}>重置</Button>
+          <div className={styles.actions}>
+            <Button type="primary" htmlType="submit">
+              查找
+            </Button>
+            <Button onClick={clearFilters}>重置</Button>
+          </div>
           <details
             className={styles.moreFilters}
             open={
@@ -323,7 +354,11 @@ function SessionListView({
               ) || undefined
             }
           >
-            <summary>更多筛选</summary>
+            <summary>
+              更多筛选
+              {(sessionId || appliedAgent || appliedTitle || onlyObserved) &&
+                " · 已启用"}
+            </summary>
             <div className={styles.advancedFields}>
               <label>
                 会话 ID
@@ -366,18 +401,16 @@ function SessionListView({
             </div>
           </details>
         </form>
+      </section>
+      <section className={styles.resultsPanel} aria-label="会话列表结果">
         <div className={styles.tableBar}>
           <strong>
             {list?.history_total != null
               ? `${list.history_total} 个会话`
               : "会话"}
           </strong>
-          {!customTime && (
-            <span>
-              <CalendarDays size={14} aria-hidden="true" />
-              最近 24 小时
-            </span>
-          )}
+          <span>{appliedTenant || "全部租户"}</span>
+          <span className={styles.resultHint}>最近更新时间倒序</span>
         </div>
         {error === "invalid" ? (
           <div className={styles.state}>
@@ -440,7 +473,7 @@ function SessionListView({
                 }}
                 columns={[
                   {
-                    title: "会话",
+                    title: "会话 / Session ID",
                     render: (_, item) => (
                       <div className={styles.sessionIdentity}>
                         <MessagesSquare size={16} aria-hidden="true" />
@@ -493,6 +526,17 @@ function SessionListView({
                           }[item.observation_status || "unknown"]
                         }
                       </Tag>
+                    ),
+                  },
+                  {
+                    key: "open",
+                    width: 42,
+                    render: () => (
+                      <ChevronRight
+                        size={16}
+                        aria-hidden="true"
+                        className={styles.muted}
+                      />
                     ),
                   },
                 ]}

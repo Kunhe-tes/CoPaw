@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Spin, Tag } from "antd";
+import { ChevronRight, MessageSquare, RefreshCw, Workflow } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
@@ -141,6 +142,11 @@ function TimelineView({
   const tenantId = params.get("tenant_id") || "";
   const agentId = tenantId ? params.get("agent_id") || "" : "";
   const [page, setPage] = useState<TurnPage | null>(null);
+  const [localFocus, setLocalFocus] = useState<{
+    page: TurnPage;
+    id: string;
+  } | null>(null);
+  const highlightedTurn = localFocus?.page === page ? localFocus?.id : focus;
   const focusedTurn = useRef<HTMLLIElement>(null);
   const [error, setError] = useState<
     "missing" | "invalid" | "forbidden" | "unavailable" | null
@@ -194,9 +200,9 @@ function TimelineView({
     };
   }, [allowed, anomaly, chatId, cursor, focus, retry, tenantId, agentId]);
   useEffect(() => {
-    if (focus && page)
-      focusedTurn.current?.scrollIntoView?.({ block: "center" });
-  }, [focus, page]);
+    if (highlightedTurn && page)
+      focusedTurn.current?.scrollIntoView?.({ block: "nearest" });
+  }, [highlightedTurn, page]);
   const diagnosticsStatus =
     page?.diagnostics_status === "available"
       ? summary.current?.status ?? page.diagnostics_status
@@ -293,16 +299,31 @@ function TimelineView({
         <>
           <div className={styles.sectionHead}>
             <h1>{page.chat.title || "未命名会话"}</h1>
-            <Button onClick={() => setRetry((value) => value + 1)}>
+            <Button
+              icon={<RefreshCw size={14} />}
+              onClick={() => setRetry((value) => value + 1)}
+            >
               刷新时间线
             </Button>
           </div>
-          <p className={styles.sessionMeta}>
-            会话 ID：<span className={styles.mono}>{page.chat.session_id}</span>
-            {" · "}租户：{page.chat.tenant_id}
-            {" · "}Agent：{page.chat.agent_id}
-            {" · "}最近更新：{date(page.chat.updated_at)}
-          </p>
+          <div className={styles.scopeBar} aria-label="会话信息">
+            <div>
+              <small>Session ID</small>
+              <strong className={styles.mono}>{page.chat.session_id}</strong>
+            </div>
+            <div>
+              <small>租户</small>
+              <strong>{page.chat.tenant_id}</strong>
+            </div>
+            <div>
+              <small>Agent</small>
+              <strong>{page.chat.agent_id}</strong>
+            </div>
+            <div>
+              <small>最近更新</small>
+              <strong>{date(page.chat.updated_at)}</strong>
+            </div>
+          </div>
           {page.observation_status === "unavailable" && (
             <Alert
               type="info"
@@ -332,213 +353,279 @@ function TimelineView({
               message="异常明细数量超过上限，部分轮次的异常可能未展示。"
             />
           )}
-          <section className={styles.timelinePanel} aria-label="会话轮次">
-            <div className={styles.timelineToolbar}>
-              <span>
-                {(page.total_turn_count ?? summary.current?.total) != null &&
-                  `业务轮次 ${
-                    page.total_turn_count ?? summary.current?.total
-                  } 条`}
-                {anomaly &&
-                  page.filtered_turn_count != null &&
-                  ` · 异常 ${page.filtered_turn_count} 条${
-                    diagnosticsIncomplete ? "（可能不完整）" : ""
-                  }`}
-              </span>
-              <Checkbox
-                checked={anomaly}
-                onChange={(event) => {
-                  const next = new URLSearchParams();
-                  if (embedded) next.set("hideMenu", "true");
-                  if (event.target.checked) next.set("anomaly", "true");
-                  updateQuery(next);
-                }}
-              >
-                只看有异常
-              </Checkbox>
-            </div>
-            {page.items.length === 0 ? (
-              <div className={styles.state}>
-                <p>
-                  {!anomaly
-                    ? "此会话暂无已留存轮次"
-                    : diagnosticsIncomplete
-                    ? "异常明细不完整，暂时无法确认是否有异常轮次"
-                    : "当前筛选下没有异常轮次"}
-                </p>
+          <div className={styles.timelineLayout}>
+            <nav className={styles.roundNav} aria-label="轮次导航">
+              <div className={styles.roundHeading}>
+                <h2>轮次导航</h2>
+                <span>本页 {page.items.length} 轮</span>
               </div>
-            ) : (
-              <ol className={styles.turnList} aria-label="会话诊断时间线">
+              <div className={styles.roundItems}>
                 {page.items.map((turn) => (
-                  <li
+                  <button
                     key={turn.question_id}
-                    ref={focus === turn.question_id ? focusedTurn : undefined}
-                    className={
-                      focus === turn.question_id
-                        ? `${styles.turn} ${styles.turnFocused}`
-                        : styles.turn
+                    type="button"
+                    aria-label={`定位第 ${turn.order + 1} 轮`}
+                    aria-current={
+                      highlightedTurn === turn.question_id
+                        ? "location"
+                        : undefined
                     }
+                    onClick={() => {
+                      setLocalFocus({ page, id: turn.question_id });
+                      if (highlightedTurn === turn.question_id)
+                        focusedTurn.current?.scrollIntoView?.({
+                          block: "nearest",
+                        });
+                    }}
                   >
-                    <div className={styles.turnHead}>
-                      <strong>第 {turn.order + 1} 轮</strong>
-                      <span>{date(turn.created_at)}</span>
-                      <div className={styles.turnTags}>
-                        <Tag
-                          title="业务结果"
-                          color={
-                            turn.business_status === "succeeded"
-                              ? "green"
-                              : turn.business_status === "rejected"
-                              ? "orange"
-                              : turn.business_status === "cancelled"
-                              ? "default"
-                              : "red"
+                    <span
+                      className={styles.roundDot}
+                      data-anomaly={turn.has_anomaly}
+                    />
+                    <span>
+                      <strong>
+                        第 <span>{turn.order + 1}</span> 轮
+                      </strong>
+                      {turn.question_preview && (
+                        <small title={turn.question_preview}>
+                          {turn.question_preview}
+                        </small>
+                      )}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </nav>
+            <section className={styles.timelinePanel} aria-label="会话轮次">
+              <div className={styles.timelineToolbar}>
+                <div>
+                  <h2>问答轮次</h2>
+                  <span>
+                    {(page.total_turn_count ?? summary.current?.total) == null
+                      ? `本页 ${page.items.length} 条`
+                      : `业务轮次 ${
+                          page.total_turn_count ?? summary.current?.total
+                        } 条`}
+                    {anomaly &&
+                      page.filtered_turn_count != null &&
+                      ` · 异常 ${page.filtered_turn_count} 条${
+                        diagnosticsIncomplete ? "（可能不完整）" : ""
+                      }`}
+                  </span>
+                </div>
+                <Checkbox
+                  checked={anomaly}
+                  onChange={(event) => {
+                    const next = new URLSearchParams();
+                    if (embedded) next.set("hideMenu", "true");
+                    if (event.target.checked) next.set("anomaly", "true");
+                    updateQuery(next);
+                  }}
+                >
+                  只看有异常
+                </Checkbox>
+              </div>
+              {page.items.length === 0 ? (
+                <div className={styles.state}>
+                  <p>
+                    {!anomaly
+                      ? "此会话暂无已留存轮次"
+                      : diagnosticsIncomplete
+                      ? "异常明细不完整，暂时无法确认是否有异常轮次"
+                      : "当前筛选下没有异常轮次"}
+                  </p>
+                </div>
+              ) : (
+                <ol className={styles.turnList} aria-label="会话诊断时间线">
+                  {page.items.map((turn) => (
+                    <li
+                      key={turn.question_id}
+                      ref={
+                        highlightedTurn === turn.question_id
+                          ? focusedTurn
+                          : undefined
+                      }
+                      className={
+                        highlightedTurn === turn.question_id
+                          ? `${styles.turn} ${styles.turnFocused}`
+                          : styles.turn
+                      }
+                    >
+                      <div className={styles.turnHead}>
+                        <strong>第 {turn.order + 1} 轮</strong>
+                        <span>{date(turn.created_at)}</span>
+                        <div className={styles.turnTags}>
+                          <Tag
+                            title="业务结果"
+                            color={
+                              turn.business_status === "succeeded"
+                                ? "green"
+                                : turn.business_status === "rejected"
+                                ? "orange"
+                                : turn.business_status === "cancelled"
+                                ? "default"
+                                : "red"
+                            }
+                          >
+                            {BUSINESS_LABEL[turn.business_status] ||
+                              turn.business_status}
+                          </Tag>
+                          <Tag title="观测状态">
+                            {OBSERVATION_LABEL[turn.observation_status] ||
+                              turn.observation_status}
+                          </Tag>
+                          {turn.policy_blocked && (
+                            <Tag color="orange">策略拦截</Tag>
+                          )}
+                          {turn.user_stopped && (
+                            <Tag color="default">主动停止</Tag>
+                          )}
+                          {turn.anomalies.map((kind) => (
+                            <Tag key={kind} color="red">
+                              {ANOMALY_LABEL[kind] || kind}
+                            </Tag>
+                          ))}
+                        </div>
+                      </div>
+                      {turn.question_preview && (
+                        <div className={styles.turnQuestion}>
+                          <div className={styles.inlineLabel}>
+                            <MessageSquare size={14} aria-hidden="true" />
+                            用户提问
+                          </div>
+                          <p>{turn.question_preview}</p>
+                        </div>
+                      )}
+                      {(turn.anomaly_nodes || []).map((node) => {
+                        const query = new URLSearchParams({
+                          attempt: node.attempt_id,
+                          span: node.span_id,
+                        });
+                        if (embedded) query.set("hideMenu", "true");
+                        return (
+                          <p
+                            className={styles.anomalyEntry}
+                            key={`${node.obs_run_id}-${node.span_id}`}
+                          >
+                            <Link
+                              to={`/agent-observability/runs/${encodeURIComponent(
+                                node.obs_run_id,
+                              )}?${query}`}
+                              state={timelineReturn(turn.question_id)}
+                            >
+                              <span>
+                                {ANOMALY_LABEL[node.kind] || node.kind} ·{" "}
+                                {node.name}
+                              </span>
+                              {node.duration_us != null && (
+                                <code>
+                                  {(node.duration_us / 1000).toFixed(1)} ms
+                                </code>
+                              )}
+                              <span aria-hidden="true">→</span>
+                            </Link>
+                          </p>
+                        );
+                      })}
+                      <div className={styles.turnRuns}>
+                        <div className={styles.inlineLabel}>
+                          <Workflow size={14} aria-hidden="true" />
+                          关联执行 <span>{turn.runs.length} 个 Run</span>
+                        </div>
+                        {turn.runs.length === 0 ? (
+                          <span className={styles.muted}>无关联执行</span>
+                        ) : (
+                          turn.runs.map((run) => (
+                            <Link
+                              key={run.obs_run_id}
+                              className={styles.runLink}
+                              state={timelineReturn(turn.question_id)}
+                              to={`/agent-observability/runs/${encodeURIComponent(
+                                run.obs_run_id,
+                              )}${embedded}`}
+                            >
+                              <span className={styles.mono}>
+                                {run.obs_run_id}
+                              </span>
+                              <Tag>{run.status || "unknown"}</Tag>
+                              <span
+                                aria-hidden="true"
+                                className={styles.openRun}
+                              >
+                                查看执行 <ChevronRight size={14} />
+                              </span>
+                            </Link>
+                          ))
+                        )}
+                      </div>
+                      <div className={styles.turnNav}>
+                        <Button
+                          size="small"
+                          disabled={!turn.previous_question_id}
+                          onClick={() =>
+                            turn.previous_question_id &&
+                            goToTurn(turn.previous_question_id)
                           }
                         >
-                          {BUSINESS_LABEL[turn.business_status] ||
-                            turn.business_status}
-                        </Tag>
-                        <Tag title="观测状态">
-                          {OBSERVATION_LABEL[turn.observation_status] ||
-                            turn.observation_status}
-                        </Tag>
-                        {turn.policy_blocked && (
-                          <Tag color="orange">策略拦截</Tag>
-                        )}
-                        {turn.user_stopped && (
-                          <Tag color="default">主动停止</Tag>
-                        )}
-                        {turn.anomalies.map((kind) => (
-                          <Tag key={kind} color="red">
-                            {ANOMALY_LABEL[kind] || kind}
-                          </Tag>
-                        ))}
-                      </div>
-                    </div>
-                    {turn.question_preview && (
-                      <p className={styles.turnQuestion}>
-                        {turn.question_preview}
-                      </p>
-                    )}
-                    {(turn.anomaly_nodes || []).map((node) => {
-                      const query = new URLSearchParams({
-                        attempt: node.attempt_id,
-                        span: node.span_id,
-                      });
-                      if (embedded) query.set("hideMenu", "true");
-                      return (
-                        <p
-                          className={styles.anomalyEntry}
-                          key={`${node.obs_run_id}-${node.span_id}`}
+                          上一轮
+                        </Button>
+                        <Button
+                          size="small"
+                          disabled={!turn.next_question_id}
+                          onClick={() =>
+                            turn.next_question_id &&
+                            goToTurn(turn.next_question_id)
+                          }
                         >
-                          <Link
-                            to={`/agent-observability/runs/${encodeURIComponent(
-                              node.obs_run_id,
-                            )}?${query}`}
-                            state={timelineReturn(turn.question_id)}
-                          >
-                            <span>
-                              {ANOMALY_LABEL[node.kind] || node.kind} ·{" "}
-                              {node.name}
-                            </span>
-                            {node.duration_us != null && (
-                              <code>
-                                {(node.duration_us / 1000).toFixed(1)} ms
-                              </code>
-                            )}
-                            <span aria-hidden="true">→</span>
-                          </Link>
-                        </p>
-                      );
-                    })}
-                    <div className={styles.turnRuns}>
-                      {turn.runs.length === 0 ? (
-                        <span className={styles.muted}>无关联执行</span>
-                      ) : (
-                        turn.runs.map((run) => (
-                          <Link
-                            key={run.obs_run_id}
-                            className={styles.runLink}
-                            state={timelineReturn(turn.question_id)}
-                            to={`/agent-observability/runs/${encodeURIComponent(
-                              run.obs_run_id,
-                            )}${embedded}`}
-                          >
-                            <span className={styles.mono}>
-                              {run.obs_run_id}
-                            </span>
-                            <Tag>{run.status || "unknown"}</Tag>
-                          </Link>
-                        ))
-                      )}
-                    </div>
-                    <div className={styles.turnNav}>
-                      <Button
-                        size="small"
-                        disabled={!turn.previous_question_id}
-                        onClick={() =>
-                          turn.previous_question_id &&
-                          goToTurn(turn.previous_question_id)
-                        }
-                      >
-                        上一轮
-                      </Button>
-                      <Button
-                        size="small"
-                        disabled={!turn.next_question_id}
-                        onClick={() =>
-                          turn.next_question_id &&
-                          goToTurn(turn.next_question_id)
-                        }
-                      >
-                        下一轮
-                      </Button>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            )}
-            <div className={styles.pagination}>
-              <Button
-                disabled={!focus && !cursor}
-                onClick={() => {
-                  const next = new URLSearchParams(location.search);
-                  next.delete("focus");
-                  next.delete("cursor");
-                  next.delete("previous");
-                  updateQuery(next);
-                }}
-              >
-                回到第一页
-              </Button>
-              <Button
-                disabled={!params.has("previous")}
-                onClick={() => {
-                  const next = new URLSearchParams(location.search);
-                  const previous = next.getAll("previous");
-                  const cursor = previous.pop();
-                  next.delete("previous");
-                  previous.forEach((v) => next.append("previous", v));
-                  if (cursor) next.set("cursor", cursor);
-                  else next.delete("cursor");
-                  updateQuery(next);
-                }}
-              >
-                上一页
-              </Button>
-              <Button
-                disabled={!page.next_cursor}
-                onClick={() => {
-                  const next = new URLSearchParams(location.search);
-                  next.append("previous", next.get("cursor") || "");
-                  next.set("cursor", page.next_cursor || "");
-                  updateQuery(next);
-                }}
-              >
-                下一页
-              </Button>
-            </div>
-          </section>
+                          下一轮
+                        </Button>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+              <div className={styles.pagination}>
+                <Button
+                  disabled={!focus && !cursor}
+                  onClick={() => {
+                    const next = new URLSearchParams(location.search);
+                    next.delete("focus");
+                    next.delete("cursor");
+                    next.delete("previous");
+                    updateQuery(next);
+                  }}
+                >
+                  回到第一页
+                </Button>
+                <Button
+                  disabled={!params.has("previous")}
+                  onClick={() => {
+                    const next = new URLSearchParams(location.search);
+                    const previous = next.getAll("previous");
+                    const cursor = previous.pop();
+                    next.delete("previous");
+                    previous.forEach((v) => next.append("previous", v));
+                    if (cursor) next.set("cursor", cursor);
+                    else next.delete("cursor");
+                    updateQuery(next);
+                  }}
+                >
+                  上一页
+                </Button>
+                <Button
+                  disabled={!page.next_cursor}
+                  onClick={() => {
+                    const next = new URLSearchParams(location.search);
+                    next.append("previous", next.get("cursor") || "");
+                    next.set("cursor", page.next_cursor || "");
+                    updateQuery(next);
+                  }}
+                >
+                  下一页
+                </Button>
+              </div>
+            </section>
+          </div>
         </>
       )}
     </main>

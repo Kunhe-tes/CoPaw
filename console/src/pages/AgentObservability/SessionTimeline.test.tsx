@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -122,7 +123,13 @@ it("renders a turn with business, observation and anomaly states", async () => {
   expect(screen.getByText("已关联")).toBeInTheDocument();
   expect(screen.getByText("模型重试")).toBeInTheDocument();
   expect(screen.getByText("run-1")).toBeInTheDocument();
-  expect(screen.getByText("帮我分析")).toBeInTheDocument();
+  const timeline = screen.getByRole("list", { name: "会话诊断时间线" });
+  expect(within(timeline).getByText("帮我分析")).toBeInTheDocument();
+  const round = screen.getByRole("button", { name: "定位第 1 轮" });
+  const requestCount = request.mock.calls.length;
+  fireEvent.click(round);
+  expect(round).toHaveAttribute("aria-current", "location");
+  expect(request.mock.calls).toHaveLength(requestCount);
 });
 
 it("separates policy blocks and user stops from technical anomalies", async () => {

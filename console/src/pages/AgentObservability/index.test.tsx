@@ -82,6 +82,24 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
   ).toHaveTextContent("未记录");
 });
 
+it("opens approval events for a waiting Run before any Attempt is available", async () => {
+  request.mockImplementation((path: string) =>
+    Promise.resolve(
+      path.endsWith("/events")
+        ? {
+            items: [
+              { event_id: "approval-1", event_name: "approval.requested" },
+            ],
+            next_cursor: null,
+          }
+        : { run: { ...run, status: "waiting_approval" }, attempts: [] },
+    ),
+  );
+  mount("/agent-observability/runs/abc");
+  fireEvent.click(await screen.findByRole("button", { name: "查看审批事件" }));
+  expect(await screen.findByText("approval.requested")).toBeInTheDocument();
+});
+
 it("shows the Run data quality independently of its status", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
