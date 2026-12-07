@@ -10,6 +10,8 @@ import type {
   ManagedDispatchMode,
 } from "@/api/types/schedulerCron";
 
+export const DELETE_PARENT_BLOCKED_MESSAGE = "请先删除全部子任务";
+
 export const MODE_LABELS = {
   ordinary: "普通调度",
   batch_enabled: "开启批调度",

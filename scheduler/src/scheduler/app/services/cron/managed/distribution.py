@@ -477,11 +477,7 @@ class BroadcastStore:
             task = self._new_task(caller, root, payload, task_id, fingerprint)
             current = await _children(tx, key, payload["targets"])
             items = _reserved_items(task, current, payload["targets"])
-            task["tenant_count"] = len(items)
-            await insert(tx, TASKS, task)
-            for item in items:
-                await insert(tx, ITEMS, item)
-            result = {**await _summary(tx, task), "reused": False}
+            result = await self._enqueue(tx, task, items)
         logger.info(
             "异步分发已持久受理 task_id=%s source_job_id=%s target_count=%s",
             task_id,
@@ -489,6 +485,113 @@ class BroadcastStore:
             len(items),
         )
         return result
+
+    async def retry_failed(self, caller, job_id, previous_id, request_id):
+        """从最近一轮受理失败目标，复用已保存的子任务身份和排程。"""
+        key = caller.job_key(job_id)
+        previous_id = identity_value(previous_id)
+        task_id = stable_id(
+            caller,
+            identity_value(request_id),
+            "broadcast:" + job_id,
+        )
+        fingerprint = request_hash([key, "retry_failed", previous_id])
+        async with transaction(self.db) as tx:
+            await tx.fetch_one(
+                f"SELECT job_id FROM swe_cron_jobs_v2 WHERE {WHERE_JOB} FOR UPDATE",
+                key,
+            )
+            root = await ManagedCronRepository(tx)._authorized_row(
+                caller,
+                job_id,
+                True,
+            )
+            existing = await tx.fetch_one(
+                f"SELECT * FROM {TASKS} WHERE task_id=%s",
+                (task_id,),
+            )
+            if existing:
+                if existing["request_hash"] != fingerprint:
+                    raise BroadcastConflict("cron_request_content_conflict")
+                return {**await _summary(tx, existing), "reused": True}
+            previous = await tx.fetch_one(
+                f"SELECT * FROM {TASKS} WHERE task_id=%s AND {WHERE_JOB}",
+                (previous_id, *key),
+            )
+            if previous is None:
+                raise ManagedCronNotFound("cron_broadcast_not_found")
+            latest = await tx.fetch_one(
+                f"SELECT task_id FROM {TASKS} WHERE {WHERE_JOB} ORDER BY created_order DESC LIMIT 1",
+                key,
+            )
+            if latest["task_id"] != previous_id:
+                raise BroadcastConflict(
+                    "cron_broadcast_retry_not_latest",
+                    latest["task_id"],
+                )
+            if previous["status"] not in {"failed", "partial_failed"}:
+                raise BroadcastConflict("cron_broadcast_no_failed_targets")
+            await self._ready(
+                tx,
+                key,
+                root,
+                {
+                    "expected_definition_version": previous[
+                        "source_definition_version"
+                    ],
+                },
+            )
+            failed = await tx.fetch_all(
+                f"SELECT * FROM {ITEMS} WHERE task_id=%s AND status='failed' ORDER BY index_no",
+                (previous_id,),
+            )
+            if not failed:
+                raise BroadcastConflict("cron_broadcast_no_failed_targets")
+            snapshot = json.loads(previous["payload_json"])
+            snapshot.pop("timer_sync", None)
+            snapshot["dispatch_state"] = root["state_dispatch_state"]
+            snapshot["retry_source_task_id"] = previous_id
+            task = self._new_task(
+                caller,
+                root,
+                {"request_id": request_id},
+                task_id,
+                fingerprint,
+                snapshot=snapshot,
+            )
+            current = {
+                row["job_id"] for row in await _children(tx, key, failed)
+            }
+            items = [self._retry_item(task, item, current) for item in failed]
+            return await self._enqueue(tx, task, items)
+
+    @staticmethod
+    async def _enqueue(tx, task, items):
+        task["tenant_count"] = len(items)
+        await insert(tx, TASKS, task)
+        for item in items:
+            await insert(tx, ITEMS, item)
+        return {**await _summary(tx, task), "reused": False}
+
+    @staticmethod
+    def _retry_item(task, item, existing_job_ids):
+        item = {**item}
+        if (
+            item["operation"] == "created"
+            and item["job_id"] in existing_job_ids
+        ):
+            item.update(operation="updated", expected_definition_version=1)
+        return {
+            **item,
+            "task_id": task["task_id"],
+            "status": "pending",
+            "result_json": None,
+            "lease_owner": "",
+            "lease_until": None,
+            "version": 1,
+            "created_at": task["created_at"],
+            "updated_at": task["created_at"],
+        }
 
     @staticmethod
     async def _ready(tx, key, root, payload):
@@ -519,8 +622,24 @@ class BroadcastStore:
             raise BroadcastConflict("cron_management_in_progress")
 
     @staticmethod
-    def _new_task(caller, root, payload, task_id, fingerprint):
+    def _new_task(
+        caller,
+        root,
+        payload,
+        task_id,
+        fingerprint,
+        *,
+        snapshot=None,
+    ):
         now = utc_now()
+        if snapshot is None:
+            snapshot = {
+                "source_spec": json.loads(root["spec_json"]),
+                "dispatch_state": root["state_dispatch_state"],
+                "retime_only": not payload["targets"],
+                "enable_offset": payload["enable_offset"],
+                "offset_window_hours": payload["offset_window_hours"],
+            }
         return {
             "task_id": task_id,
             "active_key": request_hash(caller.job_key(root["job_id"])),
@@ -530,15 +649,7 @@ class BroadcastStore:
             "request_id": payload["request_id"],
             "request_hash": fingerprint,
             "source_definition_version": root["definition_version"],
-            "payload_json": canonical(
-                {
-                    "source_spec": json.loads(root["spec_json"]),
-                    "dispatch_state": root["state_dispatch_state"],
-                    "retime_only": not payload["targets"],
-                    "enable_offset": payload["enable_offset"],
-                    "offset_window_hours": payload["offset_window_hours"],
-                },
-            ),
+            "payload_json": canonical(snapshot),
             "tenant_count": 0,
             "status": "queued",
             "sync_status": "pending",

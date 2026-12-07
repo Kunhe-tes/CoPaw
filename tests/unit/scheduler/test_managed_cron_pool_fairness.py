@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """一个热模型池或同任务并发限制不能挡住后面的可运行工作。"""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -67,6 +68,95 @@ async def test_refill_crosses_page_limit_and_stops_when_pool_is_full(
 
 
 @pytest.mark.asyncio
+async def test_refill_does_not_wait_for_swe_before_claiming_next_slot(
+    mode_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed import recovery
+
+    monkeypatch.setattr(recovery, "monotonic", lambda: 0)
+    db, _, _ = mode_setup
+    rows = [await run_for(mode_setup, index) for index in range(3)]
+    runtime, client = worker(mode_setup, monkeypatch)
+    both_started = asyncio.Event()
+    allow_accept = asyncio.Event()
+    started = []
+    execute = client.execute
+
+    async def delayed_accept(row, caller):
+        started.append(row["execution_id"])
+        if len(started) == 2:
+            both_started.set()
+        await allow_accept.wait()
+        return await execute(row, caller)
+
+    monkeypatch.setattr(client, "execute", delayed_accept)
+    sweep = asyncio.create_task(runtime._dispatch())
+    try:
+        await asyncio.wait_for(both_started.wait(), timeout=1)
+        states = dict(
+            db.conn.execute(
+                "SELECT execution_id,status FROM swe_cron_execution_runs",
+            ),
+        )
+        assert [states[row["execution_id"]] for row in rows] == [
+            "dispatching",
+            "dispatching",
+            "queued",
+        ]
+    finally:
+        allow_accept.set()
+        await sweep
+    assert started == [row["execution_id"] for row in rows[:2]]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_sweep_cancels_delivery_and_keeps_claim_for_recovery(
+    mode_setup,
+    monkeypatch,
+):
+    db, _, _ = mode_setup
+    row = await run_for(mode_setup, 1)
+    runtime, client = worker(mode_setup, monkeypatch)
+    started = asyncio.Event()
+    finished = asyncio.Event()
+    allow_accept = asyncio.Event()
+    fetch_rows = runtime.work.rows
+
+    async def wait_on_next_page(*, running, **filters):
+        if filters["attempted"]:
+            await allow_accept.wait()
+        return await fetch_rows(running=running, **filters)
+
+    async def delayed_accept(_row, _caller):
+        started.set()
+        try:
+            await allow_accept.wait()
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(runtime.work, "rows", wait_on_next_page)
+    monkeypatch.setattr(client, "execute", delayed_accept)
+    sweep = asyncio.create_task(runtime._dispatch())
+    try:
+        await asyncio.wait_for(started.wait(), timeout=1)
+        sweep.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await sweep
+        assert finished.is_set()
+        current = db.conn.execute(
+            "SELECT status,dispatch_lease_until FROM swe_cron_execution_runs "
+            "WHERE execution_id=?",
+            (row["execution_id"],),
+        ).fetchone()
+        assert current["status"] == "dispatching"
+        assert current["dispatch_lease_until"] is not None
+    finally:
+        allow_accept.set()
+        await asyncio.gather(sweep, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("options", "duration", "first_wave"),
     [({}, 3, 2), ({"dispatch_budget_seconds": 1}, 1, 1)],
@@ -83,15 +173,16 @@ async def test_refill_stops_starting_dispatches_when_budget_expires(
     rows = [await run_for(mode_setup, index) for index in range(3)]
     runtime, client = worker(mode_setup, monkeypatch, limit=3, **options)
     elapsed = 0
-    execute = client.execute
+    claim = runtime.dispatcher._claim
 
-    async def slow_accept(row, caller):
+    async def slow_claim(*args, **kwargs):
         nonlocal elapsed
-        await execute(row, caller)
+        result = await claim(*args, **kwargs)
         elapsed += duration
+        return result
 
     monkeypatch.setattr(recovery, "monotonic", lambda: elapsed)
-    monkeypatch.setattr(client, "execute", slow_accept)
+    monkeypatch.setattr(runtime.dispatcher, "_claim", slow_claim)
     await runtime._dispatch()
     assert client.calls == [row["execution_id"] for row in rows[:first_wave]]
 

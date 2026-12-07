@@ -172,6 +172,7 @@ class ExecutionDispatcher:
         *,
         capacity_permit=None,
         report_capacity=False,
+        submit_delivery=None,
     ):
         registered = await self._registered(execution_id)
         if registered is None:
@@ -184,6 +185,7 @@ class ExecutionDispatcher:
                 retry=True,
                 capacity_permit=capacity_permit,
                 report_capacity=report_capacity,
+                submit_delivery=submit_delivery,
             )
         except BatchWorkerQuotaReached:
             if report_capacity:
@@ -217,6 +219,7 @@ class ExecutionDispatcher:
         retry,
         capacity_permit=None,
         report_capacity=False,
+        submit_delivery=None,
     ):
         execution_id, job_id = row["execution_id"], row["job_id"]
         claimed = await self._claim(
@@ -240,6 +243,14 @@ class ExecutionDispatcher:
                 claimed["dispatch_attempt"],
             )
             return claimed
+        # 领取事务已提交，模型池巡检可以在 HTTP 返回前继续领取。
+        if submit_delivery is not None:
+            submit_delivery(lambda: self._deliver(claimed, caller))
+            return claimed
+        return await self._deliver(claimed, caller)
+
+    async def _deliver(self, claimed, caller):
+        execution_id, job_id = claimed["execution_id"], claimed["job_id"]
         logger.info(
             "开始向 SWE 派发执行 execution_id=%s job_id=%s attempt=%s",
             execution_id,

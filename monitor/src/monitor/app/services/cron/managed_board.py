@@ -67,6 +67,9 @@ def batch_item(row):
             )
         },
     )
+    for name in ("started_at", "first_finished_at"):
+        if name in row:
+            result[name] = sql.time_text(row[name])
     result["completion_rate"] = (
         row["done_count"] / row["member_count"]
         if row["member_count"]

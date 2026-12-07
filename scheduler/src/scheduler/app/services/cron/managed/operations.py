@@ -50,6 +50,16 @@ def _time(value):
     return datetime.fromisoformat(value) if isinstance(value, str) else value
 
 
+async def _has_undeleted_children(tx, parent_key):
+    child = await tx.fetch_one(
+        "SELECT job_id FROM swe_cron_jobs_v2 WHERE parent_tenant_id=%s "
+        "AND parent_source_id=%s AND parent_agent_id=%s AND parent_job_id=%s "
+        "AND deleted_at IS NULL LIMIT 1",
+        parent_key,
+    )
+    return child is not None
+
+
 def operation_summary(row):
     result = {
         key: row.get(key)
@@ -394,15 +404,8 @@ class ManagementStore:
     @staticmethod
     async def _check_update_scope(tx, key, row, payload):
         sync_children = payload.get("sync_children")
-        if sync_children is None:
-            children = await tx.fetch_one(
-                "SELECT job_id FROM swe_cron_jobs_v2 WHERE parent_tenant_id=%s "
-                "AND parent_source_id=%s AND parent_agent_id=%s AND parent_job_id=%s "
-                "AND deleted_at IS NULL LIMIT 1",
-                key,
-            )
-            if children:
-                raise ManagementConflict("cron_source_has_children")
+        if sync_children is None and await _has_undeleted_children(tx, key):
+            raise ManagementConflict("cron_source_has_children")
         if sync_children and row.get("parent_job_id"):
             raise ManagementConflict("cron_sync_requires_parent")
         management_version = payload.get("expected_management_version")
@@ -455,6 +458,8 @@ class ManagementStore:
 
     async def _delete_job(self, tx, caller, current, now):
         key = caller.job_key(current["job_id"])
+        if await _has_undeleted_children(tx, key):
+            raise ManagementConflict("cron_delete_requires_no_children")
         await update(
             tx,
             "swe_cron_jobs_v2",

@@ -205,7 +205,7 @@ def test_render_marks_follow_level_only_when_followed():
             "model_id": "m",
             "occupied": 0,
             "capacity": 10,
-        }
+        },
     ]
     followed = render_parts(
         "S",
@@ -264,6 +264,51 @@ def test_batch_lines_show_finished_time_for_terminal_batches(
         assert first.endswith(f" · {expected}")
     else:
         assert " · 结束 " not in first
+
+
+@pytest.mark.parametrize(
+    ("started_at", "first_finished_at", "expected"),
+    [
+        (
+            "2026-11-24T03:02:07+00:00",
+            "2026-11-24T16:05:20+00:00",
+            "开始 11:02:07 · 首次完成 2026-11-25 00:05:20",
+        ),
+        (None, None, "开始 — · 首次完成 —"),
+    ],
+)
+def test_report_renders_original_timings_in_batch_detail(
+    started_at,
+    first_finished_at,
+    expected,
+):
+    batch = {
+        "name": "客户名单生成",
+        "logical_fire_at": "2026-11-24T03:00:00+00:00",
+        "status": "running" if started_at else "pending",
+        "started_at": started_at,
+        "first_finished_at": first_finished_at,
+        "done_count": 0,
+        "member_count": 1,
+        "success_count": 0,
+        "failed_count": 0,
+        "skipped_count": 0,
+        "active_count": 1 if started_at else 0,
+        "waiting_count": 0 if started_at else 1,
+        "workers": [],
+    }
+    summary, *details = render_parts(
+        "S",
+        "2026-11-24",
+        {
+            "snapshot_at": "2026-11-24T16:06:00+00:00",
+            "batches": [batch],
+            "pools": [],
+        },
+        650,
+    )
+    assert expected not in summary
+    assert expected in "\n".join(details)
 
 
 def test_render_empty_report_keeps_current_worker_capacity():
@@ -424,7 +469,7 @@ def test_batch_lines_render_failed_members_by_stage(failure_details, expected):
     }
     if failure_details is not None:
         batch["failure_details"] = failure_details
-    assert batch_lines(batch)[3:] == expected
+    assert batch_lines(batch)[-len(expected) :] == expected
 
 
 def test_render_overflow_model_pools_keep_one_summary_and_all_pools():

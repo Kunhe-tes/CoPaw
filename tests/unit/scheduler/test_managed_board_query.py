@@ -21,7 +21,9 @@ async def test_batch_detail_filters_by_subtask_settlement(callback_setup):
         "UPDATE swe_cron_execution_runs SET status='success',settled_status=NULL",
     )
     service = ManagedBoardQuery(db)
-    batch = (await service.batches("bank"))["items"][0]["batch_id"]
+    active_batch = (await service.batches("bank"))["items"][0]
+    assert active_batch["first_finished_at"] is None
+    batch = active_batch["batch_id"]
     waiting = await service.detail(
         "bank",
         batch,
@@ -224,6 +226,7 @@ async def test_board_counts_current_member_without_growing_after_retry(
     callback_setup,
 ):
     from monitor.app.services.cron.managed_board import ManagedBoardQuery
+    from monitor.app.services.cron.managed_board_sql import time_text
     from scheduler.app.services.cron.managed.batch_retry import (
         BatchRetryService,
     )
@@ -243,6 +246,14 @@ async def test_board_counts_current_member_without_growing_after_retry(
     )
     assert first["items"][0]["status"] == "failed"
     assert first["items"][0]["logical_fire_at"].endswith("+00:00")
+    original = first["items"][0]
+    dispatch = db.conn.execute(
+        "SELECT MIN(occurred_at) FROM swe_cron_managed_dispatch_events WHERE event_type='dispatching'",
+    ).fetchone()[0]
+    assert original["started_at"] == time_text(dispatch)
+    assert original["started_at"] != original["created_at"]
+    assert original["first_finished_at"] == original["finished_at"]
+    assert original["first_finished_at"] is not None
     retry = BatchRetryService(db)
     await retry.retry(
         caller,
@@ -258,6 +269,9 @@ async def test_board_counts_current_member_without_growing_after_retry(
     assert detail["batch"]["status"] == "pending"
     assert detail["members"][0]["business_attempt"] == 2
     member = detail["members"][0]
+    pending = (await service.batches("bank"))["items"][0]
+    assert pending["started_at"] == original["started_at"]
+    assert pending["first_finished_at"] == original["first_finished_at"]
     assert member["viewer_heat_score"] == 6
     history = await service.member_attempts("bank", batch, member["member_id"])
     assert [
@@ -291,6 +305,77 @@ async def test_board_counts_current_member_without_growing_after_retry(
     assert not (await service.batches("BANK"))["items"]
     with pytest.raises(LookupError):
         await service.detail("other", batch)
+    db.conn.execute(
+        "UPDATE swe_cron_execution_runs SET status='success',settled_status='success',"
+        "finished_at='2099-01-01 01:00:00',settled_at='2099-01-01 01:01:00' "
+        "WHERE execution_id=?",
+        (member["execution_id"],),
+    )
+    retried = (await service.batches("bank"))["items"][0]
+    assert retried["status"] == "completed"
+    assert retried["first_finished_at"] == original["first_finished_at"]
+    assert retried["finished_at"] > retried["first_finished_at"]
+
+
+@pytest.mark.asyncio
+async def test_batch_first_finish_requires_all_initial_members(callback_setup):
+    from datetime import datetime, timezone
+
+    from monitor.app.services.cron.managed_board import ManagedBoardQuery
+    from scheduler.app.services.cron.managed.distribution import BroadcastStore
+    from scheduler.app.services.cron.managed.distribution_worker import (
+        BroadcastProcessor,
+    )
+    from scheduler.app.services.cron.managed.scheduling import (
+        ManagedSchedulingService,
+    )
+    from tests.unit.scheduler.test_managed_cron_callbacks import (
+        body,
+        create_source,
+    )
+    from tests.unit.scheduler.test_managed_cron_distribution import payload
+
+    db, caller, management = callback_setup
+    created = await create_source(callback_setup, "batch_enabled")
+    task = await BroadcastStore(db).submit(
+        caller,
+        created["job_id"],
+        payload(targets=[{"tenant_id": "bob"}]),
+    )
+    await BroadcastProcessor(
+        db,
+        management.resources,
+        management.platform,
+    ).process(
+        task["task_id"],
+    )
+    command = {
+        **body(db, created, kind="batch"),
+        "operation_id": task["task_id"],
+    }
+    await ManagedSchedulingService(
+        db,
+        clock=lambda: datetime(2026, 10, 16, 1, tzinfo=timezone.utc),
+    ).accept(caller, command, "batch")
+    service = ManagedBoardQuery(db)
+    waiting = (await service.batches("bank"))["items"][0]
+    assert waiting["member_count"] == 2
+    assert waiting["started_at"] is None
+    db.conn.execute(
+        "UPDATE swe_cron_execution_runs SET status='error',"
+        "finished_at='2026-10-16 01:09:00' WHERE tenant_id='alice'",
+    )
+    partial = (await service.batches("bank"))["items"][0]
+    assert partial["done_count"] == 1
+    assert partial["first_finished_at"] is None
+    db.conn.execute(
+        "UPDATE swe_cron_execution_runs SET status='success',settled_status='success',"
+        "accepted_at='2026-10-16 01:03:00',finished_at='2026-10-16 01:12:00',"
+        "settled_at='2026-10-16 01:15:00' WHERE tenant_id='bob'",
+    )
+    finished = (await service.batches("bank"))["items"][0]
+    assert finished["started_at"] == "2026-10-16T01:03:00+00:00"
+    assert finished["first_finished_at"] == "2026-10-16T01:15:00+00:00"
 
 
 @pytest.mark.asyncio

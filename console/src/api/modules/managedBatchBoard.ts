@@ -33,6 +33,8 @@ export interface ManagedBatch {
   logical_fire_at: string;
   physical_fire_at: string;
   created_at: string;
+  started_at?: string | null;
+  first_finished_at?: string | null;
   finished_at?: string | null;
 }
 export interface ManagedBatchMember {

@@ -493,7 +493,15 @@ it("暂停当前批并刷新，恢复使用同一批次身份", async () => {
       onPauseChanged={changed}
     />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "暂停本批" }));
+  const pause = await screen.findByRole("button", { name: "暂停本批" });
+  expect(pause).toHaveClass("ant-btn-dangerous");
+  fireEvent.click(pause);
+  expect(await screen.findByText("确认暂停本批？")).toBeInTheDocument();
+  expect(api.pause).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消暂停" }));
+  expect(api.pause).not.toHaveBeenCalled();
+  fireEvent.click(pause);
+  fireEvent.click(await screen.findByRole("button", { name: "确认暂停" }));
   fireEvent.click(await screen.findByRole("button", { name: "恢复本批" }));
   await screen.findByRole("button", { name: "暂停本批" });
   expect(api.pause.mock.calls).toEqual([

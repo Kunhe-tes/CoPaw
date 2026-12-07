@@ -12,8 +12,15 @@ import type {
   ManagedTempPushResult,
 } from "@/api/types/schedulerCron";
 import { isDatePause } from "./dateRange";
+import { DELETE_PARENT_BLOCKED_MESSAGE } from "./helpers";
 
 function messageOf(error: unknown): string {
+  if (
+    error instanceof Error &&
+    error.message === "cron_delete_requires_no_children"
+  ) {
+    return DELETE_PARENT_BLOCKED_MESSAGE;
+  }
   return error instanceof Error ? error.message : "新版任务请求失败";
 }
 
