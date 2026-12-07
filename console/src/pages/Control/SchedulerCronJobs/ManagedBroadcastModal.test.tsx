@@ -9,7 +9,10 @@ import {
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { schedulerCronApi } from "@/api/modules/schedulerCron";
 import { ManagedBroadcastModal } from "./ManagedBroadcastModal";
-import type { ManagedJob } from "@/api/types/schedulerCron";
+import type {
+  ManagedBroadcastTask,
+  ManagedJob,
+} from "@/api/types/schedulerCron";
 
 vi.mock("@/components/TenantSelector", () => ({
   TenantSelector: ({ onChange }: { onChange: (ids: string[]) => void }) => (
@@ -28,6 +31,7 @@ vi.mock("@/api/modules/schedulerCron", () => ({
     currentBroadcast: vi.fn(),
     broadcast: vi.fn(),
     broadcastTask: vi.fn(),
+    retryBroadcast: vi.fn(),
   },
 }));
 const context = {
@@ -127,4 +131,60 @@ it("请求失败重发原 request_id，不自动创建新一轮", async () => {
   expect(
     vi.mocked(schedulerCronApi.broadcast).mock.calls[0][2].request_id,
   ).toBe(vi.mocked(schedulerCronApi.broadcast).mock.calls[1][2].request_id);
+});
+
+it("一键重新分发失败项，提交失败后沿用同一请求并切到新轮", async () => {
+  const previous: ManagedBroadcastTask = {
+    task_id: "partial",
+    source_job_id: job.id,
+    status: "partial_failed",
+    tenant_count: 3,
+    failed_count: 2,
+    success_count: 1,
+    pending_count: 0,
+    sync_status: "completed",
+    results: [],
+  };
+  const queued: ManagedBroadcastTask = {
+    ...previous,
+    task_id: "retry",
+    status: "queued",
+    tenant_count: 2,
+    failed_count: 0,
+    success_count: 0,
+    pending_count: 2,
+    sync_status: "pending",
+  };
+  vi.mocked(schedulerCronApi.broadcast).mockResolvedValue({
+    ...previous,
+    status: "queued",
+  });
+  vi.mocked(schedulerCronApi.broadcastTask).mockImplementation(
+    async (_, __, id) => (id === "partial" ? previous : queued),
+  );
+  const retry = vi.mocked(schedulerCronApi.retryBroadcast);
+  retry
+    .mockRejectedValueOnce(new Error("网络中断"))
+    .mockResolvedValueOnce(queued);
+  render(
+    <ManagedBroadcastModal context={context} job={job} onClose={() => {}} />,
+  );
+  const start = await screen.findByRole("button", { name: "开始分发" });
+  await waitFor(() => expect(start).not.toBeDisabled());
+  fireEvent.click(start);
+  const button = await screen.findByRole("button", { name: "重新分发失败项" });
+  fireEvent.click(button);
+  await screen.findByText("网络中断");
+  fireEvent.click(button);
+  await waitFor(() => expect(retry).toHaveBeenCalledTimes(2));
+  expect(retry).toHaveBeenCalledWith(
+    context,
+    job.id,
+    "partial",
+    expect.any(String),
+  );
+  expect(retry.mock.calls[1]).toEqual(retry.mock.calls[0]);
+  await screen.findByText(/分发 retry.*待处理 2/);
+  expect(screen.queryByRole("button", { name: "重新分发失败项" })).toBeNull();
+  expect(schedulerCronApi.broadcast).toHaveBeenCalledTimes(1);
 });
