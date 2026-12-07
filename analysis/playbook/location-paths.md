@@ -49,6 +49,8 @@
 
 ## 聊天回复浏览器通知
 
+- 跨域嵌入时，聊天入口优先打开独立小窗口，浏览器授权成功后自动关闭。浏览器拦截小窗口时保留新标签页链接。若宿主限制 iframe 打开任何窗口，需在顶层打开 CoPaw 授权页。
+
 - 先检查「系统特性配置 → 受控功能开关」中当前来源的 `feature_switches.chat_reply_browser_notifications_enabled`，默认关闭。浏览器权限属于 CoPaw 的域名，通过独立授权页申请，嵌入聊天页复用已授予的权限。
 - 通知由 [聊天请求流](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx) 的交互成功终态触发，页面须留在后台标签页，且带有助手回复。定时任务执行和打开会话时的历史恢复不触发。跨域排查时先确认 iframe 在切换浏览器标签页后仍挂载，再验证权限和通知点击回跳。
 - 系统任务使用独立 `system.platform.system_platform_cron`，保留原五段平台规则，不走用户 W/LW 每日候选；不能将共享年份解析的放宽误传给不携带年字段的系统转换器。
