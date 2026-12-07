@@ -76,6 +76,7 @@ export default function ChatNotificationPermissionLink() {
       open={showHint}
       trigger={[]}
       placement="bottom"
+      arrow={{ pointAtCenter: true }}
       content={
         <Flex vertical gap={8}>
           <div>
