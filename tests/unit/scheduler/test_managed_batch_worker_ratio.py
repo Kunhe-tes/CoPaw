@@ -148,6 +148,7 @@ async def test_recovery_uses_page_before_refilling(
         db=database,
         limit=parents,
         dispatch_budget_seconds=5,
+        _submit_delivery=lambda *_: pytest.fail("unexpected SWE delivery"),
         work=SimpleNamespace(rows=rows),
         dispatcher=SimpleNamespace(
             dispatch_registered=dispatch,
@@ -161,6 +162,7 @@ async def test_recovery_uses_page_before_refilling(
     checked = await recovery.ManagedRecoveryWorker._dispatch_scope(
         worker,
         scope,
+        {},
     )
     assert checked == parents
     assert claimed == first_members

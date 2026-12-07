@@ -111,6 +111,72 @@ async def test_refill_does_not_wait_for_swe_before_claiming_next_slot(
 
 
 @pytest.mark.asyncio
+async def test_next_sweep_refills_while_a_swe_delivery_is_pending(
+    mode_setup,
+    monkeypatch,
+):
+    db, _, _ = mode_setup
+    first, second, third = [
+        (await run_for(mode_setup, index))["execution_id"]
+        for index in range(3)
+    ]
+    runtime, client = worker(mode_setup, monkeypatch)
+    release, slow_finished, third_accepted, stop = (
+        asyncio.Event() for _ in range(4)
+    )
+    started = []
+    execute = client.execute
+
+    async def execute_with_slow_receipt(row, caller):
+        execution_id = row["execution_id"]
+        started.append(execution_id)
+        if execution_id == first:
+            try:
+                await release.wait()
+            finally:
+                slow_finished.set()
+        result = await execute(row, caller)
+        if execution_id == second:
+            db.conn.execute(
+                "UPDATE swe_cron_execution_runs "
+                "SET status='success',settled_status='success' WHERE execution_id=?",
+                (second,),
+            )
+            db.conn.execute(
+                "UPDATE swe_cron_execution_runs SET dispatch_lease_until=? "
+                "WHERE execution_id=?",
+                ("2000-01-01 00:00:00", first),
+            )
+        if execution_id == third:
+            third_accepted.set()
+        return result
+
+    monkeypatch.setattr(client, "execute", execute_with_slow_receipt)
+    task = asyncio.create_task(
+        runtime.run_loop(stop_event=stop, interval_seconds=0.01),
+    )
+    try:
+        await asyncio.wait_for(third_accepted.wait(), timeout=2)
+        assert started == [first, second, third]
+        assert not slow_finished.is_set()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert slow_finished.is_set()
+        current = db.conn.execute(
+            "SELECT status,dispatch_owner FROM swe_cron_execution_runs "
+            "WHERE execution_id=?",
+            (first,),
+        ).fetchone()
+        assert current["status"] == "dispatching"
+        assert current["dispatch_owner"]
+    finally:
+        release.set()
+        stop.set()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_cancelled_sweep_cancels_delivery_and_keeps_claim_for_recovery(
     mode_setup,
     monkeypatch,
