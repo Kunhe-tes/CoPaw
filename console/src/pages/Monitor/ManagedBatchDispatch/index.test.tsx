@@ -393,7 +393,9 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   });
   render(<ManagedBatchDispatchPage />);
   const row = await screen.findByRole("button", { name: /日报.*parent/ });
-  expect(within(row).getByText("provider / model")).toBeInTheDocument();
+  const model = within(row).getByText("provider / model");
+  expect(model.parentElement).toContainElement(within(row).getByText("parent"));
+  expect(model.nextElementSibling).toBe(within(row).getByText("计划 -"));
   expect(within(row).getByText("成功 2 个")).toBeInTheDocument();
   expect(within(row).getByText("失败 1 个")).toBeInTheDocument();
   expect(within(row).getByText("跳过／取消 1 个")).toBeInTheDocument();
@@ -439,6 +441,7 @@ it("原始批次时间在重跑期间仍显示，等待批次的历史时间为�
   expect(item.getByText("结束 -")).toBeInTheDocument();
   expect(item.queryByText(/01:20:00/)).toBeNull();
   const pending = within(screen.getByRole("button", { name: /等待日报/ }));
+  expect(pending.getByText("- / -")).toBeInTheDocument();
   expect(pending.getByText("开始 -")).toBeInTheDocument();
   expect(pending.getByText("首次完成 -")).toBeInTheDocument();
 });

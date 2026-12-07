@@ -512,6 +512,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         item.batch_worker_ratio,
                       )}
                       <small>{item.job_id}</small>
+                      <small title="父任务本次执行的冻结模型；各成员模型见成员列表">
+                        {item.provider_id || "-"} / {item.model_id || "-"}
+                      </small>
                       <small
                         className={styles.batchPlannedTime}
                         title={`计划 ${timeText(item.logical_fire_at)}`}
@@ -539,9 +542,6 @@ function Board({ source, actor }: { source: string; actor: string }) {
                             : undefined,
                         )}
                       </em>
-                      <small title="父任务本次执行的冻结模型；各成员模型见成员列表">
-                        {item.provider_id || "-"} / {item.model_id || "-"}
-                      </small>
                     </span>
                     <span className={styles.batchProgress}>
                       {batchStatusTag(item)}
