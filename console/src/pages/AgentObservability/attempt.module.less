@@ -6,7 +6,17 @@
   display: flex;
   gap: 8px;
   flex-wrap: wrap;
-  margin-bottom: 4px;
+  padding: 10px 12px;
+  background: #fff;
+  border: 1px solid var(--obs-border);
+  border-radius: 10px;
+  > button {
+    height: auto;
+    min-height: 32px;
+    max-width: 100%;
+    white-space: normal;
+    text-align: left;
+  }
 }
 .layout {
   display: flex;
@@ -14,7 +24,7 @@
   align-items: stretch;
   background: #fff;
   border: 1px solid #e1e7ef;
-  border-radius: 12px;
+  border-radius: 10px;
   overflow: hidden;
 }
 .timeline {
@@ -24,7 +34,7 @@
 .header,
 .row {
   display: grid;
-  grid-template-columns: minmax(245px, 37%) minmax(290px, 1fr);
+  grid-template-columns: minmax(200px, 35%) 108px minmax(210px, 1fr);
   min-width: 535px;
 }
 .header {
@@ -49,7 +59,7 @@
   border-radius: 4px;
 }
 .row {
-  min-height: 40px;
+  min-height: 36px;
   align-items: center;
   border-bottom: 1px solid #edf0f4;
   cursor: pointer;
@@ -102,27 +112,26 @@
 }
 .bar {
   position: absolute;
-  top: 12px;
+  top: 50%;
+  transform: translateY(-50%);
   min-width: 4px;
-  height: 14px;
+  height: 10px;
   opacity: 0.85;
   background: #5683dd;
   border-radius: 3px;
 }
-.barLabel {
-  position: absolute;
-  margin-left: 6px;
+.duration {
+  padding: 0 7px;
   color: #46566e;
-  background: rgba(255, 255, 255, 0.93);
-  font: 11px/16px var(--console-font-mono, monospace);
-  padding: 0 4px;
-  border-radius: 3px;
-  white-space: nowrap;
-  pointer-events: none;
+  font: 11px/1.5 var(--console-font-mono, monospace);
+  text-align: right;
 }
-.barLabel[data-align-end="true"] {
-  margin-left: -4px;
-  transform: translateX(-100%);
+.empty {
+  padding: 28px;
+  border: 1px solid var(--obs-border);
+  border-radius: 10px;
+  background: #fff;
+  text-align: center;
 }
 .row:hover .bar,
 .selected .bar {
@@ -133,6 +142,13 @@
 .drawerInspector {
   min-width: 0;
   padding: 16px;
+}
+.inspector::-webkit-scrollbar {
+  width: 8px;
+}
+.inspector::-webkit-scrollbar-thumb {
+  background: #bcc7d5;
+  border-radius: 4px;
 }
 .inspector {
   flex: 0 0 324px;

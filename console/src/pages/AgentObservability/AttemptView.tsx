@@ -733,8 +733,8 @@ export default function AttemptView({
       spans.find((span) => span.span_id === id)?.span_type === "LLM"
         ? "model-io"
         : spans.find((span) => span.span_id === id)?.span_type === "Tool"
-          ? "tool-io"
-          : "details",
+        ? "tool-io"
+        : "details",
     );
     setDrawerDismissed(false);
     setSelected(id);
@@ -1067,13 +1067,14 @@ export default function AttemptView({
         />
       )}
       {ordered.length === 0 ? (
-        <p>尚无已观测的执行片段</p>
+        <p className={styles.empty}>尚无已观测的执行片段</p>
       ) : (
         <>
           <nav className={styles.attempts} aria-label="执行片段">
             {ordered.map((a) => (
               <Button
                 key={a.attempt_id}
+                aria-pressed={a.attempt_id === selectedAttempt}
                 type={a.attempt_id === selectedAttempt ? "primary" : "default"}
                 onClick={() => {
                   setTarget(null);
@@ -1182,6 +1183,7 @@ export default function AttemptView({
               <div className={styles.scroll} role="tree" aria-label="执行树">
                 <div className={styles.header} role="presentation">
                   <strong>Span / 执行层级</strong>
+                  <strong className={styles.duration}>耗时</strong>
                   <div
                     className={styles.axis}
                     aria-label="时间轴（相对 Attempt 起点）"
@@ -1322,6 +1324,7 @@ export default function AttemptView({
                             </Tag>
                           )}
                         </div>
+                        <span className={styles.duration}>{duration}</span>
                         <div className={styles.track}>
                           {hasInterval && (
                             <span
@@ -1333,15 +1336,6 @@ export default function AttemptView({
                               }}
                             />
                           )}
-                          <span
-                            className={styles.barLabel}
-                            style={
-                              hasInterval ? { left: `${right}%` } : undefined
-                            }
-                            data-align-end={hasInterval && right >= 70}
-                          >
-                            {duration}
-                          </span>
                         </div>
                       </div>
                     );
