@@ -4,6 +4,8 @@
 import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
+from functools import partial
 from time import monotonic
 
 from .dispatcher import ExecutionDispatcher
@@ -31,6 +33,27 @@ from .dependency_worker import DependencyWorker
 logger = logging.getLogger(__name__)
 MANAGED_RECOVERY_LIMIT_MAX = 200
 MANAGED_DISPATCH_BUDGET_DEFAULT = 5
+
+
+@asynccontextmanager
+async def _model_deliveries():
+    """正常停止时等待回执，取消时保留数据库中的领取租约。"""
+    deliveries = {}
+    try:
+        yield deliveries
+        await asyncio.gather(*deliveries.values())
+    except BaseException:
+        for task in deliveries.values():
+            task.cancel()
+        await asyncio.gather(*deliveries.values(), return_exceptions=True)
+        raise
+
+
+def _parent_quota_reached(row, full_parents):
+    if not full_parents or not row.get("needs_worker"):
+        return False
+    parent = tuple(row[f"parent_{name}"] for name in IDENTITY_FIELDS)
+    return parent in full_parents
 
 
 class ManagedRecoveryWorker:
@@ -213,38 +236,30 @@ class ManagedRecoveryWorker:
         return await self.work.rows(running=running, scope=scope)
 
     async def _dispatch(self):
-        deliveries = []
+        async with _model_deliveries() as deliveries:
+            return await self._scan_model_pools(deliveries)
 
-        def submit_delivery(deliver):
-            deliveries.append(
-                asyncio.create_task(self._isolated("model_delivery", deliver)),
-            )
-
+    async def _scan_model_pools(self, deliveries):
         checked = 0
-        try:
-            for scope in await self.work.scopes():
-                try:
-                    checked += await self._dispatch_scope(
-                        scope,
-                        submit_delivery,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "模型池本轮未完成，其他池继续 source_id=%s provider_id=%s model_id=%s error_type=%s",
-                        scope["source_id"],
-                        scope["provider_id"],
-                        scope["model_id"],
-                        type(exc).__name__,
-                    )
-            await asyncio.gather(*deliveries)
-        except BaseException:
-            for delivery in deliveries:
-                delivery.cancel()
-            await asyncio.gather(*deliveries, return_exceptions=True)
-            raise
+        for scope in await self.work.scopes():
+            try:
+                checked += await self._dispatch_scope(scope, deliveries)
+            except Exception as exc:
+                logger.warning(
+                    "模型池本轮未完成，其他池继续 source_id=%s provider_id=%s model_id=%s error_type=%s",
+                    scope["source_id"],
+                    scope["provider_id"],
+                    scope["model_id"],
+                    type(exc).__name__,
+                )
         return checked
 
-    async def _dispatch_scope(self, scope, submit_delivery=None):
+    def _submit_delivery(self, deliveries, execution_id, deliver):
+        task = asyncio.create_task(self._isolated("model_delivery", deliver))
+        deliveries[execution_id] = task
+        task.add_done_callback(lambda _: deliveries.pop(execution_id, None))
+
+    async def _dispatch_scope(self, scope, deliveries):
         capacity = self.dispatcher.capacity
         if capacity is None:
             rows = await self._execution_rows(running=False, scope=scope)
@@ -280,23 +295,23 @@ class ManagedRecoveryWorker:
             for row in rows:
                 if monotonic() >= deadline:
                     return checked
-                if (
-                    full_parents
-                    and row.get("needs_worker")
-                    and tuple(
-                        row[f"parent_{name}"] for name in IDENTITY_FIELDS
-                    )
-                    in full_parents
-                ):
-                    continue
                 execution_id = row["execution_id"]
                 attempted.add(execution_id)
+                if execution_id in deliveries or _parent_quota_reached(
+                    row,
+                    full_parents,
+                ):
+                    continue
                 try:
                     await self.dispatcher.dispatch_registered(
                         execution_id,
                         capacity_permit=permit,
                         report_capacity=True,
-                        submit_delivery=submit_delivery,
+                        submit_delivery=partial(
+                            self._submit_delivery,
+                            deliveries,
+                            execution_id,
+                        ),
                     )
                 except ModelPoolFull:
                     # 满池时仍需投递已有占位并清理失效工作。
@@ -350,7 +365,6 @@ class ManagedRecoveryWorker:
             self.dependency_cleanup.tick,
             self.dependencies.expire_due,
             self.dependencies.tick,
-            self._dispatch,
             self._dispatch_direct,
             self._recover,
             self.daily_retry.tick,
@@ -365,12 +379,26 @@ class ManagedRecoveryWorker:
             )
             for lane in lanes
         ]
+        tasks.append(
+            asyncio.create_task(
+                self._run_model_dispatch(stop_event, interval_seconds),
+                name="managed-recovery:_dispatch",
+            ),
+        )
         try:
             await asyncio.gather(*tasks)
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def _run_model_dispatch(self, stop_event, interval):
+        async with _model_deliveries() as deliveries:
+
+            async def scan_model_pools():
+                return await self._scan_model_pools(deliveries)
+
+            await self._run_lane(scan_model_pools, stop_event, interval)
 
     async def _run_lane(self, lane, stop_event, interval):
         while not stop_event.is_set():

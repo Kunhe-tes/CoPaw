@@ -462,6 +462,38 @@ it("父任务模型和错误说明沿用旧版展示，不展示Owner或优先JS
   expect(screen.getByText("热度：8")).toBeInTheDocument();
 });
 
+it.each(["completed", "failed"])(
+  "详情确认批次状态为 %s 后隐藏暂停操作",
+  async (status) => {
+    const batch = {
+      batch_id: "batch",
+      job_id: "parent",
+      member_count: 1,
+      status: "running",
+    } as ManagedBatch;
+    api.detail.mockResolvedValue({
+      batch: { ...batch, status },
+      members: [],
+      member_total: 0,
+      events: [],
+      event_total: 0,
+    });
+    render(
+      <BatchDetail
+        source="bank"
+        actor="manager"
+        batch={batch}
+        refresh={0}
+        onQueued={() => {}}
+      />,
+    );
+    await screen.findByText(status === "completed" ? "已完成" : "失败");
+    expect(
+      screen.queryByRole("button", { name: "暂停本批" }),
+    ).not.toBeInTheDocument();
+  },
+);
+
 it("暂停当前批并刷新，恢复使用同一批次身份", async () => {
   const batch = {
     batch_id: "batch",

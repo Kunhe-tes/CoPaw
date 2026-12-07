@@ -292,10 +292,9 @@ export default function BatchDetail({
         ),
       }
     : null;
+  const finished = ["completed", "failed"].includes(current.status);
   const finishedAt =
-    ["completed", "failed"].includes(current.status) && current.finished_at
-      ? timeText(current.finished_at)
-      : null;
+    finished && current.finished_at ? timeText(current.finished_at) : null;
   const metaItems = [
     `父任务 ${batch.job_id}`,
     `计划 ${timeText(batch.logical_fire_at)}`,
@@ -350,18 +349,20 @@ export default function BatchDetail({
               </Button>
             </>
           ) : (
-            <Popconfirm
-              title="确认暂停本批？"
-              description="仅暂停本批后续派发和重试。已派发的执行继续，后续批次照常。"
-              okText="确认暂停"
-              cancelText="取消暂停"
-              okButtonProps={{ danger: true }}
-              onConfirm={() => changePause(true)}
-            >
-              <Button type="primary" danger loading={pausing}>
-                暂停本批
-              </Button>
-            </Popconfirm>
+            !finished && (
+              <Popconfirm
+                title="确认暂停本批？"
+                description="仅暂停本批后续派发和重试。已派发的执行继续，后续批次照常。"
+                okText="确认暂停"
+                cancelText="取消暂停"
+                okButtonProps={{ danger: true }}
+                onConfirm={() => changePause(true)}
+              >
+                <Button type="primary" danger loading={pausing}>
+                  暂停本批
+                </Button>
+              </Popconfirm>
+            )
           )}
         </Space>
       </div>
