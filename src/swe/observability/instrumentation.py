@@ -6,7 +6,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import inspect
-import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -73,6 +72,83 @@ class SpanHandle:
         self._context_binding = None
         self._event_sequence = 0
         self._compacted_tool_output_ids: set[str] = set()
+        self._tool_content = {
+            "tool_input_state": None,
+            "tool_input_es_doc_id": None,
+            "tool_output_state": None,
+            "tool_output_es_doc_id": None,
+        }
+
+    def capture_tool_content(self, direction: str, payload: Any) -> None:
+        if direction not in {"input", "output"} or self._ended:
+            return
+        state_key = f"tool_{direction}_state"
+        document_key = f"tool_{direction}_es_doc_id"
+        context = self._context
+        if not context.model_io_enabled:
+            self._tool_content[state_key] = "disabled"
+            return
+        scope = context.scope
+        chat_id = context.business_ref.get("chat_id")
+        attempt_id = context.obs_attempt_id
+        tool = self._base.get("tool")
+        tool_key = tool.get("tool_key") if isinstance(tool, dict) else None
+        try:
+            from datetime import datetime
+
+            from swe.content.store import (
+                ContentScope,
+                ToolDocument,
+                get_content_store,
+            )
+            from .model_io import _copy, _BudgetExceeded
+
+            content_store = get_content_store()
+            if (
+                not content_store
+                or not chat_id
+                or not attempt_id
+                or not tool_key
+            ):
+                self._tool_content[state_key] = "unavailable"
+                return
+            document = ToolDocument(
+                scope=ContentScope(
+                    scope.service_unit_id,
+                    scope.source_id,
+                    scope.tenant_id,
+                    scope.agent_id,
+                ),
+                chat_id=chat_id,
+                run_id=context.obs_run_id,
+                attempt_id=attempt_id,
+                span_id=self.span_id,
+                direction=direction,
+                occurred_at=datetime.fromisoformat(
+                    self._started_at.replace("Z", "+00:00"),
+                ),
+                tool_key=str(tool_key),
+            )
+            reservation = content_store.reserve(document)
+            if reservation is None:
+                self._tool_content[state_key] = "dropped"
+                return
+            try:
+                copied = _copy(payload, reservation)
+            except _BudgetExceeded:
+                self._tool_content[state_key] = (
+                    "oversize" if reservation.oversize else "dropped"
+                )
+                return
+            if reservation.submit({"payload": copied}):
+                self._tool_content[state_key] = "queued"
+                self._tool_content[document_key] = document.document_id
+            else:
+                self._tool_content[state_key] = (
+                    "oversize" if reservation.oversize else "dropped"
+                )
+        except Exception:
+            self._tool_content[state_key] = "dropped"
 
     def event(self, name: str, **attributes: Any) -> bool:
         if self._ended and name not in {
@@ -191,6 +267,7 @@ class SpanHandle:
                 "status",
                 "metrics",
                 "quality",
+                "capture_quality",
             }
         }
         return self._emitter.emit(
@@ -206,8 +283,13 @@ class SpanHandle:
                     "started_at": self._started_at,
                     "ended_at": ended_at,
                     "status": status,
+                    "duration_us": elapsed_us,
                     "metrics": metrics,
-                    "quality": {"start_observed": True, "end_observed": True},
+                    "capture_quality": {
+                        "start_observed": True,
+                        "end_observed": True,
+                    },
+                    **self._tool_content,
                     **optional,
                 },
             ),
@@ -222,7 +304,14 @@ class SpanHandle:
                 entity_id=self.span_id,
                 phase_key="started",
                 local_seq=0,
-                attributes={**self._base, "started_at": self._started_at},
+                attributes={
+                    **self._base,
+                    "started_at": self._started_at,
+                    "ended_at": None,
+                    "duration_us": None,
+                    "status": "running",
+                    "quality": "partial",
+                },
             ),
         )
 
@@ -543,23 +632,6 @@ def mark_pending_message_evidence(message: Any) -> None:
 _RUN_TERMINAL_STATUSES = frozenset(
     {"succeeded", "failed", "cancelled", "timed_out", "rejected"},
 )
-_run_state_sequences: dict[str, int] = {}
-_run_state_sequence_lock = threading.Lock()
-
-
-def _next_run_state_sequence(run_id: str) -> int:
-    """为同一 Run 的状态事件分配单调槽位，避免重复状态被判冲突丢弃。"""
-    with _run_state_sequence_lock:
-        sequence = _run_state_sequences.get(run_id, 0) + 1
-        _run_state_sequences[run_id] = sequence
-        return sequence
-
-
-def _clear_run_state_sequence(run_id: str) -> None:
-    with _run_state_sequence_lock:
-        _run_state_sequences.pop(run_id, None)
-
-
 _current_agent_step_index: ContextVar[int | None] = ContextVar(
     "agentobs_current_agent_step_index",
     default=None,
@@ -1340,7 +1412,11 @@ class Observability:
                     local_seq=0,
                     attributes={
                         "started_at": context.run_started_at,
+                        "ended_at": None,
+                        "terminal_fact_source": None,
                         "status": "accepted",
+                        "content_capture_enabled": context.model_io_enabled,
+                        "quality": "complete",
                     },
                 ),
             )
@@ -1376,7 +1452,12 @@ class Observability:
         if emitter is not None:
             attributes: dict[str, Any] = {
                 "started_at": attempt.attempt_started_at,
+                "ended_at": None,
+                "duration_us": None,
+                "status": "running",
             }
+            if attempt.approval_request_id:
+                attributes["approval_request_id"] = attempt.approval_request_id
             if retry and context.obs_attempt_id is not None:
                 attributes["links"] = [
                     {
@@ -1471,6 +1552,7 @@ class Observability:
                 "status",
                 "metrics",
                 "quality",
+                "capture_quality",
             }
             optional = {
                 key: value
@@ -1494,8 +1576,9 @@ class Observability:
                         "started_at": started_at,
                         "ended_at": utc_now(),
                         "status": status,
+                        "duration_us": None,
                         "metrics": {},
-                        "quality": {
+                        "capture_quality": {
                             "start_observed": True,
                             "end_observed": True,
                         },
@@ -1525,8 +1608,26 @@ class Observability:
                 local_seq=0,
                 attributes={
                     "status": status,
+                    **(
+                        {"approval_request_id": context.approval_request_id}
+                        if context.approval_request_id
+                        else {}
+                    ),
                     "started_at": context.attempt_started_at,
                     "ended_at": utc_now(),
+                    "duration_us": (
+                        max(
+                            0,
+                            (
+                                time.monotonic_ns()
+                                - context.attempt_started_monotonic_ns
+                            )
+                            // 1000,
+                        )
+                        if context.attempt_started_monotonic_ns is not None
+                        and context.attempt_clock_producer_id == producer_id()
+                        else None
+                    ),
                 },
             ),
         )
@@ -1535,7 +1636,6 @@ class Observability:
         emitter = self._emitter_for(context)
         if emitter is None:
             return False
-        _clear_run_state_sequence(context.obs_run_id)
         metrics = {}
         if (
             context.run_started_monotonic_ns is not None
@@ -1557,6 +1657,7 @@ class Observability:
                 attributes={
                     "started_at": context.run_started_at,
                     "ended_at": utc_now(),
+                    "duration_us": metrics.get("duration_us"),
                     "status": status,
                     "terminal_fact_source": "business_settlement",
                     **({"metrics": metrics} if metrics else {}),
@@ -1568,9 +1669,6 @@ class Observability:
         emitter = self._emitter_for(context)
         if emitter is None:
             return False
-        sequence = _next_run_state_sequence(context.obs_run_id)
-        if status in _RUN_TERMINAL_STATUSES:
-            _clear_run_state_sequence(context.obs_run_id)
         return emitter.emit(
             MetadataEvent(
                 event_name="run.state",
@@ -1578,8 +1676,14 @@ class Observability:
                 entity_kind="run",
                 entity_id=context.obs_run_id,
                 phase_key=f"state:{status}",
-                local_seq=sequence,
-                attributes={"status": status},
+                local_seq=0,
+                attributes={
+                    "started_at": context.run_started_at,
+                    "ended_at": None,
+                    "duration_us": None,
+                    "terminal_fact_source": None,
+                    "status": status,
+                },
             ),
         )
 
@@ -1589,6 +1693,8 @@ class Observability:
         approval_request_id: str,
         *,
         started_at: str | None = None,
+        content_state: str | None = None,
+        es_doc_id: str | None = None,
     ) -> bool:
         emitter = self._emitter_for(context)
         if emitter is None:
@@ -1606,6 +1712,8 @@ class Observability:
                 attributes={
                     "approval_request_id": approval_request_id,
                     "started_at": occurred_at,
+                    "content_state": content_state,
+                    "es_doc_id": es_doc_id,
                 },
             ),
         )
@@ -1617,6 +1725,8 @@ class Observability:
         *,
         decision: str,
         started_at: str | None = None,
+        content_state: str | None = None,
+        es_doc_id: str | None = None,
     ) -> bool:
         emitter = self._emitter_for(context)
         if emitter is None:
@@ -1636,6 +1746,8 @@ class Observability:
                     "decision": decision,
                     "started_at": started_at or ended_at,
                     "ended_at": ended_at,
+                    "content_state": content_state,
+                    "es_doc_id": es_doc_id,
                 },
             ),
         )

@@ -7,7 +7,7 @@
 
 | 文档 | 摘要 |
 |------|------|
-| [独立 Agent 可观测正文证据运维](../../docs/deployment/agent-observability-operations.md) | outbox 部署、密钥轮换、恢复降级与工作区离线 rebind |
+| [独立 Agent 可观测正文证据运维](../../docs/deployment/agent-observability-operations.md) | MySQL 四表直写、ES 正文读取、开关与 Source 范围排查 |
 | [会话文件预览与报告意见](location-paths.md#会话文件预览与报告意见) | 会话文件预览入口与报告补充流程 |
 | [智拓入口 JS 加载隔离](location-paths.md#智拓入口-js-加载隔离) | 智拓与 Console 的加载边界、首屏 JS 统计口径与构建复核方式 |
 | [ai-coding-session-retrospective.md](ai-coding-session-retrospective.md) | 近一周 AI Coding 会话复盘：返工原因、异步验收矩阵、测试选择与跨会话交接 |

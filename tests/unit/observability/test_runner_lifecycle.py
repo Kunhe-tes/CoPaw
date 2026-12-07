@@ -179,7 +179,7 @@ def test_query_waiting_for_approval_does_not_end_run(monkeypatch):
 
 
 def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
-    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "true")
+    monkeypatch.setenv("SWE_AGENTOBS_CONTENT_ENABLED", "true")
     emitter = _setup(monkeypatch)
     owner = SimpleNamespace(agent_id="agent-a")
     approval_id = "550e8400-e29b-41d4-a716-446655440000"
@@ -208,6 +208,7 @@ def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
             started_at=1_794_700_800,
         )
     pending = SimpleNamespace(
+        request_id=approval_id,
         session_id="session-a",
         user_id="user-a",
         extra={
@@ -220,7 +221,7 @@ def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
         },
     )
 
-    monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "false")
+    monkeypatch.setenv("SWE_AGENTOBS_CONTENT_ENABLED", "false")
     restored = runner_lifecycle.restore_approval_context(
         owner,
         request,
@@ -241,9 +242,23 @@ def test_approval_facts_share_run_and_restore_only_matching_scope(monkeypatch):
     assert resolved_context is not None
     assert restored is not None and restored.obs_run_id == context.obs_run_id
     assert restored.model_io_enabled
-    assert restored.new_attempt().model_io_enabled
+    resumed_attempt = runner_lifecycle._OBSERVABILITY.start_attempt(restored)
+    assert resumed_attempt.model_io_enabled
+    assert resumed_attempt.approval_request_id == approval_id
+    assert emitter.events[-1]["approval_request_id"] == approval_id
+    runner_lifecycle._OBSERVABILITY.end_attempt(
+        resumed_attempt,
+        status="succeeded",
+    )
+    assert emitter.events[-2]["approval_request_id"] == approval_id
+    assert emitter.events[-1]["approval_request_id"] == approval_id
     assert denied is None
-    requested, resolved = emitter.events[-2:]
+    approval_events = [
+        event
+        for event in emitter.events
+        if event["event_name"].startswith("approval.")
+    ]
+    requested, resolved = approval_events[:2]
     assert (requested["event_name"], requested["phase_key"]) == (
         "approval.requested",
         "requested",

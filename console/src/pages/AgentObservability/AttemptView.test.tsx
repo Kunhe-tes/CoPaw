@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -65,7 +66,6 @@ it("loads only the latest attempt, merges pages into the real tree, and synchron
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -92,6 +92,65 @@ it("loads only the latest attempt, merges pages into the real tree, and synchron
       expect.stringContaining("attempt_id=a1"),
     ),
   );
+});
+
+it("loads spans when Attempt metadata arrives after the detail view mounts", async () => {
+  const lateAttempt = {
+    attempt_id: "late-attempt",
+    attempt_index: 0,
+    status: "succeeded",
+    started_at: "2026-01-01T00:00:00Z",
+    ended_at: "2026-01-01T00:00:01Z",
+    duration_us: 1_000_000,
+    quality: "complete",
+  };
+  let resolvePage!: (page: {
+    spans: ReturnType<typeof span>[];
+    spans_next_cursor: null;
+  }) => void;
+  request.mockReturnValue(
+    new Promise((resolve) => {
+      resolvePage = resolve;
+    }),
+  );
+  const view = render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={[]}
+        runStatus="succeeded"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+
+  view.rerender(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={[lateAttempt]}
+        runStatus="succeeded"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining("attempt_id=late-attempt"),
+    ),
+  );
+  await act(async () => {
+    resolvePage({
+      spans: [span("late-span", null, "late-attempt")],
+      spans_next_cursor: null,
+    });
+  });
+
+  expect(
+    await screen.findByRole("treeitem", { name: /late-span/ }),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /刷\s*新/ })).toBeEnabled();
 });
 
 it("confirms missing parents and preserves microsecond order and keyboard expansion", async () => {
@@ -125,7 +184,6 @@ it("confirms missing parents and preserves microsecond order and keyboard expans
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -165,7 +223,6 @@ it("distinguishes running intervals from unknown quality and displays projected 
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -206,7 +263,6 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -267,7 +323,6 @@ it("shows linked hook decisions beside the blocked tool call", async () => {
         runId="run"
         attempts={attempts}
         runStatus="failed"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -315,7 +370,6 @@ it("shows compaction estimates and checkpoint actions in the selected span", asy
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -371,7 +425,6 @@ it("keeps the Attempt overview visible in a narrow container", async () => {
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -395,7 +448,6 @@ it("orders whole seconds and fractional seconds in UTC", async () => {
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -431,7 +483,6 @@ it.each([
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,
@@ -452,7 +503,6 @@ it("keeps the timeline header in the same scroll container as its rows", async (
         runId="run"
         attempts={attempts}
         runStatus="succeeded"
-        projectedAt={null}
         onRunRefresh={() => {}}
       />
     </MemoryRouter>,

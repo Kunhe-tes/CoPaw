@@ -4,12 +4,12 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any
 
 from ..database import DatabaseConnection
-from .diagnostics import POLICY_FLAG
 from .identity import tenant_scope_aliases
+from .models import OBSERVABILITY_TIMEZONE
 
 SPAN_DIAGNOSTICS_SELECT = (
     "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,attempt_id,span_id,span_type,name,duration_us,"
@@ -23,7 +23,6 @@ SPAN_DIAGNOSTICS_SELECT = (
 
 REQUIRED_TABLES = frozenset(
     {
-        "swe_agentobs_inbox",
         "swe_agentobs_events",
         "swe_agentobs_runs",
         "swe_agentobs_attempts",
@@ -31,17 +30,6 @@ REQUIRED_TABLES = frozenset(
     },
 )
 REQUIRED_COLUMNS = {
-    "swe_agentobs_inbox": frozenset(
-        {
-            "ingest_id",
-            "payload_text",
-            "processing_state",
-            "processed_at",
-            "reason_code",
-            "event_id",
-            "pending_run_id",
-        },
-    ),
     "swe_agentobs_events": frozenset(
         {
             "event_id",
@@ -54,9 +42,15 @@ REQUIRED_COLUMNS = {
             "run_id",
             "attempt_id",
             "span_id",
+            "service_unit_key",
+            "source_key",
+            "tenant_key",
+            "agent_key",
             "occurred_at",
-            "first_ingest_id",
             "producer_id",
+            "approval_request_id",
+            "content_state",
+            "es_doc_id",
             "metadata_text",
         },
     ),
@@ -70,21 +64,16 @@ REQUIRED_COLUMNS = {
             "chat_key",
             "root_question_key",
             "session_key",
+            "predecessor_run_id",
             "started_at",
             "ended_at",
             "status",
+            "capture_enabled",
+            "content_capture_enabled",
             "quality",
             "terminal_fact_source",
             "duration_us",
-            "llm_calls",
-            "tool_calls",
-            "agent_loops",
-            "input_tokens",
-            "output_tokens",
-            "span_count",
-            "error_span_count",
-            "diagnostic_flags",
-            "projected_at",
+            "metadata_text",
         },
     ),
     "swe_agentobs_attempts": frozenset(
@@ -93,10 +82,13 @@ REQUIRED_COLUMNS = {
             "run_id",
             "attempt_index",
             "predecessor_attempt_id",
+            "approval_request_key",
             "started_at",
             "ended_at",
             "status",
+            "content_capture_enabled",
             "duration_us",
+            "metadata_text",
         },
     ),
     "swe_agentobs_spans": frozenset(
@@ -130,35 +122,40 @@ REQUIRED_COLUMNS = {
             "time_to_first_visible_text_us",
             "input_tokens",
             "output_tokens",
+            "content_state",
+            "es_doc_id",
+            "tool_input_state",
+            "tool_input_es_doc_id",
+            "tool_output_state",
+            "tool_output_es_doc_id",
+            "model_input_state",
+            "model_input_es_doc_id",
+            "model_output_state",
+            "model_output_es_doc_id",
+            "metadata_text",
         },
     ),
 }
 REQUIRED_INDEXES = {
-    "swe_agentobs_inbox": {
-        "ix_agentobs_inbox_pending": (
-            False,
-            ("processing_state", "ingest_id"),
-        ),
-        "ix_agentobs_inbox_pending_run": (
-            False,
-            ("processing_state", "pending_run_id"),
-        ),
-    },
     "swe_agentobs_events": {
-        "uq_agentobs_event_slot": (
-            True,
-            ("entity_kind", "entity_id", "phase_key", "local_seq"),
-        ),
         "ix_agentobs_events_run": (
             False,
             ("run_id", "occurred_at", "event_id"),
         ),
+        "ix_agentobs_events_scope_time": (
+            False,
+            ("service_unit_key", "source_key", "occurred_at", "event_id"),
+        ),
+        "ix_agentobs_events_entity": (
+            False,
+            ("entity_kind", "entity_id", "occurred_at", "event_id"),
+        ),
+        "ix_agentobs_events_span": (
+            False,
+            ("run_id", "span_id", "occurred_at", "event_id"),
+        ),
     },
     "swe_agentobs_runs": {
-        "ix_agentobs_runs_diagnostic_flags": (
-            False,
-            ("diagnostic_flags", "run_id"),
-        ),
         "ix_agentobs_runs_source_time": (
             False,
             ("service_unit_key", "source_key", "started_at", "run_id"),
@@ -173,6 +170,41 @@ REQUIRED_INDEXES = {
                 "started_at",
                 "run_id",
             ),
+        ),
+        "ix_agentobs_runs_question": (
+            False,
+            (
+                "service_unit_key",
+                "source_key",
+                "tenant_key",
+                "agent_key",
+                "chat_key",
+                "root_question_key",
+            ),
+        ),
+        "ix_agentobs_runs_status": (
+            False,
+            (
+                "service_unit_key",
+                "source_key",
+                "status",
+                "started_at",
+                "run_id",
+            ),
+        ),
+        "ix_agentobs_runs_session": (
+            False,
+            (
+                "service_unit_key",
+                "source_key",
+                "session_key",
+                "started_at",
+                "run_id",
+            ),
+        ),
+        "ix_agentobs_runs_duration": (
+            False,
+            ("service_unit_key", "source_key", "duration_us", "run_id"),
         ),
     },
     "swe_agentobs_attempts": {
@@ -190,6 +222,18 @@ REQUIRED_INDEXES = {
         "ix_agentobs_spans_tool": (
             False,
             ("tool_key", "started_at", "run_id"),
+        ),
+        "ix_agentobs_spans_type": (
+            False,
+            ("run_id", "span_type", "started_at", "span_id"),
+        ),
+        "ix_agentobs_spans_attempt": (
+            False,
+            ("run_id", "attempt_id", "started_at", "span_id"),
+        ),
+        "ix_agentobs_spans_error": (
+            False,
+            ("run_id", "attempt_id", "has_error", "started_at", "span_id"),
         ),
     },
 }
@@ -237,10 +281,14 @@ def _run_where_clause(
         query += " AND ended_at IS NOT NULL AND duration_us IS NOT NULL"
     if start_at is not None:
         query += " AND started_at >= %s"
-        params.append(start_at.astimezone(timezone.utc).replace(tzinfo=None))
+        params.append(
+            start_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+        )
     if end_at is not None:
         query += " AND started_at < %s"
-        params.append(end_at.astimezone(timezone.utc).replace(tzinfo=None))
+        params.append(
+            end_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+        )
     return query, params
 
 
@@ -348,8 +396,8 @@ class ObservabilityStore:
             "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id, service_unit_key, "
             "source_key, tenant_key, agent_key, chat_key, root_question_key, "
             "session_key, started_at, ended_at, status, quality, duration_us, "
-            "llm_calls, tool_calls, agent_loops, input_tokens, output_tokens, span_count, "
-            "error_span_count, projected_at FROM swe_agentobs_runs " + where
+            "capture_enabled, content_capture_enabled, terminal_fact_source "
+            "FROM swe_agentobs_runs " + where
         )
         if before:
             cursor_column = (
@@ -433,9 +481,8 @@ class ObservabilityStore:
         query = (
             "SELECT run_id,service_unit_key,source_key,tenant_key,agent_key,"
             "chat_key,root_question_key,session_key,started_at,ended_at,status,quality,"
-            "duration_us,active_duration_us,llm_calls,tool_calls,agent_loops,"
-            "input_tokens,output_tokens,"
-            "span_count,error_span_count,projected_at FROM swe_agentobs_runs "
+            "duration_us,capture_enabled,content_capture_enabled,"
+            "terminal_fact_source FROM swe_agentobs_runs "
             f"WHERE service_unit_key=%s AND run_id=%s "
             f"AND source_key IN ({placeholders})"
         )
@@ -462,21 +509,31 @@ class ObservabilityStore:
         placeholders = ",".join(["%s"] * len(rows))
         summaries = await session.fetch_all(
             "SELECT /*+ MAX_EXECUTION_TIME(5000) */ run_id,"
-            "COUNT(CASE WHEN operation='chat' THEN 1 END) AS logical_calls,"
-            "COUNT(CASE WHEN operation='chat' AND ended_at IS NOT NULL "
+            "COUNT(CASE WHEN span_type='LLM' AND operation='chat' "
+            "THEN 1 END) AS logical_calls,"
+            "COUNT(CASE WHEN span_type='LLM' AND operation='chat' "
+            "AND ended_at IS NOT NULL "
             "AND JSON_UNQUOTE(JSON_EXTRACT(metadata_text,'$.no_request_attempts'))='true' "
             "THEN 1 END) AS zero_request_calls,"
-            "COUNT(CASE WHEN operation='request_attempt' THEN 1 END) AS request_count,"
-            "COUNT(CASE WHEN operation='request_attempt' AND ended_at IS NOT NULL "
+            "COUNT(CASE WHEN span_type='LLM' AND operation='request_attempt' "
+            "THEN 1 END) AS request_count,"
+            "COUNT(CASE WHEN span_type='LLM' AND operation='request_attempt' "
+            "AND ended_at IS NOT NULL "
             "THEN input_tokens END) AS input_known,"
-            "COUNT(CASE WHEN operation='request_attempt' AND ended_at IS NOT NULL "
+            "COUNT(CASE WHEN span_type='LLM' AND operation='request_attempt' "
+            "AND ended_at IS NOT NULL "
             "THEN output_tokens END) AS output_known,"
-            "SUM(CASE WHEN operation='request_attempt' AND ended_at IS NOT NULL "
+            "SUM(CASE WHEN span_type='LLM' AND operation='request_attempt' "
+            "AND ended_at IS NOT NULL "
             "THEN input_tokens END) AS request_input_tokens,"
-            "SUM(CASE WHEN operation='request_attempt' AND ended_at IS NOT NULL "
-            "THEN output_tokens END) AS request_output_tokens "
+            "SUM(CASE WHEN span_type='LLM' AND operation='request_attempt' "
+            "AND ended_at IS NOT NULL "
+            "THEN output_tokens END) AS request_output_tokens,"
+            "COUNT(CASE WHEN span_type='Tool' THEN 1 END) AS tool_calls,"
+            "COUNT(CASE WHEN has_error=1 OR status IN ('failed','timed_out') "
+            "THEN 1 END) AS error_span_count "
             "FROM swe_agentobs_spans WHERE run_id IN (" + placeholders + ") "
-            "AND span_type='LLM' AND operation IN ('chat','request_attempt') GROUP BY run_id",
+            "GROUP BY run_id",
             tuple(row["run_id"] for row in rows),
         )
         by_run = {item["run_id"]: item for item in summaries}
@@ -509,13 +566,16 @@ class ObservabilityStore:
                 output_tokens=(
                     int(output_total) if output_total is not None else None
                 ),
+                tool_calls=summary.get("tool_calls") or 0,
+                error_span_count=summary.get("error_span_count") or 0,
             )
 
     async def list_attempts(self, *, run_id: str) -> list[dict[str, Any]]:
         async with self.connection.acquire() as session:
             return await session.fetch_all(
                 "SELECT attempt_id,run_id,attempt_index,predecessor_attempt_id,"
-                "started_at,ended_at,status,duration_us FROM swe_agentobs_attempts "
+                "approval_request_key,started_at,ended_at,status,duration_us "
+                "FROM swe_agentobs_attempts "
                 "WHERE run_id=%s ORDER BY attempt_index ASC,attempt_id ASC",
                 (run_id,),
             )
@@ -567,7 +627,10 @@ class ObservabilityStore:
             "has_error,error_type,quality,duration_us,time_to_first_chunk_us,"
             "time_to_first_visible_text_us,input_tokens,output_tokens,model_key,"
             "provider_key,request_model_key,response_model_key,model_key_source,"
-            "streaming,finish_reason,metadata_text "
+            "streaming,finish_reason,model_input_state,model_input_es_doc_id,"
+            "model_output_state,model_output_es_doc_id,tool_input_state,"
+            "tool_input_es_doc_id,tool_output_state,tool_output_es_doc_id,"
+            "metadata_text "
             "FROM swe_agentobs_spans WHERE run_id=%s"
         )
         params: list[Any] = [run_id]
@@ -637,8 +700,10 @@ class ObservabilityStore:
             "quality,duration_us,time_to_first_chunk_us,"
             "time_to_first_visible_text_us,input_tokens,output_tokens,model_key,"
             "provider_key,request_model_key,response_model_key,model_key_source,"
-            "streaming,finish_reason,metadata_text FROM swe_agentobs_spans WHERE "
-            + where
+            "streaming,finish_reason,model_input_state,model_input_es_doc_id,"
+            "model_output_state,model_output_es_doc_id,tool_input_state,"
+            "tool_input_es_doc_id,tool_output_state,tool_output_es_doc_id,"
+            "metadata_text FROM swe_agentobs_spans WHERE " + where
         )
         if after:
             query += (
@@ -666,6 +731,7 @@ class ObservabilityStore:
         placeholders = ",".join(["%s"] * len(source_ids))
         query = (
             "SELECT event_id,event_name,entity_kind,entity_id,attempt_id,phase_key,"
+            "run_id,span_id,approval_request_id,content_state,es_doc_id,"
             "local_seq,occurred_at,metadata_text FROM swe_agentobs_events "
             f"WHERE run_id=%s AND source_key IN ({placeholders})"
         )
@@ -685,6 +751,30 @@ class ObservabilityStore:
         params.append(limit)
         async with self.connection.acquire() as session:
             return await session.fetch_all(query, tuple(params))
+
+    async def get_event(
+        self,
+        *,
+        run_id: str,
+        event_id: str,
+        source_ids: list[str],
+    ) -> dict[str, Any] | None:
+        if not source_ids:
+            return None
+        placeholders = ",".join(["%s"] * len(source_ids))
+        query = (
+            "SELECT event_id,event_name,entity_kind,entity_id,run_id,"
+            "approval_request_id,content_state,es_doc_id,occurred_at "
+            "FROM swe_agentobs_events WHERE run_id=%s AND event_id=%s "
+            f"AND source_key IN ({placeholders}) LIMIT 1"
+        )
+        params = (
+            run_id,
+            event_id,
+            *[source.encode() for source in source_ids],
+        )
+        async with self.connection.acquire() as session:
+            return await session.fetch_one(query, params)
 
     async def list_span_evidence_refs(
         self,
@@ -967,8 +1057,8 @@ class ObservabilityStore:
             tenant_id.encode(),
             source_id.encode(),
             agent_id.encode(),
-            start_at.astimezone(timezone.utc).replace(tzinfo=None),
-            end_at.astimezone(timezone.utc).replace(tzinfo=None),
+            start_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+            end_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
             limit + 1,
         )
         async with self.connection.acquire() as session:
@@ -987,7 +1077,6 @@ class ObservabilityStore:
         after: tuple[datetime, str] | None = None,
         question_ids: list[str] | None = None,
         summarize: bool = False,
-        diagnostics_only: bool = False,
     ) -> list[dict[str, Any]]:
         """Fetch scoped Run details or per-question coverage counts."""
         fields = (
@@ -996,7 +1085,7 @@ class ObservabilityStore:
             "SUM(COALESCE(capture_enabled,0)=1) AS captured_count"
             if summarize
             else "run_id,tenant_key,chat_key,session_key,root_question_key,status,quality,"
-            "capture_enabled,started_at,ended_at,terminal_fact_source,error_span_count,diagnostic_flags"
+            "capture_enabled,content_capture_enabled,started_at,ended_at,terminal_fact_source"
         )
         tenants = sorted(tenant_scope_aliases(tenant_id, source_id))
         placeholders = ",".join(["%s"] * len(tenants))
@@ -1020,12 +1109,6 @@ class ObservabilityStore:
             placeholders = ",".join(["%s"] * len(question_ids))
             query += f" AND root_question_key IN ({placeholders})"
             params.extend(question_id.encode() for question_id in question_ids)
-        if diagnostics_only:
-            query += (
-                " AND (diagnostic_flags IS NULL OR diagnostic_flags>%s "
-                "OR status IN ('failed','timed_out'))"
-            )
-            params.append(POLICY_FLAG)
         if summarize:
             query += " GROUP BY session_key,root_question_key"
         else:
@@ -1038,78 +1121,6 @@ class ObservabilityStore:
             params.append(limit + 1)
         async with self.connection.acquire() as session:
             return await session.fetch_all(query, tuple(params))
-
-    async def pending_terminal_runs(self, *, run_scope, chat, runs):
-        """Find validated terminal events awaiting projection for these Runs."""
-        from .identity import same_tenant_scope
-        from .projector import _validate_payload
-
-        candidates = {
-            str(run["run_id"]): run
-            for run in runs
-            if run.get("ended_at") is None and run.get("capture_enabled") == 1
-        }
-        pending = set()
-        run_ids = list(candidates)[:500]
-        if not run_ids:
-            return pending
-        async with self.connection.acquire() as session:
-            for offset in range(0, len(run_ids), 100):
-                batch = run_ids[offset : offset + 100]
-                placeholders = ",".join(["%s"] * len(batch))
-                rows = await session.fetch_all(
-                    "SELECT /*+ MAX_EXECUTION_TIME(5000) */ payload_text "
-                    "FROM swe_agentobs_inbox FORCE INDEX (ix_agentobs_inbox_pending_run) "
-                    f"WHERE processing_state=0 AND pending_run_id IN ({placeholders}) "
-                    "LIMIT 1000",
-                    tuple(batch),
-                )
-                for row in rows:
-                    try:
-                        event = _validate_payload(row["payload_text"] or "")
-                        run_id = event.get("obs_run_id")
-                        run = candidates.get(run_id)
-                        business = event.get("business_ref", {})
-                        if (
-                            run is None
-                            or event.get("event_name") != "run.ended"
-                            or event.get("entity_id") != run_id
-                        ):
-                            continue
-                        scope = event["scope"]
-                        if (
-                            all(
-                                scope.get(key) == run_scope[key]
-                                for key in (
-                                    "service_unit_id",
-                                    "source_id",
-                                    "agent_id",
-                                )
-                            )
-                            and scope.get("tenant_id")
-                            == bytes(run["tenant_key"]).decode("utf-8")
-                            and same_tenant_scope(
-                                scope["tenant_id"],
-                                run_scope["tenant_id"],
-                                run_scope["source_id"],
-                            )
-                        ) and all(
-                            business.get(key) == value
-                            for key, value in (
-                                ("chat_id", str(chat.id)),
-                                ("session_id", str(chat.session_id)),
-                                (
-                                    "root_question_msgid",
-                                    bytes(run["root_question_key"]).decode(
-                                        "utf-8",
-                                    ),
-                                ),
-                            )
-                        ):
-                            pending.add(run_id)
-                    except (ValueError, TypeError, KeyError, UnicodeError):
-                        continue
-        return pending
 
     async def session_span_diagnostics(
         self,
@@ -1176,7 +1187,11 @@ class ObservabilityStore:
                     "duration_us,time_to_first_chunk_us,time_to_first_visible_text_us,"
                     "input_tokens,output_tokens,model_key,provider_key,"
                     "request_model_key,response_model_key,model_key_source,"
-                    "streaming,finish_reason,metadata_text FROM swe_agentobs_spans "
+                    "streaming,finish_reason,model_input_state,"
+                    "model_input_es_doc_id,model_output_state,"
+                    "model_output_es_doc_id,tool_input_state,tool_input_es_doc_id,"
+                    "tool_output_state,tool_output_es_doc_id,metadata_text "
+                    "FROM swe_agentobs_spans "
                     "WHERE run_id=%s AND span_id=%s",
                     (run_id, current),
                 )
@@ -1230,8 +1245,8 @@ class ObservabilityStore:
         params: list[Any] = [
             service_unit_id.encode(),
             *[item.encode() for item in source_ids],
-            start_at.astimezone(timezone.utc).replace(tzinfo=None),
-            end_at.astimezone(timezone.utc).replace(tzinfo=None),
+            start_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+            end_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
         ]
         if tenant_id is not None:
             query += " AND r.tenant_key=%s"
@@ -1283,8 +1298,8 @@ class ObservabilityStore:
         params: list[Any] = [
             service_unit_id.encode(),
             *[item.encode() for item in source_ids],
-            start_at.astimezone(timezone.utc).replace(tzinfo=None),
-            end_at.astimezone(timezone.utc).replace(tzinfo=None),
+            start_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
+            end_at.astimezone(OBSERVABILITY_TIMEZONE).replace(tzinfo=None),
         ]
         if tenant_id is not None:
             query += " AND r.tenant_key=%s"
@@ -1483,8 +1498,13 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
     if span_type == "LLM":
         result["model_io_capture"] = metadata.get("model_io_capture")
         result["model_io_state"] = metadata.get("model_io_state")
-        result["model_io_input_state"] = metadata.get("model_io_input_state")
-        result["model_io_output_state"] = metadata.get("model_io_output_state")
+        for direction in ("input", "output"):
+            result[f"model_io_{direction}_state"] = result.get(
+                f"model_{direction}_state",
+            ) or metadata.get(f"model_io_{direction}_state")
+            result[f"model_io_{direction}_es_doc_id"] = result.get(
+                f"model_{direction}_es_doc_id",
+            ) or metadata.get(f"model_io_{direction}_es_doc_id")
         if result.get("operation") == "request_attempt":
             ordinal = metadata.get("request_attempt_index")
             result["request_attempt_index"] = (
@@ -1506,7 +1526,15 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
             result["provider_error_summary"] = (
                 summary if isinstance(summary, str) else None
             )
-        return result
+    if span_type == "Tool":
+        for direction in ("input", "output"):
+            result[f"tool_{direction}_state"] = metadata.get(
+                f"tool_{direction}_state",
+                result.get(f"tool_{direction}_state"),
+            )
+            result[f"tool_{direction}_es_doc_id"] = result.get(
+                f"tool_{direction}_es_doc_id",
+            ) or metadata.get(f"tool_{direction}_es_doc_id")
     if span_type in {"Tool", "Guard"}:
         _add_tool_span_metadata(result, metadata, span_type)
         return result

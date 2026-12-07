@@ -1,23 +1,587 @@
 .systemConfigPage {
-  min-height: calc(100vh - 128px);
-  padding: 0 0 24px;
+  min-height: calc(100vh - 64px);
+  padding-bottom: 0;
+  color: #182230;
+  background: #fff;
+}
+
+.pageHeading {
+  position: relative;
+  display: flex;
+  min-height: 48px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 28px 16px;
+  background: #fff;
+  box-sizing: border-box;
+
+  &::after {
+    position: absolute;
+    right: 28px;
+    bottom: 0;
+    left: 28px;
+    height: 1px;
+    background: #eae9e7;
+    content: "";
+  }
+}
+
+.pageHeadingMain {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+
+.pageHeadingIcon {
+  display: grid;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  place-items: center;
+  color: #4d4d4d;
+  background: #fafafa;
+  border: 1px solid #e8e8e8;
+  border-radius: 9px;
+  box-shadow: inset 0 1px 0 #fff;
+}
+
+.breadcrumbTrail {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.pageEyebrow {
+  color: #888;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.breadcrumbChevron {
+  flex: 0 0 auto;
+  color: #b8b8b8;
+}
+
+.breadcrumbCurrent {
+  color: #171717;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.visuallyHiddenHeading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  white-space: nowrap;
+  border: 0;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
 }
 
 .pageBody {
   display: grid;
-  gap: 16px;
-  padding: 0 20px;
+  gap: 20px;
+  padding: 20px 28px 32px;
+  background: #fff;
 }
 
-.workbenchOverview {
+.metaCard {
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  box-shadow: none;
+
+  :global(.ant-card-body) {
+    padding: 14px 18px;
+  }
+}
+
+.metaGrid {
+  display: grid;
+  grid-template-columns: minmax(180px, 1.2fr) repeat(3, minmax(140px, 1fr));
+  gap: 24px;
+  align-items: center;
+
+  > div {
+    display: flex;
+    min-width: 0;
+    align-items: center;
+    gap: 9px;
+  }
+
+  :global(.ant-tag) {
+    margin-inline-end: 0;
+  }
+}
+
+.metaLabel {
+  color: #8a94a6;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.metaValue {
+  overflow: hidden;
+  color: #344054;
+  font-size: 13px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.configWorkspace {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.configSidebar {
+  display: flex;
+  min-height: 560px;
+  flex-direction: column;
+  align-self: stretch;
+  padding: 10px;
+  background: #fff;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+}
+
+.configSidebarHeading {
+  display: flex;
+  height: 38px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 10px;
+  color: #8a94a6;
+  font-size: 12px;
+  font-weight: 500;
+
+  span:last-child {
+    padding: 1px 6px;
+    background: #f0f2f5;
+    border-radius: 4px;
+  }
+}
+
+.configNavigation {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.configNavItem {
+  position: relative;
+  display: flex;
+  width: 100%;
+  min-height: 68px;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  color: #7a8496;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  transition:
+    color 160ms ease,
+    background-color 160ms ease;
+
+  &:hover {
+    background: #f6f8fb;
+  }
+
+  &:focus-visible {
+    outline: 2px solid #315efb;
+    outline-offset: 1px;
+  }
+
+  > svg {
+    flex: 0 0 auto;
+  }
+}
+
+.configNavItemSelected {
+  color: #315efb;
+  background: #eef2ff;
+
+  &::before {
+    position: absolute;
+    top: 12px;
+    bottom: 12px;
+    left: -10px;
+    width: 3px;
+    background: #315efb;
+    border-radius: 0 3px 3px 0;
+    content: "";
+  }
+
+  &:hover {
+    background: #e8eeff;
+  }
+
+  .configNavCopy strong {
+    color: #2448c9;
+  }
+
+  .configNavCopy small {
+    color: #6b7db7;
+  }
+}
+
+.configNavCopy {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+  gap: 4px;
+
+  strong {
+    color: #3d4758;
+    font-size: 13px;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  small {
+    overflow: hidden;
+    color: #98a2b3;
+    font-size: 11px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+.configNavState {
+  flex: 0 0 auto;
+  color: #98a2b3;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.configNavStateUnsaved {
+  color: #a66b08;
+}
+
+.configSidebarFooter {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 7px;
+  margin-top: auto;
+  padding: 16px 9px 7px;
+  color: #98a2b3;
+  border-top: 1px solid #edf0f4;
+  font-size: 11px;
+}
+
+.configContent {
+  min-width: 0;
+}
+
+.configContentHeader {
+  display: flex;
+  min-height: 64px;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 16px;
+  padding: 2px 2px 0;
+
+  h2 {
+    margin: 0 0 5px;
+    color: #182230;
+    font-size: 20px;
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: -0.01em;
+  }
+
+  p {
+    margin: 0;
+    color: #8a94a6;
+    font-size: 13px;
+  }
+
+  :global(.ant-tag) {
+    margin-top: 4px;
+    margin-inline-end: 0;
+  }
+}
+
+.configContentStates {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.configSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+  padding: 0 3px;
+  color: #8a94a6;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.drawerEditor {
+  display: grid;
+  gap: 16px;
+}
+
+.drawerSettingSection,
+.toolOutputSection {
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+}
+
+.drawerSettingSectionHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  color: #344054;
+  background: #fff;
+  border-bottom: 1px solid #edf0f4;
+  font-size: 14px;
+  font-weight: 600;
+
+  span:last-child {
+    color: #8a94a6;
+    font-size: 11px;
+    font-weight: 400;
+  }
+}
+
+.promptSectionBody {
+  padding: 16px 20px 20px;
+}
+
+.toolOutputSection {
+  display: grid;
+  gap: 12px;
+  padding: 20px 22px;
+}
+
+.toolOutputSectionHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid #edf0f4;
+
+  :global(.ant-tag) {
+    margin-inline-end: 0;
+  }
+}
+
+.switchList {
+  display: grid;
+}
+
+.switchRow {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 17px 20px;
+  border-bottom: 1px solid #edf0f4;
+
+  &:last-child {
+    border-bottom: 0;
+  }
+
+  :global(.ant-switch) {
+    flex: 0 0 auto;
+    margin-top: 2px;
+  }
+
+  :global(.ant-switch-checked) {
+    background: #315efb;
+  }
+}
+
+.toolOutputSection .switchRow {
+  padding: 4px 0 10px;
+  border-bottom: 0;
+}
+
+.switchCopy {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+}
+
+.switchTitle {
+  color: #344054;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 21px;
+}
+
+.switchDescription,
+.toolResultIntro {
+  margin: 0;
+  color: #8a94a6;
+  font-size: 12px;
+  line-height: 20px;
+}
+
+.promptSectionBody .toolResultIntro {
+  margin-bottom: 14px;
+}
+
+.advancedParameters {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px;
+  background: #f8f9fb;
+  border: 1px solid #edf0f4;
+  border-radius: 8px;
+
+  summary {
+    color: #52627a;
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+  }
+}
+
+.numberGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 16px;
+  padding-top: 4px;
+}
+
+.numberField {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
+
+  :global(.ant-input-number),
+  :global(.ant-select) {
+    width: 100%;
+  }
+
+  :global(.ant-input-number),
+  :global(.ant-select-selector),
+  :global(.ant-input) {
+    border-color: #dce1e9 !important;
+    border-radius: 6px !important;
+    box-shadow: none !important;
+  }
+}
+
+.numberLabel {
+  color: #4c586b;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.promptSegments,
+.promptSegment {
+  display: grid;
+  gap: 12px;
+}
+
+.promptSegment {
+  overflow: hidden;
+  border: 1px solid #e1e6ed;
+  border-radius: 8px;
+}
+
+.promptSegmentLabel {
+  padding: 10px 12px 0;
+  color: #667085;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.promptField {
+  display: grid;
+  gap: 8px;
+}
+
+.systemPromptTextArea {
+  resize: vertical;
+}
+
+.actionRow {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+
+  :global(.ant-btn) {
+    height: 36px;
+    padding-inline: 14px;
+    border-radius: 7px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  :global(.ant-btn-primary) {
+    padding-inline: 16px;
+    background: #315efb;
+    box-shadow: 0 2px 5px rgba(49, 94, 251, 0.18);
+  }
+
+  :global(.ant-btn-dangerous:not(.ant-btn-primary)) {
+    border-color: transparent;
+    background: transparent;
+    box-shadow: none;
+  }
+}
+
+.dirtySummary {
+  margin-right: 4px;
+  color: #a66b08;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.saveHint {
+  margin-right: 4px;
+  color: #98a2b3;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.centerState {
+  display: flex;
+  min-height: 360px;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Kept for the standalone capability components and their tests. */
+.workbenchOverview,
+.capabilityGrid {
   display: grid;
   gap: 14px;
 }
 
 .capabilityGrid {
-  display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 12px;
 }
 
 .capabilityCard {
@@ -30,38 +594,6 @@
   background: #fff;
   border: 1px solid #e5e7eb;
   border-radius: 12px;
-  cursor: pointer;
-  transition:
-    background-color 180ms ease,
-    border-color 180ms ease,
-    box-shadow 180ms ease,
-    transform 180ms ease;
-}
-
-.capabilityCard:hover {
-  background: #f7faff;
-  border-color: #3769fc;
-  box-shadow: 0 4px 12px rgba(55, 105, 252, 0.12);
-  transform: translateY(-1px);
-}
-
-.capabilityCard:active {
-  background: #eef4ff;
-  box-shadow: 0 1px 3px rgba(55, 105, 252, 0.12);
-  transform: translateY(0);
-}
-
-.capabilityCard:focus-visible {
-  border-color: #3769fc;
-  outline: 3px solid rgba(55, 105, 252, 0.22);
-  outline-offset: 2px;
-  box-shadow: 0 4px 12px rgba(55, 105, 252, 0.12);
-}
-
-.capabilityCard:hover .capabilityCardFooter span:last-child::after {
-  margin-left: 6px;
-  color: #3769fc;
-  content: "→";
 }
 
 .capabilityCardHeader,
@@ -73,376 +605,232 @@
 }
 
 .capabilityCardTitle {
-  color: rgba(0, 0, 0, 0.88);
   font-size: 15px;
   font-weight: 600;
 }
 
 .capabilityCardDescription,
 .capabilityCardFooter {
-  color: rgba(0, 0, 0, 0.45);
+  color: #667085;
   font-size: 12px;
-  line-height: 1.55;
 }
 
-.capabilityCardFooter span:last-child {
-  overflow: hidden;
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.drawerIntro {
-  display: grid;
-  gap: 8px;
-  margin-bottom: 20px;
-  padding: 14px;
-  color: rgba(0, 0, 0, 0.65);
-  background: #f7faff;
-  border: 1px solid #dbe5fb;
-  border-radius: 10px;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.drawerIntro p {
-  margin: 0;
-}
-
-.drawerIntroHeader {
-  display: flex;
-  gap: 8px;
-}
-
+.drawerIntro,
 .drawerFooter {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
   gap: 12px;
-  color: #4b5563;
+  color: #667085;
   font-size: 13px;
-}
-
-.drawerSummary {
-  display: grid;
-  gap: 8px;
-  padding: 14px;
-  color: rgba(0, 0, 0, 0.65);
-  background: #f7f9fc;
-  border-radius: 8px;
-}
-
-.drawerEditor {
-  display: grid;
-  gap: 12px;
-  margin-top: 16px;
-}
-
-.drawerSettingSection {
-  overflow: hidden;
-  border: 1px solid #e5e7eb;
-  border-radius: 10px;
-}
-
-.drawerSettingSectionHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 10px 12px;
-  color: #374151;
-  font-size: 13px;
-  font-weight: 600;
-  background: #f7f9fc;
-  border-bottom: 1px solid #e5e7eb;
-}
-
-.drawerSettingSectionHeader span:last-child {
-  color: #8a94a6;
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.drawerSettingSection .switchRow {
-  padding: 14px 12px;
-}
-
-.advancedParameters {
-  display: grid;
-  gap: 12px;
-  margin-top: 12px;
-  padding: 10px 0 0;
-  border-top: 1px solid rgba(5, 5, 5, 0.08);
-}
-
-.advancedParameters summary {
-  cursor: pointer;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.promptSegments,
-.promptSegment {
-  display: grid;
-  gap: 10px;
-}
-
-.promptSegment {
-  padding: 12px;
-  border: 1px solid rgba(5, 5, 5, 0.08);
-  border-radius: 8px;
-}
-
-.promptSegmentLabel {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.metaCard,
-.switchCard,
-.stateCard {
-  border-radius: 16px;
-}
-
-.metaGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 16px;
-}
-
-.metaLabel {
-  display: block;
-  margin-bottom: 6px;
-  color: rgba(0, 0, 0, 0.45);
-  font-size: 12px;
-}
-
-.metaValue {
-  color: rgba(0, 0, 0, 0.88);
-  font-size: 14px;
-  font-weight: 500;
-  word-break: break-word;
-}
-
-.switchList {
-  display: grid;
-  gap: 12px;
-}
-
-.switchRow {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 16px 0;
-  border-bottom: 1px solid rgba(5, 5, 5, 0.06);
-}
-
-.switchRow:last-child {
-  padding-bottom: 0;
-  border-bottom: none;
-}
-
-.switchCopy {
-  display: grid;
-  gap: 4px;
-}
-
-.switchTitle {
-  color: rgba(0, 0, 0, 0.88);
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.switchDescription {
-  color: rgba(0, 0, 0, 0.45);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.toolResultIntro {
-  margin-bottom: 8px;
-  color: rgba(0, 0, 0, 0.45);
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.toolOutputSection {
-  display: grid;
-  gap: 12px;
-  padding: 18px 0;
-  border-top: 1px solid rgba(5, 5, 5, 0.06);
-}
-
-.toolOutputSection:first-of-type {
-  border-top: none;
-}
-
-.scheduledTaskSection {
-  display: grid;
-  gap: 12px;
-  padding: 18px 0;
-  border-top: 1px solid rgba(5, 5, 5, 0.06);
-}
-
-.scheduledTaskSection:first-child {
-  padding-top: 0;
-  border-top: none;
-}
-
-.scheduledTaskSection:last-child {
-  padding-bottom: 0;
-}
-
-.toolOutputSectionHeader {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.toolOutputSectionHeader :global(.ant-tag) {
-  margin-inline-end: 0;
-}
-
-.numberGrid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 16px;
-  padding-top: 12px;
-}
-
-.numberField {
-  display: grid;
-  gap: 8px;
-}
-
-.promptField {
-  display: grid;
-  gap: 8px;
-}
-
-.systemPromptTextArea {
-  resize: vertical;
-}
-
-.numberLabel {
-  color: rgba(0, 0, 0, 0.65);
-  font-size: 13px;
-  font-weight: 500;
-}
-
-.numberField :global(.ant-input-number) {
-  width: 100%;
-}
-
-.numberField :global(.ant-select) {
-  width: 100%;
-}
-
-.actionRow {
-  position: sticky;
-  bottom: 12px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 12px;
-  padding: 12px;
-  background: rgba(255, 255, 255, 0.94);
-  border: 1px solid rgba(5, 5, 5, 0.1);
-  border-radius: 12px;
-  backdrop-filter: blur(8px);
-}
-
-.restoreDefaultsHint {
-  min-width: 0;
-  margin-left: auto;
-  color: #8a5a20;
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.dirtySummary {
-  margin-right: auto;
-  color: #a56a24;
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.centerState {
-  display: flex;
-  min-height: 360px;
-  align-items: center;
-  justify-content: center;
 }
 
 :global(.dark-mode) {
+  .systemConfigPage {
+    color: rgba(255, 255, 255, 0.88);
+    background: #111418;
+  }
+
+  .pageBody,
+  .pageHeading {
+    background: #111418;
+  }
+
+  .pageHeading::after {
+    background: rgba(255, 255, 255, 0.12);
+  }
+
+  .pageHeadingIcon {
+    color: rgba(255, 255, 255, 0.72);
+    background: #191d23;
+    border-color: rgba(255, 255, 255, 0.1);
+    box-shadow: none;
+  }
+
+  .pageEyebrow,
   .metaLabel,
+  .configContentHeader p,
+  .configSummary,
   .switchDescription,
-  .toolResultIntro {
-    color: rgba(255, 255, 255, 0.45);
+  .toolResultIntro,
+  .configSidebarFooter,
+  .saveHint {
+    color: rgba(255, 255, 255, 0.48);
+  }
+
+  .breadcrumbCurrent {
+    color: rgba(255, 255, 255, 0.85);
+  }
+
+  .metaCard,
+  .configSidebar,
+  .drawerSettingSection,
+  .toolOutputSection {
+    background: #191d23;
+    border-color: rgba(255, 255, 255, 0.1);
   }
 
   .metaValue,
+  .configContentHeader h2,
+  .configNavCopy strong,
   .switchTitle,
-  .numberLabel {
-    color: rgba(255, 255, 255, 0.88);
-  }
-
-  .actionRow {
-    background: rgba(20, 20, 20, 0.94);
-    border-color: rgba(255, 255, 255, 0.12);
-  }
-
-  .capabilityCard {
-    border-color: rgba(255, 255, 255, 0.12);
-  }
-
-  .capabilityCard:hover,
-  .capabilityCard:active {
-    background: rgba(55, 105, 252, 0.14);
-  }
-
-  .drawerIntro {
-    background: rgba(55, 105, 252, 0.12);
-    border-color: rgba(116, 153, 255, 0.3);
-  }
-
-  .drawerFooter,
+  .numberLabel,
   .drawerSettingSectionHeader {
-    color: rgba(255, 255, 255, 0.88);
+    color: rgba(255, 255, 255, 0.86);
   }
 
-  .drawerSettingSection,
-  .drawerSettingSectionHeader {
-    border-color: rgba(255, 255, 255, 0.12);
+  .configNavItem:hover {
+    background: rgba(255, 255, 255, 0.05);
   }
 
-  .drawerSettingSectionHeader {
-    background: rgba(255, 255, 255, 0.06);
+  .configNavItemSelected,
+  .configNavItemSelected:hover {
+    background: rgba(49, 94, 251, 0.16);
   }
 
-  .restoreDefaultsHint {
-    color: #e0ad6b;
+  .configNavItemSelected .configNavCopy strong {
+    color: #a9bcff;
   }
 
-  .toolOutputSection,
-  .switchRow {
-    border-bottom-color: rgba(255, 255, 255, 0.08);
+  .drawerSettingSectionHeader,
+  .switchRow,
+  .toolOutputSectionHeader,
+  .configSidebarFooter {
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+
+  .advancedParameters {
+    background: rgba(255, 255, 255, 0.035);
+    border-color: rgba(255, 255, 255, 0.08);
+  }
+}
+
+@media (max-width: 1100px) {
+  .pageBody {
+    padding-inline: 24px;
+  }
+
+  .metaGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 24px;
+  }
+
+  .configWorkspace {
+    grid-template-columns: 220px minmax(0, 1fr);
+  }
+
+  .configNavState {
+    display: none;
+  }
+}
+
+@media (max-width: 780px) {
+  .pageBody {
+    gap: 16px;
+    padding: 18px 16px 0;
+  }
+
+  .metaGrid {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .configWorkspace {
+    display: block;
+  }
+
+  .configSidebar {
+    min-height: 0;
+    margin-bottom: 20px;
+  }
+
+  .configNavigation {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .configNavItem {
+    min-height: 62px;
+  }
+
+  .configNavItemSelected::before {
+    left: -6px;
+  }
+
+  .configNavCopy small {
+    display: none;
+  }
+
+  .configSidebarFooter {
+    margin-top: 8px;
+  }
+
+  .configContentHeader {
+    min-height: 58px;
+  }
+
+  .configSummary {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
   }
 
   .toolOutputSection {
-    border-top-color: rgba(255, 255, 255, 0.08);
+    padding: 16px;
   }
 
-  .scheduledTaskSection {
-    border-top-color: rgba(255, 255, 255, 0.08);
+  .numberGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .saveHint {
+    display: none;
+  }
+
+  .pageHeading {
+    flex-wrap: wrap;
+
+    .actionRow {
+      width: 100%;
+    }
+  }
+
+  .actionRow {
+    width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .configNavigation {
+    grid-template-columns: 1fr;
+  }
+
+  .configNavItem {
+    min-height: 52px;
+  }
+
+  .configNavCopy strong {
+    font-size: 13px;
+  }
+
+  .switchRow {
+    gap: 16px;
+    padding-inline: 16px;
+  }
+
+  .configContentHeader :global(.ant-tag) {
+    display: none;
+  }
+
+  .actionRow {
+    flex-wrap: wrap;
+  }
+
+  .dirtySummary {
+    width: 100%;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .capabilityCard {
+  .configNavItem {
     transition: none;
   }
 }

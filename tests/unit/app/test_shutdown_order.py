@@ -42,9 +42,6 @@ async def test_shutdown_drains_emitter_after_producers(monkeypatch):
         events.append("emitter")
         return 0
 
-    projector = SimpleNamespace(
-        stop=AsyncMock(side_effect=lambda: events.append("projector")),
-    )
     observability_connection = SimpleNamespace(
         close=AsyncMock(side_effect=lambda: events.append("observability_db")),
     )
@@ -53,7 +50,6 @@ async def test_shutdown_drains_emitter_after_producers(monkeypatch):
     )
     app: Any = SimpleNamespace(
         state=SimpleNamespace(
-            agent_observability_projector=projector,
             agent_observability_connection=observability_connection,
         ),
     )
@@ -94,14 +90,13 @@ async def test_shutdown_drains_emitter_after_producers(monkeypatch):
 
     await app_module._shutdown_lifespan_resources_impl(app, database)
 
-    # 生产者 -> emitter -> projector -> 观测 DB -> 业务 DB
+    # 生产者 -> emitter -> 观测 DB -> 业务 DB
     assert events == [
         "system_cron",
         "heartbeat",
         "manager",
         "pool",
         "emitter",
-        "projector",
         "observability_db",
         "db",
     ]

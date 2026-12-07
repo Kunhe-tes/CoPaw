@@ -82,7 +82,7 @@ class ModelDocument(_Document):
 
     @property
     def key(self) -> tuple[str, ...]:
-        return (*super().key, self.run_id, self.span_id, self.direction)
+        return (self.kind, self.run_id, self.span_id, self.direction)
 
     @property
     def identity(self) -> dict:
@@ -97,6 +97,40 @@ class ModelDocument(_Document):
     @property
     def body_limit(self) -> int:
         return 16 * _MIB if self.direction == "input" else 4 * _MIB
+
+
+@dataclass(frozen=True)
+class ToolDocument(ModelDocument):
+    tool_key: str
+    kind: ClassVar[str] = "tool_io"
+
+    @property
+    def identity(self) -> dict:
+        return {**super().identity, "tool_key": self.tool_key}
+
+
+@dataclass(frozen=True)
+class ApprovalDocument(_Document):
+    approval_request_id: str
+    fact_type: str
+    occurred_at: datetime
+    kind: ClassVar[str] = "approval_context"
+
+    @property
+    def key(self) -> tuple[str, ...]:
+        return (self.kind, self.approval_request_id, self.fact_type)
+
+    @property
+    def identity(self) -> dict:
+        return {
+            **super().identity,
+            "approval_request_id": self.approval_request_id,
+            "fact_type": self.fact_type,
+        }
+
+    @property
+    def body_limit(self) -> int:
+        return 16 * _MIB if self.fact_type == "requested" else 4 * _MIB
 
 
 @dataclass(frozen=True)
@@ -134,7 +168,7 @@ class ChatDocument(_Document):
         }
 
 
-Document = ModelDocument | ChatDocument
+Document = ModelDocument | ToolDocument | ApprovalDocument | ChatDocument
 
 
 class ContentUnavailable(RuntimeError):
@@ -154,6 +188,7 @@ class Reservation:
         self._size = 0
         self._charge = 0
         self._state = "capture"
+        self.oversize = False
 
     def grow(self, size: int) -> bool:
         return self.replace_size(self._size + size)
@@ -163,12 +198,9 @@ class Reservation:
             return False
         charge = _BASE_RESERVATION + _BUFFER_FACTOR * size
         delta = charge - self._charge
-        if (
-            not 0 <= size <= self.document.body_limit
-            or not self._store._charge(
-                self.document.kind,
-                delta,
-            )
+        if size < 0 or not self._store._charge(
+            self.document.kind,
+            delta,
         ):
             self.discard("budget")
             return False
@@ -181,6 +213,30 @@ class Reservation:
             return False
         if not self._store._accepting:
             self.discard("shutdown")
+            return False
+        document = self.document
+        fields = (
+            {"text": payload["text"]}
+            if isinstance(
+                document,
+                ChatDocument,
+            )
+            else {"payload": payload}
+        )
+        body = {
+            **document.identity,
+            "partition_at": document.partition_at.astimezone(
+                timezone.utc,
+            ).isoformat(),
+            "occurred_at": document.occurred_at.astimezone(
+                timezone.utc,
+            ).isoformat(),
+            **fields,
+        }
+        # Model documents may also include a bounded media manifest.
+        if _json_size(body) + 2048 > document.body_limit:
+            self.oversize = True
+            self.discard("oversize")
             return False
         self._state = "queued"
         self._store._enqueue(self, payload)
@@ -232,6 +288,10 @@ def _json_parts(value: Any) -> Iterator[str]:
         yield _JSON.encode(value)
 
 
+def _json_size(value: Any) -> int:
+    return sum(len(part.encode("utf-8")) for part in _json_parts(value))
+
+
 @dataclass(frozen=True)
 class _Write:
     reservation: Reservation
@@ -245,6 +305,8 @@ class _Write:
                 {"text": self.payload["text"]},
                 deadline,
             )
+        if isinstance(document, ApprovalDocument):
+            return self._encode_fields({"payload": self.payload}, deadline)
         from ..observability.model_media import iter_media_references
 
         fields = {"payload": self.payload}
@@ -266,10 +328,7 @@ class _Write:
     def _encode_fields(self, fields, deadline: float) -> bytes:
         document = self.reservation.document
         body = bytearray()
-        limit = min(
-            document.body_limit,
-            self.reservation._size + _BASE_RESERVATION // _BUFFER_FACTOR,
-        )
+        limit = min(document.body_limit, self.reservation._size + 1024)
         for part in _json_parts(
             {
                 **document.identity,
@@ -308,7 +367,12 @@ class ContentStore:
         self._budget = budget_bytes
         self._model_budget = budget_bytes - chat_reserve_bytes
         self._timeout = timeout
-        self._used = {"chat_message": 0, "model_io": 0}
+        self._used = {
+            "chat_message": 0,
+            "model_io": 0,
+            "tool_io": 0,
+            "approval_context": 0,
+        }
         self._queues: dict[str, deque[_Write]] = {
             kind: deque() for kind in self._used
         }
@@ -354,8 +418,9 @@ class ContentStore:
         if delta > 0 and (
             self.reserved_bytes + delta > self._budget
             or (
-                kind == "model_io"
-                and self._used[kind] + delta > self._model_budget
+                kind != "chat_message"
+                and self.reserved_bytes - self._used["chat_message"] + delta
+                > self._model_budget
             )
         ):
             return False
@@ -390,6 +455,8 @@ class ContentStore:
             while (
                 queue := self._queues["chat_message"]
                 or self._queues["model_io"]
+                or self._queues["tool_io"]
+                or self._queues["approval_context"]
             ):
                 await self._write(queue.popleft())
             self._idle.set()
@@ -541,6 +608,15 @@ class ContentStore:
         )
 
     async def read_model(self, document: ModelDocument) -> dict | None:
+        return await self._read_payload(document)
+
+    async def read_tool(self, document: ToolDocument) -> dict | None:
+        return await self._read_payload(document)
+
+    async def read_approval(self, document: ApprovalDocument) -> dict | None:
+        return await self._read_payload(document)
+
+    async def _read_payload(self, document: Document) -> dict | None:
         try:
             response = await asyncio.wait_for(
                 self._client.get(self._document_path(document)),

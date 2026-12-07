@@ -59,7 +59,7 @@ def capture_enabled() -> bool:
 
 def model_io_enabled() -> bool:
     return os.environ.get(
-        "SWE_AGENTOBS_MODEL_IO_ENABLED",
+        "SWE_AGENTOBS_CONTENT_ENABLED",
         "false",
     ).strip().lower() in {
         "1",

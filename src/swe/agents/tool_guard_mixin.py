@@ -498,6 +498,8 @@ class ToolGuardMixin:
             )
         tool_call_id = str(tool_call.get("id") or "")
         span = self._start_tool_execution_span(tool_name, tool_call_id)
+        if span is not None:
+            span.capture_tool_content("input", tool_input)
         try:
             with bind_tool_span(span):
                 result = await self._run_tool_call_with_hard_timeout_raw(
@@ -526,6 +528,7 @@ class ToolGuardMixin:
                     tool_call_id,
                     include_structured_failure=True,
                 )
+            span.capture_tool_content("output", terminal_output)
             structured_failure = (
                 isinstance(terminal_output, dict)
                 and terminal_output.get("isError") is True
@@ -2795,6 +2798,10 @@ class ToolGuardMixin:
             current_context(),
             pending_request.request_id,
             started_at=getattr(pending_request, "created_at", None),
+            content={
+                "tool_name": tool_name,
+                "tool_input": tool_call.get("input", {}),
+            },
         )
         await self._notify_approval_pending(pending_request)
 

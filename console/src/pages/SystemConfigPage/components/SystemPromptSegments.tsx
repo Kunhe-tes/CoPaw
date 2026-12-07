@@ -22,7 +22,7 @@ export function SystemPromptSegments({
   return (
     <div className={styles.promptSegments}>
       {prompts.map((prompt, index) => (
-        <section key={`${index}-${prompt}`} className={styles.promptSegment}>
+        <section key={index} className={styles.promptSegment}>
           <span className={styles.promptSegmentLabel}>
             提示词片段 {index + 1}
           </span>

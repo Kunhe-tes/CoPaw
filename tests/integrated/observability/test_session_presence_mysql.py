@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 """Session presence uses independent directory and observability connections."""
 
-from datetime import datetime, timezone
+from datetime import datetime
+import os
 from uuid import uuid4
 
 import httpx
@@ -10,11 +11,16 @@ from fastapi import FastAPI, Request
 
 from swe.app.conversation_storage import runtime
 from swe.database import DatabaseConnection
+from swe.observability.models import OBSERVABILITY_TIMEZONE
 from swe.observability.sessions import router
 from swe.observability.store import ObservabilityStore
 from tests.integrated.observability.test_mysql_pipeline import _test_db_config
 
 
+@pytest.mark.skipif(
+    not os.getenv("SWE_AGENTOBS_TEST_DB_HOST"),
+    reason="requires a disposable MySQL *_test database",
+)
 @pytest.mark.asyncio
 async def test_source_session_presence_and_filtered_pages(monkeypatch):
     directory = DatabaseConnection(_test_db_config())
@@ -22,7 +28,7 @@ async def test_source_session_presence_and_filtered_pages(monkeypatch):
     await directory.connect()
     await observations.connect()
     source = f"presence-{uuid4().hex}"
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(OBSERVABILITY_TIMEZONE).replace(tzinfo=None)
     try:
         for index in range(9):
             await directory.execute(
@@ -89,7 +95,9 @@ async def test_source_session_presence_and_filtered_pages(monkeypatch):
             ),
         )
         monkeypatch.setattr(
-            runtime, "storage_authority", lambda: runtime.METADATA_AUTHORITY
+            runtime,
+            "storage_authority",
+            lambda: runtime.METADATA_AUTHORITY,
         )
         monkeypatch.setattr(runtime, "_metadata_database", directory)
         app = FastAPI()
@@ -107,7 +115,9 @@ async def test_source_session_presence_and_filtered_pages(monkeypatch):
             base_url="http://test",
         ) as client:
             default = await client.get(
-                "/agent-observability/sessions", params={"limit": 3}, headers=headers
+                "/agent-observability/sessions",
+                params={"limit": 3},
+                headers=headers,
             )
             assert default.status_code == 200, default.text
             assert [
@@ -125,10 +135,14 @@ async def test_source_session_presence_and_filtered_pages(monkeypatch):
                 if cursor:
                     params["cursor"] = cursor
                 response = await client.get(
-                    "/agent-observability/sessions", params=params, headers=headers
+                    "/agent-observability/sessions",
+                    params=params,
+                    headers=headers,
                 )
                 assert response.status_code == 200, response.text
-                pages.extend(item["chat_id"] for item in response.json()["items"])
+                pages.extend(
+                    item["chat_id"] for item in response.json()["items"]
+                )
                 cursor = response.json()["next_cursor"]
             assert pages == ["chat-7", "chat-5", "chat-3", "chat-1"]
             assert cursor is None
@@ -166,26 +180,39 @@ async def test_source_session_presence_and_filtered_pages(monkeypatch):
                 params={**filters, "cursor": filtered_cursor},
                 headers=headers,
             )
-            assert [item["chat_id"] for item in continuation.json()["items"]] == [
+            assert [
+                item["chat_id"] for item in continuation.json()["items"]
+            ] == [
                 "chat-3",
                 "chat-1",
             ]
             changed_filter = await client.get(
                 "/agent-observability/sessions",
-                params={**filters, "title": "other", "cursor": filtered_cursor},
+                params={
+                    **filters,
+                    "title": "other",
+                    "cursor": filtered_cursor,
+                },
                 headers=headers,
             )
             assert changed_filter.status_code == 400
+
             class UnavailableConnection:
                 def acquire(self):
                     raise OSError("observability unavailable")
 
-            app.state.agent_observability_store = ObservabilityStore(UnavailableConnection())
-            unknown = await client.get(
-                "/agent-observability/sessions", params={"limit": 3}, headers=headers
+            app.state.agent_observability_store = ObservabilityStore(
+                UnavailableConnection(),
             )
-            assert {item["observation_status"] for item in unknown.json()["items"]} == {
-                "unknown"
+            unknown = await client.get(
+                "/agent-observability/sessions",
+                params={"limit": 3},
+                headers=headers,
+            )
+            assert {
+                item["observation_status"] for item in unknown.json()["items"]
+            } == {
+                "unknown",
             }
             unavailable = await client.get(
                 "/agent-observability/sessions",

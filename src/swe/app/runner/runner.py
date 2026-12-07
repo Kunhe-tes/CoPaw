@@ -3526,6 +3526,16 @@ class AgentRunner(Runner):
                 pending.request_id,
                 decision,
                 started_at=pending.created_at,
+                content={
+                    "decision": decision,
+                    "tool_name": pending.tool_name,
+                    "tool_input": (
+                        pending.extra.get("tool_call", {}).get("input")
+                        if isinstance(pending.extra, dict)
+                        and isinstance(pending.extra.get("tool_call"), dict)
+                        else None
+                    ),
+                },
             )
         if terminal_status is not None:
             runner_lifecycle.finish_query_run(

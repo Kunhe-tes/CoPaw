@@ -2,7 +2,7 @@
 """MySQL-backed turn summaries and authorized deep links."""
 
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -13,13 +13,15 @@ from fastapi import FastAPI, Request
 
 from swe.database import DatabaseConfig, DatabaseConnection
 from swe.observability import sessions
+from swe.observability.models import OBSERVABILITY_TIMEZONE
 from swe.observability.query import router as query_router
 from swe.observability.store import ObservabilityStore
 from swe.config.context import resolve_runtime_tenant_id
 
 _HOST = os.getenv("SWE_AGENTOBS_TEST_DB_HOST")
 pytestmark = pytest.mark.skipif(
-    not _HOST, reason="requires disposable MySQL *_test database"
+    not _HOST,
+    reason="requires disposable MySQL *_test database",
 )
 
 
@@ -27,7 +29,9 @@ pytestmark = pytest.mark.skipif(
 async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
     database = os.getenv("SWE_AGENTOBS_TEST_DB_NAME", "")
     if not database.endswith("_test"):
-        raise RuntimeError("Agent observability integration DB must end in _test")
+        raise RuntimeError(
+            "Agent observability integration DB must end in _test",
+        )
     connection = DatabaseConnection(
         DatabaseConfig(
             host=_HOST,
@@ -38,19 +42,19 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
             min_connections=1,
             max_connections=3,
             ssl_disabled=True,
-            time_zone="+00:00",
+            time_zone="+08:00",
             acquire_timeout=5,
             connect_timeout=5,
             read_timeout=10,
             write_timeout=10,
             cleanup_timeout=1,
-        )
+        ),
     )
     await connection.connect()
     run, first_attempt, second_attempt, model, parent, tool = (
         str(uuid4()) for _ in range(6)
     )
-    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    now = datetime.now(OBSERVABILITY_TIMEZONE).replace(tzinfo=None)
     excluded = [str(uuid4()) for _ in range(3)]
     try:
         async with connection.transaction() as db:
@@ -61,7 +65,8 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
                     "swe",
                     "agentobs-integration",
                     resolve_runtime_tenant_id(
-                        "integration-user", "agentobs-integration"
+                        "integration-user",
+                        "agentobs-integration",
                     ),
                     "default",
                     "chat",
@@ -92,7 +97,7 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
                     1,
                     "model_timeout",
                     500,
-                )
+                ),
             ]
             rows.append(
                 (
@@ -108,7 +113,7 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
                     0,
                     None,
                     100,
-                )
+                ),
             )
             rows.extend(
                 (
@@ -141,7 +146,7 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
                     1,
                     "tool_failure",
                     800,
-                )
+                ),
             )
             await db.execute_many(
                 "INSERT INTO swe_agentobs_spans (span_id,run_id,attempt_id,parent_span_id,span_type,operation,kind,name,started_at,status,has_error,error_type,duration_us,metadata_text) VALUES (%s,%s,%s,%s,%s,%s,'internal',%s,%s,%s,%s,%s,%s,'{}')",
@@ -150,8 +155,18 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
         async with connection.transaction() as db:
             for run_id, source, agent, session in [
                 (excluded[0], "other-source", "default", "session"),
-                (excluded[1], "agentobs-integration", "other-agent", "session"),
-                (excluded[2], "agentobs-integration", "default", "other-session"),
+                (
+                    excluded[1],
+                    "agentobs-integration",
+                    "other-agent",
+                    "session",
+                ),
+                (
+                    excluded[2],
+                    "agentobs-integration",
+                    "default",
+                    "other-session",
+                ),
             ]:
                 await db.execute(
                     "INSERT INTO swe_agentobs_runs (run_id,service_unit_key,source_key,tenant_key,agent_key,chat_key,root_question_key,session_key,capture_enabled,started_at,status,quality,diagnostic_flags,metadata_text) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,1,%s,'failed','complete',80,'{}')",
@@ -160,7 +175,8 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
                         "swe",
                         source,
                         resolve_runtime_tenant_id(
-                            "integration-user", "agentobs-integration"
+                            "integration-user",
+                            "agentobs-integration",
                         ),
                         agent,
                         "chat",
@@ -207,15 +223,23 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
                 "capture_disabled": False,
                 "question_preview": "question",
                 "created_at": now.isoformat(),
-            }
+            },
         ]
         monkeypatch.setattr(
             sessions,
             "_session_scope",
             AsyncMock(return_value=(object(), scope)),
         )
-        monkeypatch.setattr(sessions, "_authorized_chat", AsyncMock(return_value=chat))
-        monkeypatch.setattr(sessions, "_load_turns", AsyncMock(return_value=turns))
+        monkeypatch.setattr(
+            sessions,
+            "_authorized_chat",
+            AsyncMock(return_value=chat),
+        )
+        monkeypatch.setattr(
+            sessions,
+            "_load_turns",
+            AsyncMock(return_value=turns),
+        )
         api = FastAPI()
         api.state.agent_observability_store = store
 
@@ -238,12 +262,16 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
             )
             assert timeline.status_code == 200, timeline.text
             nodes = timeline.json()["items"][0]["anomaly_nodes"]
-            assert [(n["kind"], n["attempt_id"], n["span_id"]) for n in nodes] == [
+            assert [
+                (n["kind"], n["attempt_id"], n["span_id"]) for n in nodes
+            ] == [
                 ("model_timeout", first_attempt, model),
                 ("tool_failure", second_attempt, tool),
             ]
             first_page = await store.list_spans(
-                run_id=run, attempt_id=second_attempt, limit=200
+                run_id=run,
+                attempt_id=second_attempt,
+                limit=200,
             )
             assert tool not in {item["span_id"] for item in first_page}
             for node, expected_path in [
@@ -251,23 +279,30 @@ async def test_turn_anomalies_and_later_span_ancestor_path(monkeypatch):
                 (nodes[1], [tool, parent]),
             ]:
                 response = await client.get(
-                    f"/agent-observability/runs/{run}/spans/{node['span_id']}/ancestors"
+                    f"/agent-observability/runs/{run}/spans/{node['span_id']}/ancestors",
                 )
                 assert response.status_code == 200, response.text
                 assert [
                     item["span_id"] for item in response.json()["items"]
                 ] == expected_path
-                assert response.json()["items"][0]["attempt_id"] == node["attempt_id"]
+                assert (
+                    response.json()["items"][0]["attempt_id"]
+                    == node["attempt_id"]
+                )
     finally:
         async with connection.transaction() as db:
             for run_id in excluded:
                 await db.execute(
-                    "DELETE FROM swe_agentobs_runs WHERE run_id=%s", (run_id,)
+                    "DELETE FROM swe_agentobs_runs WHERE run_id=%s",
+                    (run_id,),
                 )
             for table in (
                 "swe_agentobs_spans",
                 "swe_agentobs_attempts",
                 "swe_agentobs_runs",
             ):
-                await db.execute(f"DELETE FROM {table} WHERE run_id=%s", (run,))
+                await db.execute(
+                    f"DELETE FROM {table} WHERE run_id=%s",
+                    (run,),
+                )
         await connection.close()

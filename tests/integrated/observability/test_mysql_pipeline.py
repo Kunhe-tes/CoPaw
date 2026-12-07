@@ -16,6 +16,7 @@ from fastapi import FastAPI, Request
 
 from swe.database import DatabaseConfig, DatabaseConnection
 from swe.observability import Observability, Scope, bind_context
+from swe.observability.models import OBSERVABILITY_TIMEZONE
 from swe.observability.emitter import JsonlEmitter
 from swe.observability.projector import InboxProjector
 from swe.observability.query import router as observability_router
@@ -45,7 +46,7 @@ def _test_db_config() -> DatabaseConfig:
         min_connections=1,
         max_connections=3,
         ssl_disabled=True,
-        time_zone="+00:00",
+        time_zone="+08:00",
         acquire_timeout=5,
         connect_timeout=5,
         read_timeout=10,
@@ -2479,13 +2480,19 @@ async def test_mysql_span_end_replay_and_late_start_preserve_one_terminal_fact()
         assert original["technical_status"] == "ERROR"
         assert original["has_error"] == 1
         assert original["error_type"] == "tool_timeout"
-        assert original["ended_at"] == now.replace(tzinfo=None)
+        assert original["ended_at"] == now.astimezone(
+            OBSERVABILITY_TIMEZONE,
+        ).replace(tzinfo=None)
         assert original["quality"] == "observed"
         assert orphan["status"] == "failed"
-        assert orphan["ended_at"] == now.replace(tzinfo=None)
+        assert orphan["ended_at"] == now.astimezone(
+            OBSERVABILITY_TIMEZONE,
+        ).replace(tzinfo=None)
         assert orphan["quality"] == "partial"
         assert run["status"] == "succeeded"
-        assert run["ended_at"] == now.replace(tzinfo=None)
+        assert run["ended_at"] == now.astimezone(
+            OBSERVABILITY_TIMEZONE,
+        ).replace(tzinfo=None)
     finally:
         await connection.close()
 
@@ -3088,10 +3095,14 @@ async def test_mysql_late_subagent_terminal_does_not_reopen_root_run(
         )
         spans = await store.list_spans(run_id=run_id)
         assert run["status"] == "succeeded"
-        assert run["ended_at"] == root_ended.replace(tzinfo=None)
+        assert run["ended_at"] == root_ended.astimezone(
+            OBSERVABILITY_TIMEZONE,
+        ).replace(tzinfo=None)
         assert len(spans) == 1
         assert spans[0]["status"] == "succeeded"
-        assert spans[0]["ended_at"] == child_ended_at.replace(tzinfo=None)
+        assert spans[0]["ended_at"] == child_ended_at.astimezone(
+            OBSERVABILITY_TIMEZONE,
+        ).replace(tzinfo=None)
         assert spans[0]["subagent"]["business_subagent_key"] == (
             "subagent-late-1"
         )
@@ -3141,14 +3152,18 @@ async def _assert_late_subagent_detail_api(
     detail = response.json()
     assert detail["run"]["status"] == "succeeded"
     assert detail["run"]["ended_at"].startswith(
-        root_ended.replace(tzinfo=None).isoformat(timespec="microseconds"),
+        root_ended.astimezone(OBSERVABILITY_TIMEZONE)
+        .replace(tzinfo=None)
+        .isoformat(timespec="microseconds"),
     )
     api_subagent = next(
         item for item in detail["spans"] if item["span_id"] == span_id
     )
     assert api_subagent["status"] == "succeeded"
     assert api_subagent["ended_at"].startswith(
-        child_ended_at.replace(tzinfo=None).isoformat(
+        child_ended_at.astimezone(OBSERVABILITY_TIMEZONE)
+        .replace(tzinfo=None)
+        .isoformat(
             timespec="microseconds",
         ),
     )
@@ -3392,8 +3407,14 @@ async def test_background_failure_links_survive_mysql_projection_and_authorizati
                     headers={**headers, "X-Test-Tenant": "other-tenant"},
                 )
                 assert other_tenant_detail.status_code == 200
-                assert other_tenant_detail.json()["run"] == target_detail.json()["run"]
-                assert other_tenant_detail.json()["spans"] == target_detail.json()["spans"]
+                assert (
+                    other_tenant_detail.json()["run"]
+                    == target_detail.json()["run"]
+                )
+                assert (
+                    other_tenant_detail.json()["spans"]
+                    == target_detail.json()["spans"]
+                )
                 assert target in {
                     span["span_id"] for span in target_detail.json()["spans"]
                 }

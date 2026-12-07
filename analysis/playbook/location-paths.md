@@ -1,7 +1,7 @@
 # 定位路径
 
 ## 独立 Agent 可观测与会话检索
-- 建表、ES 索引、服务配置、灰度验收和回退见 [Agent 可观测生产部署](../../docs/deployment/agent-observability-production.md)。时间线缺少待投影状态时，检查 inbox 的 `pending_run_id`、联合索引及采集器使用的 INSERT 语句。
+- 建表、ES 索引、服务配置、灰度验收和故障排查见 [Agent 可观测生产部署](../../docs/deployment/agent-observability-production.md)。时间线缺少 Run 或 Event 时，检查四张目标表的 Source/Run 关联、采集器的完整快照 UPSERT 或 `event_id` 幂等 INSERT，以及 ES 文档标识和读取状态。
 - 会话/时间线/诊断：`src/swe/observability/{sessions,query,diagnostics,projector,store,emitter,runner_lifecycle}.py`；路由 `/agent-observability/sessions`、`/runs`、`/runs/{run_id}`、`/performance`。
 - Console：`console/src/pages/AgentObservability/{Sessions,SessionTimeline,AttemptView,index}.tsx`。
 - 正文证据查询见 `src/swe/observability/query.py` 和 `docs/deployment/agent-observability-operations.md`。
@@ -373,7 +373,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 
 ## 财富工作台看板与列表标题
 
-- 规划列表和日历的「工作任务详情」在规划名称下显示下发人。规划接口的 `createdUserName` 和 `createdUserId` 由 `api.ts::mapPlan` 映射，展示时依次使用姓名、用户 ID 或「—」；关注来源分类独立读取 `sourceLabel`。回归入口为 `planGateway.test.ts` 和 `Board/index.test.tsx`。
+- 规划列表新增独立「创建人」列；周视图卡片直接显示创建人，月视图仅在卡片 Hover 提示中显示。规划接口的 `createdUserName` 和 `createdUserId` 由 `api.ts::mapPlan` 映射，展示时依次使用姓名、用户 ID 或「—」；工作任务详情在规划名称下显示创建人。关注来源分类独立读取 `sourceLabel`。回归入口为 `planGateway.test.ts`、`Calendar.test.tsx` 和 `Board/index.test.tsx`。
 
 - 看板模式周、月日历仅在“今天”的已发布规划卡片右下角显示名单入口：周视图“查看名单”与发布状态同行；月视图有名单入口时不展示执行频率，规划名、技能数与右侧“查看名单”同排一行；无名单入口时，规划名、技能数与执行频率同排一行，排程过长时省略，卡片 Tooltip 提供完整执行频率。周、月入口文字跟随卡片色调（蓝色卡片深蓝、紫色卡片深紫），搭配 10px Ant Design 右箭头，悬停显示下划线；入口悬停或聚焦提示“查看客户名单”，且仅向拥有任务页权限的客户经理展示。入口与卡片详情按钮为并列控件，点击不触发详情；按 `buildTaskTree([plan], today)` 取该规划首个当天有效场景 ID，通过 `/wealth/today?skillId=...` 进入经营视角。任务页使用 ID 初始化选择，规划异步加载期间保留该参数，失效后回退任务树首项。其他日期和无当天有效场景的规划不显示入口。回归入口为 `Board/Calendar.test.tsx`、`Board/index.test.tsx` 和 `Tasks/loading.test.tsx`。
 
