@@ -66,7 +66,8 @@ describe("SystemConfigPage", () => {
       scheduler_sync: submission,
     });
     render(<SystemConfigPage />);
-    await screen.findByText("定时任务设置");
+    await screen.findByText("当前系统");
+    openConfigSection("定时任务");
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
     await waitFor(() =>
       expect(mocks.syncStatus).toHaveBeenCalledWith(
@@ -88,7 +89,20 @@ describe("SystemConfigPage", () => {
     return { promise, resolve, reject };
   }
 
+  function openConfigSection(label: string) {
+    fireEvent.click(screen.getByRole("button", { name: new RegExp(label) }));
+  }
+
   function getSwitchByTitle(title: string) {
+    if (title === "Tool Guard 审批招乎通知") {
+      openConfigSection("安全与通知");
+    } else if (title === "启用工具结果压缩") {
+      openConfigSection("工具输出控制");
+    } else if (/定时任务|非工作日|文件归档/.test(title)) {
+      openConfigSection("定时任务");
+    } else {
+      openConfigSection("系统提示词");
+    }
     const switchTitle = screen.getByText(title);
     const switchRow = switchTitle.closest<HTMLElement>(
       "div[class*='switchRow']",
@@ -190,7 +204,7 @@ describe("SystemConfigPage", () => {
     render(<SystemConfigPage />);
 
     expect(await screen.findByText("当前系统")).toBeTruthy();
-    expect(screen.getByText("系统特性配置")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "系统特性配置" })).toBeTruthy();
     expect(screen.queryByText("当前 Source")).toBeNull();
     expect(screen.queryByText(/Source/)).toBeNull();
   });
@@ -296,7 +310,7 @@ describe("SystemConfigPage", () => {
     render(<SystemConfigPage />);
 
     const title = "Claw 回答完成浏览器通知";
-    await screen.findByText(title);
+    await screen.findByText("当前系统");
     const notificationSwitch = getSwitchByTitle(title);
     expect(notificationSwitch).toHaveAttribute("aria-checked", "false");
     fireEvent.click(notificationSwitch);
@@ -327,33 +341,38 @@ describe("SystemConfigPage", () => {
     expect(useIframeStore.getState().source).toBe("portal");
   });
 
-  it("edits a capability from its detail drawer", async () => {
+  it("edits system prompts from the conversation section", async () => {
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("系统提示词");
 
-    fireEvent.click(await screen.findByRole("button", { name: /对话与执行/ }));
-
-    const drawer = await screen.findByRole("dialog");
+    const editor = screen.getByRole("region", { name: "系统提示词" });
     fireEvent.click(
-      within(drawer).getByRole("button", { name: "新增提示词片段" }),
+      within(editor).getByRole("button", { name: "新增提示词片段" }),
     );
-    const promptSegment = within(drawer).getByLabelText("提示词片段 1");
-    fireEvent.change(promptSegment, { target: { value: "保持简洁" } });
+    const promptSegment = within(editor).getByLabelText("提示词片段 1");
+    promptSegment.focus();
+    for (const value of ["保", "保持", "保持简", "保持简洁"]) {
+      fireEvent.change(promptSegment, { target: { value } });
+      expect(promptSegment).toHaveFocus();
+      expect(promptSegment).toHaveValue(value);
+    }
     await waitFor(() => {
       expect(screen.getByText("存在未保存修改")).toBeTruthy();
     });
   });
 
-  it("shows grouped context and page-level save guidance in the editor drawer", async () => {
+  it("shows grouped context and page-level save guidance in the safety section", async () => {
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("安全与通知");
 
-    fireEvent.click(await screen.findByRole("button", { name: /安全与审批/ }));
-
-    const drawer = await screen.findByRole("dialog");
-    expect(within(drawer).getByText("访问防护")).toBeTruthy();
+    const editor = screen.getByRole("region", { name: "安全与通知" });
+    expect(within(editor).getByText("访问防护")).toBeTruthy();
     expect(
-      within(drawer).getByText("所有修改仍会通过页面底部统一保存。"),
+      within(editor).getByText("所有修改仍会通过页面顶部统一保存。"),
     ).toBeTruthy();
-    expect(within(drawer).getByText("高影响")).toBeTruthy();
+    expect(within(editor).getByText("高影响")).toBeTruthy();
   });
 
   it("saves zhaohu Tool Guard approval notification switch changes", async () => {
@@ -371,8 +390,10 @@ describe("SystemConfigPage", () => {
     });
 
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("安全与通知");
 
-    expect(await screen.findByText("Tool Guard 审批招乎通知")).toBeTruthy();
+    expect(screen.getByText("Tool Guard 审批招乎通知")).toBeTruthy();
 
     fireEvent.click(getZhaohuToolGuardNotificationSwitch());
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
@@ -405,6 +426,8 @@ describe("SystemConfigPage", () => {
       });
 
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("定时任务");
     const input = await screen.findByRole("spinbutton", {
       name: "批调度最大尝试次数",
     });
@@ -446,8 +469,10 @@ describe("SystemConfigPage", () => {
     });
 
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("定时任务");
 
-    expect(await screen.findByText("定时任务未读自动暂停")).toBeTruthy();
+    expect(screen.getByText("定时任务未读自动暂停")).toBeTruthy();
 
     fireEvent.change(screen.getByDisplayValue("10"), {
       target: { value: "12" },
@@ -483,10 +508,11 @@ describe("SystemConfigPage", () => {
 
     render(<SystemConfigPage />);
 
-    const scheduledTaskCardTitle = await screen.findByText("定时任务设置");
-    const scheduledTaskCard = scheduledTaskCardTitle.closest(".ant-card");
-    const switchTitle = await screen.findByText("非工作日不发招呼完成通知");
-    expect(switchTitle.closest(".ant-card")).toBe(scheduledTaskCard);
+    await screen.findByText("当前系统");
+    openConfigSection("定时任务");
+    const editor = screen.getByRole("region", { name: "定时任务" });
+    const switchTitle = screen.getByText("非工作日不发招呼完成通知");
+    expect(editor.contains(switchTitle)).toBe(true);
 
     fireEvent.click(getCronSkipWeekendZhaohuSwitch());
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
@@ -539,20 +565,28 @@ describe("SystemConfigPage", () => {
 
     render(<SystemConfigPage />);
 
-    const scheduledTaskCardTitle = await screen.findByText("定时任务设置");
-    const scheduledTaskCard = scheduledTaskCardTitle.closest(".ant-card");
-    expect(screen.getByText("定时任务未读自动暂停").closest(".ant-card")).toBe(
-      scheduledTaskCard,
+    await screen.findByText("当前系统");
+    openConfigSection("定时任务");
+    const editor = screen.getByRole("region", { name: "定时任务" });
+    expect(editor.contains(screen.getByText("定时任务未读自动暂停"))).toBe(
+      true,
     );
-    expect(screen.getByText("定时任务会话历史清理").closest(".ant-card")).toBe(
-      scheduledTaskCard,
+    expect(editor.contains(screen.getByText("定时任务会话历史清理"))).toBe(
+      true,
     );
     expect(screen.getByText("01:00")).toBeTruthy();
+    const cleanupSection = screen
+      .getByText("定时任务会话历史清理")
+      .closest("section");
+    expect(cleanupSection).not.toBeNull();
+    fireEvent.click(within(cleanupSection!).getByText("高级参数"));
 
     fireEvent.change(screen.getByDisplayValue("30"), {
       target: { value: "45" },
     });
-    fireEvent.mouseDown(screen.getByRole("combobox", { name: "每日运行时间" }));
+    fireEvent.mouseDown(
+      screen.getByRole("combobox", { name: /^每日运行时间/ }),
+    );
     fireEvent.click(await screen.findByText("02:30"));
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
 
@@ -604,12 +638,17 @@ describe("SystemConfigPage", () => {
     });
 
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("定时任务");
 
-    expect(await screen.findByText("文件归档维护")).toBeTruthy();
+    expect(screen.getByText("文件归档维护")).toBeTruthy();
     expect(screen.getByText("03:00")).toBeTruthy();
+    const archiveSection = screen.getByText("文件归档维护").closest("section");
+    expect(archiveSection).not.toBeNull();
+    fireEvent.click(within(archiveSection!).getByText("高级参数"));
 
     fireEvent.mouseDown(
-      screen.getByRole("combobox", { name: "归档维护每日运行时间" }),
+      screen.getByRole("combobox", { name: /^归档维护每日运行时间/ }),
     );
     fireEvent.click(await screen.findByText("03:30"));
     fireEvent.click(getArchiveMaintenanceSwitch());
@@ -661,8 +700,10 @@ describe("SystemConfigPage", () => {
     });
 
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("工具输出控制");
 
-    expect(await screen.findByText("工具输出控制")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "工具输出控制" })).toBeTruthy();
 
     fireEvent.click(getToolResultCompactSwitch());
     fireEvent.change(screen.getByDisplayValue("12000"), {
@@ -708,6 +749,8 @@ describe("SystemConfigPage", () => {
     });
 
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("系统提示词");
 
     expect(await screen.findByLabelText("提示词片段 1")).toHaveValue(
       "source prompt",
@@ -763,7 +806,9 @@ describe("SystemConfigPage", () => {
 
     render(<SystemConfigPage />);
 
-    expect(await screen.findByText("模型调用策略")).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: "模型调用策略" }),
+    ).toBeTruthy();
     expect(screen.getByText("查询重试")).toBeTruthy();
     expect(screen.getByText("LLM 并发限流")).toBeTruthy();
 
@@ -806,7 +851,9 @@ describe("SystemConfigPage", () => {
 
     render(<SystemConfigPage />);
 
-    expect(await screen.findByText("模型调用策略")).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: "模型调用策略" }),
+    ).toBeTruthy();
     expect(screen.getAllByText("继承 Agent 运行配置").length).toBeGreaterThan(
       0,
     );
@@ -855,7 +902,9 @@ describe("SystemConfigPage", () => {
 
     render(<SystemConfigPage />);
 
-    expect(await screen.findByText("模型调用策略")).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: "模型调用策略" }),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getAllByRole("button", { name: "启用覆盖" })[0]);
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
@@ -895,7 +944,9 @@ describe("SystemConfigPage", () => {
 
     render(<SystemConfigPage />);
 
-    expect(await screen.findByText("模型调用策略")).toBeTruthy();
+    expect(
+      await screen.findByRole("heading", { name: "模型调用策略" }),
+    ).toBeTruthy();
     expect(
       screen.getAllByRole("button", { name: "启用覆盖" })[0],
     ).toBeDisabled();
@@ -982,8 +1033,10 @@ describe("SystemConfigPage", () => {
     });
 
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("工具输出控制");
 
-    expect(await screen.findByText("工具输出控制")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "工具输出控制" })).toBeTruthy();
     expect(
       screen.getByText(
         "recent_max_bytes 同时控制新产生和近期的工具输出；old_max_bytes 仅控制历史工具输出。",
@@ -1023,8 +1076,10 @@ describe("SystemConfigPage", () => {
     });
 
     render(<SystemConfigPage />);
+    await screen.findByText("当前系统");
+    openConfigSection("工具输出控制");
 
-    expect(await screen.findByText("工具输出控制")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "工具输出控制" })).toBeTruthy();
 
     fireEvent.change(screen.getByDisplayValue("50000"), {
       target: { value: "1000" },
