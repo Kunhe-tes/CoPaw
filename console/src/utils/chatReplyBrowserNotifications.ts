@@ -1,5 +1,6 @@
 export const CHAT_NOTIFICATION_PERMISSION_PATH =
   "/chat-notification-permission";
+export const CHAT_NOTIFICATION_POPUP_PARAM = "popup";
 
 export function isChatNotificationPermissionPage() {
   return (

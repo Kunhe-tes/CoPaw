@@ -179,7 +179,11 @@ describe("Java 规划网关契约", () => {
     },
   );
   it("列表在同源发送查询身份，解包并映射驼峰模型", async () => {
-    vi.mocked(fetch).mockResolvedValue(ok({ items: [view] }));
+    vi.mocked(fetch).mockResolvedValue(
+      ok({
+        items: [{ ...view, createdUserName: " 张三 ", createdUserId: "0007" }],
+      }),
+    );
     const plans = await api.fetchPlanList(true);
     const [path, options] = vi.mocked(fetch).mock.calls[0];
     const url = new URL(String(path), "https://gateway.example");
@@ -195,6 +199,8 @@ describe("Java 规划网关契约", () => {
     expect(request).toHaveBeenCalled();
     expect(plans[0]).toMatchObject({
       source: "行长关注",
+      createdUserName: "张三",
+      createdUserId: "0007",
       publishStatus: "published",
       status: "分发中",
       targetSapIds: ["0001"],

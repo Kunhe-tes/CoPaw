@@ -7,6 +7,7 @@ import {
   type HtmlPreviewClickReporter,
   type HtmlPreviewListSnapshotReporter,
   type NestedHtmlPreviewRequest,
+  type HtmlPreviewGenerateHtmlParams,
 } from "./htmlPreviewClickTracking";
 
 export interface HtmlPreviewClickOptions {
@@ -14,6 +15,9 @@ export interface HtmlPreviewClickOptions {
   listSnapshotReporter?: HtmlPreviewListSnapshotReporter;
   onOpenNestedPreview?: (preview: NestedHtmlPreviewRequest) => void;
   getTemplateName?: (templateId: number) => string | undefined;
+  triggerHtmlGeneration?: (
+    payload: HtmlPreviewGenerateHtmlParams,
+  ) => Promise<{ needsGeneration: boolean } | null>;
 }
 
 export interface HtmlPreviewExposureOptions {

@@ -28,6 +28,7 @@ interface AnnotationToolbarProps {
 	onRefresh: () => void;
 	/** 点击「保存」 */
 	onSave: () => void;
+	inModalAlone?: boolean;
 }
 
 /** 意见工具栏 */
@@ -37,9 +38,10 @@ export function AnnotationToolbar({
 	onToggleMode,
 	onRefresh,
 	onSave,
+	inModalAlone=false,
 }: AnnotationToolbarProps) {
 	return (
-		<div className={styles.annotationToolbar}>
+		<div className={inModalAlone?styles.annotationToolbarInModal:styles.annotationToolbar}>
 			<div className={styles.annotationToolbarTipContent}>
 				{annotationMode ? (
 					<span className={styles.annotationToolbarTip}>

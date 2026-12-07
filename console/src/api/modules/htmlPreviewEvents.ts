@@ -83,6 +83,40 @@ export const htmlPreviewEventsApi = {
       return { success: false, customer_count: 0 };
     }
   },
+  /**
+   * 触发嵌套预览报告的动态生成（/cust-business/cust/generate-html）。
+   * 返回 needsGeneration=true 表示该经营方案尚未生成、需后台重新生成（data.templateId 存在有效值），
+   * 调用方应提示用户稍后查看，不再打开嵌套预览；其余情况继续打开嵌套预览。
+   */
+  generateHtml: async (payload: {
+    resultId: string;
+  }): Promise<{ needsGeneration: boolean } | null> => {
+    try {
+      const response = await fetch(
+        getApiUrl("/cust-business/cust/generate-html"),
+        {
+          method: "POST",
+          headers: {
+            // ...buildAuthHeaders(),
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ resultId: payload.resultId }),
+        },
+      );
+      if (!response.ok) {
+        return null;
+      }
+      const result = (await response.json()) as {
+        data?: { templateId?: string | null } | null;
+      };
+      return {
+        needsGeneration: Boolean(result?.data?.templateId),
+      };
+    } catch (error) {
+      console.warn("Failed to trigger HTML generation:", error);
+      return null;
+    }
+  },
   getEvents: (params?: {
     startTime?: string | null;
     endTime?: string | null;
