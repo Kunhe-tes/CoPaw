@@ -75,6 +75,8 @@ export interface Plan {
   id: string;
   name: string;
   source: string;
+  createdUserName?: string;
+  createdUserId?: string;
   desc: string;
   customers: number;
   tasks: number;

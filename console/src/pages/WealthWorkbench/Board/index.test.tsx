@@ -113,14 +113,21 @@ describe("Board", () => {
   );
 
   it.each([
-    ["publishing", "发布中", "发布中"],
-    ["publish_failed", "发布失败", "发布失败"],
-    ["published", "分发中", "发布成功"],
-    ["published", "分发失败", "发布成功"],
-    ["published", "已自动下发", "发布成功"],
+    ["publishing", "发布中", "发布中", "张三", "0007", "张三"],
+    ["publish_failed", "发布失败", "发布失败", undefined, "0007", "0007"],
+    ["published", "分发中", "发布成功", undefined, undefined, "—"],
+    ["published", "分发失败", "发布成功", undefined, undefined, "—"],
+    ["published", "已自动下发", "发布成功", undefined, undefined, "—"],
   ])(
     "%s / %s：列表与详情只展示发布状态",
-    async (publishStatus, status, label) => {
+    async (
+      publishStatus,
+      status,
+      label,
+      createdUserName,
+      createdUserId,
+      sender,
+    ) => {
       const day = todayKey();
       useWealthStore.setState({
         plansLoaded: true,
@@ -128,6 +135,8 @@ describe("Board", () => {
           {
             id: "status-plan",
             name: "状态测试规划",
+            createdUserName,
+            createdUserId,
             source: "我的关注",
             desc: "测试",
             customers: 0,
@@ -169,10 +178,12 @@ describe("Board", () => {
       fireEvent.click(screen.getByRole("button", { name: "列表模式" }));
       const list = within(screen.getByRole("article"));
       expect(list.getByText(label)).toBeInTheDocument();
+      expect(list.getByText(`下发人：${sender}`)).toBeInTheDocument();
       if (status !== label)
         expect(list.queryByText(status)).not.toBeInTheDocument();
       view.unmount();
       render(<>{detail}</>);
+      expect(screen.getByText(`下发人：${sender}`)).toBeInTheDocument();
       expect(
         screen.getByRole("columnheader", { name: "发布状态" }),
       ).toBeInTheDocument();
