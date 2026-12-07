@@ -41,6 +41,14 @@ function statusClass(status: string) {
   return "";
 }
 
+function PlanSender({ plan }: { plan: Plan }) {
+  return (
+    <div className={styles.planSender}>
+      下发人：{plan.createdUserName ?? plan.createdUserId ?? "—"}
+    </div>
+  );
+}
+
 /** 列表模式 / 详情弹窗共用的规划操作按钮语义由父级注入 */
 
 export default function Board() {
@@ -221,7 +229,10 @@ export default function Board() {
                 {entries.length ? (
                   entries.map((p) => (
                     <tr key={p.id}>
-                      <td className={styles.detailName}>{p.name}</td>
+                      <td className={styles.detailName}>
+                        {p.name}
+                        <PlanSender plan={p} />
+                      </td>
                       <td>
                         <span
                           className={cx(
@@ -602,6 +613,7 @@ export default function Board() {
                     </div>
                     <div>
                       <div className={styles.planTitle}>{p.name}</div>
+                      <PlanSender plan={p} />
                       <p className={styles.planDesc}>{p.desc}</p>
                       <div className={styles.planDate}>
                         <Icon name="calendar" />

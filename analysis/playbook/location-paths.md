@@ -49,6 +49,8 @@
 
 ## 聊天回复浏览器通知
 
+- 跨域嵌入时，聊天入口优先打开独立小窗口，浏览器授权成功后自动关闭。浏览器拦截小窗口时保留新标签页链接。若宿主限制 iframe 打开任何窗口，需在顶层打开 CoPaw 授权页。
+
 - 先检查「系统特性配置 → 受控功能开关」中当前来源的 `feature_switches.chat_reply_browser_notifications_enabled`，默认关闭。浏览器权限属于 CoPaw 的域名，通过独立授权页申请，嵌入聊天页复用已授予的权限。
 - 通知由 [聊天请求流](../../console/src/components/agentscope-chat/AgentScopeRuntimeWebUI/core/Chat/hooks/useChatRequest.tsx) 的交互成功终态触发，页面须留在后台标签页，且带有助手回复。定时任务执行和打开会话时的历史恢复不触发。跨域排查时先确认 iframe 在切换浏览器标签页后仍挂载，再验证权限和通知点击回跳。
 - 系统任务使用独立 `system.platform.system_platform_cron`，保留原五段平台规则，不走用户 W/LW 每日候选；不能将共享年份解析的放宽误传给不携带年字段的系统转换器。
@@ -369,6 +371,8 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 回归入口：`Create/index.test.tsx`（输入、清空、无效提示、发布确认）、`api.test.ts`（名单对象参数、去重及省略客户数）和 `store.test.ts`（正整数校验、逐场景隔离、创建/修改 payload、编辑回显、各名单透传客户数）。
 
 ## 财富工作台看板与列表标题
+
+- 规划列表和日历的「工作任务详情」在规划名称下显示下发人。规划接口的 `createdUserName` 和 `createdUserId` 由 `api.ts::mapPlan` 映射，展示时依次使用姓名、用户 ID 或「—」；关注来源分类独立读取 `sourceLabel`。回归入口为 `planGateway.test.ts` 和 `Board/index.test.tsx`。
 
 - 看板模式周、月日历仅在“今天”的已发布规划卡片右下角显示名单入口：周视图“查看名单”与发布状态同行；月视图有名单入口时不展示执行频率，规划名、技能数与右侧“查看名单”同排一行；无名单入口时，规划名、技能数与执行频率同排一行，排程过长时省略，卡片 Tooltip 提供完整执行频率。周、月入口文字跟随卡片色调（蓝色卡片深蓝、紫色卡片深紫），搭配 10px Ant Design 右箭头，悬停显示下划线；入口悬停或聚焦提示“查看客户名单”，且仅向拥有任务页权限的客户经理展示。入口与卡片详情按钮为并列控件，点击不触发详情；按 `buildTaskTree([plan], today)` 取该规划首个当天有效场景 ID，通过 `/wealth/today?skillId=...` 进入经营视角。任务页使用 ID 初始化选择，规划异步加载期间保留该参数，失效后回退任务树首项。其他日期和无当天有效场景的规划不显示入口。回归入口为 `Board/Calendar.test.tsx`、`Board/index.test.tsx` 和 `Tasks/loading.test.tsx`。
 

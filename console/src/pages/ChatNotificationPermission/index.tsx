@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { Button } from "antd";
-import { getChatNotificationPermission } from "@/utils/chatReplyBrowserNotifications";
+import {
+  CHAT_NOTIFICATION_POPUP_PARAM,
+  getChatNotificationPermission,
+} from "@/utils/chatReplyBrowserNotifications";
 import styles from "./index.module.less";
 
 export default function ChatNotificationPermission() {
@@ -12,7 +15,16 @@ export default function ChatNotificationPermission() {
     setPending(true);
     setFailed(false);
     try {
-      setPermission(await Notification.requestPermission());
+      const nextPermission = await Notification.requestPermission();
+      setPermission(nextPermission);
+      if (
+        nextPermission === "granted" &&
+        new URLSearchParams(window.location.search).get(
+          CHAT_NOTIFICATION_POPUP_PARAM,
+        ) === "1"
+      ) {
+        window.close();
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -26,7 +38,7 @@ export default function ChatNotificationPermission() {
         <h1 id="notification-title">Claw 回答完成提醒</h1>
         <p role="status">
           {permission === "granted"
-            ? "已允许浏览器通知。可以关闭此标签页，返回原来的聊天。"
+            ? "已允许浏览器通知。可以关闭此页，返回原来的聊天。"
             : permission === "denied"
             ? "浏览器已阻止通知。请在地址栏的网站设置中允许通知，然后刷新此页。"
             : permission === "unavailable"
