@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -122,7 +123,13 @@ it("renders a turn with business, observation and anomaly states", async () => {
   expect(screen.getByText("已关联")).toBeInTheDocument();
   expect(screen.getByText("模型重试")).toBeInTheDocument();
   expect(screen.getByText("run-1")).toBeInTheDocument();
-  expect(screen.getByText("帮我分析")).toBeInTheDocument();
+  const timeline = screen.getByRole("list", { name: "会话诊断时间线" });
+  expect(within(timeline).getByText("帮我分析")).toBeInTheDocument();
+  const round = screen.getByRole("button", { name: "定位第 1 轮" });
+  const requestCount = request.mock.calls.length;
+  fireEvent.click(round);
+  expect(round).toHaveAttribute("aria-current", "location");
+  expect(request.mock.calls).toHaveLength(requestCount);
 });
 
 it("separates policy blocks and user stops from technical anomalies", async () => {
@@ -190,41 +197,16 @@ it("focuses the previous and next turn", async () => {
   );
 });
 
-it("shows unlinked runs separately", async () => {
-  request.mockImplementation((path: string) =>
-    path.includes("/unlinked-runs")
-      ? Promise.resolve({
-          observation_status: "available",
-          items: [
-            {
-              obs_run_id: "run-unlinked",
-              status: "failed",
-              quality: "observed",
-              session_id: "session-1",
-              question_id: "missing",
-              reason: "unmatched_question",
-            },
-          ],
-        })
-      : Promise.resolve({
-          ...page,
-          unlinked_run_count: 1,
-          next_cursor: "page-2",
-        }),
-  );
+it("shows the timeline without offering or fetching unlinked runs", async () => {
+  mockApi({ ...page, unlinked_run_count: 1 });
   mount();
-  const open = await screen.findByRole("button", { name: /查看未关联执行/ });
-  const unlinkedRequests = () =>
-    request.mock.calls.filter(([path]) => path.includes("/unlinked-runs"));
-  expect(unlinkedRequests()).toHaveLength(0);
-  fireEvent.click(open);
-  expect(await screen.findByText("问题标识不匹配")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "下一页" }));
-  expect(await screen.findByText("问题标识不匹配")).toBeInTheDocument();
-  expect(request).toHaveBeenCalledWith(
-    expect.stringMatching(/include_summary=false.*cursor=page-2/),
+  await screen.findByRole("list", { name: "会话诊断时间线" });
+  expect(
+    screen.queryByRole("button", { name: /查看未关联执行/ }),
+  ).not.toBeInTheDocument();
+  expect(request).not.toHaveBeenCalledWith(
+    expect.stringContaining("/unlinked-runs"),
   );
-  expect(unlinkedRequests()).toHaveLength(1);
 });
 
 it("shows an explicit unknown state when observation storage is unavailable", async () => {

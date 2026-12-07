@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import os
 import socket
 import time
@@ -15,6 +15,8 @@ from .config import deployment_resource
 
 _PRODUCER_PID = os.getpid()
 _PRODUCER_ID = f"{socket.gethostname()[:32]}:{_PRODUCER_PID}:{uuid4()}"
+OBSERVABILITY_TIMEZONE = timezone(timedelta(hours=8))
+LOG_TIMESTAMP_FIELDS = ("occurred_at", "run_started_at")
 
 
 def producer_id() -> str:
@@ -65,7 +67,10 @@ class ObservabilityContext:
     parent_obs_span_id: str | None = None
     attempt_index: int = 0
     predecessor_attempt_id: str | None = None
+    approval_request_id: str | None = None
     attempt_started_at: str | None = None
+    attempt_started_monotonic_ns: int | None = field(default=None, repr=False)
+    attempt_clock_producer_id: str | None = field(default=None, repr=False)
     run_started_monotonic_ns: int | None = field(default=None, repr=False)
     run_clock_producer_id: str | None = field(default=None, repr=False)
 
@@ -96,6 +101,8 @@ class ObservabilityContext:
             attempt_index=self.attempt_index + 1,
             predecessor_attempt_id=self.obs_attempt_id,
             attempt_started_at=utc_now(),
+            attempt_started_monotonic_ns=time.monotonic_ns(),
+            attempt_clock_producer_id=producer_id(),
         )
 
     def with_updates(self, **updates: Any) -> "ObservabilityContext":
@@ -122,9 +129,21 @@ class ObservabilityContext:
                 "predecessor_attempt_id",
                 self.predecessor_attempt_id,
             ),
+            approval_request_id=updates.get(
+                "approval_request_id",
+                self.approval_request_id,
+            ),
             attempt_started_at=updates.get(
                 "attempt_started_at",
                 self.attempt_started_at,
+            ),
+            attempt_started_monotonic_ns=updates.get(
+                "attempt_started_monotonic_ns",
+                self.attempt_started_monotonic_ns,
+            ),
+            attempt_clock_producer_id=updates.get(
+                "attempt_clock_producer_id",
+                self.attempt_clock_producer_id,
             ),
             run_started_monotonic_ns=updates.get(
                 "run_started_monotonic_ns",
@@ -150,6 +169,7 @@ class ObservabilityContext:
             "parent_obs_span_id": self.parent_obs_span_id,
             "attempt_index": self.attempt_index,
             "predecessor_attempt_id": self.predecessor_attempt_id,
+            "approval_request_id": self.approval_request_id,
             "attempt_started_at": self.attempt_started_at,
             "run_started_monotonic_ns": self.run_started_monotonic_ns,
             "run_clock_producer_id": self.run_clock_producer_id,
@@ -190,6 +210,7 @@ class ObservabilityContext:
             parent_obs_span_id=carrier.get("parent_obs_span_id"),
             attempt_index=int(carrier.get("attempt_index", 0)),
             predecessor_attempt_id=carrier.get("predecessor_attempt_id"),
+            approval_request_id=carrier.get("approval_request_id"),
             attempt_started_at=carrier.get("attempt_started_at"),
             run_started_monotonic_ns=started_monotonic_ns,
             run_clock_producer_id=clock_producer_id,
@@ -215,8 +236,10 @@ class MetadataEvent:
     )
 
     def to_dict(self) -> dict[str, Any]:
+        record_type = _record_type(self.event_name)
         result: dict[str, Any] = {
-            "schema_version": 1,
+            "schema_version": 2,
+            "record_type": record_type,
             "event_id": self.event_id,
             "event_name": self.event_name,
             "occurred_at": self.occurred_at,
@@ -234,6 +257,7 @@ class MetadataEvent:
                     "obs_run_id": context.obs_run_id,
                     "run_started_at": context.run_started_at,
                     "capture_enabled": context.capture_enabled,
+                    "content_capture_enabled": context.model_io_enabled,
                     "scope": context.scope.to_dict(),
                     "business_ref": dict(context.business_ref),
                 },
@@ -268,7 +292,38 @@ class MetadataEvent:
         )
         if self.entity_kind == "span":
             result["obs_span_id"] = self.entity_id
+        if record_type == "run_snapshot":
+            result.setdefault("predecessor_run_id", None)
+            result.setdefault("ended_at", None)
+            result.setdefault("duration_us", None)
+            result.setdefault("terminal_fact_source", None)
+            result.setdefault("quality", "unknown")
+        elif record_type == "attempt_snapshot":
+            result.setdefault("ended_at", None)
+            result.setdefault("duration_us", None)
+        elif record_type == "span_snapshot":
+            result.setdefault("ended_at", None)
+            result.setdefault("duration_us", None)
+            capture_quality = result.get("quality")
+            if isinstance(capture_quality, dict):
+                result["capture_quality"] = capture_quality
+            result["quality"] = (
+                "complete" if self.event_name == "span.ended" else "partial"
+            )
         return result
+
+
+def _record_type(event_name: str) -> str:
+    if event_name in {"run.accepted", "run.state", "run.ended"}:
+        return "run_snapshot"
+    if event_name in {"attempt.started", "attempt.ended"}:
+        return "attempt_snapshot"
+    if event_name in {"span.started", "span.ended"}:
+        return "span_snapshot"
+    return "fact_event"
+
+
+record_type_for = _record_type
 
 
 _REQUIRED_EVENT_KEYS = frozenset(

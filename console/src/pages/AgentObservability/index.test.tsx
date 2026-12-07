@@ -32,7 +32,6 @@ const run = {
   tool_calls: null,
   input_tokens: 0,
   output_tokens: 0,
-  projected_at: "2025-12-01T00:00:00Z",
 };
 function mount(path = "/agent-observability/runs?hideMenu=true") {
   return render(
@@ -83,6 +82,24 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
   ).toHaveTextContent("未记录");
 });
 
+it("opens approval events for a waiting Run before any Attempt is available", async () => {
+  request.mockImplementation((path: string) =>
+    Promise.resolve(
+      path.endsWith("/events")
+        ? {
+            items: [
+              { event_id: "approval-1", event_name: "approval.requested" },
+            ],
+            next_cursor: null,
+          }
+        : { run: { ...run, status: "waiting_approval" }, attempts: [] },
+    ),
+  );
+  mount("/agent-observability/runs/abc");
+  fireEvent.click(await screen.findByRole("button", { name: "查看审批事件" }));
+  expect(await screen.findByText("approval.requested")).toBeInTheDocument();
+});
+
 it("shows the Run data quality independently of its status", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
@@ -96,7 +113,7 @@ it("shows the Run data quality independently of its status", async () => {
   expect(
     screen.getByRole("columnheader", { name: "数据质量" }),
   ).toBeInTheDocument();
-  expect(screen.getByText("succeeded")).toBeInTheDocument();
+  expect(screen.getByText("成功")).toBeInTheDocument();
 });
 
 it("clears an invalid deep link when the Run has no Attempts", async () => {
@@ -358,9 +375,6 @@ it("refreshes loaded pages and keeps the selected attempt and span when a new at
     "first",
     "second",
   ]);
-  expect(screen.getByText(/投影时间：/)).toHaveTextContent(
-    new Date(run.projected_at).toLocaleString(),
-  );
   fireEvent.click(screen.getByRole("button", { name: "切换查看" }));
   expect(screen.getByRole("button", { name: /Attempt 2/ })).toHaveClass(
     "ant-btn-primary",
@@ -488,7 +502,7 @@ it("shows history with capture off and opens the embedded detail", async () => {
   );
   expect(await screen.findByText("0 ms")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("link", { name: "abc" }));
-  expect(await screen.findByText("Run 摘要")).toBeInTheDocument();
+  expect(await screen.findByText("Run 执行详情")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "返回执行记录" })).toHaveAttribute(
     "href",
     "/agent-observability/runs?hideMenu=true",
@@ -914,7 +928,9 @@ it("keeps the Run summary and offers recovery for an invalid shared span", async
   expect(
     await screen.findByText("目标 Attempt 或 Span 已失效"),
   ).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Run 摘要" })).toBeInTheDocument();
+  expect(
+    screen.getByRole("heading", { name: "Run 执行详情" }),
+  ).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "回到最近 Attempt" }));
   expect(
     screen.queryByText("目标 Attempt 或 Span 已失效"),
@@ -1658,10 +1674,10 @@ it.each(["Enter", " "])(
     expect(row).toHaveAttribute("tabindex", "0");
     const link = screen.getByRole("link", { name: "abc" });
     fireEvent.keyDown(link, { key });
-    expect(screen.queryByText("Run 摘要")).not.toBeInTheDocument();
+    expect(screen.queryByText("Run 执行详情")).not.toBeInTheDocument();
     row.focus();
     fireEvent.keyDown(row, { key });
-    expect(await screen.findByText("Run 摘要")).toBeInTheDocument();
+    expect(await screen.findByText("Run 执行详情")).toBeInTheDocument();
   },
 );
 

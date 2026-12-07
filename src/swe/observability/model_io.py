@@ -5,7 +5,12 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
-from swe.content.store import ContentScope, ModelDocument, get_content_store
+from swe.content.store import (
+    ContentScope,
+    ModelDocument,
+    _json_size,
+    get_content_store,
+)
 
 from .model_media import media_descriptor
 
@@ -26,7 +31,7 @@ def _copy(value, reservation, seen=None):
             raise _BudgetExceeded
         return value
     if isinstance(value, str):
-        if not reservation.grow(len(value) * 4 + 16):
+        if not reservation.grow(_json_size(value) + 16):
             raise _BudgetExceeded
         return value
     if isinstance(value, bytes):
@@ -57,13 +62,13 @@ def _copy(value, reservation, seen=None):
 
 
 def _copy_fields(fields, reservation, seen, *, public_only):
-    if not reservation.grow(len(fields) * 64 + 64):
+    if not reservation.grow(len(fields) * 32 + 64):
         raise _BudgetExceeded
     result = {}
     for key, item in fields.items():
         if not isinstance(key, str) or (public_only and key.startswith("_")):
             continue
-        if not reservation.grow(len(key) * 4 + 16):
+        if not reservation.grow(_json_size(key) + 16):
             raise _BudgetExceeded
         if key == "audio" and isinstance(item, dict) and "data" in item:
             # This SDK output contains encoded sound with no stable local reference.
@@ -86,6 +91,7 @@ class ModelCapture:
         self.finished = False
         self.state = None
         self.states = {"input": None, "output": None}
+        self.document_ids = {"input": None, "output": None}
         context = span._context
         try:
             self.store = (
@@ -105,24 +111,23 @@ class ModelCapture:
             return None
         scope = context.scope
         try:
-            reservation = self.store.reserve(
-                ModelDocument(
-                    scope=ContentScope(
-                        scope.service_unit_id,
-                        scope.source_id,
-                        scope.tenant_id,
-                        scope.agent_id,
-                    ),
-                    chat_id=chat_id,
-                    run_id=context.obs_run_id,
-                    attempt_id=context.obs_attempt_id,
-                    span_id=self.span.span_id,
-                    direction=direction,
-                    occurred_at=datetime.fromisoformat(
-                        self.span._started_at.replace("Z", "+00:00"),
-                    ),
+            document = ModelDocument(
+                scope=ContentScope(
+                    scope.service_unit_id,
+                    scope.source_id,
+                    scope.tenant_id,
+                    scope.agent_id,
+                ),
+                chat_id=chat_id,
+                run_id=context.obs_run_id,
+                attempt_id=context.obs_attempt_id,
+                span_id=self.span.span_id,
+                direction=direction,
+                occurred_at=datetime.fromisoformat(
+                    self.span._started_at.replace("Z", "+00:00"),
                 ),
             )
+            reservation = self.store.reserve(document)
         except Exception:
             self.states[direction] = "dropped"
             return None
@@ -135,19 +140,29 @@ class ModelCapture:
         try:
             if reservation.submit(payload):
                 self.states[direction] = state
+                self.document_ids[direction] = reservation.document.document_id
                 return
         except Exception:
             pass
+        oversize = reservation.oversize
         reservation.discard()
-        self.states[direction] = "dropped"
+        self.states[direction] = "oversize" if oversize else "dropped"
 
     def direction_states(self) -> dict[str, str]:
         """返回非空的按方向状态，供查询侧区分输入与输出的缺失原因。"""
-        return {
+        states = {
             f"model_io_{direction}_state": value
             for direction, value in self.states.items()
             if value is not None
         }
+        states.update(
+            {
+                f"model_io_{direction}_es_doc_id": document_id
+                for direction, document_id in self.document_ids.items()
+                if document_id is not None
+            },
+        )
+        return states
 
     def input(self, messages, args, kwargs):
         try:
@@ -166,9 +181,11 @@ class ModelCapture:
                     )
                 except Exception:
                     reservation.discard()
-                    self.states["input"] = "dropped"
+                    self.states["input"] = (
+                        "oversize" if reservation.oversize else "dropped"
+                    )
                 else:
-                    self._commit("input", reservation, payload, "saved")
+                    self._commit("input", reservation, payload, "queued")
             self.output = self._reserve("output")
         except Exception:
             self.output = None
@@ -184,10 +201,11 @@ class ModelCapture:
                 self.output.replace_size(0)
             self.result = _copy(value, self.output)
         except Exception:
+            oversize = self.output.oversize
             self.output.discard()
             self.output = None
             self.result = None
-            self.states["output"] = "dropped"
+            self.states["output"] = "oversize" if oversize else "dropped"
 
     def finish(self, complete):
         if self.finished:
@@ -203,7 +221,7 @@ class ModelCapture:
                     "completeness": "complete" if complete else "partial",
                     "result": self.result,
                 },
-                "saved" if complete else "partial",
+                "queued" if complete else "partial",
             )
             self.output = None
         if self.states["output"] is None:
@@ -267,9 +285,11 @@ class RequestCapture(ModelCapture):
                     )
                 except Exception:
                     reservation.discard()
-                    self.states["input"] = "dropped"
+                    self.states["input"] = (
+                        "oversize" if reservation.oversize else "dropped"
+                    )
                 else:
-                    self._commit("input", reservation, payload, "saved")
+                    self._commit("input", reservation, payload, "queued")
             self.output = self._reserve("output")
         except Exception:
             self.output = None
@@ -305,10 +325,11 @@ class RequestCapture(ModelCapture):
                 item.get("finish_reason") is not None for item in choices
             )
         except Exception:
+            oversize = self.output.oversize
             self.output.discard()
             self.output = None
             self.result = None
-            self.states["output"] = "dropped"
+            self.states["output"] = "oversize" if oversize else "dropped"
 
     def finish(self, complete):
         if self.finished:
@@ -327,7 +348,7 @@ class RequestCapture(ModelCapture):
                     ),
                     "result": self.result,
                 },
-                "saved" if complete_result else "partial",
+                "queued" if complete_result else "partial",
             )
             self.output = None
         if self.states["output"] is None:

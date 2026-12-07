@@ -18,7 +18,7 @@ from .config import capture_enabled
 from .identity import service_unit_id
 from .context import bind_context, current_context
 from .instrumentation import Observability
-from .models import ObservabilityContext, Scope
+from .models import ObservabilityContext, Scope, utc_now
 
 _OBSERVABILITY = Observability()
 
@@ -205,7 +205,9 @@ def restore_approval_context(
         )
         if actual_scope != carrier_scope:
             return None
-        return context.with_updates()
+        return context.with_updates(
+            approval_request_id=str(pending.request_id),
+        )
     except Exception:
         return None
 
@@ -253,6 +255,7 @@ def record_approval_requested(
     approval_request_id: str,
     *,
     started_at: float | None = None,
+    content: Any = None,
 ) -> None:
     if context is None:
         return
@@ -264,13 +267,75 @@ def record_approval_requested(
             if started_at is not None
             else None
         )
+        content_state, es_doc_id = _capture_approval_content(
+            context,
+            approval_request_id,
+            "requested",
+            content,
+            started or utc_now(),
+        )
         _OBSERVABILITY.approval_requested(
             context,
             approval_request_id,
             started_at=started,
+            content_state=content_state,
+            es_doc_id=es_doc_id,
         )
     except Exception:
         return
+
+
+def _capture_approval_content(
+    context: ObservabilityContext,
+    approval_request_id: str,
+    fact_type: str,
+    content: Any,
+    occurred_at: str,
+) -> tuple[str, str | None]:
+    if not context.model_io_enabled:
+        return "disabled", None
+    chat_id = context.business_ref.get("chat_id")
+    if not chat_id or content is None:
+        return "unavailable", None
+    try:
+        from swe.content.store import (
+            ApprovalDocument,
+            ContentScope,
+            get_content_store,
+        )
+
+        store = get_content_store()
+        if store is None:
+            return "unavailable", None
+        scope = context.scope
+        document = ApprovalDocument(
+            scope=ContentScope(
+                scope.service_unit_id,
+                scope.source_id,
+                scope.tenant_id,
+                scope.agent_id,
+            ),
+            chat_id=chat_id,
+            approval_request_id=approval_request_id,
+            fact_type=fact_type,
+            occurred_at=datetime.fromisoformat(
+                occurred_at.replace("Z", "+00:00"),
+            ),
+        )
+        reservation = store.reserve(document)
+        if reservation is None:
+            return "dropped", None
+        from .model_io import _BudgetExceeded, _copy
+
+        try:
+            snapshot = _copy(content, reservation)
+        except _BudgetExceeded:
+            return ("oversize" if reservation.oversize else "dropped"), None
+        if not reservation.submit({"content": snapshot}):
+            return ("oversize" if reservation.oversize else "dropped"), None
+        return "queued", document.document_id
+    except Exception:
+        return "dropped", None
 
 
 def record_approval_resolved(
@@ -278,6 +343,7 @@ def record_approval_resolved(
     decision: str,
     *,
     started_at: float | None = None,
+    content: Any = None,
 ) -> ObservabilityContext | None:
     context = current_context()
     if context is None:
@@ -290,11 +356,21 @@ def record_approval_resolved(
             if started_at is not None
             else None
         )
+        occurred_at = utc_now()
+        content_state, es_doc_id = _capture_approval_content(
+            context,
+            approval_request_id,
+            "resolved",
+            content if content is not None else {"decision": decision},
+            occurred_at,
+        )
         _OBSERVABILITY.approval_resolved(
             context,
             approval_request_id,
             decision=decision,
             started_at=started,
+            content_state=content_state,
+            es_doc_id=es_doc_id,
         )
         return context
     except Exception:
@@ -345,11 +421,20 @@ def record_approval_superseded(
             if isinstance(started_at, (int, float))
             else None
         )
+        content_state, es_doc_id = _capture_approval_content(
+            context,
+            str(pending.request_id),
+            "resolved",
+            {"decision": decision},
+            utc_now(),
+        )
         _OBSERVABILITY.approval_resolved(
             context,
             str(pending.request_id),
             decision=decision,
             started_at=started,
+            content_state=content_state,
+            es_doc_id=es_doc_id,
         )
         if finish_run:
             # Stop/Goal 取消后不会再有轮次收尾，必须由这里终结等待中的 Run。

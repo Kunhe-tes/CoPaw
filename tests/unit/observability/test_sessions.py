@@ -134,7 +134,10 @@ def _store(runs, spans=None, *, truncated=False):
                 key=lambda run: (run["started_at"], run["run_id"]),
             )
             if (question_ids is None or sessions._run_key(run) in question_ids)
-            and (session_key is None or sessions._run_session(run) in ("", session_key))
+            and (
+                session_key is None
+                or sessions._run_session(run) in ("", session_key)
+            )
             and (after is None or (run["started_at"], run["run_id"]) > after)
         ][: limit + 1]
 
@@ -481,7 +484,7 @@ async def test_session_turns_anomaly_filter_and_focus(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_anomaly_page_uses_projected_summary_and_page_span_queries(
+async def test_anomaly_page_uses_run_rows_and_page_span_queries(
     monkeypatch,
 ):
     chat = _chat()
@@ -489,9 +492,25 @@ async def test_anomaly_page_uses_projected_summary_and_page_span_queries(
     _patch_workspace(monkeypatch, _workspace(chat, state))
     store = _store(
         [
-            _run("q1", diagnostic_flags=1),
-            _run("q2", diagnostic_flags=65),
-            _run("q3", diagnostic_flags=0, status="failed"),
+            _run("q1"),
+            _run("q2"),
+            _run("q3", status="failed"),
+        ],
+        [
+            {
+                "run_id": "run-q2",
+                "span_type": "LLM",
+                "operation": "request_attempt",
+                "status": "failed",
+                "error_type": "model_timeout",
+                "has_error": 1,
+            },
+            {
+                "run_id": "run-q2",
+                "span_type": "Guard",
+                "status": "rejected",
+                "reason_code": "hook_denied",
+            },
         ],
     )
 
@@ -521,9 +540,10 @@ async def test_anomaly_page_uses_projected_summary_and_page_span_queries(
     assert second.items[0].anomalies == ["run_failed"]
     assert second.unlinked_run_count is None
     assert second.total_turn_count is None
-    assert store.session_span_diagnostics.await_count == 2
+    assert store.session_span_diagnostics.await_count == 4
     assert all(
-        not call.kwargs.get("summarize") for call in store.session_runs.await_args_list
+        not call.kwargs.get("summarize")
+        for call in store.session_runs.await_args_list
     )
 
 
@@ -882,7 +902,10 @@ async def test_turn_node_summaries_keep_run_attempt_and_span_identity(
     monkeypatch,
 ):
     chat = _chat()
-    _patch_workspace(monkeypatch, _workspace(chat, {"turn_states": {"q1": _turn(1)}}))
+    _patch_workspace(
+        monkeypatch,
+        _workspace(chat, {"turn_states": {"q1": _turn(1)}}),
+    )
     runs = [_run("q1", diagnostic_flags=80)]
     spans = [
         {
@@ -929,7 +952,10 @@ async def test_turn_node_summaries_are_bounded_and_exclude_policy_blocks(
     monkeypatch,
 ):
     chat = _chat()
-    _patch_workspace(monkeypatch, _workspace(chat, {"turn_states": {"q1": _turn(1)}}))
+    _patch_workspace(
+        monkeypatch,
+        _workspace(chat, {"turn_states": {"q1": _turn(1)}}),
+    )
     spans = [
         {
             "run_id": "run-q1",
@@ -1055,17 +1081,24 @@ async def test_session_turns_resolves_authorized_target_tenant(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_session_scope_resolves_default_tenant_runtime_identity(monkeypatch):
+async def test_session_scope_resolves_default_tenant_runtime_identity(
+    monkeypatch,
+):
     from swe.app.conversation_storage.identity import WorkspaceScope
 
     workspace = SimpleNamespace(
         agent_id="agent-a",
         conversation_scope=WorkspaceScope(
-            "default", "source-a", "agent-a", service_unit_id="swe"
+            "default",
+            "source-a",
+            "agent-a",
+            service_unit_id="swe",
         ),
     )
     monkeypatch.setattr(
-        sessions, "resolved_scope", lambda *args, **kwargs: workspace.conversation_scope
+        sessions,
+        "resolved_scope",
+        lambda *args, **kwargs: workspace.conversation_scope,
     )
     req = _request()
     req.app.state.multi_agent_manager = SimpleNamespace(
@@ -1075,7 +1108,8 @@ async def test_session_scope_resolves_default_tenant_runtime_identity(monkeypatc
     assert result is workspace
     assert scope.tenant_id == "default"
     req.app.state.multi_agent_manager.get_agent.assert_awaited_once_with(
-        "agent-a", tenant_id="default_source-a"
+        "agent-a",
+        tenant_id="default_source-a",
     )
 
 
@@ -1116,8 +1150,8 @@ async def test_local_filtered_sessions_pages_without_skipping_matches(
                     has_more=False,
                     next_cursor=None,
                 ),
-            ]
-        )
+            ],
+        ),
     )
     _patch_workspace(monkeypatch, SimpleNamespace(chat_manager=manager))
     page = await sessions.list_sessions(
@@ -1140,13 +1174,15 @@ async def test_tenant_candidates_use_authorized_source(monkeypatch):
     from swe.app.conversation_storage import observability_catalog
 
     monkeypatch.setattr(
-        runtime, "storage_authority", lambda: runtime.METADATA_AUTHORITY
+        runtime,
+        "storage_authority",
+        lambda: runtime.METADATA_AUTHORITY,
     )
     monkeypatch.setattr(runtime, "_metadata_database", object())
     query = AsyncMock(return_value=["tenant-a", "tenant-b"])
     monkeypatch.setattr(observability_catalog, "list_source_tenants", query)
     assert await sessions.session_tenants(_request(source="source-a")) == {
-        "items": ["tenant-a", "tenant-b"]
+        "items": ["tenant-a", "tenant-b"],
     }
     assert query.await_args.args[2] == "source-a"
     with pytest.raises(HTTPException) as error:
@@ -1157,40 +1193,97 @@ async def test_tenant_candidates_use_authorized_source(monkeypatch):
 @pytest.mark.parametrize(
     ("turn", "runs", "available", "expected"),
     [
-        ({"capture_disabled": False, "status": "completed"}, [], True, "unknown"),
-        ({"capture_disabled": True, "status": "completed"}, [], False, "capture_disabled"),
-        ({"capture_disabled": False, "status": "completed"}, [{"capture_enabled": True, "ended_at": None}], True, "terminal_unobserved"),
-        ({"capture_disabled": False, "status": "admitted"}, [{"capture_enabled": True, "ended_at": None}], True, "running"),
-        ({"capture_disabled": False, "status": "completed"}, [{"capture_enabled": True, "ended_at": NOW}, {"capture_enabled": True, "ended_at": None}], True, "partial"),
-        ({"capture_disabled": False, "status": "completed"}, [{"capture_enabled": True, "ended_at": NOW}, {"capture_enabled": False, "ended_at": NOW}], True, "partial"),
-        ({"capture_disabled": False, "status": "completed"}, [{"capture_enabled": None, "ended_at": NOW}], True, "unknown"),
+        (
+            {"capture_disabled": False, "status": "completed"},
+            [],
+            True,
+            "unknown",
+        ),
+        (
+            {"capture_disabled": True, "status": "completed"},
+            [],
+            False,
+            "capture_disabled",
+        ),
+        (
+            {"capture_disabled": False, "status": "completed"},
+            [{"capture_enabled": True, "status": "failed"}],
+            True,
+            "linked",
+        ),
+        (
+            {"capture_disabled": False, "status": "admitted"},
+            [{"capture_enabled": True, "status": "running"}],
+            True,
+            "running",
+        ),
+        (
+            {"capture_disabled": False, "status": "completed"},
+            [
+                {"capture_enabled": True, "status": "succeeded"},
+                {"capture_enabled": True, "status": "running"},
+            ],
+            True,
+            "partial",
+        ),
+        (
+            {"capture_disabled": False, "status": "completed"},
+            [
+                {"capture_enabled": True, "status": "succeeded"},
+                {"capture_enabled": False, "status": "succeeded"},
+            ],
+            True,
+            "partial",
+        ),
+        (
+            {"capture_disabled": False, "status": "completed"},
+            [{"capture_enabled": None, "status": "succeeded"}],
+            True,
+            "unknown",
+        ),
     ],
 )
-def test_observation_status_uses_only_recorded_facts(turn, runs, available, expected):
+def test_observation_status_uses_only_recorded_facts(
+    turn,
+    runs,
+    available,
+    expected,
+):
     assert sessions._observation_status(turn, runs, available) == expected
 
 
-def test_projection_pending_requires_specific_run_fact():
+def test_observation_status_uses_run_snapshot_state():
     turn = {"capture_disabled": False, "status": "completed"}
-    run = {"run_id": "run-a", "capture_enabled": True, "ended_at": None}
-    assert sessions._observation_status(turn, [run], True, {"run-a"}) == "projection_pending"
-    assert sessions._observation_status(turn, [run], True, {"run-b"}) == "terminal_unobserved"
-    assert sessions._observation_status(turn, [run, {**run, "run_id": "run-b"}], True, {"run-a"}) == "partial"
+    run = {"run_id": "run-a", "capture_enabled": True, "status": "accepted"}
+    assert sessions._observation_status(turn, [run], True) == "pending"
+    run["status"] = "waiting_approval"
+    assert (
+        sessions._observation_status(turn, [run], True) == "waiting_approval"
+    )
 
 
 @pytest.mark.asyncio
-async def test_session_turns_uses_exact_pending_terminal_fact(monkeypatch):
+async def test_session_turns_uses_persisted_run_status(monkeypatch):
     chat = _chat()
     state = {"turn_states": {"q1": _turn(1), "q2": _turn(2)}}
-    store = _store([_run("q1", ended_at=None), _run("q2", ended_at=None)])
-    store.pending_terminal_runs = AsyncMock(return_value={"run-q1"})
+    store = _store(
+        [
+            _run("q1", ended_at=None, status="running"),
+            _run("q2", ended_at=None, status="waiting_approval"),
+        ],
+    )
     _patch_workspace(monkeypatch, _workspace(chat, state))
 
     page = await sessions.session_turns(
-        _request(store), chat.id, cursor=None, limit=50, focus=None, anomaly=False,
+        _request(store),
+        chat.id,
+        cursor=None,
+        limit=50,
+        focus=None,
+        anomaly=False,
     )
 
     assert [item.observation_status for item in page.items] == [
-        "projection_pending", "terminal_unobserved",
+        "running",
+        "waiting_approval",
     ]
-    store.pending_terminal_runs.assert_awaited_once()

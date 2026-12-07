@@ -58,7 +58,7 @@ async def test_runner_tool_answer_and_question_evidence_mysql(
     if os.getenv("SWE_TEST_MODEL_IO_ES"):
         from swe.content.store import start_content_store
 
-        monkeypatch.setenv("SWE_AGENTOBS_MODEL_IO_ENABLED", "true")
+        monkeypatch.setenv("SWE_AGENTOBS_CONTENT_ENABLED", "true")
         monkeypatch.setenv(
             "SWE_CONTENT_ELASTICSEARCH_URL",
             os.environ["SWE_TEST_MODEL_IO_ES"],

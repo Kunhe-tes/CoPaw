@@ -15,6 +15,8 @@ from swe.content.store import (
     ContentStore,
     ContentUnavailable,
     ModelDocument,
+    ToolDocument,
+    ApprovalDocument,
     start_content_store,
     stop_content_store,
 )
@@ -29,6 +31,67 @@ def model(span="span"):
 
 def chat():
     return ChatDocument(SCOPE, "chat", "user", "message", "assistant", NOW)
+
+
+@pytest.mark.asyncio
+async def test_tool_and_approval_documents_round_trip_with_stable_identity():
+    stored = {}
+    writes = []
+
+    def handler(request):
+        path = request.url.path
+        if request.method == "PUT":
+            document = json.loads(request.content)
+            writes.append(document)
+            stored[path] = document
+            return httpx.Response(201)
+        return httpx.Response(200, json={"_source": stored[path]})
+
+    tool = ToolDocument(
+        SCOPE,
+        "chat",
+        "run",
+        "attempt",
+        "span",
+        "input",
+        NOW,
+        "shell",
+    )
+    approval = ApprovalDocument(
+        SCOPE,
+        "chat",
+        "approval-id",
+        "requested",
+        NOW,
+    )
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(client) as store:
+            tool_reservation = store.reserve(tool)
+            approval_reservation = store.reserve(approval)
+            assert tool_reservation and approval_reservation
+            assert tool_reservation.grow(1024)
+            assert approval_reservation.grow(1024)
+            assert tool_reservation.submit({"payload": {"command": "pwd"}})
+            assert approval_reservation.submit(
+                {"content": {"decision": "approved"}},
+            )
+            await store.join()
+            assert await store.read_tool(tool) == {
+                "payload": {"command": "pwd"},
+            }
+            assert await store.read_approval(approval) == {
+                "content": {"decision": "approved"},
+            }
+    assert [item["doc_kind"] for item in writes] == [
+        "tool_io",
+        "approval_context",
+    ]
+    assert writes[0]["tool_key"] == "shell"
+    assert writes[1]["approval_request_id"] == "approval-id"
+    assert writes[1]["fact_type"] == "requested"
 
 
 @pytest.mark.asyncio
@@ -182,6 +245,51 @@ async def test_releases_budget_after_timeout_and_reserves_capacity_for_chat():
             with pytest.raises(ContentUnavailable):
                 await store.read_model(model())
             assert attempts == ["PUT", "PUT", "GET"]
+
+
+@pytest.mark.asyncio
+async def test_tool_content_cannot_use_capacity_reserved_for_chat():
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(lambda _: httpx.Response(201)),
+    ) as client:
+        async with ContentStore(
+            client,
+            budget_bytes=8192,
+            chat_reserve_bytes=4096,
+        ) as store:
+            tool = ToolDocument(
+                SCOPE,
+                "chat",
+                "run",
+                "attempt",
+                "span",
+                "input",
+                NOW,
+                "shell",
+            )
+            tool_reservation = store.reserve(tool)
+            assert not tool_reservation.grow(1400)
+
+            chat_reservation = store.reserve(chat())
+            assert chat_reservation.grow(1300)
+            assert chat_reservation.submit({"text": "visible"})
+
+            remaining_tool = store.reserve(
+                ToolDocument(
+                    SCOPE,
+                    "chat",
+                    "run",
+                    "attempt",
+                    "second-span",
+                    "input",
+                    NOW,
+                    "shell",
+                ),
+            )
+            assert remaining_tool.grow(100)
+            assert remaining_tool.submit({"command": "pwd"})
+            await store.join()
 
 
 @pytest.mark.asyncio

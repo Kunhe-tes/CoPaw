@@ -28,6 +28,7 @@ def snapshots(monkeypatch):
     class Reservation:
         def __init__(self, document):
             self.document = document
+            self.oversize = False
 
         def grow(self, size):
             return True
@@ -425,9 +426,9 @@ async def test_real_compat_stream_merges_chunks(snapshots):
                         "index": 0,
                         "delta": {"content": text, "refusal": text},
                         "finish_reason": reason,
-                    }
+                    },
                 ],
-            }
+            },
         )
         for text, reason in [("hello", None), (" world", "stop")]
     ]
@@ -457,7 +458,10 @@ async def test_real_compat_stream_merges_chunks(snapshots):
     model.client = Obj(chat=Obj(completions=SDK()))
     with bind_context(context()):
         stream = await ObservabilityModelWrapper(
-            model, provider_key="p", model_key="m", count_requests=True
+            model,
+            provider_key="p",
+            model_key="m",
+            count_requests=True,
         )([{"role": "user", "content": "question"}])
         results = [result async for result in stream]
     assert results[-1].content[0]["text"] == "hello world"
@@ -504,7 +508,7 @@ async def test_openai_media_payloads_are_sanitized(snapshots):
                     "input_audio": {"data": "audio-secret", "format": "wav"},
                 },
             ],
-        }
+        },
     ]
     with bind_context(context()):
         await ObservabilityModelWrapper(

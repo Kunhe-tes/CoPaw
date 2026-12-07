@@ -1,7 +1,7 @@
 -- REVIEW-ONLY DDL draft; NOT executed. Apply in the application database (SWE_DB_NAME).
 -- Target MySQL 8.0.21+, InnoDB DYNAMIC, 16KiB+ pages, strict mode.
 -- Verify MySQL/TDSQL target before DBA applies. No automatic runtime DDL.
--- UTC DATETIME(6); exact business identity bytes; metadata only; no TTL/cleanup.
+-- Beijing time (+08:00) DATETIME(6); exact business identity bytes; metadata only; no TTL/cleanup.
 
 CREATE TABLE swe_agentobs_inbox (
     ingest_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,

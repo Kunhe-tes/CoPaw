@@ -16,9 +16,8 @@ from swe.observability.models import MetadataEvent, ObservabilityContext, Scope
 from swe.observability.projector import InboxProjector
 from swe.observability.store import ObservabilityStore
 
-pytestmark = pytest.mark.skipif(
-    not os.getenv("SWE_AGENTOBS_TEST_DB_HOST"),
-    reason="requires a disposable MySQL *_test database",
+pytestmark = pytest.mark.skip(
+    reason="retired inbox/projector ingestion contract",
 )
 
 
