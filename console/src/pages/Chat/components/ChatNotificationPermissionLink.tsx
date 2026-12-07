@@ -77,10 +77,11 @@ export default function ChatNotificationPermissionLink() {
       trigger={[]}
       placement="bottom"
       arrow={{ pointAtCenter: true }}
+      zIndex={1100}
       content={
         <Flex vertical gap={8}>
           <div>
-            点铃铛开启回复提醒。
+            点击铃铛按钮开启回复提醒。
             <br />
             切到其他标签页，也能收到回复通知。
           </div>

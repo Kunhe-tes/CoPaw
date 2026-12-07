@@ -29,8 +29,9 @@ function renderLink() {
 it("remembers dismissal and keeps the bell's tooltip available on focus", async () => {
   const firstVisit = renderLink();
   expect(
-    screen.getByText("点铃铛开启回复提醒。", { exact: false }),
+    screen.getByText("点击铃铛按钮开启回复提醒。", { exact: false }),
   ).toBeTruthy();
+  expect(document.querySelector(".ant-popover-arrow")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "知道了" }));
   firstVisit.unmount();
 
