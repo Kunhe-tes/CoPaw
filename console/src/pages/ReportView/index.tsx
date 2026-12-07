@@ -1,3 +1,6 @@
+/**
+ * 注意：代码不同步!!!!!!!!!
+ */
 import React, {
   useCallback,
   useEffect,
@@ -38,7 +41,6 @@ import { FilePreviewPresentationProvider } from "@/components/agentscope-chat/Fi
 function ReportViewPage() {
   const [searchParams] = useSearchParams();
 
-
   const urlFileName = searchParams.get("fileName") || "";
   const templateId = searchParams.get("templateId");
   const resultId = searchParams.get("resultId");
@@ -54,7 +56,6 @@ function ReportViewPage() {
   const platformSourceUrl = searchParams.get("platformSource");
   const headBbk = searchParams.get("headBbk");
 
-
   const iframeState = useIframeStore((state) => state);
   const {
     source,
@@ -64,10 +65,8 @@ function ReportViewPage() {
     platformSource = platformSourceUrl,
   } = iframeState;
 
-
   const [nestedPreview, setNestedPreview] =
     useState<NestedHtmlPreviewRequest | null>(null);
-
 
   // 客户多模板状态
   const [clawFilePlanList, setClawFilePlanList] = useState<ClawFilePlanItem[]>(
@@ -79,12 +78,10 @@ function ReportViewPage() {
   const [clawPlanLoading, setClawPlanLoading] = useState(false);
   const [clawPlanFailed, setClawPlanFailed] = useState(false);
 
-
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const personEventsFlagRef = useRef<boolean>(false);
   const trackingContext = useHtmlPreviewTracking();
   const { templateList, isTemplateListLoaded } = useDynamicRender();
-
 
   // 计算有效的 templateId 和 resultId（当 custUid 存在时使用 activeTemplate 的值）
   // 若 clawPlanFailed 为 true（接口失败或返回空），则回退到原始 searchParams 中的 templateId/resultId
@@ -95,11 +92,9 @@ function ReportViewPage() {
     ? activeTemplate?.resultId ?? (clawPlanFailed ? resultId : null)
     : resultId;
 
-
   // 是否展示空状态：custUid 存在且接口失败/返回空，且 searchParams 中没有 templateId 和 resultId
   const showClawPlanEmpty =
     custUid && clawPlanFailed && !templateId && !resultId;
-
 
   const {
     phase,
@@ -116,7 +111,6 @@ function ReportViewPage() {
     userId,
     bbk,
   });
-
 
   // 当 custUid 存在时，获取客户的所有报告模板列表
   const fetchClawFilePlan = useCallback(async () => {
@@ -166,11 +160,9 @@ function ReportViewPage() {
     }
   }, [custUid, templateId, userId, bbk, sapId, bbkOrgId, pageSource, platformSource, actvId, actvTyp, headBbk]);
 
-
   useEffect(() => {
     fetchClawFilePlan();
   }, [fetchClawFilePlan]);
-
 
   // 获取当前模板配置
   const templateInfo = useMemo(() => {
@@ -187,7 +179,6 @@ function ReportViewPage() {
     );
   }, [effectiveTemplateId, isTemplateListLoaded]);
 
-
   const fileName = useMemo(() => {
     const effectiveFileName =
       urlFileName || templateInfo?.templateName || resolvedFileName;
@@ -197,7 +188,6 @@ function ReportViewPage() {
     return effectiveFileName;
   }, [templateInfo]);
 
-
   const templateType = useMemo<HtmlPreviewTemplateType>(() => {
     if (templateInfo) {
       return templateInfo?.templateFlag === "main" ? "main" : "sub";
@@ -205,7 +195,6 @@ function ReportViewPage() {
       return custUid ? "sub" : "main";
     }
   }, [templateInfo, custUid]);
-
 
   useEffect(() => {
     if (
@@ -248,7 +237,6 @@ function ReportViewPage() {
     platformSource,
   ]);
 
-
   const isLoading =
     phase === "resolving_id_key" ||
     phase === "waiting_template_list" ||
@@ -256,9 +244,7 @@ function ReportViewPage() {
     phase === "polling" ||
     phase === "rendering";
 
-
   const isPolling = phase === "polling";
-
 
   // 「随手改」可视化编辑模式下，下载时必须拿到编辑器内最新编辑后的内容（而非页面加载时的
   // renderedHtmlContent 旧内容）。仅在 RM + SKILL_CONFIG 编辑模式且外层 snap 编辑器 iframe
@@ -298,14 +284,12 @@ function ReportViewPage() {
     }).catch(() => null);
   }, [pageSource, platformSource]);
 
-
   const handleDownload = useCallback(async (): Promise<void> => {
     const html = (await pullLatestEditorHtml()) ?? renderedHtmlContent;
     if (!html) return;
     try {
       const blob = new Blob([html], { type: "text/html" });
       const blobUrlStr = URL.createObjectURL(blob);
-
 
       const link = document.createElement("a");
       link.href = blobUrlStr;
@@ -317,13 +301,11 @@ function ReportViewPage() {
       link.click();
       document.body.removeChild(link);
 
-
       setTimeout(() => URL.revokeObjectURL(blobUrlStr), 100);
     } catch (err) {
       console.error("动态渲染下载失败:", err);
     }
   }, [fileName, renderedHtmlContent, pullLatestEditorHtml]);
-
 
   // ============================================================
   // 报告内容向父页面透传/下载（三套兼容方案）
@@ -347,18 +329,15 @@ function ReportViewPage() {
   // 透传去重标记：renderedHtmlContent 稳定后仅执行一次，避免重复 postMessage
   const reportHandledRef = useRef<boolean>(false);
 
-
   useEffect(() => {
     // 明确关闭该能力时直接跳过
     if (needReportHtml !== "Y") return;
     // 仅在报告内容生成成功才尝试透传
     if (!renderedHtmlContent || reportHandledRef.current) return;
 
-
     const fileNameWithName = fileName.endsWith(".html")
       ? fileName
       : `${fileName}.html`;
-
 
     const ok = sendReportMessageToParent({
       type: "REPORT_HTML",
@@ -380,7 +359,6 @@ function ReportViewPage() {
     effectiveResultId,
     effectiveTemplateId,
   ]);
-
 
   // 用于保存方案2/方案3处理器的最新闭包值，避免注册的 handler 捕获过期状态。
   // onUrlRequest / onDownloadRequest 由父页面 REQUEST 消息触发，需读取渲染后最新的
@@ -424,7 +402,6 @@ function ReportViewPage() {
     },
   };
 
-
   // 挂载时注册父页面下载请求处理器，卸载时注销。
   // onUrlRequest/onDownloadRequest 仅注册一次，内部经 reportRequestCbRef 读取最新闭包值，
   // 因此不受本例 effect 空依赖的影响。
@@ -444,11 +421,9 @@ function ReportViewPage() {
   const handleIframeLoad = useCallback(() => {
     reattachTrackersRef.current?.();
 
-
     if (rawRecordData?.CRON_JOB_ID) {
       cronJobApi.markTaskRead(rawRecordData.CRON_JOB_ID, true).catch(() => { });
     }
-
 
     // 通知父页面：renderedHtmlContent 已在 iframe 中加载完成。
     // 仅当报告内容就绪且处于 iframe 子环境时发送，规避独立标签页访问。
@@ -473,7 +448,6 @@ function ReportViewPage() {
     effectiveResultId,
     effectiveTemplateId,
   ]);
-
 
   const metaData = useMemo(
     () => ({
@@ -507,7 +481,6 @@ function ReportViewPage() {
     ]
   );
 
-
   const { cleanup: cleanupTrackers, reattach: reattachTrackers } =
     useIframeHtmlPreviewTracking(
       iframeRef,
@@ -529,7 +502,6 @@ function ReportViewPage() {
     );
   const reattachTrackersRef = useRef(reattachTrackers);
   reattachTrackersRef.current = reattachTrackers;
-
 
   const renderPreviewContent = useMemo(() => {
     if (isLoading) {
@@ -595,11 +567,9 @@ function ReportViewPage() {
     platformSource,
   ]);
 
-
   useEffect(() => {
     cleanupTrackers();
   }, []);
-
 
   return (
     <FilePreviewPresentationProvider value="modal">
