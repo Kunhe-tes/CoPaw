@@ -30,6 +30,7 @@ from swe.app.source_system_config.runtime import (
     bind_source_system_config,
     get_current_source_system_config,
     get_system_prompt_injections,
+    is_answer_closure_assessment_enabled,
     is_zhaohu_tool_guard_notification_enabled,
     resolve_archive_maintenance_config,
     resolve_cron_notification_config,
@@ -60,6 +61,7 @@ DEFAULT_EXPECTED_SOURCE_CONFIG = {
         "normal_mode_plan_interaction_tools_enabled": False,
         "subagent_expert_discovery_enabled": False,
         "expert_as_main_enabled": False,
+        "answer_closure_assessment_enabled": False,
     },
     "system_prompt_injections": [],
     "tool_result_compact": {
@@ -475,6 +477,36 @@ def test_expert_main_defaults_off():
     assert defaults["feature_switches"]["expert_as_main_enabled"] is False
     assert is_expert_as_main_enabled(None) is False
     assert is_expert_as_main_enabled({}) is False
+
+
+def test_answer_closure_assessment_defaults_off_and_reads_effective_config():
+    assert is_answer_closure_assessment_enabled() is False
+    assert is_answer_closure_assessment_enabled({}) is False
+    effective = EffectiveSourceSystemConfig(
+        source_id="portal",
+        config=SourceSystemConfig.model_validate(
+            {"feature_switches": {"answer_closure_assessment_enabled": True}},
+        ),
+    )
+    with bind_source_system_config(effective):
+        assert is_answer_closure_assessment_enabled() is True
+
+
+def test_answer_closure_assessment_survives_source_config_model_round_trip():
+    config = SourceSystemConfig.model_validate(
+        {
+            "provider_policy": {"default_model": "qwen-max"},
+            "feature_switches": {"answer_closure_assessment_enabled": True},
+        },
+    )
+
+    assert config.as_dict()["provider_policy"] == {"default_model": "qwen-max"}
+    assert (
+        config.merged_with_defaults().as_dict()["feature_switches"][
+            "answer_closure_assessment_enabled"
+        ]
+        is True
+    )
 
 
 def test_chat_reply_browser_notifications_remain_opt_in():
@@ -927,6 +959,36 @@ class TestSourceSystemConfigService:
         assert result.config.as_dict() == {}
         assert store.records == {}
         assert store.deleted == ["portal"]
+
+    @pytest.mark.asyncio
+    async def test_answer_closure_switch_survives_save_and_effective_reload(
+        self,
+    ):
+        store = _FakeManagementStore()
+        service = SourceSystemConfigService(
+            store,
+            ttl_seconds=30,
+            time_fn=lambda: 100,
+        )
+
+        await service.upsert_current_source_config(
+            "portal",
+            SourceSystemConfig.model_validate(
+                {
+                    "provider_policy": {"default_model": "qwen-max"},
+                    "feature_switches": {
+                        "answer_closure_assessment_enabled": True,
+                    },
+                },
+            ),
+            updated_by="alice",
+        )
+        reloaded = await service.resolve_config("portal")
+
+        assert reloaded.config.as_dict()["provider_policy"] == {
+            "default_model": "qwen-max",
+        }
+        assert is_answer_closure_assessment_enabled(reloaded) is True
 
     @pytest.mark.asyncio
     async def test_upsert_current_source_config_prunes_default_tool_result(

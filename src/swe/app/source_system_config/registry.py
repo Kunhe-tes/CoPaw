@@ -53,6 +53,12 @@ CHAT_REPLY_BROWSER_NOTIFICATIONS_SWITCH = SourceSystemConfigSwitch(
     default_value=False,
     value_type="bool",
 )
+ANSWER_CLOSURE_ASSESSMENT_ENABLED_SWITCH = SourceSystemConfigSwitch(
+    key="feature_switches.answer_closure_assessment_enabled",
+    path=("feature_switches", "answer_closure_assessment_enabled"),
+    default_value=False,
+    value_type="bool",
+)
 NORMAL_MODE_PLAN_INTERACTION_TOOLS_ENABLED_SWITCH = SourceSystemConfigSwitch(
     key="feature_switches.normal_mode_plan_interaction_tools_enabled",
     path=(
@@ -321,6 +327,7 @@ SYSTEM_PROMPT_INJECTIONS_DEFAULT: list[str] = []
 CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES: tuple[SourceSystemConfigSwitch, ...] = (
     CHAT_TASK_PROGRESS_ENABLED_SWITCH,
     CHAT_REPLY_BROWSER_NOTIFICATIONS_SWITCH,
+    ANSWER_CLOSURE_ASSESSMENT_ENABLED_SWITCH,
     NORMAL_MODE_PLAN_INTERACTION_TOOLS_ENABLED_SWITCH,
     SUBAGENT_EXPERT_DISCOVERY_ENABLED_SWITCH,
     EXPERT_AS_MAIN_ENABLED_SWITCH,
@@ -332,6 +339,7 @@ CURRENT_SOURCE_SYSTEM_CONFIG_SETTINGS: tuple[
 ] = (
     CHAT_TASK_PROGRESS_ENABLED_SWITCH,
     CHAT_REPLY_BROWSER_NOTIFICATIONS_SWITCH,
+    ANSWER_CLOSURE_ASSESSMENT_ENABLED_SWITCH,
     NORMAL_MODE_PLAN_INTERACTION_TOOLS_ENABLED_SWITCH,
     SUBAGENT_EXPERT_DISCOVERY_ENABLED_SWITCH,
     EXPERT_AS_MAIN_ENABLED_SWITCH,
@@ -464,6 +472,22 @@ def is_chat_task_progress_enabled(config: Any | None) -> bool:
         CHAT_TASK_PROGRESS_ENABLED_SWITCH.key,
         value,
         default=bool(CHAT_TASK_PROGRESS_ENABLED_SWITCH.default_value),
+        strict=False,
+    )
+
+
+def is_answer_closure_assessment_enabled(config: Any | None) -> bool:
+    """Read the source-scoped answer closure assessment switch."""
+    raw_config = _normalize_config_payload(config)
+    merged = merge_source_system_config_with_defaults(raw_config)
+    value = _get_nested_value(
+        merged,
+        ANSWER_CLOSURE_ASSESSMENT_ENABLED_SWITCH.path,
+    )
+    return _coerce_registered_boolean_value(
+        ANSWER_CLOSURE_ASSESSMENT_ENABLED_SWITCH.key,
+        value,
+        default=bool(ANSWER_CLOSURE_ASSESSMENT_ENABLED_SWITCH.default_value),
         strict=False,
     )
 
@@ -973,6 +997,7 @@ def _validate_explicit_llm_rate_limiter_ranges(
 
 
 __all__ = [
+    "ANSWER_CLOSURE_ASSESSMENT_ENABLED_SWITCH",
     "ARCHIVE_MAINTENANCE_CRON_SETTING",
     "ARCHIVE_MAINTENANCE_ENABLED_SETTING",
     "ARCHIVE_MAINTENANCE_MAX_FILES_PER_RUN_SETTING",
@@ -1020,6 +1045,7 @@ __all__ = [
     "build_default_source_system_config_payload",
     "get_system_prompt_injections",
     "is_chat_task_progress_enabled",
+    "is_answer_closure_assessment_enabled",
     "is_database_access_guard_enabled",
     "is_expert_as_main_enabled",
     "is_subagent_expert_discovery_enabled",
