@@ -31,6 +31,8 @@ const context = vi.hoisted(() => ({
   isSuperManager: false,
 }));
 const chartOptions = vi.hoisted(() => vi.fn());
+const request = vi.hoisted(() => vi.fn());
+vi.mock("../../../api/request", () => ({ request }));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
 }));
@@ -647,6 +649,82 @@ it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async ()
   );
   await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(3));
 }, 20000);
+
+it.each([false, true])(
+  "从任务菜单重新调度整批（已有活跃批次 %s）",
+  async (active) => {
+    const batch = {
+      batch_id: "historical-batch",
+      tenant_id: "parent-tenant",
+      source_id: "bank",
+      agent_id: "parent-agent",
+      job_id: "parent-job",
+      job_name: "测试整批重新调度",
+      member_count: 1,
+      done_count: 1,
+      failed_count: 0,
+      active_count: 0,
+      waiting_count: 0,
+      status: "completed",
+    };
+    api.batches.mockResolvedValue({ items: [batch], total: 1 });
+    api.detail.mockResolvedValue({
+      batch,
+      members: [],
+      member_total: 0,
+      events: [],
+      event_total: 0,
+    });
+    if (active) {
+      request.mockRejectedValueOnce({
+        data: {
+          detail: {
+            code: "cron_batch_already_active",
+            batch_id: "active-batch",
+          },
+        },
+      });
+    } else {
+      request.mockResolvedValueOnce({
+        batch_id: "new-batch",
+        enqueued_intents: 3,
+      });
+    }
+    render(<ManagedBatchDispatchPage />);
+    fireEvent.contextMenu(
+      await screen.findByRole("button", {
+        name: /测试整批重新调度.*parent-job/,
+      }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重新调度" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "重新调度" }));
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledWith("/scheduler/external/cron/batch/run", {
+      method: "POST",
+      headers: {
+        "X-User-Id": "manager",
+        "X-Tenant-Id": "parent-tenant",
+        "X-Source-Id": "bank",
+        "X-Agent-Id": "parent-agent",
+        "X-Scope-Id": "parent-tenant-bank",
+      },
+      body: JSON.stringify({ jobId: "parent-job" }),
+    });
+    if (active) {
+      expect(
+        await screen.findByText(/已有未结束批次.*active-batch/),
+      ).toBeInTheDocument();
+      expect(api.batches).toHaveBeenCalledOnce();
+    } else {
+      expect(
+        await screen.findByText("整批运行已受理，已登记 3 条执行"),
+      ).toBeInTheDocument();
+      await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(2));
+    }
+  },
+);
 
 it("有关注等级时在任务名下方展示星星图标", async () => {
   const batch = {
