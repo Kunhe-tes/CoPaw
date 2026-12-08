@@ -13,8 +13,8 @@
 - 排查两个轮次复用同一 `msgid` 时，检查 `answer_turn/coordinator.py::start_or_attach`。Console 在进入协调器前生成新轮次 ID，协调器持有 Chat 锁时核对请求先前看到的轮次身份。仍是同一轮时允许挂接，另一轮抢先开始时返回忙碌，Chat 无活跃轮次时使用新 ID。响应头 `X-Swe-Msgid` 使用协调器返回的轮次身份。
 
 ## 会话迁移与历史读取性能
-- 会话元数据迁移、source 准入与回退：参见 [会话元数据迁移](conversation-metadata-migration.md)。
-- 当前实现入口：`src/swe/app/conversation_storage/{metadata_repository,metadata_catalog,runtime,tenant_admission,chat_mutations,paths}.py`；迁移实现 `conversation_storage/migration/{metadata,legacy,source_inputs}.py`；CLI 为 `src/swe/cli/conversation_storage_cmd.py`。
+- 已完成的一次性会话元数据迁移工具已移除，历史背景见 [会话元数据迁移](conversation-metadata-migration.md)。
+- 当前实现入口：`src/swe/app/conversation_storage/{metadata_repository,metadata_catalog,runtime,tenant_admission,chat_mutations,paths}.py`；其他离线格式维护代码位于 `conversation_storage/migration/`。
 - 历史读取：`src/swe/app/runner/turn_ledger.py`（`TurnLedger`、`turn_summaries`）、`src/swe/app/runner/session.py`（`load_session_state`）、`src/swe/app/runner/api.py`（`_build_chat_history`、`_archive_page`）。
 - 未发布来源的准入拒绝：`src/swe/app/conversation_storage/tenant_admission.py`（`TenantNotPublished`）与 `src/swe/database/pool.py` 的连接租约。
 - 旧 `history.py`、`archive_reader.py`、`migration/source_state.py`、`verify_fast.py`、`install_records.py`、`importer.py` 均已删除，不要按这些路径排查。

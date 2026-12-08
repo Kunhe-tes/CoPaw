@@ -1,0 +1,448 @@
+/* 工作重点：列表与日历看板 */
+.root {
+  .focus .sectionHead {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .focus .sectionHead .tabs {
+    margin-left: 12px;
+    margin-right: auto;
+  }
+  .focus .tab {
+    padding: 8px 13px;
+  }
+  .boardViewSwitch {
+    margin-left: auto;
+  }
+  .boardViewSwitch button {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 13px;
+    font-size: 13px;
+  }
+  .boardViewSwitch .icon {
+    width: 16px;
+    height: 16px;
+  }
+  .calendarToolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 15px;
+    flex-wrap: wrap;
+    padding: 13px 0 16px;
+    border-top: 1px solid var(--line);
+  }
+  .calendarNavigation {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+  .calendarNavigation strong {
+    font-size: 18px;
+    margin: 0 8px;
+    min-width: 170px;
+    text-align: center;
+  }
+  .calendarNavigation .iconbtn {
+    border: 1px solid var(--line);
+  }
+  .calendarControls {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .calendarControls .switch button {
+    font-size: 13px;
+    padding: 6px 19px;
+  }
+  .calendarLegend {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    color: var(--text);
+    font-size: 12px;
+  }
+  .calendarLegend span {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .calendarLegend i {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #3892ff;
+  }
+  .calendarLegend i.purple {
+    background: #aa77df;
+  }
+  .calendarScroll {
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 7px;
+  }
+  .calendarGrid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    min-width: 840px;
+  }
+  .calendarWeekday {
+    padding: 11px 8px;
+    text-align: center;
+    background: #f2f8ff;
+    color: #526c97;
+    font-size: 13px;
+    border-right: 1px solid var(--line);
+    font-weight: 550;
+  }
+  .calendarWeekday:nth-child(7n) {
+    border-right: 0;
+  }
+  .calendarCell {
+    min-width: 0;
+    min-height: 156px;
+    border-top: 1px solid var(--line);
+    border-right: 1px solid var(--line);
+    padding: 8px;
+    background: #fff;
+  }
+  .calendarCell:nth-child(7n) {
+    border-right: 0;
+  }
+  .calendarCell.weekend {
+    background: #fbfcfe;
+  }
+  .calendarCell.outside {
+    background: #f7f9fc;
+  }
+  .calendarCell.isToday {
+    background: #f3f8ff;
+    box-shadow: inset 0 2px var(--blue);
+  }
+  .calendarDateLine {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 5px;
+    margin-bottom: 6px;
+  }
+  .calendarDay {
+    border: 0;
+    background: transparent;
+    color: #51658a;
+    border-radius: 50%;
+    width: 27px;
+    height: 27px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    font-size: 13px;
+  }
+  .calendarDay.today {
+    color: white;
+    background: var(--blue);
+    font-weight: 600;
+  }
+  .calendarCell.outside .calendarDay {
+    color: #a9b6c9;
+  }
+  .calendarDayCount {
+    color: #97a6bd;
+    font-size: 11px;
+  }
+  .calendarEvent {
+    width: 100%;
+    min-width: 0;
+    display: block;
+    padding: 6px 7px;
+    margin-top: 5px;
+    text-align: left;
+    border: 1px solid #dceaff;
+    border-left: 3px solid #4b94ff;
+    border-radius: 4px;
+    background: #edf5ff;
+    color: #265c9f;
+  }
+  .calendarEvent.purple {
+    border-color: #e9dff7;
+    border-left-color: #ad83df;
+    background: #f6f1fb;
+    color: #7952a5;
+  }
+  .calendarEvent strong {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .calendarEvent:hover {
+    box-shadow: 0 2px 6px #173f7720;
+  }
+  .calendarEvent small {
+    display: block;
+    font-size: 11px;
+    margin-top: 3px;
+    opacity: 0.85;
+  }
+  .calendarEventScenes {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    margin-top: 4px;
+    font-size: 11px;
+    line-height: 1.6;
+  }
+  .calendarMore {
+    border: 0;
+    background: transparent;
+    text-align: left;
+    color: var(--blue);
+    font-size: 12px;
+    margin-top: 6px;
+    padding: 3px 5px;
+    display: block;
+    width: 100%;
+  }
+  .calendarEmpty {
+    font-size: 12px;
+    color: #b2bed0;
+    text-align: center;
+    margin-top: 28px;
+  }
+  .calendarGrid.week .calendarCell {
+    min-height: 430px;
+    padding: 10px;
+  }
+  .calendarGrid.week .calendarEvent {
+    padding: 10px 8px;
+    margin-top: 9px;
+  }
+  .calendarGrid.week .calendarEvent strong {
+    font-size: 13px;
+  }
+  .calendarGrid.week .calendarEvent small {
+    margin-top: 5px;
+    line-height: 1.6;
+  }
+  .calendarEventWrapper {
+    position: relative;
+    min-width: 0;
+  }
+  .calendarPublishStatus {
+    display: block;
+    min-height: 24px;
+    line-height: 24px;
+  }
+  .calendarGrid.week .calendarEventWithAction .calendarPublishStatus {
+    padding-right: 72px;
+  }
+  .calendarGrid.month .calendarEventWithAction .calendarEventTitle {
+    padding-right: 72px;
+  }
+  .calendarViewCustomers {
+    position: absolute;
+    right: 8px;
+    bottom: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 24px;
+    padding: 2px 0 2px 4px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: #265c9f;
+    font-size: 12px;
+    line-height: 20px;
+    white-space: nowrap;
+    &:hover {
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+  }
+  .calendarEvent.purple ~ .calendarViewCustomers {
+    color: #7952a5;
+  }
+  .calendarViewCustomersArrow {
+    font-size: 10px;
+    line-height: 1;
+  }
+  .calendarGrid.week .calendarViewCustomers {
+    bottom: 10px;
+  }
+  .calendarGrid.month .calendarViewCustomers {
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+  }
+  .calendarNote {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-top: 12px;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .calendarDialog {
+    width: min(1240px, calc(100vw - 40px));
+  }
+  .calendarDialog .dialogBody {
+    max-height: 70vh;
+  }
+  // —— plain 弹窗（无标题、无正文内边距，内容铺满；经营方案 iframe 预览） ——
+    .plainDialog {
+    // 铺满可用屏幕宽高，让 iframe 有足够展示空间
+    width: min(1368px, calc(100vw - 40px));
+    height: 90vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+
+  .plainDialog .dialogBody {
+    flex: 1;
+    min-height: 0;
+    padding: 0;
+    max-height: none;
+    overflow: hidden;
+  }
+
+  // —— 客户经营方案 iframe 预览弹窗 ——
+  .schemePreviewWrap {
+    height: 100%;
+    min-height: 0;
+    display: flex;
+    align-items: stretch;
+    justify-content: center;
+  }
+
+  .schemePreviewWrap :global(.swe-spin-nested-loading) {
+    width: 100%;
+    height: 100%;
+  }
+
+  .schemePreviewWrap :global(.swe-spin-container) {
+    width: 100%;
+    height: 100%;
+  }
+
+  .schemePreviewFrame {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .schemePreviewFrame iframe {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    display: block;
+  }
+  .selectedList.withoutMonitoring {
+    --selected-columns: minmax(240px, 1.5fr) minmax(0, 2.2fr) 150px 28px;
+  }
+
+  .schemePreviewEmpty {
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--muted);
+  }
+
+  .schemePreviewFrame {
+    box-sizing: border-box;
+  }
+
+  .schemePreviewEmpty {
+    font-size: 14px;
+  }
+  .calendarDetailTable {
+    width: 100%;
+    min-width: 1040px;
+    border-collapse: collapse;
+    font-size: 13px;
+  }
+  .calendarDetailTable th {
+    background: #f1f7ff;
+    text-align: left;
+    color: #52709c;
+    white-space: nowrap;
+    padding: 12px 10px;
+  }
+  .calendarDetailTable td {
+    border-top: 1px solid var(--line);
+    padding: 14px 10px;
+    color: var(--text);
+    vertical-align: middle;
+  }
+  .calendarDetailTable .detailName {
+    font-weight: 600;
+    color: var(--ink);
+    min-width: 120px;
+  }
+  .calendarDetailTable .detailDirection {
+    min-width: 185px;
+    max-width: 240px;
+  }
+  .calendarDetailTable .detailTime {
+    white-space: nowrap;
+    font-size: 12px;
+  }
+  .calendarDetailTable .actions {
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+  .calendarDetailTable .btn {
+    font-size: 12px;
+    padding: 5px 9px;
+  }
+  .calendarDetailTable .progressLine {
+    min-width: 90px;
+  }
+  .calendarDetailCaption {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+    color: var(--text);
+    font-size: 13px;
+  }
+  @media (max-width: 650px) {
+    .focus .sectionHead .tabs {
+      margin-left: 0;
+    }
+    .boardViewSwitch {
+      margin-left: 0;
+    }
+    .calendarNavigation strong {
+      font-size: 15px;
+      min-width: 130px;
+      margin: 0 3px;
+    }
+    .calendarToolbar {
+      gap: 10px;
+    }
+    .calendarControls {
+      width: 100%;
+      justify-content: space-between;
+    }
+    .calendarLegend {
+      gap: 8px;
+    }
+    .calendarNote {
+      align-items: flex-start;
+      flex-direction: column;
+    }
+    .calendarDetailCaption {
+      flex-wrap: wrap;
+    }
+  }
+}

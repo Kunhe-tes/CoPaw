@@ -38,9 +38,8 @@
 | 路径 | 权威边界 | 验证 / 处理 |
 | --- | --- | --- |
 | `migration/{legacy,inventory,exporter}.py` | 明确离线源 reader 或反向导出目标 | 不作在线 fallback；ledger/journal 为旧格式兼容与回退保留 |
-| `cli/conversation_storage_cmd.py` | 显式 manifest/source/target，默认 preview，apply 才写 | 七表安装、verify、backup/restore/export；recover 另需精确 owner/generation 退出证据和审计 receipt |
 | `cli/memory_storage_cmd.py` | group 入口 `require_legacy_storage` | mysql authority 下拒绝 NAS-only 命令，只供离线 legacy 维护 |
-| `backup/worker.py` / `memory_storage.py` | Python backup/restore preflight 拒绝 mysql authority | 完整 SQL+NAS 备份走 conversation-storage，文件 zip 不代表完整备份 |
+| `backup/worker.py` / `memory_storage.py` | Python backup/restore preflight 拒绝 mysql authority | 完整 SQL+NAS 备份须使用部署环境的数据库与 NAS 备份流程，文件 zip 不代表完整备份 |
 | `backup/shell_worker.py` / `scripts/backup/*.sh` | worker 外部 IO 前拒绝 mysql；executor、直接脚本同样拒绝 | 专项验证脚本不运行、不下载、不覆盖目标；拒绝不记为成功回滚 |
 | `file_governance/archive_maintenance.py` / `routers/dream_logs.py` | bundles 为保留目录，扫描不跟 symlink；resolver 重验 resolved path | 真实 bundle direct/alias 不能当 orphan 或被归档/删除；引用回收只走专用 GC |
 | `app/migration.py` / `routers/agents.py` / `bootstrap_state.py` | 旧布局迁移和正常 provision 可生成空 registry | 空文件非 SQL 在线源；此次迁移不初始化新业务 workspace |

@@ -330,6 +330,5 @@ MySQL；两个租户名单也不是数据库模式开关，不要用 `migrate --
 
 当前实现：`src/swe/app/conversation_storage/` 负责 Chat 目录与逻辑 Session 身份入库，
 Session 正文与归档仍留在 NAS；`storage_authority()` 只接受 `legacy` 与 `mysql-metadata`。
-迁移命令为 `swe conversation-storage prepare | migrate | export-metadata`，
-操作与回退见 [conversation-metadata-migration.md](conversation-metadata-migration.md)。
+一次性 `swe conversation-storage` 元数据迁移命令已在切换完成后移除。
 旧 bundle/七表 staging 协议已删除，不要再引用相关命令或设计稿。

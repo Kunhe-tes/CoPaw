@@ -140,6 +140,32 @@ describe("SystemConfigPage registry compatibility", () => {
     });
   });
 
+  it("registers answer closure assessment as a source system switch", () => {
+    const definition = CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES.find(
+      (item) =>
+        item.key === "feature_switches.answer_closure_assessment_enabled",
+    );
+
+    expect(definition).toMatchObject({
+      path: ["feature_switches", "answer_closure_assessment_enabled"],
+      defaultValue: false,
+      title: "回答闭环判定",
+    });
+    expect(readRegisteredSwitchValue({}, definition!)).toBe(false);
+    expect(
+      writeRegisteredSwitchValue(
+        { feature_switches: { chat_task_progress_enabled: true } },
+        definition!,
+        true,
+      ),
+    ).toEqual({
+      feature_switches: {
+        chat_task_progress_enabled: true,
+        answer_closure_assessment_enabled: true,
+      },
+    });
+  });
+
   it("preserves nested tool config keys without native structuredClone", () => {
     vi.stubGlobal("structuredClone", undefined);
     const source = {
