@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Alert, Button, Checkbox, Input, Spin, Table, Tag } from "antd";
+import { Alert, Button, Input, Spin, Table } from "antd";
 import {
   CalendarDays,
   ChevronRight,
@@ -25,7 +25,6 @@ type SessionItem = {
   source_id: string;
   updated_at: string;
   status: string;
-  observation_status?: "available" | "absent" | "unknown";
 };
 type SessionList = {
   items: SessionItem[];
@@ -108,7 +107,6 @@ function SessionListView({
       .slice(0, 16);
   };
   const [tenant, setTenant] = useState(params.get("tenant_id") || "");
-  const [agent, setAgent] = useState(params.get("agent_id") || "");
   const [title, setTitle] = useState(params.get("title") || "");
   const [start, setStart] = useState(toLocal(params.get("updated_from") || ""));
   const [end, setEnd] = useState(toLocal(params.get("updated_to") || ""));
@@ -118,13 +116,20 @@ function SessionListView({
   >(null);
   const [retry, setRetry] = useState(0);
   const sessionId = params.get("session_id") || "";
-  const cursor = params.get("cursor") || "";
-  const onlyObserved = params.get("only_observed") === "true";
+  const hasRemovedFilter =
+    params.has("agent_id") || params.has("only_observed");
+  const cursor = hasRemovedFilter ? "" : params.get("cursor") || "";
   const [openedAt] = useState(() => new Date().toISOString());
   const recentAt = params.get("recent_at") || openedAt;
   const customTime = params.has("updated_from") || params.has("updated_to");
   const filterSearch = location.search;
   const listParams = new URLSearchParams(filterSearch);
+  listParams.delete("agent_id");
+  listParams.delete("only_observed");
+  if (hasRemovedFilter) {
+    listParams.delete("cursor");
+    listParams.delete("previous");
+  }
   if (!customTime) listParams.set("recent_at", recentAt);
   const listSearch = `?${listParams}`;
   const focusedSession = (location.state as { sessionFocus?: string } | null)
@@ -141,25 +146,16 @@ function SessionListView({
     row?.focus({ preventScroll: true });
   }, [focusedSession, list]);
   const appliedTenant = params.get("tenant_id") || "";
-  const appliedAgent = params.get("agent_id") || "";
   const appliedTitle = params.get("title") || "";
   const appliedStart = params.get("updated_from") || "";
   const appliedEnd = params.get("updated_to") || "";
   useEffect(() => {
     setDraft(sessionId);
     setTenant(appliedTenant);
-    setAgent(appliedAgent);
     setTitle(appliedTitle);
     setStart(toLocal(appliedStart));
     setEnd(toLocal(appliedEnd));
-  }, [
-    sessionId,
-    appliedTenant,
-    appliedAgent,
-    appliedTitle,
-    appliedStart,
-    appliedEnd,
-  ]);
+  }, [sessionId, appliedTenant, appliedTitle, appliedStart, appliedEnd]);
   useEffect(() => {
     if (!allowed) return;
     let active = true;
@@ -170,11 +166,9 @@ function SessionListView({
     for (const key of [
       "session_id",
       "tenant_id",
-      "agent_id",
       "title",
       "updated_from",
       "updated_to",
-      "only_observed",
     ]) {
       const value = activeParams.get(key);
       if (value) query.set(key, value);
@@ -244,19 +238,16 @@ function SessionListView({
     const next = new URLSearchParams(embedded);
     if (draft.trim()) next.set("session_id", draft.trim());
     if (tenant.trim()) next.set("tenant_id", tenant.trim());
-    if (agent.trim()) next.set("agent_id", agent.trim());
     if (title.trim()) next.set("title", title.trim());
     if (start) next.set("updated_from", new Date(start).toISOString());
     if (end) next.set("updated_to", new Date(end).toISOString());
     if (!start && !end) next.set("recent_at", new Date().toISOString());
-    if (onlyObserved) next.set("only_observed", "true");
     updateQuery(next);
   };
   const clearFilters = () => {
     // URL 可能本来就没有 session_id，必须同时清空输入框草稿。
     setDraft("");
     setTenant("");
-    setAgent("");
     setTitle("");
     setStart("");
     setEnd("");
@@ -348,16 +339,11 @@ function SessionListView({
           </div>
           <details
             className={styles.moreFilters}
-            open={
-              Boolean(
-                sessionId || appliedAgent || appliedTitle || onlyObserved,
-              ) || undefined
-            }
+            open={Boolean(sessionId || appliedTitle) || undefined}
           >
             <summary>
               更多筛选
-              {(sessionId || appliedAgent || appliedTitle || onlyObserved) &&
-                " · 已启用"}
+              {(sessionId || appliedTitle) && " · 已启用"}
             </summary>
             <div className={styles.advancedFields}>
               <label>
@@ -370,14 +356,6 @@ function SessionListView({
                 />
               </label>
               <label>
-                Agent
-                <Input
-                  aria-label="Agent"
-                  value={agent}
-                  onChange={(e) => setAgent(e.target.value)}
-                />
-              </label>
-              <label>
                 标题
                 <Input
                   aria-label="标题"
@@ -385,19 +363,6 @@ function SessionListView({
                   onChange={(e) => setTitle(e.target.value)}
                 />
               </label>
-              <Checkbox
-                checked={onlyObserved}
-                onChange={(event) => {
-                  const next = new URLSearchParams(listSearch);
-                  if (event.target.checked) next.set("only_observed", "true");
-                  else next.delete("only_observed");
-                  next.delete("cursor");
-                  next.delete("previous");
-                  updateQuery(next);
-                }}
-              >
-                仅看有观测记录
-              </Checkbox>
             </div>
           </details>
         </form>
@@ -423,9 +388,7 @@ function SessionListView({
           </div>
         ) : error === "unavailable" ? (
           <div className={styles.state}>
-            <p>
-              {onlyObserved ? "观测筛选暂不可用" : "会话存储或查询暂不可用"}
-            </p>
+            <p>会话存储或查询暂不可用</p>
             <Button onClick={() => setRetry((n) => n + 1)}>重试</Button>
           </div>
         ) : !list ? (
@@ -457,12 +420,9 @@ function SessionListView({
                 locale={{
                   emptyText: (
                     <span>
-                      {onlyObserved && list.next_cursor
-                        ? "本页暂无匹配，可继续查找"
-                        : "没有可查看的会话"}{" "}
+                      没有可查看的会话{" "}
                       {(sessionId ||
                         params.has("tenant_id") ||
-                        params.has("agent_id") ||
                         params.has("title") ||
                         params.has("updated_from") ||
                         params.has("updated_to")) && (
@@ -509,26 +469,6 @@ function SessionListView({
                     render: (_, item) => date(item.updated_at),
                   },
                   {
-                    title: "观测记录",
-                    render: (_, item) => (
-                      <Tag
-                        color={
-                          item.observation_status === "available"
-                            ? "success"
-                            : "default"
-                        }
-                      >
-                        {
-                          {
-                            available: "有观测记录",
-                            absent: "暂无观测记录",
-                            unknown: "观测状态未知",
-                          }[item.observation_status || "unknown"]
-                        }
-                      </Tag>
-                    ),
-                  },
-                  {
                     key: "open",
                     width: 42,
                     render: () => (
@@ -572,9 +512,7 @@ function SessionListView({
                   updateQuery(next);
                 }}
               >
-                {onlyObserved && list.next_cursor && list.items.length < 50
-                  ? "继续查找"
-                  : "下一页"}
+                下一页
               </Button>
             </div>
           </>
