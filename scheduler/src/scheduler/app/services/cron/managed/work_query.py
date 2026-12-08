@@ -147,14 +147,17 @@ def priority_candidates(scope, now, *, with_parent=False):
         f"AND NOT {INVALIDATED} AND "
         + " AND ".join(f"r.{name}=%s" for name in SCOPE_FIELDS)
     )
-    fields = ",".join(f"r.{name}" for name in IDENTITY_FIELDS)
+    # 与 legacy_available_capacity 的取值顺序保持一致：父任务列必须排在
+    # occupied_count/max_concurrency 之后，否则默认游标的 tuple 行会错位。
+    fields = (
+        ",".join(f"r.{name}" for name in IDENTITY_FIELDS)
+        + f", {_occupied_for_job()} AS occupied_count, "
+        "CAST(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.runtime.max_concurrency')) AS UNSIGNED) AS max_concurrency"
+    )
     if with_parent:
         fields += "," + PARENT_PROJECTION
     return (
-        f"SELECT {fields}, {_occupied_for_job()} AS occupied_count, "
-        "CAST(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.runtime.max_concurrency')) AS UNSIGNED) AS max_concurrency"
-        + sql
-        + _batch_order(),
+        f"SELECT {fields}" + sql + _batch_order(),
         (*params, today, today, *scope),
     )
 
