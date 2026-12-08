@@ -48,7 +48,6 @@ async def _run_lifecycle(
     agent_role=None,
     plan_interaction_boundary=False,
     follow_up_budget=10,
-    buffered_approval_wait=False,
 ):
     runner = AgentRunner(agent_id="agent-1")
     runner._request_goal_id = lambda _request: None
@@ -74,7 +73,6 @@ async def _run_lifecycle(
         kwargs["outcome"].plan_interaction_turn_boundary = (
             plan_interaction_boundary
         )
-        kwargs["outcome"].approval_wait_detected = buffered_approval_wait
         if approval_wait:
             assert runtime.agent._tool_guard_pending_message_metadata is None
         metadata = (
@@ -324,16 +322,108 @@ def test_follow_up_budget_limits_closure_continuation(monkeypatch):
 
 
 def test_buffered_approval_metadata_skips_assessment(monkeypatch):
-    events, model, stream_count, *_ = asyncio.run(
-        _run_lifecycle(
-            monkeypatch,
-            [],
-            ["Waiting for approval."],
-            buffered_approval_wait=True,
-        ),
-    )
+    async def run():
+        class Agent:
+            def __init__(self, model):
+                self.model = model
+                self.memory = SimpleNamespace(content=[], add=AsyncMock())
+
+            def __call__(self, _messages):
+                return None
+
+        runner = AgentRunner(agent_id="agent-1")
+        runner._request_goal_id = lambda _request: None
+        runner._emit_stop_hook_if_needed = AsyncMock(return_value=None)
+        runner._requires_stop_output_buffer = lambda **_kwargs: True
+        runner._resolve_max_stop_turns = lambda _config: 2
+        runner._resolve_max_automatic_follow_up_turns = (
+            lambda _config, default: default
+        )
+        runner._extract_assistant_response = lambda *_args, **_kwargs: (
+            "Waiting for approval."
+        )
+        model = AsyncMock()
+        runtime = _runtime(model)
+        runtime.agent = Agent(model)
+        outcome = _QueryTurnOutcome()
+        outcome.answer_closure_assessment_enabled = True
+        plan = SimpleNamespace(
+            original_user_message="Question",
+            turn_msgs=[Msg(name="user", role="user", content="Question")],
+        )
+        approval_message = Msg(
+            name="Friday",
+            role="assistant",
+            content="Waiting for approval.",
+            metadata={"approval_action": {"requestId": "approval-1"}},
+        )
+
+        async def stream_printing_messages(**_kwargs):
+            yield approval_message, True
+
+        async def enforce_query_timeout(stream, **_kwargs):
+            async for event in stream:
+                yield event
+
+        runner._stream_printing_messages = stream_printing_messages
+        runner._enforce_query_timeout = enforce_query_timeout
+        events = [
+            event
+            async for event in runner._stream_completion_lifecycle(
+                request=_request(),
+                runtime=runtime,
+                plan=plan,
+                outcome=outcome,
+            )
+        ]
+        return events, model, outcome
+
+    events, model, outcome = asyncio.run(run())
+    assert [msg.content for msg, _last in events] == ["Waiting for approval."]
+    assert outcome.approval_wait_detected is True
     model.assert_not_awaited()
-    assert stream_count == 1
+
+
+def test_enabled_assessment_default_budget_allows_three_continuations():
+    async def run():
+        class Agent:
+            model = AsyncMock()
+            memory = SimpleNamespace(content=[], add=AsyncMock())
+
+            def __call__(self, _messages):
+                return None
+
+        runner = AgentRunner(agent_id="agent-1")
+        runner._resolve_max_stop_turns = lambda _config: 2
+        runner._resolve_max_automatic_follow_up_turns = (
+            lambda _config, default: default
+        )
+        runner._extract_assistant_response = lambda *_args, **_kwargs: "Answer"
+        runtime = _runtime(Agent.model)
+        runtime.agent = Agent()
+        outcome = _QueryTurnOutcome()
+        outcome.answer_closure_assessment_enabled = True
+
+        async def stream_printing_messages(**_kwargs):
+            yield Msg(name="Friday", role="assistant", content="Answer"), True
+
+        async def enforce_query_timeout(stream, **_kwargs):
+            async for event in stream:
+                yield event
+
+        runner._stream_printing_messages = stream_printing_messages
+        runner._enforce_query_timeout = enforce_query_timeout
+        plan = SimpleNamespace(turn_msgs=[])
+        async for _event in runner._stream_agent_turns(
+            runtime=runtime,
+            plan=plan,
+            outcome=outcome,
+        ):
+            pass
+        return outcome
+
+    outcome = asyncio.run(run())
+    assert outcome.max_automatic_follow_up_turns == 3
 
 
 def test_explicit_user_stop_skips_assessment(monkeypatch):
