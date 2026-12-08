@@ -9,6 +9,7 @@ import {
   Space,
   Spin,
   Tag,
+  Tooltip,
   message,
 } from "antd";
 import {
@@ -129,15 +130,26 @@ export default function WorkerStrategyCatalog({
               <Button onClick={reload} disabled={saving || deleting}>
                 刷新策略
               </Button>
-              {catalog.editable && (
-                <>
-                  <Button type="primary" onClick={() => setEditor({})}>
+              {/* 入口始终展示：无管理员权限时禁用并说明，避免看起来没有维护入口。 */}
+              <Tooltip
+                title={
+                  catalog.editable
+                    ? undefined
+                    : "仅管理员可新增或修改全局调度策略"
+                }
+              >
+                <Space wrap>
+                  <Button
+                    type="primary"
+                    disabled={!catalog.editable || saving}
+                    onClick={() => setEditor({})}
+                  >
                     添加策略
                   </Button>
                   {current && (
                     <>
                       <Button
-                        disabled={deleting}
+                        disabled={!catalog.editable || deleting}
                         onClick={() => setEditor({ strategy: current })}
                       >
                         编辑策略
@@ -151,15 +163,18 @@ export default function WorkerStrategyCatalog({
                         <Button
                           danger
                           loading={deleting}
-                          disabled={current.strategy_id === "default"}
+                          disabled={
+                            !catalog.editable ||
+                            current.strategy_id === "default"
+                          }
                         >
                           删除策略
                         </Button>
                       </Popconfirm>
                     </>
                   )}
-                </>
-              )}
+                </Space>
+              </Tooltip>
             </Space>
           </div>
           {current ? (

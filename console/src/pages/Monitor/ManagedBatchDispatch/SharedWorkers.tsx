@@ -183,12 +183,6 @@ export default function SharedWorkers({
   const events = value?.capacity_events || [];
   return (
     <>
-      <WorkerPolicyPanel
-        policies={value?.policies ?? []}
-        loading={loading}
-        source={scope.source}
-        onSaved={onPolicySaved}
-      />
       <section className={workerStyles.workerGrid}>
         <div className={workerStyles.leftColumn}>{occupants}</div>
         <article className={`${styles.panel} ${workerStyles.rightPanel}`}>
@@ -243,6 +237,12 @@ export default function SharedWorkers({
           />
         )}
       </section>
+      <WorkerPolicyPanel
+        policies={value?.policies ?? []}
+        loading={loading}
+        source={scope.source}
+        onSaved={onPolicySaved}
+      />
     </>
   );
 }
