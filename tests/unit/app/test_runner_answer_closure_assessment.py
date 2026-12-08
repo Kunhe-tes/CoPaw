@@ -10,6 +10,7 @@ import pytest
 from agentscope.message import Msg
 
 from swe.app.runner.runner import AgentRunner, _QueryTurnOutcome
+from swe.app.runner.turn_lifecycle import _assess_answer_closure
 
 
 def _request(**overrides):
@@ -45,6 +46,9 @@ async def _run_lifecycle(
     approval_wait=False,
     pre_tool_terminal_stop=False,
     agent_role=None,
+    plan_interaction_boundary=False,
+    follow_up_budget=10,
+    buffered_approval_wait=False,
 ):
     runner = AgentRunner(agent_id="agent-1")
     runner._request_goal_id = lambda _request: None
@@ -54,6 +58,7 @@ async def _run_lifecycle(
     if agent_role is not None:
         runtime.agent._request_context = {"agent_role": agent_role}
     outcome = _QueryTurnOutcome()
+    outcome.max_automatic_follow_up_turns = follow_up_budget
     plan = SimpleNamespace(
         original_user_message="Please answer the current question",
         turn_msgs=[Msg(name="user", role="user", content="question")],
@@ -66,6 +71,10 @@ async def _run_lifecycle(
         stream_count += 1
         kwargs["outcome"].assistant_response = candidate
         kwargs["outcome"].pre_tool_terminal_stop = pre_tool_terminal_stop
+        kwargs["outcome"].plan_interaction_turn_boundary = (
+            plan_interaction_boundary
+        )
+        kwargs["outcome"].approval_wait_detected = buffered_approval_wait
         if approval_wait:
             assert runtime.agent._tool_guard_pending_message_metadata is None
         metadata = (
@@ -178,6 +187,41 @@ def test_assessment_failure_returns_candidate_unchanged(monkeypatch):
     assert stream_count == 1
 
 
+def test_assessment_repairs_fenced_json():
+    runtime = _runtime(
+        AsyncMock(
+            return_value='```json\n{"outcome":"resolved","gap":""}\n```',
+        ),
+    )
+    result = asyncio.run(
+        _assess_answer_closure(
+            runtime=runtime,
+            user_input="Question",
+            candidate="Answer",
+        ),
+    )
+    assert result == ("resolved", "")
+
+
+def test_assessment_timeout_fails_open(monkeypatch):
+    async def hang(_messages):
+        await asyncio.Event().wait()
+
+    runtime = _runtime(hang)
+    monkeypatch.setattr(
+        "swe.app.runner.turn_lifecycle._ANSWER_CLOSURE_ASSESSMENT_TIMEOUT_SECONDS",
+        0.01,
+    )
+    result = asyncio.run(
+        _assess_answer_closure(
+            runtime=runtime,
+            user_input="Question",
+            candidate="Keep this answer.",
+        ),
+    )
+    assert result is None
+
+
 def test_disabled_assessment_skips_model(monkeypatch):
     events, model, stream_count, _plan, _outcome, is_enabled = asyncio.run(
         _run_lifecycle(
@@ -251,6 +295,47 @@ def test_approval_wait_skips_assessment(monkeypatch):
     assert stream_count == 1
 
 
+def test_plan_interaction_boundary_skips_assessment(monkeypatch):
+    events, model, stream_count, _plan, _outcome, _is_enabled = asyncio.run(
+        _run_lifecycle(
+            monkeypatch,
+            [],
+            ["Please choose a plan."],
+            plan_interaction_boundary=True,
+        ),
+    )
+    assert [msg.content for msg, _last in events] == ["Please choose a plan."]
+    model.assert_not_awaited()
+    assert stream_count == 1
+
+
+def test_follow_up_budget_limits_closure_continuation(monkeypatch):
+    events, model, stream_count, _plan, outcome, _is_enabled = asyncio.run(
+        _run_lifecycle(
+            monkeypatch,
+            [{"outcome": "unresolved", "gap": "Missing details"}],
+            ["Partial answer"],
+            follow_up_budget=0,
+        ),
+    )
+    assert [msg.content for msg, _last in events] == ["Partial answer"]
+    assert model.await_count == 1
+    assert stream_count == 1
+
+
+def test_buffered_approval_metadata_skips_assessment(monkeypatch):
+    events, model, stream_count, *_ = asyncio.run(
+        _run_lifecycle(
+            monkeypatch,
+            [],
+            ["Waiting for approval."],
+            buffered_approval_wait=True,
+        ),
+    )
+    model.assert_not_awaited()
+    assert stream_count == 1
+
+
 def test_explicit_user_stop_skips_assessment(monkeypatch):
     events, model, stream_count, _plan, _outcome, _is_enabled = asyncio.run(
         _run_lifecycle(
@@ -285,6 +370,7 @@ def test_query_handler_returns_agent_loop_continuation_answer(monkeypatch):
     )
     runtime = _runtime(model)
     outcome = _QueryTurnOutcome()
+    outcome.max_automatic_follow_up_turns = 10
     candidates = ["This is an incomplete draft.", "The answer is 42."]
     stream_count = 0
 

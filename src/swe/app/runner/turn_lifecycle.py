@@ -6,12 +6,12 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from typing import Any, AsyncGenerator, Protocol
 
 from agentscope.message import Msg
 from agentscope_runtime.engine.schemas.agent_schemas import AgentRequest
+from json_repair import loads as repair_json_loads
 
 from .assistant_response import (
     project_candidate_assistant_response,
@@ -26,6 +26,7 @@ from ..source_system_config.runtime import (
 )
 
 logger = logging.getLogger(__name__)
+_ANSWER_CLOSURE_ASSESSMENT_TIMEOUT_SECONDS = 30.0
 
 
 class TurnLifecycleOwner(Protocol):
@@ -49,6 +50,8 @@ class TurnLifecycleOwner(Protocol):
         agent_config: Any,
         stop_turns: int,
     ) -> int: ...
+
+    def _has_automatic_follow_up_budget(self, outcome: Any) -> bool: ...
 
     def _requires_stop_output_buffer(self, **kwargs: Any) -> bool: ...
 
@@ -125,6 +128,7 @@ async def stream_agent_turns(
     """Stream one agent turn while retaining its existing terminal semantics."""
     turn_msgs = plan.turn_msgs
     outcome.assistant_response = ""
+    outcome.approval_wait_detected = False
     memory_start = len(getattr(runtime.agent.memory, "content", []))
     outcome.assistant_memory_start = memory_start
     outcome.buffered_assistant_messages.clear()
@@ -159,6 +163,11 @@ async def stream_agent_turns(
                 dict,
             ):
                 outcome.plan_interaction_turn_boundary = True
+            if isinstance(metadata, dict) and isinstance(
+                metadata.get("approval_action"),
+                dict,
+            ):
+                outcome.approval_wait_detected = True
             if (
                 outcome.stop_output_buffer_required
                 and _is_bufferable_assistant_text(
@@ -835,6 +844,7 @@ async def _stream_standard_completion_lifecycle(
             ):
                 approval_wait = True
             yield msg, last
+        approval_wait = approval_wait or outcome.approval_wait_detected
         if outcome.pre_tool_terminal_stop:
             logger.warning(
                 "[STOP-DEBUG] skipped reason=pre_tool_terminal_stop "
@@ -843,7 +853,11 @@ async def _stream_standard_completion_lifecycle(
                 (getattr(request, "channel_meta", None) or {}).get("turn_id"),
             )
             return
-        if outcome.answer_closure_assessment_enabled and not approval_wait:
+        if (
+            outcome.answer_closure_assessment_enabled
+            and not approval_wait
+            and not outcome.plan_interaction_turn_boundary
+        ):
             assessment = await _assess_answer_closure(
                 runtime=runtime,
                 user_input=plan.original_user_message,
@@ -852,7 +866,10 @@ async def _stream_standard_completion_lifecycle(
             if assessment is not None:
                 decision, gap = assessment
                 if decision == "unresolved":
-                    if outcome.answer_closure_continuation_turns < 3:
+                    if (
+                        outcome.answer_closure_continuation_turns < 3
+                        and owner._has_automatic_follow_up_budget(outcome)
+                    ):
                         outcome.answer_closure_continuation_turns += 1
                         outcome.automatic_follow_up_turns += 1
                         plan.turn_msgs = [
@@ -927,11 +944,10 @@ async def _assess_answer_closure(
         f"Candidate answer:\n{candidate}"
     )
     try:
-        response = await runtime.agent.model(
-            [{"role": "user", "content": prompt}],
+        result = await asyncio.wait_for(
+            _request_answer_closure_assessment(runtime.agent.model, prompt),
+            timeout=_ANSWER_CLOSURE_ASSESSMENT_TIMEOUT_SECONDS,
         )
-        text = await _extract_model_response_text(response)
-        result = json.loads(text)
         decision = result.get("outcome")
         if decision in {"resolved", "unable"}:
             return decision, ""
@@ -941,6 +957,14 @@ async def _assess_answer_closure(
     except Exception:
         logger.debug("Answer closure assessment failed", exc_info=True)
     return None
+
+
+async def _request_answer_closure_assessment(model: Any, prompt: str) -> Any:
+    from ...agents.hook_runtime.executor import _extract_model_response_text
+
+    response = await model([{"role": "user", "content": prompt}])
+    text = await _extract_model_response_text(response)
+    return repair_json_loads(text)
 
 
 async def _stream_approved_appends(

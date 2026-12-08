@@ -311,6 +311,7 @@ class _QueryTurnOutcome:
     stop_append_started: bool = False
     answer_closure_assessment_enabled: bool | None = None
     answer_closure_continuation_turns: int = 0
+    approval_wait_detected: bool = False
 
 
 def _match_command_with_optional_id(
@@ -5950,6 +5951,12 @@ class AgentRunner(Runner):
     @staticmethod
     def _should_stop_follow_up(outcome: _QueryTurnOutcome) -> bool:
         return _should_stop_follow_up(outcome)
+
+    @staticmethod
+    def _has_automatic_follow_up_budget(
+        outcome: _QueryTurnOutcome,
+    ) -> bool:
+        return _has_automatic_follow_up_budget(outcome)
 
     @staticmethod
     def _build_stop_follow_up_msg(reason: str) -> Msg:
