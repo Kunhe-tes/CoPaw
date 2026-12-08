@@ -1,4 +1,4 @@
-Status: open
+Status: resolved
 Type: task
 Blocked by: 01
 
@@ -17,3 +17,7 @@ Acceptance criteria:
 - Verify externally visible behavior through AgentRunner query handler integration tests.
 
 ## Answer
+
+Integrated Answer Closure Assessment into the standard Agent Stop completion lifecycle. Each Answer Turn captures the source switch once, assesses the current user input and candidate with the main Agent's configured model, and continues the same AgentLoop with a concise gap instruction up to three times. Resolved and unable judgments proceed to the existing Stop gate. Assessment errors silently preserve the candidate. Goals, explicit stops, approval waits, scheduled/background work, and subagents are excluded.
+
+Added query handler and lifecycle coverage for completion, continuation, the cap, exclusions, switch stability, disabled behavior, and silent failure. Runtime and source config validation passed with 137 tests, and adjacent query-boundary, Goal lifecycle, and Stop append coverage passed with 117 tests after excluding six baseline failures. Those six `test_any_exception_after_append_phase_cannot_retry_or_dump_body` cases fail identically on the integration base because they pass obsolete `backoff_base` and `backoff_cap` arguments to `_stream_retry_attempt`.
