@@ -13,6 +13,11 @@ from ..models.managed_board import (
     BoardWorkerTrendQuery,
 )
 from ..services.cron.managed_board import ManagedBoardQuery
+from ..services.cron.managed_board_attempts import read_member_attempt
+from ..services.cron.managed_board_subtasks import (
+    attempt_subtask_detail,
+    attempt_subtasks,
+)
 from ..services.cron.managed_board_sql import db_time
 from ..services.cron.managed_board_workers import shared_workers
 from ..services.cron.managed_board_occupancy import worker_occupants
@@ -189,6 +194,49 @@ async def member_attempts(
 ):
     try:
         return await service.member_attempts(source, batch_id, member_id)
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get(
+    "/batches/{batch_id}/members/{member_id}/attempts/{execution_id}/subtasks",
+    summary="分页查询指定执行尝试的子任务",
+)
+async def member_subtasks(
+    batch_id: str,
+    member_id: str,
+    execution_id: str,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    try:
+        run = await read_member_attempt(
+            service.db, source, batch_id, member_id, execution_id
+        )
+        return await attempt_subtasks(service.db, run, page, page_size)
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get(
+    "/batches/{batch_id}/members/{member_id}/attempts/{execution_id}/subtasks/detail",
+    summary="查看指定执行尝试的单条子任务详情",
+)
+async def member_subtask_detail(
+    batch_id: str,
+    member_id: str,
+    execution_id: str,
+    task_id: str = Query(min_length=1, max_length=128),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    try:
+        run = await read_member_attempt(
+            service.db, source, batch_id, member_id, execution_id
+        )
+        return await attempt_subtask_detail(service.db, run, task_id)
     except Exception as exc:
         raise board_error(exc) from exc
 
