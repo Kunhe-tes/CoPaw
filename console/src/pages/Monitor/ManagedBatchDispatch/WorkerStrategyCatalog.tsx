@@ -135,7 +135,7 @@ export default function WorkerStrategyCatalog({
                 title={
                   catalog.editable
                     ? undefined
-                    : "仅管理员可新增或修改全局调度策略"
+                    : "需要任务管理权限才能维护调度策略"
                 }
               >
                 <Space wrap>

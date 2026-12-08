@@ -27,7 +27,8 @@ const operations: { value: WorkerStrategyOperation; label: string }[] = [
 ];
 const failureMessages: Record<string, string> = {
   worker_strategy_already_exists: "该策略 ID 已存在，请换一个 ID。",
-  worker_policy_global_admin_required: "只有超级管理员可以管理策略。",
+  worker_policy_global_admin_required: "需要任务管理权限才能管理策略。",
+  cron_batch_manager_required: "需要任务管理权限才能管理策略。",
   worker_strategy_revision_conflict: "策略已被修改，请关闭表单并刷新策略列表。",
 };
 
