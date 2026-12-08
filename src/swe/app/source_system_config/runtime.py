@@ -18,6 +18,7 @@ from .registry import (
     ARCHIVE_MAINTENANCE_MAX_WORKSPACES_PER_RUN_SETTING,
     ARCHIVE_MAINTENANCE_OLD_ORPHAN_DAYS_SETTING,
     ARCHIVE_MAINTENANCE_TIMEOUT_SECONDS_SETTING,
+    is_answer_closure_assessment_enabled as _is_answer_closure_assessment_enabled,
     APPROVAL_NOTIFICATIONS_ZHAOHU_TOOL_GUARD_ENABLED_SETTING,
     CRON_NOTIFICATIONS_SKIP_WEEKEND_ZHAOHU_ENABLED_SETTING,
     CRON_TASK_SESSION_CLEANUP_CRON_SETTING,
@@ -446,6 +447,18 @@ def is_zhaohu_tool_guard_notification_enabled(
             default_value,
         ),
     )
+
+
+def is_answer_closure_assessment_enabled(
+    source_config: Any | None = None,
+) -> bool:
+    """Read the answer closure switch from the current source config."""
+    config = (
+        get_current_source_system_config()
+        if source_config is None
+        else source_config
+    )
+    return _is_answer_closure_assessment_enabled(config)
 
 
 def get_system_prompt_injections(

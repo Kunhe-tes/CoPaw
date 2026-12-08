@@ -3,6 +3,7 @@ import type { SystemSyncSubmission } from "./systemCron";
 export interface SourceSystemConfig extends Record<string, unknown> {
   feature_switches?: {
     chat_reply_browser_notifications_enabled?: boolean;
+    answer_closure_assessment_enabled?: boolean;
     [key: string]: unknown;
   };
   cron_batch_max_attempts?: number | null;

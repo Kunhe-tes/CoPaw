@@ -309,6 +309,9 @@ class _QueryTurnOutcome:
     goal_finalization_fallback: bool = False
     stop_append_approved: bool = False
     stop_append_started: bool = False
+    answer_closure_assessment_enabled: bool | None = None
+    answer_closure_continuation_turns: int = 0
+    approval_wait_detected: bool = False
 
 
 def _match_command_with_optional_id(
@@ -1690,6 +1693,16 @@ def _build_stop_follow_up_msg(reason: str) -> Msg:
         _STOP_FOLLOW_UP_REASON_TEMPLATE.format(
             reason=(reason or "Stop blocked completion").strip(),
         ),
+    )
+
+
+def _build_answer_closure_follow_up_msg(gap: str) -> Msg:
+    """Build a hidden continuation that focuses on the assessed answer gap."""
+    return _build_internal_follow_up_msg(
+        "The candidate answer did not resolve the user's current request. "
+        "Continue using the current conversation context and available tools. "
+        "Address this gap before completing: "
+        f"{gap.strip()}",
     )
 
 
@@ -5940,12 +5953,22 @@ class AgentRunner(Runner):
         return _should_stop_follow_up(outcome)
 
     @staticmethod
+    def _has_automatic_follow_up_budget(
+        outcome: _QueryTurnOutcome,
+    ) -> bool:
+        return _has_automatic_follow_up_budget(outcome)
+
+    @staticmethod
     def _build_stop_follow_up_msg(reason: str) -> Msg:
         return _build_stop_follow_up_msg(reason)
 
     @staticmethod
     def _build_stop_incomplete_msg(reason: str) -> Msg:
         return _build_stop_incomplete_msg(reason)
+
+    @staticmethod
+    def _build_answer_closure_follow_up_msg(gap: str) -> Msg:
+        return _build_answer_closure_follow_up_msg(gap)
 
     async def _stream_stop_appended_messages(
         self,
