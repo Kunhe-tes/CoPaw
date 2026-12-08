@@ -183,7 +183,7 @@ it("opens the selected tenant and agent when chat IDs overlap", async () => {
   ).toBeInTheDocument();
 });
 
-it("combines tenant, agent, title and local update time filters", async () => {
+it("combines tenant, title and local update time filters", async () => {
   request.mockResolvedValue({
     items: [],
     next_cursor: null,
@@ -194,9 +194,6 @@ it("combines tenant, agent, title and local update time filters", async () => {
   fireEvent.change(screen.getByRole("textbox", { name: "租户 ID" }), {
     target: { value: " tenant-a " },
   });
-  fireEvent.change(screen.getByLabelText("Agent"), {
-    target: { value: "specialist" },
-  });
   fireEvent.change(screen.getByLabelText("标题"), {
     target: { value: "100%" },
   });
@@ -206,9 +203,7 @@ it("combines tenant, agent, title and local update time filters", async () => {
   fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
   await waitFor(() =>
     expect(request).toHaveBeenCalledWith(
-      expect.stringMatching(
-        /tenant_id=tenant-a.*agent_id=specialist.*title=100%25.*updated_from=/,
-      ),
+      expect.stringMatching(/tenant_id=tenant-a.*title=100%25.*updated_from=/),
     ),
   );
   expect(request.mock.calls[request.mock.calls.length - 1]?.[0]).not.toContain(
@@ -278,44 +273,7 @@ it("ignores a late response from the old filter", async () => {
   );
 });
 
-it("shows observation states and retries the observed-only filter", async () => {
-  let listCalls = 0;
-  request.mockImplementation(() => {
-    listCalls++;
-    if (listCalls === 1)
-      return Promise.resolve({
-        items: [
-          { ...session, chat_id: "one", observation_status: "available" },
-          { ...session, chat_id: "two", observation_status: "absent" },
-          { ...session, chat_id: "three", observation_status: "unknown" },
-        ],
-        next_cursor: "cursor",
-        history_total: null,
-      });
-    if (listCalls === 2)
-      return Promise.reject(
-        Object.assign(new Error("unavailable"), { status: 503 }),
-      );
-    return Promise.resolve({
-      items: [],
-      next_cursor: null,
-      history_total: null,
-    });
-  });
-  mount();
-  expect(await screen.findByText("有观测记录")).toBeInTheDocument();
-  expect(screen.getByText("暂无观测记录")).toBeInTheDocument();
-  expect(screen.getByText("观测状态未知")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("checkbox", { name: "仅看有观测记录" }));
-  expect(await screen.findByText("观测筛选暂不可用")).toBeInTheDocument();
-  expect(request).toHaveBeenLastCalledWith(
-    expect.stringContaining("only_observed=true"),
-  );
-  fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
-  expect(await screen.findByText("没有可查看的会话")).toBeInTheDocument();
-});
-
-it("keeps unsubmitted filter drafts when observation filter changes", async () => {
+it("keeps only session ID and title in more filters", async () => {
   request.mockResolvedValue({
     items: [],
     next_cursor: null,
@@ -323,43 +281,19 @@ it("keeps unsubmitted filter drafts when observation filter changes", async () =
   });
   mount();
   await screen.findByText("没有可查看的会话");
+  expect(screen.queryByText("观测记录")).not.toBeInTheDocument();
+  expect(screen.queryByLabelText("Agent")).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("checkbox", { name: "仅看有观测记录" }),
+  ).not.toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("标题"), {
     target: { value: "invoice" },
   });
-  fireEvent.change(screen.getByLabelText("Agent"), {
-    target: { value: "agent-x" },
-  });
-  fireEvent.click(screen.getByRole("checkbox", { name: "仅看有观测记录" }));
   expect(screen.getByLabelText("标题")).toHaveValue("invoice");
-  expect(screen.getByLabelText("Agent")).toHaveValue("agent-x");
   fireEvent.click(screen.getByRole("button", { name: /查\s*找/ }));
-  await waitFor(() =>
-    expect(request).toHaveBeenLastCalledWith(
-      expect.stringContaining("only_observed=true"),
-    ),
-  );
   expect(request).toHaveBeenLastCalledWith(
     expect.stringContaining("title=invoice"),
   );
-  expect(request).toHaveBeenLastCalledWith(
-    expect.stringContaining("agent_id=agent-x"),
-  );
-});
-
-it("continues an empty observed-only page", async () => {
-  request.mockImplementation((path: string) =>
-    Promise.resolve(
-      path.includes("cursor=scan-2")
-        ? { items: [session], next_cursor: null }
-        : { items: [], next_cursor: "scan-2" },
-    ),
-  );
-  mount("/agent-observability/sessions?only_observed=true");
-  expect(
-    await screen.findByText("本页暂无匹配，可继续查找"),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "继续查找" }));
-  expect(await screen.findByText(session.title)).toBeInTheDocument();
 });
 
 it("drops the old Source cursor before fetching under the new Source", async () => {

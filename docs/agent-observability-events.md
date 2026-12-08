@@ -23,15 +23,15 @@ SWE 将经过白名单过滤的 Agent 可观测记录写入 stdout。外部日�
 
 业务记录包含 `schema_version`、`record_type`、`event_id`、`event_name`、`occurred_at`、`producer_id`、`entity_kind`、`entity_id`、`phase_key`、`local_seq`、`obs_run_id`、`run_started_at`、`capture_enabled`、`content_capture_enabled` 和 `scope`。`scope` 提供 `service_unit_id`、`source_id`、`tenant_id` 和 `agent_id`。`observer.health` 是不关联 Run 的独立事实。
 
-日志时间戳使用北京时间文本。`scope` 中的身份值按 UTF-8 编码写入 DDL 的 `VARBINARY` 列，避免数据库排序规则改变身份匹配。
+SWE 输出的 `occurred_at`、`run_started_at`、`attempt_started_at`、`started_at` 和 `ended_at` 统一使用北京时间，格式为 `YYYY-MM-DD HH:mm:ss.SSSSSS`。采集器可以直接绑定到 `DATETIME(6)`，可空值写 SQL `NULL`。`scope` 中的身份值按 UTF-8 编码写入 DDL 的 `VARBINARY` 列，避免数据库排序规则改变身份匹配。
 
 `metadata_text` 保存该记录经过 emitter 白名单处理后的 JSON 对象。它用于保留表列之外的有限元数据。正文、提示词、工具参数/结果、异常栈和密钥不会进入元数据日志。
 
 ## 快照列映射
 
-Runs 从 `scope` 映射服务、Source、tenant 和 Agent 身份。`business_ref.chat_id`、`business_ref.root_question_msgid` 和 `business_ref.session_id` 分别映射为 `chat_key`、`root_question_key` 和 `session_key`。`business_ref.predecessor_run_id` 映射为 `predecessor_run_id`，首个 Run 显式写入 `null`。`obs_run_id`、`run_started_at`、`started_at`、`ended_at`、`status`、`quality`、`duration_us`、`terminal_fact_source`、`capture_enabled` 和 `content_capture_enabled` 写入同名或对应列。`business_ref` 与其余允许的 Run 元数据写入 `metadata_text`。
+Runs 从 `scope` 映射服务、Source、tenant 和 Agent 身份。`business_ref.chat_id`、`business_ref.root_question_msgid` 和 `business_ref.session_id` 分别映射为 `chat_key`、`root_question_key` 和 `session_key`。`business_ref.predecessor_run_id` 映射为 `predecessor_run_id`，缺省时写 SQL `NULL`。`obs_run_id` 写入 `run_id`。`started_at` 优先取顶层 `started_at`，缺省时取 `run_started_at`。`ended_at`、`status`、`quality`、`duration_us`、`terminal_fact_source`、`capture_enabled` 和 `content_capture_enabled` 写入同名列。`run_started_at`、`business_ref` 与其余允许的 Run 元数据保留在 `metadata_text`。
 
-Attempts 使用 `obs_attempt_id`、`obs_run_id`、`attempt_index`、`predecessor_attempt_id`、`attempt_started_at`、`started_at`、`ended_at`、`status`、`duration_us` 和 `content_capture_enabled` 写入对应列。批准后的续跑从经过身份校验的审批恢复上下文读取 `approval_request_id`，映射为 `approval_request_key`。其他安全元数据写入 `metadata_text`。
+Attempts 将 `obs_attempt_id` 和 `obs_run_id` 映射为 `attempt_id` 和 `run_id`。`started_at` 优先取顶层 `started_at`，缺省时取 `attempt_started_at`。`attempt_index`、`predecessor_attempt_id`、`ended_at`、`status`、`duration_us` 和 `content_capture_enabled` 写入同名列。批准后的续跑从经过身份校验的审批恢复上下文读取 `approval_request_id`，映射为 `approval_request_key`。`attempt_started_at` 与其他安全元数据保留在 `metadata_text`。
 
 Spans 使用 `obs_span_id`、`obs_run_id`、`obs_attempt_id`、`parent_obs_span_id`、`span_type`、`operation`、`kind`、`name`、`step_index`、开始/结束时间、状态、错误分类、耗时、Token 与模型/工具身份字段写入对应列。`model_io_input_state`、`model_io_output_state` 及相应 `model_io_*_es_doc_id` 分别映射为 `model_input_state`、`model_output_state` 和对应文档标识列；工具正文状态和标识写入 `tool_input_*`、`tool_output_*` 列。剩余白名单元数据（包括 `metrics`、`capture_quality`、Provider 诊断摘要和 Hook 信息）写入 `metadata_text`。
 

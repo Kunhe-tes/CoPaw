@@ -23,7 +23,7 @@ from .store import ObservabilityStore, SPAN_DIAGNOSTICS_SELECT
 _MAX_BATCH = 32
 _BACKFILL_INTERVAL_BATCHES = 8
 _LOCAL_LOG_TIMESTAMP = re.compile(
-    r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}",
+    r"[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}(?:[0-9]{3})?",
 )
 _EVENT_NAMES = frozenset(
     {
@@ -217,10 +217,15 @@ def _validate_payload(raw: str) -> dict[str, Any]:
     if type(sub_ms) is not int or not 0 <= sub_ms < 1000:
         raise ValueError("invalid_occurred_at_sub_ms_us")
     for key in LOG_TIMESTAMP_FIELDS:
-        if key in event:
-            timestamp = _timestamp(event[key], allow_log_time=True)
+        if event.get(key) is not None:
+            try:
+                timestamp = _timestamp(event[key], allow_log_time=True)
+            except ValueError as exc:
+                raise ValueError(f"invalid_{key}") from exc
             if key == "occurred_at" and sub_ms:
-                if not _LOCAL_LOG_TIMESTAMP.fullmatch(event[key]):
+                if len(event[key]) != 23 or not _LOCAL_LOG_TIMESTAMP.fullmatch(
+                    event[key],
+                ):
                     raise ValueError("invalid_occurred_at_sub_ms_us")
                 timestamp = timestamp.replace(
                     microsecond=timestamp.microsecond + sub_ms,
@@ -676,12 +681,12 @@ def _semantic_json(event: dict[str, Any]) -> str:
     semantic = {
         key: value for key, value in event.items() if key not in provenance
     }
-    # The log format preserves event order and rounds Run start to milliseconds.
+    # Legacy logs may have rounded Run start to milliseconds.
     for key in LOG_TIMESTAMP_FIELDS:
-        if key in semantic:
+        if semantic.get(key) is not None:
             timestamp = _timestamp(semantic[key], allow_log_time=True)
             precision = (
-                "microseconds" if key == "occurred_at" else "milliseconds"
+                "milliseconds" if key == "run_started_at" else "microseconds"
             )
             semantic[key] = timestamp.isoformat(timespec=precision)
     return json.dumps(

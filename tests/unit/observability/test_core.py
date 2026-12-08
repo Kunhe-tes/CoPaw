@@ -1746,6 +1746,33 @@ def test_nested_metrics_preserve_delay_ms_but_drop_unknown_keys():
     assert record["metrics"] == {"delay_ms": 250}
 
 
+def test_emitter_preserves_model_io_capture_states():
+    stream = io.StringIO()
+    emitter = JsonlEmitter(EmitterConfig(), stream=stream)
+    obs = Observability(emitter)
+    context = obs.prepare_run(
+        scope=Scope("service", "source", "tenant", "agent"),
+        enabled=True,
+    )
+    with bind_context(context):
+        span = obs.span("LLM", "chat", name="model.call")
+        assert span is not None
+        span.end(
+            status="succeeded",
+            model_io_state="queued",
+            model_io_input_state="oversize",
+            model_io_output_state="queued",
+            model_io_output_es_doc_id="a" * 64,
+        )
+    assert emitter.close() == 0
+    ended = json.loads(stream.getvalue().splitlines()[-1])
+    assert ended["event_name"] == "span.ended"
+    assert ended["model_io_state"] == "queued"
+    assert ended["model_io_input_state"] == "oversize"
+    assert ended["model_io_output_state"] == "queued"
+    assert ended["model_io_output_es_doc_id"] == "a" * 64
+
+
 def test_emit_raw_forwards_child_lines_and_rejects_bad_payloads():
     """worker 转发验证正式协议，并再次应用元数据白名单。"""
     stream = io.StringIO()
@@ -1820,7 +1847,7 @@ def test_run_state_events_are_complete_snapshots(monkeypatch):
     assert all(event["local_seq"] == 0 for event in events)
     assert all(event["phase_key"] == "state:running" for event in events)
     assert all(
-        event["started_at"] == context.run_started_at for event in events
+        event["started_at"] == event["run_started_at"] for event in events
     )
     assert all(event["status"] == "running" for event in events)
 
@@ -1848,7 +1875,7 @@ def test_end_run_emits_terminal_snapshot(monkeypatch):
     )
     assert ended["record_type"] == "run_snapshot"
     assert ended["status"] == "succeeded"
-    assert ended["started_at"] == context.run_started_at
+    assert ended["started_at"] == ended["run_started_at"]
 
 
 def test_events_example_matches_ingest_contract():

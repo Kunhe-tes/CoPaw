@@ -16,7 +16,13 @@ from .config import deployment_resource
 _PRODUCER_PID = os.getpid()
 _PRODUCER_ID = f"{socket.gethostname()[:32]}:{_PRODUCER_PID}:{uuid4()}"
 OBSERVABILITY_TIMEZONE = timezone(timedelta(hours=8))
-LOG_TIMESTAMP_FIELDS = ("occurred_at", "run_started_at")
+LOG_TIMESTAMP_FIELDS = (
+    "occurred_at",
+    "run_started_at",
+    "attempt_started_at",
+    "started_at",
+    "ended_at",
+)
 
 
 def producer_id() -> str:

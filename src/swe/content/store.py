@@ -55,6 +55,14 @@ class _Document:
         return self.occurred_at
 
     @property
+    def partition_at_text(self) -> str:
+        return (
+            self.partition_at.astimezone(timezone.utc)
+            .replace(tzinfo=None)
+            .isoformat(timespec="seconds")
+        )
+
+    @property
     def write_params(self) -> dict[str, str]:
         return {"op_type": "create"}
 
@@ -225,9 +233,7 @@ class Reservation:
         )
         body = {
             **document.identity,
-            "partition_at": document.partition_at.astimezone(
-                timezone.utc,
-            ).isoformat(),
+            "partition_at": document.partition_at_text,
             "occurred_at": document.occurred_at.astimezone(
                 timezone.utc,
             ).isoformat(),
@@ -332,9 +338,7 @@ class _Write:
         for part in _json_parts(
             {
                 **document.identity,
-                "partition_at": document.partition_at.astimezone(
-                    timezone.utc,
-                ).isoformat(),
+                "partition_at": document.partition_at_text,
                 "occurred_at": document.occurred_at.astimezone(
                     timezone.utc,
                 ).isoformat(),

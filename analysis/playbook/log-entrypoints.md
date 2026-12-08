@@ -30,7 +30,9 @@ Hook 机制的埋点以运行时日志为入口，不写入 `swe_tracing_spans`�
 
 独立 Agent 可观测事件在 stdout 中以固定前缀 `AGENTOBS `（末尾一个空格）开头，后接单行 JSON。采集器解开容器日志封装后按 `^AGENTOBS ` 过滤，移除前缀并按[日志与采集写入契约](../../docs/agent-observability-events.md)直接写入四张 `swe_agentobs_*` 目标表。执行链路使用 `obs_run_id` 和 `obs_attempt_id` 定位。排查时分别核对目标表中的 Run、Attempt、Span、Event 行及 Source 关联，再按 ES 文档标识检查正文状态。部署和运维步骤见[正文证据运维](../../docs/deployment/agent-observability-operations.md)。
 
-`occurred_at` 和 `run_started_at` 在日志中使用北京时间，格式为 `YYYY-MM-DD HH:mm:ss.SSS`，例如 `2026-12-03 09:06:31.231`。目标表使用 `DATETIME(6)` 保存完整微秒精度，采集器按记录字段直接映射并保持同一租户的产生日志顺序。历史日志中的 `Z` 或时区偏移值不属于当前 schema version 2 契约。
+镜像使用 [Supervisor 模板](../../deploy/config/supervisord.conf.template) 时，应用 stdout 写入 `/var/log/app.out.log`。先核实现场是否把这个文件转发到容器 stdout。若直接采集该文件，需处理轮转并保存读取位置。
+
+`occurred_at`、`run_started_at`、`attempt_started_at`、`started_at` 和 `ended_at` 在日志中使用北京时间，格式为 `YYYY-MM-DD HH:mm:ss.SSSSSS`，例如 `2026-12-03 09:06:31.231456`，可直接写入 `DATETIME(6)`。采集器需让失败重试与同一租户的正常写入保持原顺序，避免旧快照在终态写入后覆盖新状态。
 
 ## query error dump
 
