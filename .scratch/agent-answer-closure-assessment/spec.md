@@ -42,7 +42,7 @@ Add an optional source system feature switch that assesses candidate responses b
 - Interpret the result as one of three outcomes: resolved, explicitly unable to resolve, or unresolved. The first two allow completion. The unresolved outcome carries a concise gap description into the same AgentLoop.
 - Permit the existing AgentLoop context and tools during continuation and cap continuation at three turns. Return the most recent candidate after the cap.
 - On assessment failure, return the candidate response unchanged and keep the failure invisible to the user.
-- Apply assessment to user-facing main Agent answers across channels. Exclude explicit user stops, approval waits, subagents, and background work.
+- Apply assessment to direct user-facing main AgentLoop answers across channels. Exclude explicit user stops, approval waits, subagents, background work, and the separate Goal Finalization delivery flow.
 
 ## Testing Decisions
 
@@ -56,6 +56,7 @@ Add an optional source system feature switch that assesses candidate responses b
 - Selecting a separate assessment model or adding model configuration.
 - Assessing subagent, scheduled, or other background outputs independently.
 - Reassessing turns after an explicit user stop or while waiting for approval.
+- Assessing or retrying Goal Finalization deliveries, which use a separate tool-free completion flow.
 - Exposing assessment status, failure details, or the gap description as a separate user-facing UI element.
 - Changing the Agent's existing tools, permissions, or capabilities during continuation.
 
