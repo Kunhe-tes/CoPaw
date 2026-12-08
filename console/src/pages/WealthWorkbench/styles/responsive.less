@@ -1,0 +1,495 @@
+.root {
+  // 原 body.collapsed 折叠态
+  &.collapsed {
+    --sidebar: 76px;
+    .navLabel,
+    .badge,
+    .navGroup > .nav .chev,
+    .collapse span {
+      display: none;
+    }
+    .nav,
+    .nav.sub {
+      padding: 16px 23px;
+    }
+    .sidebarBottom {
+      padding: 10px;
+    }
+    .brand {
+      width: 153px;
+    }
+  }
+
+  .mobileTitle {
+    display: none;
+  }
+  .scrollX {
+    overflow-x: auto;
+  }
+
+  @media (min-width: 1700px) {
+    .planRow {
+      // 恢复任务执行率后调整回来
+      // grid-template-columns: 32px 105px minmax(260px, 1fr) 100px 105px 110px 170px 130px 206px;
+      grid-template-columns: 32px 105px minmax(260px, 1fr) 100px 120px 120px 180px 206px;
+      min-height: 94px;
+    }
+    .planTitle {
+      font-size: 18px;
+    }
+    .planDesc,
+    .planDate,
+    .metric small,
+    .status {
+      font-size: 14px;
+    }
+    .planRow .btn.sm {
+      font-size: 14px;
+      padding: 6px 17px;
+    }
+    .customerTable td {
+      height: 53px;
+    }
+    .customerTable th,
+    .customerTable td {
+      font-size: 16px;
+    }
+    .contactActions .btn {
+      font-size: 14px;
+      padding: 6px 15px;
+    }
+    .scene {
+      min-height: 122px;
+    }
+    .selectedRow {
+      min-height: 48px;
+    }
+  }
+  @media (max-width: 1450px) {
+    --sidebar: 190px;
+    .main {
+      padding-left: 18px;
+      padding-right: 18px;
+    }
+    .topbar {
+      padding: 0 22px;
+      gap: 20px;
+    }
+    .brand {
+      width: 147px;
+    }
+    .brandtitle {
+      font-size: 25px;
+      padding-left: 20px;
+    }
+    .planRow {
+      grid-template-columns: 25px 84px minmax(195px, 1fr) 72px 80px 105px 104px 155px;
+      gap: 9px;
+      padding: 10px;
+    }
+    .planRow .btn.sm {
+      font-size: 12px;
+      padding: 5px 9px;
+    }
+    .planRow .tag {
+      font-size: 12px;
+      padding: 3px 8px;
+    }
+    .focus .sectionHead .tabs {
+      margin-left: 22px;
+    }
+    .stat {
+      gap: 14px;
+      padding: 17px 16px;
+    }
+    .stat .bubble {
+      width: 48px;
+      height: 48px;
+    }
+    .selectedRow {
+      grid-template-columns: 16px 27px 177px minmax(145px, 1fr) 255px 78px;
+      gap: 8px;
+    }
+    .selectedTitle .tag {
+      padding: 2px 5px;
+      margin-left: 4px;
+    }
+    .cycleGroup button {
+      padding: 5px 8px;
+    }
+    .scene {
+      gap: 10px;
+      padding: 12px;
+    }
+    .scene .bubble {
+      width: 44px;
+      height: 44px;
+    }
+    .sceneTitle {
+      font-size: 14px;
+    }
+    .scene .tag {
+      font-size: 10px;
+    }
+    .tasksLayout.business {
+      grid-template-columns: 210px minmax(0, 1fr);
+    }
+    .customerTable th,
+    .customerTable td {
+      padding-left: 10px;
+      padding-right: 10px;
+    }
+    .contactActions .btn {
+      padding: 5px 9px;
+    }
+    .switch button {
+      padding: 8px 21px;
+    }
+    .datebox {
+      margin-left: 5px;
+    }
+    .filters {
+      gap: 8px;
+    }
+    .pill {
+      padding: 5px 13px;
+      min-width: 61px;
+    }
+    .role {
+      font-size: 12px;
+    }
+    .news {
+      font-size: 13px;
+      gap: 17px;
+    }
+    .news span + span {
+      padding-left: 17px;
+    }
+  }
+  @media (max-width: 1250px) {
+    .planList {
+      min-width: 1000px;
+    }
+    .selectedRow {
+      min-width: 1000px;
+    }
+    .selectedList {
+      overflow: auto;
+    }
+    .stat {
+      gap: 10px;
+      padding: 15px 11px;
+    }
+    .stat b {
+      font-size: 14px;
+    }
+    .stat strong {
+      font-size: 27px;
+    }
+    .stat .bubble {
+      width: 39px;
+      height: 39px;
+    }
+    .stat .bubble .icon {
+      width: 24px;
+      height: 24px;
+    }
+    .focus .sectionHead {
+      flex-wrap: wrap;
+    }
+    .focus .sectionHead .tabs {
+      margin-left: 0;
+    }
+    .role {
+      width: 100%;
+      margin-top: 3px;
+    }
+    .customerTable {
+      min-width: 930px;
+    }
+    .tasksLayout.business .customerTable {
+      min-width: 810px;
+    }
+    .account {
+      gap: 13px;
+    }
+    .prototype {
+      display: none;
+    }
+  }
+  @media (max-width: 950px) {
+    --sidebar: 76px;
+    .navLabel,
+    .badge,
+    .collapse span,
+    .navGroup > .nav .chev {
+      display: none;
+    }
+    .nav,
+    .nav.sub {
+      padding: 16px 23px;
+    }
+    .sidebarBottom {
+      padding: 10px;
+    }
+    .topbar {
+      height: 66px;
+      padding: 0 15px;
+      gap: 15px;
+    }
+    .sidebar {
+      top: 66px;
+    }
+    .main {
+      padding-top: 83px;
+    }
+    .brand {
+      width: 126px;
+    }
+    .brand strong {
+      font-size: 22px;
+    }
+    .brand small {
+      font-size: 8px;
+    }
+    .brandmark {
+      width: 33px;
+      height: 33px;
+    }
+    .brandtitle {
+      font-size: 21px;
+      padding-left: 15px;
+    }
+    .account .department,
+    .account > .sep {
+      display: none;
+    }
+    .stats {
+      grid-template-columns: repeat(2, 1fr);
+    }
+    .tasksLayout.business {
+      grid-template-columns: 185px minmax(0, 1fr);
+    }
+    .summaryMetrics {
+      gap: 10px;
+    }
+    .summaryMetrics span + span {
+      padding-left: 10px;
+    }
+    .summaryMetrics b {
+      font-size: 19px;
+    }
+    .taskSummary {
+      padding: 15px;
+      gap: 15px;
+    }
+    .taskSummary .bubble {
+      display: none;
+    }
+    .broadcast strong {
+      display: none;
+    }
+    .steps {
+      padding: 15px;
+    }
+    .step {
+      gap: 9px;
+    }
+    .stepLine {
+      min-width: 10px;
+    }
+    .step small {
+      font-size: 11px;
+    }
+    .pageHeading p {
+      font-size: 13px;
+    }
+    .scene .bubble {
+      display: none;
+    }
+  }
+  @media (max-width: 650px) {
+    .main {
+      padding-left: 10px;
+      padding-right: 10px;
+    }
+    .topbar .brandtitle {
+      font-size: 18px;
+    }
+    .brand {
+      width: auto;
+    }
+    .brand small {
+      display: none;
+    }
+    .brandmark {
+      width: 29px;
+      height: 29px;
+    }
+    .brand strong {
+      font-size: 19px;
+    }
+    .account .user span,
+    .account .user > .icon,
+    .bell {
+      display: none;
+    }
+    .account {
+      gap: 5px;
+    }
+    .topbar {
+      gap: 12px;
+      padding: 0 10px;
+    }
+    .stat {
+      min-height: 100px;
+    }
+    .stat .bubble {
+      display: none;
+    }
+    .stat p {
+      font-size: 11px;
+    }
+    .overview,
+    .focus,
+    .taskPanel {
+      padding: 12px;
+    }
+    .filters {
+      padding: 10px;
+    }
+    .pills {
+      gap: 5px;
+    }
+    .pill {
+      min-width: 48px;
+      padding: 5px 9px;
+      font-size: 12px;
+    }
+    .datebox {
+      font-size: 11px;
+      margin-left: 0;
+      padding: 6px;
+    }
+    .tabs {
+      gap: 0;
+    }
+    .tab {
+      padding: 8px 10px;
+      font-size: 12px;
+    }
+    .focus .sectionHead {
+      gap: 8px;
+    }
+    .scene {
+      min-height: 95px;
+    }
+    .scene .bubble {
+      display: grid;
+    }
+    .steps {
+      padding: 12px 7px;
+      gap: 4px;
+    }
+    .step {
+      gap: 6px;
+      padding: 0;
+    }
+    .step strong {
+      font-size: 11px;
+    }
+    .step small {
+      display: none;
+    }
+    .stepNum {
+      width: 25px;
+      height: 25px;
+      font-size: 13px;
+    }
+    .stepLine {
+      min-width: 8px;
+    }
+    .source {
+      gap: 8px;
+      padding: 10px;
+      flex-wrap: wrap;
+    }
+    .source span {
+      font-size: 11px;
+    }
+    .source .bubble {
+      display: none;
+    }
+    .pageHeading h1 {
+      font-size: 22px;
+    }
+    .pageHeading .actions {
+      margin-left: 0;
+    }
+    .bottomForm {
+      padding: 10px;
+      gap: 12px;
+    }
+    .field {
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .field .input {
+      width: 100%;
+    }
+    .field input[type="date"] {
+      max-width: 140px;
+      font-size: 12px;
+    }
+    .footerActions {
+      flex-wrap: wrap;
+    }
+    .footerActions .draftNote {
+      width: 100%;
+    }
+    .tasksLayout.business {
+      grid-template-columns: 1fr;
+    }
+    .taskTree {
+      max-height: 250px;
+      overflow: auto;
+    }
+    .taskPanel .sectionHead {
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .taskSummary {
+      padding: 12px;
+    }
+    .taskSummary h3 {
+      font-size: 15px;
+    }
+    .summaryMetrics {
+      gap: 6px;
+      font-size: 11px;
+      flex-wrap: wrap;
+    }
+    .summaryMetrics span + span {
+      padding-left: 6px;
+    }
+    .summaryMetrics b {
+      font-size: 18px;
+      margin-left: 3px;
+    }
+    .pagination {
+      flex-wrap: wrap;
+    }
+    .pagination .total {
+      width: 100%;
+    }
+    .news {
+      font-size: 12px;
+    }
+    .broadcast {
+      padding: 11px;
+    }
+    .pageNote {
+      font-size: 11px;
+    }
+  }
+}

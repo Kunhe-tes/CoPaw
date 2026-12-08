@@ -1,0 +1,160 @@
+/* 账号卡片下拉与表头重点标签筛选 */
+.root {
+  .accountSwitcher {
+    position: relative;
+    color: var(--ink);
+  }
+  .accountSwitcher .switcherTrigger {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    border: 1px solid #d5e5f8;
+    border-radius: 9px;
+    background: #ffffffa8;
+    padding: 7px 10px;
+    min-width: 178px;
+    cursor: pointer;
+    transition:
+      background 0.15s,
+      border-color 0.15s;
+  }
+  .accountSwitcher .switcherTrigger:hover,
+  .accountSwitcher.open .switcherTrigger {
+    background: white;
+    border-color: #9ec6ff;
+  }
+  .accountSwitcher .switcherTrigger:focus {
+    outline: 3px solid #8bbaff;
+    outline-offset: 2px;
+  }
+  .switcherAvatar {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: 33px;
+    height: 33px;
+    border-radius: 50%;
+    background: linear-gradient(135deg, #e0eeff, #c7defb);
+    color: #2864a7;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .switcherAvatar.president {
+    background: linear-gradient(135deg, #f0e9ff, #e4d7f8);
+    color: #8261b0;
+  }
+  .switcherAvatar.middle {
+    background: linear-gradient(135deg, #e0f4f3, #cceae9);
+    color: #34847e;
+  }
+  .switcherIdentity {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 1px;
+    line-height: 1.4;
+    text-align: left;
+  }
+  .switcherIdentity strong {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .switcherIdentity > span {
+    font-size: 11px;
+    color: #7e91ae;
+  }
+  .switcherChevron {
+    width: 15px;
+    height: 15px;
+    color: #7995bb;
+    transition: transform 0.15s;
+  }
+  .accountSwitcher.open .switcherChevron {
+    transform: rotate(180deg);
+  }
+  .accountPopover {
+    position: absolute;
+    top: calc(100% + 10px);
+    right: 0;
+    width: 304px;
+    padding: 8px;
+    border: 1px solid #dce8f8;
+    border-radius: 12px;
+    background: #fff;
+    box-shadow:
+      0 12px 38px #193e701f,
+      0 2px 8px #193e700b;
+    z-index: 40;
+  }
+  .accountPopoverHeading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 10px 12px;
+    color: #556d90;
+    font-size: 12px;
+    border-bottom: 1px solid #edf2f9;
+    margin-bottom: 6px;
+  }
+  .accountPopoverHeading span {
+    font-size: 11px;
+    color: #9aabc1;
+  }
+  .accountOption {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    border: 1px solid transparent;
+    background: #fff;
+    border-radius: 8px;
+    padding: 12px 9px;
+    text-align: left;
+    color: var(--ink);
+    margin-top: 3px;
+  }
+  .accountOption:hover {
+    background: #f5f9ff;
+  }
+  .accountOption.selected {
+    background: #edf5ff;
+    border-color: #d9e9ff;
+  }
+  .accountOptionInfo {
+    flex: 1;
+    min-width: 0;
+  }
+  .accountOptionLine {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .accountOptionLine strong {
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .accountRoleTag {
+    font-size: 11px;
+    color: #6981a4;
+    background: #eef3f9;
+    padding: 2px 6px;
+    border-radius: 4px;
+  }
+  .accountOption.selected .accountRoleTag {
+    background: #deecff;
+    color: #3978c9;
+  }
+  .accountOptionInfo small {
+    display: block;
+    font-size: 11px;
+    color: #91a0b7;
+    margin-top: 4px;
+  }
+  .accountOptionCheck {
+    width: 16px;
+    flex-shrink: 0;
+    color: var(--blue);
+    font-size: 17px;
+  }
+}

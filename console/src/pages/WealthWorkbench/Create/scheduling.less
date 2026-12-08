@@ -1,0 +1,664 @@
+/* 场景任务周期和频率，以及客户经营表格列宽 */
+.root {
+  .brand small {
+    font-size: 9px;
+    letter-spacing: 0;
+    white-space: nowrap;
+  }
+  .customerTable.opportunityTable th,
+  .customerTable.opportunityTable td {
+    width: 10%;
+    white-space: nowrap;
+  }
+  .customerTable.opportunityTable .opportunityCol,
+  .customerTable.opportunityTable .reason {
+    width: auto;
+    white-space: normal;
+    min-width: 260px;
+  }
+  .customerTable.opportunityTable .executionCol {
+    width: 15%;
+    white-space: nowrap;
+  }
+  .customerTable.opportunityTable .contactActions {
+    display: inline-flex;
+    width: max-content;
+    flex-wrap: nowrap;
+  }
+  .customerTable.opportunityTable .executionCol .status {
+    min-width: 0;
+  }
+  .selectedList {
+    --selected-columns: minmax(170px, 0.8fr) minmax(0, 1.7fr) minmax(0, 1.2fr)
+      150px 28px;
+    display: block;
+  }
+  @media (min-width: 1600px) {
+    .selectedList {
+      --selected-columns: minmax(170px, 0.8fr) minmax(0, 1.6fr) minmax(0, 1.4fr)
+        150px 28px;
+    }
+  }
+  .selectedListHeader,
+  .selectedRow {
+    grid-template-columns: var(--selected-columns);
+    column-gap: 20px;
+    min-width: 0;
+  }
+  .selectedListHeader {
+    display: grid;
+    padding: 10px 6px;
+    border: 1px solid transparent;
+    border-top-color: #e6edf7;
+    border-bottom-color: #e6edf7;
+    background: #f7faff;
+    color: #596e8c;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+  }
+  .customerLimitHeader {
+    white-space: nowrap;
+  }
+  .selectedRow {
+    position: relative;
+    align-items: center;
+    row-gap: 16px;
+    padding: 14px 6px;
+    border: 1px solid transparent;
+    border-top: 0;
+    border-bottom-color: #e6edf7;
+    border-radius: 0;
+    > * {
+      min-width: 0;
+    }
+  }
+  .selectedRow .selectedMain,
+  .selectedRow .taskCycleBlock,
+  .selectedRow .scheduleBlock,
+  .selectedRow .customScheduleFields,
+  .selectedRow .customScheduleRow,
+  .monitoringBlock {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    width: 100%;
+    margin: 0;
+  }
+  .selectedRow .selectedMain {
+    padding-left: 33px;
+  }
+  .selectedRow .selectedTitle {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-width: 0;
+    .order {
+      position: absolute;
+      top: 50%;
+      left: 6px;
+      transform: translateY(-50%);
+      flex-shrink: 0;
+      margin-right: 6px;
+      font-size: 12px;
+    }
+    .tag {
+      flex-shrink: 0;
+    }
+  }
+  .selectedSceneName {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .selectedRow .direction {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    width: 100%;
+    padding-left: 0;
+    input {
+      width: 100%;
+      height: 32px;
+    }
+  }
+  .selectedRow .cycle,
+  .selectedRow .scheduleField,
+  .selectedRow .customScheduleRow > .scheduleField {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+  }
+  .selectedRow .taskCycleBlock > .cycle > span,
+  .selectedRow .scheduleBlock > .cycle > span {
+    display: none;
+  }
+  .selectedRow .cycleGroup {
+    flex-wrap: wrap;
+    max-width: 100%;
+    button {
+      padding: 5px 4px;
+    }
+  }
+  .selectedRow .taskRangeLabel {
+    margin: 0;
+    padding: 0;
+    white-space: normal;
+  }
+  .selectedRow .taskCustomDates {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    width: 100%;
+    min-width: 0;
+  }
+  .selectedRow .taskDatePicker {
+    flex: 0 1 108px;
+    width: 108px;
+    max-width: 100%;
+  }
+  .selectedRow .scheduleNumber {
+    flex: 0 1 44px !important;
+    width: 44px;
+  }
+  .selectedRow .customFrequencyControls,
+  .selectedRow .scheduleDateParts {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .selectedRow .customFrequencyControls select {
+    flex: 0 1 70px;
+    width: 70px;
+  }
+  .selectedRow .scheduleDateParts select {
+    flex: 0 1 60px;
+    width: 60px;
+  }
+  .selectedRow .rowTools {
+    justify-content: center;
+  }
+  .monitoringCycleOptions button {
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .monitoringBlock .customerLimitControl {
+    width: 100%;
+  }
+  .selectedRow .configurationColumn {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    > [data-label] {
+      flex-direction: row;
+      flex-wrap: nowrap;
+      align-items: center;
+      gap: 8px;
+      height: 40px;
+      overflow-x: auto;
+      overflow-y: hidden;
+      white-space: nowrap;
+      &::before {
+        content: attr(data-label);
+        flex: 0 0 72px;
+        color: #596e8c;
+        font-size: 12px;
+      }
+      > * {
+        flex-shrink: 0;
+        width: auto;
+        max-width: none;
+      }
+    }
+    .cycle,
+    .cycleGroup,
+    .scheduleField,
+    .taskCustomDates,
+    .customScheduleFields,
+    .customScheduleRow,
+    .customFrequencyControls,
+    .scheduleDateParts,
+    .monitoringWeekdays {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      align-items: center;
+      width: auto;
+      max-width: none;
+      flex-shrink: 0;
+      white-space: nowrap;
+    }
+    .taskRangeLabel {
+      white-space: nowrap;
+    }
+    .monitoringBlock .customerLimitControl {
+      width: 84px;
+    }
+    > .monitoringBlock::before {
+      flex-basis: 60px;
+    }
+    > .scheduleBlock,
+    > .scheduleBlock.customConfiguration {
+      display: grid;
+      grid-template-columns: 72px max-content;
+      grid-template-rows: repeat(2, 32px);
+      grid-auto-rows: 32px;
+      row-gap: 16px;
+      height: auto;
+      min-height: 88px;
+      padding: 4px 0;
+      &::before {
+        grid-column: 1;
+        grid-row: 1;
+      }
+      > .cycle {
+        grid-column: 2;
+        grid-row: 1;
+      }
+      > .taskCustomDates,
+      > .taskRangeLabel,
+      > .customScheduleFields {
+        grid-column: 2;
+        grid-row: 2;
+      }
+      > .scheduleField {
+        grid-column: 2;
+      }
+    }
+  }
+  .withoutMonitoring .selectedRow .configurationColumn > .scheduleBlock {
+    display: flex;
+    flex-direction: row;
+    min-height: 0;
+    height: 40px;
+    padding: 0;
+  }
+  .calendarDetailTable .detailMonitoring {
+    min-width: 210px;
+    > div {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      + div {
+        margin-top: 12px;
+      }
+    }
+  }
+  .monitoringWeekdays {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+  }
+  .monitoringDay {
+    width: 20px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid #d4e4fa;
+    border-radius: 3px;
+    background: white;
+    color: var(--text);
+    font-size: 12px;
+    &.active {
+      border-color: var(--blue);
+      background: var(--blue);
+      color: white;
+    }
+  }
+  @media (max-width: 1350px) {
+    .selectedListHeader {
+      display: none;
+    }
+    .selectedRow {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      padding: 14px 10px;
+      > [data-label]::before {
+        content: attr(data-label);
+        color: #596e8c;
+        font-size: 12px;
+        font-weight: 600;
+        line-height: 18px;
+      }
+      .selectedMain {
+        position: relative;
+        grid-column: 1 / -1;
+        .order {
+          left: 0;
+        }
+      }
+      .rowTools {
+        grid-column: 2;
+        justify-self: end;
+      }
+    }
+  }
+  @media (max-width: 650px) {
+    .selectedRow {
+      grid-template-columns: minmax(0, 1fr);
+      .rowTools {
+        grid-column: 1;
+      }
+    }
+  }
+  .customerLimitField {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 0;
+    .customerLimitControl {
+      width: 96px;
+      max-width: 100%;
+    }
+    small {
+      font-size: 11px;
+      color: var(--muted);
+    }
+    small.customerLimitError {
+      color: var(--red);
+    }
+  }
+  .customerLimitControl {
+    display: flex;
+    align-items: center;
+    height: 32px;
+    border: 1px solid var(--console-management-border-strong, #d0d7e2);
+    border-radius: 4px;
+    &:focus-within {
+      border-color: var(--blue);
+      box-shadow: 0 0 0 2px var(--console-management-primary-soft, #eef4ff);
+    }
+    &.invalidCustomerLimit {
+      border-color: var(--red);
+    }
+    input {
+      min-width: 0;
+      width: 100%;
+      border: 0;
+      padding: 5px 8px;
+      background: transparent;
+      color: var(--text);
+      font-size: 12px;
+      appearance: textfield;
+    }
+    input::-webkit-inner-spin-button,
+    input::-webkit-outer-spin-button {
+      appearance: none;
+      margin: 0;
+    }
+    input:focus {
+      outline: none;
+    }
+    > span {
+      flex-shrink: 0;
+      padding: 0 8px;
+      border-left: 1px solid var(--line);
+      font-size: 12px;
+      color: var(--text);
+    }
+  }
+  .selectedMain {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+  }
+  .selectedMain .direction {
+    gap: 7px;
+  }
+  .taskCycleBlock {
+    min-width: 0;
+  }
+  .taskCycleBlock .cycle {
+    gap: 7px;
+  }
+  .taskCycleBlock .cycleGroup button {
+    padding: 5px 8px;
+  }
+  .taskFrequency {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--text);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .taskFrequency select {
+    width: 76px;
+    font-size: 12px;
+    padding: 6px 7px;
+  }
+  .taskRangeLabel {
+    font-size: 11px;
+    color: var(--muted);
+    padding-left: 55px;
+    margin-top: 5px;
+  }
+  .taskCustomDates {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 7px;
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .taskDatePicker {
+    width: 142px;
+    height: 29px;
+    min-width: 0;
+    padding: 0 8px;
+    border: 1px solid #d4e4fa;
+    border-radius: 5px;
+    background: #fff;
+    color: var(--ink);
+    cursor: pointer;
+  }
+  .taskDatePicker input {
+    color: var(--ink);
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .customDatebox {
+    padding: 0;
+    border: 0;
+    background: transparent;
+  }
+  .boardDateRange:global(.ant-picker) {
+    width: 270px;
+    height: 34px;
+  }
+  .taskDatePicker :global(.ant-picker-suffix),
+  .taskDatePicker :global(.swe-picker-suffix) {
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .taskDatePicker:hover,
+  .taskDatePicker:focus-within {
+    border-color: #bcd5ff;
+    outline: none;
+  }
+  .taskDatePicker:focus-within {
+    box-shadow: 0 0 0 2px rgba(55, 105, 252, 0.16);
+  }
+  .scheduleBlock {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    margin-top: 7px;
+    min-width: 0;
+  }
+  .scheduleField {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    width: 100%;
+    color: var(--text);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+  .scheduleField input,
+  .scheduleField select {
+    flex: 1;
+    min-width: 0;
+    padding: 5px 7px;
+    font-size: 12px;
+    border: 1px solid #ccdef6;
+    border-radius: 5px;
+    background: #fff;
+    color: var(--ink);
+  }
+  .scheduleField select {
+    height: 29px;
+  }
+  .customScheduleFields {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+  .customScheduleRow {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    > .scheduleField {
+      width: auto;
+      min-width: 0;
+    }
+    > .scheduleField:first-child {
+      flex: 0 1 auto;
+      select {
+        flex: 0 0 104px;
+        width: 104px;
+      }
+    }
+    > .scheduleField + .scheduleField {
+      flex-shrink: 0;
+    }
+  }
+  .customFrequencyControls,
+  .scheduleDateParts {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex: 1;
+    min-width: 0;
+  }
+  .customFrequencyControls > span {
+    color: var(--text);
+  }
+  .scheduleNumber {
+    flex: 0 1 72px !important;
+    appearance: textfield;
+  }
+  .scheduleNumber::-webkit-inner-spin-button,
+  .scheduleNumber::-webkit-outer-spin-button {
+    margin: 0;
+    appearance: none;
+  }
+  .customFrequencyControls select {
+    flex: 0 1 92px;
+  }
+  .scheduleDateParts select {
+    flex: 1;
+  }
+  .customScheduleHint {
+    margin: 0;
+    padding-left: 55px;
+    color: var(--text);
+    font-size: 11px;
+    line-height: 1.5;
+    white-space: normal;
+  }
+  .timeField {
+    position: relative;
+    min-width: 0;
+  }
+  .timeValue {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    border: 1px solid #ccdef6;
+    border-radius: 5px;
+    background: #fff;
+    color: var(--ink);
+    padding: 5px 8px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .timeValue:hover {
+    border-color: #bcd5ff;
+  }
+  .timeValue .icon {
+    width: 13px;
+    height: 13px;
+    color: #7a91b5;
+  }
+  .timePanel {
+    position: fixed;
+    z-index: 70;
+    display: flex;
+    gap: 4px;
+    background: #fff;
+    border: 1px solid #d4e4fa;
+    border-radius: 6px;
+    box-shadow: 0 8px 24px rgba(23, 68, 152, 0.14);
+    padding: 5px;
+  }
+  .timeCol {
+    display: flex;
+    flex-direction: column;
+    width: 69px;
+    max-height: 182px;
+    overflow-y: auto;
+  }
+  .timeOpt {
+    height: 26px;
+    flex-shrink: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text);
+    font-size: 12px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+  .timeOpt:hover {
+    background: #f0f6ff;
+  }
+  .timeOpt.active,
+  .timeOpt.active:hover {
+    background: var(--blue);
+    color: #fff;
+  }
+  .detailTaskSchedules {
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 7px;
+    line-height: 1.7;
+  }
+  @media (max-width: 650px) {
+    .brandtitle {
+      font-size: clamp(12px, 3.4vw, 18px);
+      padding-left: 9px;
+    }
+    .topbar {
+      gap: 8px;
+    }
+    .topbar .brandtitle {
+      font-size: clamp(12px, 3.4vw, 18px);
+    }
+    .brand strong {
+      font-size: 17px;
+    }
+    .brand {
+      gap: 5px;
+    }
+  }
+}

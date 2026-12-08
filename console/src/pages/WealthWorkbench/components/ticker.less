@@ -1,0 +1,175 @@
+/* 全局信息滚动条 */
+.root {
+  .wealthTicker {
+    position: fixed;
+    top: 74px;
+    left: 0;
+    right: 0;
+    height: 42px;
+    z-index: 19;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    padding: 0 24px;
+    background: linear-gradient(100deg, #edf6ff, #f6fbff);
+    border-bottom: 1px solid #dceafb;
+    color: var(--text);
+    font-size: 13px;
+  }
+  .tickerLabel {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: var(--blue);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .tickerLabel .icon {
+    width: 19px;
+    height: 19px;
+  }
+  .tickerWindow {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    mask-image: linear-gradient(
+      90deg,
+      transparent,
+      #000 14px,
+      #000 calc(100% - 14px),
+      transparent
+    );
+  }
+  .tickerTrack {
+    display: flex;
+    width: max-content;
+    animation: wealth-scroll 52s linear infinite;
+    will-change: transform;
+  }
+  .tickerGroup {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 38px;
+    padding-right: 38px;
+    white-space: nowrap;
+  }
+  .tickerItem {
+    display: flex;
+    align-items: center;
+    gap: 11px;
+  }
+  .tickerCategory {
+    color: #2370c8;
+    background: #e2efff;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    font-weight: 550;
+  }
+  .tickerItem b {
+    color: var(--ink);
+    font-weight: 600;
+  }
+  .tickerItem .marketUp {
+    color: #e64950;
+  }
+  .tickerItem .personalValue {
+    color: var(--blue);
+  }
+  .tickerActions {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    flex-shrink: 0;
+    border-left: 1px solid #d7e6f8;
+    padding-left: 12px;
+  }
+  .tickerDemo {
+    font-size: 11px;
+    color: #8597b3;
+    white-space: nowrap;
+  }
+  .tickerControl {
+    border: 0;
+    background: transparent;
+    color: #5f7fac;
+    font-size: 12px;
+    padding: 4px 6px;
+    white-space: nowrap;
+    border-radius: 4px;
+  }
+  .tickerControl:hover {
+    background: #e3efff;
+  }
+  .tickerWindow:hover .tickerTrack,
+  .wealthTicker.paused .tickerTrack {
+    animation-play-state: paused;
+  }
+  .sidebar {
+    top: 116px;
+    overflow-y: auto;
+  }
+  .main {
+    padding-top: 136px;
+  }
+  .formSection {
+    scroll-margin-top: 134px;
+  }
+  @media (max-width: 950px) {
+    .wealthTicker {
+      top: 66px;
+      padding: 0 15px;
+      gap: 10px;
+    }
+    .sidebar {
+      top: 108px;
+    }
+    .main {
+      padding-top: 125px;
+    }
+  }
+  @media (max-width: 650px) {
+    .wealthTicker {
+      padding: 0 10px;
+      gap: 7px;
+    }
+    .tickerLabel span {
+      display: none;
+    }
+    .tickerActions {
+      gap: 4px;
+      padding-left: 6px;
+    }
+    .tickerDemo {
+      display: none;
+    }
+    .tickerGroup {
+      gap: 25px;
+      padding-right: 25px;
+    }
+    .tickerItem {
+      gap: 8px;
+    }
+    .tickerControl {
+      padding: 4px;
+    }
+    .tickerWindow {
+      mask-image: none;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tickerTrack {
+      animation: none;
+      transform: none;
+    }
+    .tickerWindow {
+      overflow-x: auto;
+      mask-image: none;
+    }
+    .tickerGroup[aria-hidden="true"] {
+      display: none;
+    }
+  }
+}
