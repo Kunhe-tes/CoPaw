@@ -2146,11 +2146,14 @@ def _match_error_rate_rule(
         min_rate = float(rule.get("min_error_rate", 0) or 0)
         raw_max = rule.get("max_error_rate")
         max_rate = None if raw_max is None else float(raw_max)
-        if error_rate < min_rate:
-            continue
-        if max_rate is not None and error_rate > max_rate:
-            continue
-        return dict(rule)
+        # Equal bounds encode an exact match in existing strategies, including 0%.
+        if max_rate == min_rate:
+            if error_rate == min_rate:
+                return dict(rule)
+        elif error_rate >= min_rate and (
+            max_rate is None or error_rate < max_rate
+        ):
+            return dict(rule)
     return {"operation": "hold", "value": 0, "reason": "no_matching_rule"}
 
 

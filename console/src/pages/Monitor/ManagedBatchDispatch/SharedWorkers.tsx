@@ -1,10 +1,11 @@
 import {
+  useLayoutEffect,
   useRef,
   useState,
   type MouseEventHandler,
   type ReactNode,
 } from "react";
-import { Alert, Empty, Pagination, Progress, Spin, Tag, Tooltip } from "antd";
+import { Alert, Empty, Pagination, Progress, Spin } from "antd";
 import { ChevronRight } from "lucide-react";
 import type {
   CronDispatchWorkersResponse,
@@ -13,10 +14,10 @@ import type {
 import styles from "../CronBatchDispatch/index.module.less";
 import WorkerAdjustmentDetails from "./WorkerAdjustmentDetails";
 import workerStyles from "./workers.module.less";
+import WorkerPolicyPanel from "./WorkerPolicyPanel";
 import WorkerTrendDialog, { type WorkerTrendScope } from "./WorkerTrendDialog";
 
-// 右栏面板固定 600px：一页 8 条调整记录刚好填满，避免分页下方留出大片空白。
-const PAGE_SIZE = 8;
+const DEFAULT_PAGE_SIZE = 8;
 
 const capacityKey = (item: CronDispatchCapacityItem) =>
   JSON.stringify([item.provider_id, item.model_id]);
@@ -65,165 +66,183 @@ function CapacityRow({
   );
 }
 
+function WorkerHistory({
+  events,
+  firstRecord,
+  onPageStartChange,
+}: {
+  events: CronDispatchCapacityItem[];
+  firstRecord: number;
+  onPageStartChange: (index: number) => void;
+}) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const page = Math.min(
+    Math.floor(firstRecord / pageSize) + 1,
+    Math.max(1, Math.ceil(events.length / pageSize)),
+  );
+
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const list = listRef.current;
+    if (!viewport || !list) return;
+
+    const measure = () => {
+      const fit = getComputedStyle(viewport).getPropertyValue(
+        "--fit-worker-history",
+      );
+      if (fit.trim() === "0") {
+        setPageSize(DEFAULT_PAGE_SIZE);
+        return;
+      }
+      const record = list.firstElementChild;
+      const summary = record?.querySelector("summary");
+      if (!record || !summary || !viewport.clientHeight) return;
+      const style = getComputedStyle(record);
+      // Measure the summary so opening details does not change page boundaries.
+      const rowHeight =
+        summary.getBoundingClientRect().height +
+        (Number.parseFloat(style.borderTopWidth) || 0) +
+        (Number.parseFloat(style.borderBottomWidth) || 0);
+      if (rowHeight <= 0) return;
+      const gap = Number.parseFloat(getComputedStyle(list).rowGap) || 0;
+      setPageSize(
+        Math.max(
+          1,
+          Math.floor((viewport.clientHeight + gap) / (rowHeight + gap)),
+        ),
+      );
+    };
+
+    measure();
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(measure);
+    observer?.observe(viewport);
+    observer?.observe(list);
+    window.addEventListener("resize", measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
+  return (
+    <div className={workerStyles.workerHistory}>
+      <div className={styles.subSectionTitle}>
+        区间内调整记录（{events.length} 条）
+      </div>
+      <div
+        ref={viewportRef}
+        role="region"
+        aria-label="Worker 调整记录"
+        className={workerStyles.workerHistoryViewport}
+      >
+        <div ref={listRef} className={styles.workerEventList}>
+          {events.slice((page - 1) * pageSize, page * pageSize).map((event) => (
+            <WorkerAdjustmentDetails key={event.id} item={event} />
+          ))}
+        </div>
+      </div>
+      <Pagination
+        aria-label="新版容量记录分页"
+        className={workerStyles.workerHistoryPagination}
+        current={page}
+        pageSize={pageSize}
+        total={events.length}
+        showSizeChanger={false}
+        onChange={(next) => {
+          onPageStartChange((next - 1) * pageSize);
+          if (viewportRef.current) viewportRef.current.scrollTop = 0;
+        }}
+      />
+    </div>
+  );
+}
+
 export default function SharedWorkers({
   value,
   loading,
   error,
   occupants,
   scope,
+  onPolicySaved,
 }: {
   value?: CronDispatchWorkersResponse | null;
   loading: boolean;
   error?: string;
   occupants?: ReactNode;
   scope: WorkerTrendScope;
+  onPolicySaved?: () => void;
 }) {
-  const [page, setPage] = useState(1);
+  const [firstRecord, setFirstRecord] = useState(0);
   const [pool, setPool] = useState<CronDispatchCapacityItem | null>(null);
   const trigger = useRef<HTMLButtonElement | null>(null);
   const events = value?.capacity_events || [];
-  const current = Math.min(
-    page,
-    Math.max(1, Math.ceil(events.length / PAGE_SIZE)),
-  );
   return (
-    <section className={workerStyles.workerGrid}>
-      <div className={workerStyles.leftColumn}>
-        {occupants}
-        <article className={`${styles.panel} ${workerStyles.policy}`}>
+    <>
+      <section className={workerStyles.workerGrid}>
+        <div className={workerStyles.leftColumn}>{occupants}</div>
+        <article className={`${styles.panel} ${workerStyles.rightPanel}`}>
           <div className={styles.panelHeader}>
             <div>
-              <h2>Source 维度模型策略</h2>
+              <h2>Worker 变动</h2>
             </div>
           </div>
-          <Spin spinning={loading}>
-            <div className={styles.policyGridList}>
-              {value?.policies.map((policy) => (
-                <article
-                  className={styles.policyCard}
-                  key={JSON.stringify([policy.provider_id, policy.model_id])}
-                >
-                  <div className={styles.policyHead}>
-                    <div>
-                      <h3>{policy.provider_id}</h3>
-                      <p>{policy.model_id}</p>
-                    </div>
-                    <Tag>{policy.enabled ? "启用" : "停用"}</Tag>
-                  </div>
-                  <div className={styles.policyGrid}>
-                    <span>默认策略</span>
-                    <strong>{policy.default_strategy_id}</strong>
-                    <span>最小 / 基线 / 最大</span>
-                    <strong>
-                      {String(policy.strategy?.min_workers ?? "-")} /{" "}
-                      {String(policy.strategy?.baseline_workers ?? "-")} /{" "}
-                      {String(policy.strategy?.max_workers ?? "-")}
-                    </strong>
-                    <span>调整间隔</span>
-                    <strong>
-                      {String(policy.strategy?.adjust_interval_seconds ?? "-")}s
-                    </strong>
-                    <span>反馈窗口</span>
-                    <strong>
-                      {String(policy.strategy?.feedback_window_seconds ?? "-")}s
-                    </strong>
-                  </div>
-                  <Tooltip
-                    title={
-                      <pre>
-                        {JSON.stringify(policy.strategy_schedule, null, 2)}
-                      </pre>
-                    }
-                  >
-                    <div className={styles.policyJson}>
-                      schedule={JSON.stringify(policy.strategy_schedule)}
-                    </div>
-                  </Tooltip>
-                  <Tooltip
-                    title={
-                      <pre>
-                        {JSON.stringify(
-                          policy.strategy?.error_rate_rules,
-                          null,
-                          2,
-                        )}
-                      </pre>
-                    }
-                  >
-                    <div className={styles.policyJson}>
-                      rules={JSON.stringify(policy.strategy?.error_rate_rules)}
-                    </div>
-                  </Tooltip>
-                </article>
-              ))}
+          {error ? (
+            <Alert type="error" message={`容量历史不完整：${error}`} />
+          ) : loading ? (
+            <div className={workerStyles.policyLoading}>
+              <Spin />
             </div>
-            {!loading && !value?.policies.length && (
-              <Empty description="暂无模型策略" />
-            )}
-          </Spin>
-        </article>
-      </div>
-      <article className={`${styles.panel} ${workerStyles.rightPanel}`}>
-        <div className={styles.panelHeader}>
-          <div>
-            <h2>Worker 变动</h2>
-          </div>
-        </div>
-        {error ? (
-          <Alert type="error" message={`容量历史不完整：${error}`} />
-        ) : (
-          <Spin spinning={loading}>
-            <div className={styles.capacityList}>
-              {value?.current_capacity.map((item) => (
-                <CapacityRow
-                  key={capacityKey(item)}
-                  item={item}
-                  onOpen={(event) => {
-                    trigger.current = event.currentTarget;
-                    setPool(item);
-                  }}
-                />
-              ))}
-            </div>
-            {!loading && (
-              <>
-                {!value?.current_capacity.length && (
+          ) : (
+            <div className={workerStyles.workerPanelBody}>
+              <div className={workerStyles.capacityViewport}>
+                {value?.current_capacity.length ? (
+                  <div className={styles.capacityList}>
+                    {value.current_capacity.map((item) => (
+                      <CapacityRow
+                        key={capacityKey(item)}
+                        item={item}
+                        onOpen={(event) => {
+                          trigger.current = event.currentTarget;
+                          setPool(item);
+                        }}
+                      />
+                    ))}
+                  </div>
+                ) : (
                   <Empty description="暂无 capacity" />
                 )}
-                <div className={styles.subSectionTitle}>
-                  区间内调整记录（{events.length} 条）
-                </div>
-                <div className={styles.workerEventList}>
-                  {events
-                    .slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE)
-                    .map((event) => (
-                      <WorkerAdjustmentDetails key={event.id} item={event} />
-                    ))}
-                </div>
-                <Pagination
-                  aria-label="新版容量记录分页"
-                  current={current}
-                  pageSize={PAGE_SIZE}
-                  total={events.length}
-                  showSizeChanger={false}
-                  onChange={setPage}
-                />
-              </>
-            )}
-          </Spin>
+              </div>
+              <WorkerHistory
+                events={events}
+                firstRecord={firstRecord}
+                onPageStartChange={setFirstRecord}
+              />
+            </div>
+          )}
+        </article>
+        {pool && (
+          <WorkerTrendDialog
+            pool={pool}
+            scope={scope}
+            history={events}
+            onClose={() => {
+              setPool(null);
+              requestAnimationFrame(() => trigger.current?.focus());
+            }}
+          />
         )}
-      </article>
-      {pool && (
-        <WorkerTrendDialog
-          pool={pool}
-          scope={scope}
-          history={events}
-          onClose={() => {
-            setPool(null);
-            requestAnimationFrame(() => trigger.current?.focus());
-          }}
-        />
-      )}
-    </section>
+      </section>
+      <WorkerPolicyPanel
+        policies={value?.policies ?? []}
+        loading={loading}
+        source={scope.source}
+        onSaved={onPolicySaved}
+      />
+    </>
   );
 }

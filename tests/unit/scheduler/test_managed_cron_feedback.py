@@ -50,7 +50,43 @@ async def test_direct_result_does_not_enter_worker_feedback(
 
 
 @pytest.mark.asyncio
-async def test_feedback_uses_frozen_subtask_counts_and_separate_main_samples(
+@pytest.mark.parametrize("status", ["success", "error"])
+async def test_workflow_without_subtasks_does_not_contribute_main_feedback(
+    execution_setup,
+    status,
+):
+    from scheduler.app.services.cron.managed.feedback import (
+        ManagedCapacityFeedback,
+    )
+    from scheduler.app.services.cron.managed.operations import utc_now
+
+    db, _, _ = execution_setup
+    run, _ = await settle_fixture(
+        execution_setup,
+        "success",
+        status=status,
+        kind="batch",
+    )
+    await db.execute(
+        "UPDATE swe_cron_execution_runs "
+        "SET spec_json=JSON_SET(spec_json,'$.task_type','workflow') "
+        "WHERE execution_id=%s",
+        (run["execution_id"],),
+    )
+    feedback = ManagedCapacityFeedback(db)
+    assert await feedback.tick() == 1
+    now = utc_now()
+    value = await feedback.summarize(
+        since=now - timedelta(minutes=1),
+        now_utc=now,
+        unused_only=True,
+    )
+    assert value["success_count"] == value["failure_count"] == 0
+    assert value["feedback_samples"] == {"managed_runs": []}
+
+
+@pytest.mark.asyncio
+async def test_workflow_feedback_uses_only_frozen_subtask_counts(
     execution_setup,
 ):
     from scheduler.app.services.cron.managed.feedback import (
@@ -59,13 +95,19 @@ async def test_feedback_uses_frozen_subtask_counts_and_separate_main_samples(
     from scheduler.app.services.cron.managed.operations import utc_now
 
     db, _, _ = execution_setup
-    _, history = await completed(execution_setup)
+    run, history = await completed(execution_setup)
+    await db.execute(
+        "UPDATE swe_cron_execution_runs "
+        "SET spec_json=JSON_SET(spec_json,'$.task_type','workflow') "
+        "WHERE execution_id=%s",
+        (run["execution_id"],),
+    )
     await db.execute(
         "UPDATE swe_cron_executions SET trace_id='workflow-trace' WHERE id=%s",
         (history,),
     )
     await db.execute(
-        "INSERT INTO swe_cron_subtasks VALUES "
+        "INSERT INTO swe_cron_subtasks(trace_id,task_id,status,error_type) VALUES "
         "('workflow-trace','ok','SUC',NULL), "
         "('workflow-trace','model','FAIL','HTTP,Prompt'), "
         "('workflow-trace','business','PART_SUC','HTTP'), "
@@ -86,7 +128,7 @@ async def test_feedback_uses_frozen_subtask_counts_and_separate_main_samples(
     )
     assert await feedback.tick() == 1
     await db.execute(
-        "INSERT INTO swe_cron_subtasks VALUES ('workflow-trace','late','FAIL','Prompt')",
+        "INSERT INTO swe_cron_subtasks(trace_id,task_id,status,error_type) VALUES ('workflow-trace','late','FAIL','Prompt')",
     )
     await db.execute(
         "UPDATE swe_cron_subtasks SET status='SUC' WHERE task_id='pending'",
@@ -270,7 +312,7 @@ async def test_one_capacity_controller_merges_old_and_new_feedback_once(
         (history,),
     )
     await db.execute(
-        "INSERT INTO swe_cron_subtasks VALUES ('child-trace','child','FAIL','Prompt')",
+        "INSERT INTO swe_cron_subtasks(trace_id,task_id,status,error_type) VALUES ('child-trace','child','FAIL','Prompt')",
     )
     now = datetime.now(timezone.utc)
     await ExecutionStore(db).enqueue(

@@ -70,6 +70,52 @@ it("长错误采用单行省略且悬停可查看完整内容，不撑高分页�
   expect(await screen.findByRole("tooltip")).toHaveTextContent(message);
 });
 
+it("Worker 清理的执行可手动重试，勾选确认后才提交", async () => {
+  api.failures.mockResolvedValue({
+    counts: [{ failure_type: "service_error", label: "服务异常", count: 1 }],
+    items: [
+      {
+        ...candidate,
+        tenant_id: "user",
+        failure_type: "service_error",
+        settled_error_code: "cron_worker_cleared",
+        error_message: "worker清理",
+        retryable: true,
+        requires_stopped_confirmation: true,
+      },
+    ],
+    has_more: false,
+    matched_count: 1,
+  });
+  api.retry.mockResolvedValue({ queued: 1, skipped: 0 });
+  render(
+    <FailurePanel
+      source="bank"
+      actor="manager"
+      batchId="batch"
+      onQueued={() => {}}
+    />,
+  );
+  await screen.findByText("worker清理");
+  fireEvent.mouseDown(
+    screen.getByRole("combobox", { name: "选择重试失败类型" }),
+  );
+  fireEvent.click(await screen.findByText("服务异常 (1)"));
+  const retry = await screen.findByRole("button", {
+    name: "重试本组的 1 个失败成员",
+  });
+  expect(retry).toBeDisabled();
+  fireEvent.click(screen.getByRole("checkbox", { name: /已核对原执行/ }));
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(api.retry).toHaveBeenCalledWith(
+      "bank",
+      "batch",
+      expect.objectContaining({ confirm_stopped: true }),
+    ),
+  );
+}, 20000);
+
 it("响应丢失时保留并重提原始请求，不按新预览换请求ID", async () => {
   const key = `managed-batch-retry:${JSON.stringify([
     "bank",

@@ -6,11 +6,16 @@ from math import ceil
 
 from . import managed_board_sql as sql
 
+_BEIJING_OFFSET = timedelta(hours=8)
+
 _QUERY = f"""
-WITH bounds AS (SELECT %s AS since, %s AS until_time, %s AS seconds),
+WITH bounds AS (
+    SELECT %s AS since, %s AS until_time, %s AS seconds,
+           %s AS subtask_since, %s AS subtask_until
+),
 pool AS (
     SELECT r.execution_id,r.tenant_id,r.source_id,r.agent_id,r.job_id,
-           r.created_at,r.settled_at,r.settled_status,
+           r.created_at,r.settled_at,r.settled_status,r.trace_id,
            NULLIF(JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.previous_execution_id')),'null') AS previous_execution_id
     FROM {sql.RUNS} r CROSS JOIN bounds b
     WHERE r.source_id=%s AND r.source_id COLLATE utf8mb4_bin=%s
@@ -42,12 +47,26 @@ pool AS (
         THEN 1 ELSE 0 END
     FROM pool r JOIN {sql.EVENTS} e ON r.execution_id=e.execution_id AND {sql.identity_join('r', 'e')}
     WHERE e.event_type IN ('dispatching','transport_redelivery')
+), buckets AS (
+    SELECT FLOOR(TIMESTAMPDIFF(SECOND,b.since,f.at_time)/b.seconds) AS bucket,
+           SUM(total) AS total,SUM(success) AS success,SUM(failed) AS failed,
+           SUM(requests) AS requests,SUM(retries) AS retries,0 AS subtasks
+    FROM flow f CROSS JOIN bounds b
+    WHERE f.at_time>=b.since AND f.at_time<b.until_time
+    GROUP BY bucket
+    UNION ALL
+    SELECT FLOOR(TIMESTAMPDIFF(SECOND,b.subtask_since,s.created_at)/b.seconds) AS bucket,
+           0,0,0,0,0,COUNT(*)
+    FROM (SELECT DISTINCT trace_id COLLATE utf8mb4_bin AS trace_id
+          FROM pool WHERE trace_id<>'') t
+    JOIN swe_cron_subtasks s ON s.trace_id=t.trace_id AND s.trace_id COLLATE utf8mb4_bin=t.trace_id
+    CROSS JOIN bounds b
+    WHERE s.created_at>=b.subtask_since AND s.created_at<b.subtask_until
+    GROUP BY bucket
 )
-SELECT FLOOR(TIMESTAMPDIFF(SECOND,b.since,f.at_time)/b.seconds) AS bucket,
-       SUM(total) AS total,SUM(success) AS success,SUM(failed) AS failed,
-       SUM(requests) AS requests,SUM(retries) AS retries
-FROM flow f CROSS JOIN bounds b
-WHERE f.at_time>=b.since AND f.at_time<b.until_time
+SELECT bucket,SUM(total) AS total,SUM(success) AS success,SUM(failed) AS failed,
+       SUM(requests) AS requests,SUM(retries) AS retries,SUM(subtasks) AS subtasks
+FROM buckets
 GROUP BY bucket ORDER BY bucket
 """
 
@@ -59,12 +78,19 @@ async def worker_trends(db, source, provider, model, start, end):
         return {"bucket_seconds": 600, "points": []}
     # 长区间自动扩大桶，限制响应点数。
     seconds = max(600, ceil(duration / (180 * 60)) * 60)
+    # 主执行时间用 UTC，子任务创建时间用北京时间。按各自时间范围查索引。
+    subtask_since, subtask_until = (
+        since + _BEIJING_OFFSET,
+        until + _BEIJING_OFFSET,
+    )
     rows = await db.fetch_all(
         _QUERY,
         (
             since.isoformat(" "),
             until.isoformat(" "),
             seconds,
+            subtask_since.isoformat(" "),
+            subtask_until.isoformat(" "),
             source,
             source,
             provider,
@@ -75,7 +101,7 @@ async def worker_trends(db, source, provider, model, start, end):
     )
     buckets = {int(row["bucket"]): row for row in rows}
     counters = dict.fromkeys(
-        ("total", "success", "failed", "requests", "retries"),
+        ("total", "success", "failed", "requests", "retries", "subtasks"),
         0,
     )
     points = []

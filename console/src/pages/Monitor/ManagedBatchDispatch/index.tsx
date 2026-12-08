@@ -25,12 +25,17 @@ import {
   type ManagedBatch,
   type ManagedRetryResult,
 } from "../../../api/modules/managedBatchBoard";
+import {
+  batchRunMessage,
+  schedulerCronApi,
+} from "../../../api/modules/schedulerCron";
 import { useIframeStore } from "../../../stores/iframeStore";
 import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
 import actionStyles from "./batchActions.module.less";
+import workerStyles from "./workers.module.less";
 import { batchPriority, batchStatusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
 import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
@@ -55,11 +60,26 @@ function editableWorkerRatio(item: ManagedBatch) {
   return item.batch_worker_ratio_editable ? item.batch_worker_ratio : undefined;
 }
 
+function canReschedule(item: ManagedBatch) {
+  return (
+    item.origin !== "temp_queue" &&
+    Boolean(item.job_id && item.tenant_id && item.agent_id)
+  );
+}
+
 function canOpenBatchMenu(item: ManagedBatch, temporary: boolean) {
   return (
     !temporary &&
     (typeof item.batch_follow_level === "number" ||
-      typeof editableWorkerRatio(item) === "number")
+      typeof editableWorkerRatio(item) === "number" ||
+      canReschedule(item) ||
+      canPreempt(item))
+  );
+}
+
+function canPreempt(item: ManagedBatch) {
+  return (
+    item.origin !== "temp_queue" && ["running", "pending"].includes(item.status)
   );
 }
 
@@ -88,6 +108,17 @@ function batchMenuItems(item: ManagedBatch): MenuProps["items"] {
       key: "worker-ratio",
       label: "设置占用 Worker 比例",
       extra: <span className={actionStyles.ratio}>{ratio}%</span>,
+    });
+  }
+  if (canReschedule(item)) {
+    items.push({ key: "reschedule", label: "重新调度" });
+  }
+  if (canPreempt(item)) {
+    items.push({
+      key: "preempt-workers",
+      label: "抢占所有资源",
+      danger: true,
+      disabled: Boolean(item.worker_preempted || item.batch_paused),
     });
   }
   return items;
@@ -123,6 +154,12 @@ function Board({ source, actor }: { source: string; actor: string }) {
     ratio: number;
   } | null>(null);
   const [ratioSaving, setRatioSaving] = useState(false);
+  const [rescheduleTarget, setRescheduleTarget] = useState<ManagedBatch | null>(
+    null,
+  );
+  const [rescheduling, setRescheduling] = useState(false);
+  const [preemptTarget, setPreemptTarget] = useState<ManagedBatch | null>(null);
+  const [preempting, setPreempting] = useState(false);
   const [menuBatch, setMenuBatch] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState("today");
   const [range, setRange] = useState<[Dayjs, Dayjs]>(() => buildRange("today"));
@@ -138,6 +175,53 @@ function Board({ source, actor }: { source: string; actor: string }) {
     null,
   );
   const reload = useCallback(() => setRefresh((value) => value + 1), []);
+  const preemptWorkers = async () => {
+    if (!preemptTarget || preempting) return;
+    setPreempting(true);
+    try {
+      await managedBatchBoard.preemptWorkers(source, preemptTarget.batch_id);
+      message.success("抢占已开启，本批次将优先领取空闲 Worker");
+      setPreemptTarget(null);
+      reload();
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === "cron_batch_preemption_unavailable"
+      ) {
+        message.error("当前批次已暂停或没有未结束的 Worker 任务");
+        setPreemptTarget(null);
+        reload();
+      } else {
+        message.error("开启抢占失败，请重试");
+      }
+    } finally {
+      setPreempting(false);
+    }
+  };
+  const reschedule = async () => {
+    if (!rescheduleTarget || rescheduling) return;
+    setRescheduling(true);
+    try {
+      const result = await schedulerCronApi.runBatch(
+        {
+          actor_id: actor,
+          source_id: source,
+          tenant_id: rescheduleTarget.tenant_id,
+          agent_id: rescheduleTarget.agent_id,
+        },
+        rescheduleTarget.job_id,
+      );
+      message.success(
+        `整批运行已受理，已登记 ${result.enqueued_intents} 条执行`,
+      );
+      reload();
+    } catch (error) {
+      message.error(batchRunMessage(error));
+    } finally {
+      setRescheduleTarget(null);
+      setRescheduling(false);
+    }
+  };
   // 右键菜单设置关注等级：成功后刷新列表，失败保留原状态。
   const setFollowLevel = useCallback(
     async (batchId: string, level: number) => {
@@ -247,6 +331,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
         : "-",
     ],
     ["失败任务", stats?.failed_members],
+    ["全部子任务", stats?.total_subtasks],
     [
       "有效 Worker",
       workers.value?.current_capacity.reduce(
@@ -396,7 +481,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
           }}
         />
       </section>
-      <section className={styles.summaryStrip} aria-label="新版批调度概览">
+      <section
+        className={`${styles.summaryStrip} ${workerStyles.subtaskSummary}`}
+        aria-label="新版批调度概览"
+      >
         {metrics.map(([title, value]) => (
           <div className={styles.summaryMetric} key={title}>
             <span>{title}</span>
@@ -515,7 +603,11 @@ function Board({ source, actor }: { source: string; actor: string }) {
                     },
                     onClick: ({ key }: { key: string }) => {
                       setMenuBatch(null);
-                      if (
+                      if (key === "reschedule") {
+                        setRescheduleTarget(item);
+                      } else if (key === "preempt-workers") {
+                        setPreemptTarget(item);
+                      } else if (
                         key === "worker-ratio" &&
                         typeof item.batch_worker_ratio === "number"
                       ) {
@@ -621,6 +713,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                       {item.batch_paused && (
                         <Tag color="warning">本批已暂停</Tag>
                       )}
+                      {item.worker_preempted && canPreempt(item) && (
+                        <Tag color="error">抢占已开启</Tag>
+                      )}
                       {item.dispatch_paused &&
                         item.done_count < item.member_count && (
                           <Tag color="warning">批调度入口已暂停</Tag>
@@ -647,6 +742,17 @@ function Board({ source, actor }: { source: string; actor: string }) {
                             status={item.failed_count ? "exception" : "normal"}
                           />
                         </>
+                      )}
+                      {(item.subtask_total ?? 0) > 0 && (
+                        <small className={workerStyles.batchSubtasks}>
+                          <span>全部子任务 {item.subtask_total}</span>
+                          {(item.subtask_success ?? 0) > 0 && (
+                            <span>成功子任务 {item.subtask_success}</span>
+                          )}
+                          {(item.subtask_failed ?? 0) > 0 && (
+                            <span>失败子任务 {item.subtask_failed}</span>
+                          )}
+                        </small>
                       )}
                     </span>
                   </button>
@@ -690,6 +796,45 @@ function Board({ source, actor }: { source: string; actor: string }) {
           )}
         </article>
       </section>
+      {preemptTarget && (
+        <Modal
+          open
+          title={`抢占「${
+            preemptTarget.job_name || preemptTarget.job_id
+          }」的模型池资源？`}
+          okText="确认抢占"
+          cancelText="取消"
+          okButtonProps={{ danger: true }}
+          cancelButtonProps={{ disabled: preempting }}
+          confirmLoading={preempting}
+          closable={!preempting}
+          maskClosable={!preempting}
+          keyboard={!preempting}
+          onOk={() => void preemptWorkers()}
+          onCancel={() => setPreemptTarget(null)}
+        >
+          本批次优先领取相关模型池后续空出的 Worker，已领取的任务继续执行。
+        </Modal>
+      )}
+      {rescheduleTarget && (
+        <Modal
+          open
+          title={`重新调度「${
+            rescheduleTarget.job_name || rescheduleTarget.job_id
+          }」整批？`}
+          okText="重新调度"
+          cancelText="取消"
+          confirmLoading={rescheduling}
+          cancelButtonProps={{ disabled: rescheduling }}
+          closable={!rescheduling}
+          maskClosable={!rescheduling}
+          keyboard={!rescheduling}
+          onOk={() => void reschedule()}
+          onCancel={() => setRescheduleTarget(null)}
+        >
+          符合条件的父任务和分发子任务将按批调度规则入队。
+        </Modal>
+      )}
       {ratioEditor && (
         <Modal
           open
@@ -717,6 +862,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
       )}
       <SharedWorkers
         scope={{ source, start, end, refresh }}
+        onPolicySaved={reload}
         value={workers.value}
         loading={workers.loading}
         error={workers.error}

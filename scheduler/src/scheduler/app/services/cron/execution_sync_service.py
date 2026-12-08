@@ -159,10 +159,29 @@ class ExecutionSyncService:
             raise RuntimeError("dispatch execution identity mismatch")
         if int(row["attempt_count"] or 0) != identity[2]:
             raise RuntimeError("dispatch execution attempt mismatch")
-        return not (
+        if (
             row["status"] == "failed"
             and row["error_message"] == WORKER_CLEARED_MESSAGE
+        ):
+            return False
+        if row["status"] != "pending":
+            return True
+        # A manual retry is queued before a new claim advances the attempt counter.
+        await cursor.execute(
+            "SELECT 1 FROM swe_cron_dispatch_events "
+            "WHERE source_id=%s AND batch_id=%s AND intent_id=%s "
+            "AND event_type='manual_retry_requested' "
+            "AND CAST(JSON_UNQUOTE(JSON_EXTRACT(details,'$.previous_attempt')) AS UNSIGNED)=%s "
+            "AND JSON_UNQUOTE(JSON_EXTRACT(details,'$.error'))=%s LIMIT 1",
+            (
+                row["source_id"],
+                identity[1],
+                identity[0],
+                identity[2],
+                WORKER_CLEARED_MESSAGE,
+            ),
         )
+        return await cursor.fetchone() is None
 
     async def _replace_dispatch_result(
         self,

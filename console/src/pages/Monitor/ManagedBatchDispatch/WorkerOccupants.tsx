@@ -20,6 +20,7 @@ import styles from "../CronBatchDispatch/index.module.less";
 import workerStyles from "./workers.module.less";
 import { labels, timeText } from "./format";
 import { useBoardResource } from "./useBoardResource";
+import MemberSubtasks from "./MemberSubtasks";
 
 const PAGE_SIZE = 10;
 const typeLabels: Record<string, string> = {
@@ -33,10 +34,10 @@ const typeLabels: Record<string, string> = {
   legacy_batch: "旧版批执行",
 };
 
-const columns: ColumnsType<ManagedWorkerOccupant> = [
+const columns = (source: string): ColumnsType<ManagedWorkerOccupant> => [
   {
     title: "人员",
-    width: 105,
+    width: 85,
     render: (_, row) => (
       <div className={styles.stackCell}>
         <strong title={row.tenant_name ?? undefined}>
@@ -48,7 +49,7 @@ const columns: ColumnsType<ManagedWorkerOccupant> = [
   },
   {
     title: "定时任务",
-    width: 190,
+    width: 143,
     render: (_, row) => (
       <div className={styles.stackCell}>
         <strong title={row.job_name ?? undefined}>{row.job_name || "—"}</strong>
@@ -60,13 +61,13 @@ const columns: ColumnsType<ManagedWorkerOccupant> = [
   },
   {
     title: "开始时间",
-    width: 138,
+    width: 110,
     render: (_, row) =>
       row.started_at ? timeText(row.started_at) : "尚未开始",
   },
   {
     title: "类型 / 状态",
-    width: 110,
+    width: 96,
     render: (_, row) => (
       <div className={styles.stackCell}>
         <strong>{typeLabels[row.execution_type] ?? row.execution_type}</strong>
@@ -77,6 +78,27 @@ const columns: ColumnsType<ManagedWorkerOccupant> = [
         </span>
       </div>
     ),
+  },
+  {
+    title: "子任务情况",
+    width: 88,
+    render: (_, row) =>
+      row.subtask_total && row.subtask_attempt_id ? (
+        <MemberSubtasks
+          target={{
+            source,
+            occupantId: row.id,
+            attemptId: row.subtask_attempt_id,
+          }}
+          label={`查看 ${row.tenant_name || row.tenant_id} 的占用子任务`}
+        >
+          <span title="未结束 / 全部">
+            {row.subtask_running ?? 0}/{row.subtask_total}
+          </span>
+        </MemberSubtasks>
+      ) : (
+        "—"
+      ),
   },
 ];
 
@@ -176,50 +198,53 @@ export default function WorkerOccupants({
 
   return (
     <article className={`${styles.panel} ${workerStyles.occupants}`}>
-      <div className={styles.panelHeader}>
+      <div className={`${styles.panelHeader} ${workerStyles.occupantsHeader}`}>
         <div>
           <h2>当前 Worker 占用{total === undefined ? "" : `（${total}）`}</h2>
           {value && <span>查询时间 {timeText(value.sampled_at)}</span>}
         </div>
-        <Space wrap>
-          <Button
+        <div className={workerStyles.occupantsActions}>
+          <Select
+            aria-label="筛选占用模型池"
+            placeholder="全部模型池"
+            popupMatchSelectWidth={false}
+            allowClear
+            disabled={preparing || clearing}
             size="small"
-            loading={loading}
-            onClick={() => {
+            className={workerStyles.poolFilter}
+            value={pool ? poolKey(pool) : undefined}
+            options={[...poolOptions].map(([key, item]) => ({
+              value: key,
+              label: `${item.provider_id} / ${item.model_id}`,
+            }))}
+            onChange={(key) => {
+              setPool(poolOptions.get(key));
               setPage(1);
-              setRevision((current) => current + 1);
             }}
-          >
-            刷新占用
-          </Button>
-          <Button
-            size="small"
-            danger
-            loading={preparing}
-            disabled={loading || Boolean(error) || !total}
-            onClick={() => void prepareCleanup()}
-          >
-            清理占用
-          </Button>
-        </Space>
+          />
+          <Space wrap>
+            <Button
+              size="small"
+              loading={loading}
+              onClick={() => {
+                setPage(1);
+                setRevision((current) => current + 1);
+              }}
+            >
+              刷新占用
+            </Button>
+            <Button
+              size="small"
+              danger
+              loading={preparing}
+              disabled={loading || Boolean(error) || !total}
+              onClick={() => void prepareCleanup()}
+            >
+              清理占用
+            </Button>
+          </Space>
+        </div>
       </div>
-      <Select
-        aria-label="筛选占用模型池"
-        placeholder="全部模型池"
-        allowClear
-        disabled={preparing || clearing}
-        size="small"
-        className={workerStyles.poolFilter}
-        value={pool ? poolKey(pool) : undefined}
-        options={[...poolOptions].map(([key, item]) => ({
-          value: key,
-          label: `${item.provider_id} / ${item.model_id}`,
-        }))}
-        onChange={(key) => {
-          setPool(poolOptions.get(key));
-          setPage(1);
-        }}
-      />
       {notice && !targets && <Alert {...notice} showIcon />}
       <div className={workerStyles.occupantsBody}>
         {error ? (
@@ -229,10 +254,10 @@ export default function WorkerOccupants({
             size="small"
             rowKey="id"
             dataSource={value?.items ?? []}
-            columns={columns}
+            columns={columns(source)}
             loading={loading}
             pagination={false}
-            scroll={{ x: 543 }}
+            scroll={{ x: 522 }}
             locale={{ emptyText: loading ? "查询中" : "当前无 Worker 占用" }}
           />
         )}
@@ -266,7 +291,7 @@ export default function WorkerOccupants({
           ，共 {targetCount} 条占用。
         </p>
         <p>
-          仍在占用的执行将标记为失败，原因为「worker清理」，并设为不可重试。已启动的任务可能继续在后台执行。
+          仍在占用的执行会标记为「worker清理」失败。已启动的任务可能继续在后台执行，确认原执行及其子任务已停止后，可在失败列表手动重试。
         </p>
         {notice && <Alert {...notice} showIcon />}
       </Modal>
