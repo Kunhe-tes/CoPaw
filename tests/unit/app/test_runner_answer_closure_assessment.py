@@ -27,6 +27,7 @@ def _runtime(model):
         agent=SimpleNamespace(
             model=model,
             memory=SimpleNamespace(content=[], add=AsyncMock()),
+            _tool_guard_pending_message_metadata=None,
         ),
         agent_config=SimpleNamespace(running=SimpleNamespace()),
         chat=SimpleNamespace(id="chat-1"),
@@ -52,10 +53,6 @@ async def _run_lifecycle(
     runtime = _runtime(model)
     if agent_role is not None:
         runtime.agent._request_context = {"agent_role": agent_role}
-    if approval_wait:
-        runtime.agent._tool_guard_pending_message_metadata = {
-            "approval_action": {"requestId": "approval-1"},
-        }
     outcome = _QueryTurnOutcome()
     plan = SimpleNamespace(
         original_user_message="Please answer the current question",
@@ -69,7 +66,19 @@ async def _run_lifecycle(
         stream_count += 1
         kwargs["outcome"].assistant_response = candidate
         kwargs["outcome"].pre_tool_terminal_stop = pre_tool_terminal_stop
-        yield Msg(name="Friday", role="assistant", content=candidate), True
+        if approval_wait:
+            assert runtime.agent._tool_guard_pending_message_metadata is None
+        metadata = (
+            {"approval_action": {"requestId": "approval-1"}}
+            if approval_wait
+            else None
+        )
+        yield Msg(
+            name="Friday",
+            role="assistant",
+            content=candidate,
+            metadata=metadata,
+        ), True
 
     runner._stream_agent_turns = stream_turn
     is_enabled = Mock(return_value=enabled)

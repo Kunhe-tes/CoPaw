@@ -815,6 +815,7 @@ async def _stream_standard_completion_lifecycle(
 ) -> AsyncGenerator[tuple[Msg, bool], None]:
     while True:
         outcome.stop_hook_active = False
+        approval_wait = False
         outcome.stop_output_buffer_required = (
             owner._requires_stop_output_buffer(
                 request=request,
@@ -827,6 +828,12 @@ async def _stream_standard_completion_lifecycle(
             plan=plan,
             outcome=outcome,
         ):
+            metadata = getattr(msg, "metadata", None)
+            if isinstance(metadata, dict) and isinstance(
+                metadata.get("approval_action"),
+                dict,
+            ):
+                approval_wait = True
             yield msg, last
         if outcome.pre_tool_terminal_stop:
             logger.warning(
@@ -836,11 +843,7 @@ async def _stream_standard_completion_lifecycle(
                 (getattr(request, "channel_meta", None) or {}).get("turn_id"),
             )
             return
-        if outcome.answer_closure_assessment_enabled and not getattr(
-            runtime.agent,
-            "_tool_guard_pending_message_metadata",
-            None,
-        ):
+        if outcome.answer_closure_assessment_enabled and not approval_wait:
             assessment = await _assess_answer_closure(
                 runtime=runtime,
                 user_input=plan.original_user_message,
