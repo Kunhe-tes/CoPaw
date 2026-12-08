@@ -1,13 +1,9 @@
-import { SparkCopyLine, SparkReplaceLine } from "@agentscope-ai/icons";
+import { SparkCopyLine } from "@agentscope-ai/icons";
 import { IAgentScopeRuntimeResponse } from "../types";
 import AgentScopeRuntimeResponseBuilder from "./Builder";
 import { Bubble } from "@/components/agentscope-chat";
-import { Tooltip } from "@agentscope-ai/design";
 import { copy } from "../../../../Util/copy";
-import compact from "lodash/compact";
-import { emit } from "../../Context/useChatAnywhereEventEmitter";
 import { useChatAnywhereOptions } from "../../Context/ChatAnywhereOptionsContext";
-import { useTranslation } from "../../Context/ChatAnywhereI18nContext";
 import React from "react";
 
 function Usage(props: { input_tokens: string; output_tokens: string }) {
@@ -22,12 +18,7 @@ function Usage(props: { input_tokens: string; output_tokens: string }) {
   );
 }
 
-export default function Tools(props: {
-  data: IAgentScopeRuntimeResponse;
-  hideReplace?: boolean;
-  isLast?: boolean;
-}) {
-  const { t } = useTranslation();
+export default function Tools(props: { data: IAgentScopeRuntimeResponse }) {
   const actionsOptionsList = useChatAnywhereOptions((v) => v.actions?.list) || [
     {
       icon: <SparkCopyLine />,
@@ -37,38 +28,13 @@ export default function Tools(props: {
     },
   ];
 
-  const replace = useChatAnywhereOptions((v) => v.actions?.replace) ?? true;
-
-  const actions = compact([
-    ...actionsOptionsList.map((i) => {
-      const res = i;
-
-      if (i.render) {
-        res.children = React.createElement(i.render, { data: props });
-      }
-      return {
-        ...res,
-        onClick() {
-          i.onClick?.(props);
-        },
-      };
-    }),
-    replace && props.isLast && !props.hideReplace
-      ? {
-          icon: (
-            <Tooltip title={t?.("actions.regenerate") || "重新生成"}>
-              <SparkReplaceLine />
-            </Tooltip>
-          ),
-          onClick: () => {
-            emit({
-              type: "handleReplace",
-              data: props,
-            });
-          },
-        }
-      : null,
-  ]);
+  const actions = actionsOptionsList.map((i) => ({
+    ...i,
+    ...(i.render && { children: React.createElement(i.render, { data: props }) }),
+    onClick() {
+      i.onClick?.(props);
+    },
+  }));
 
   if (!AgentScopeRuntimeResponseBuilder.maybeDone(props.data)) return null;
   return (

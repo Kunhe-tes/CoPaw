@@ -24,7 +24,6 @@ import RetryStatusMessage from "./RetryStatusMessage";
 import { getCompletedReasoningFallbackText } from "./reasoningFallback";
 import ProcessDisclosure from "./ProcessDisclosure";
 import { resolveToolName } from "./ToolTitle";
-import { readStopAppendMetadata } from "@/pages/Chat/stopAppend";
 import ConversationCompactionBoundary from "@/pages/Chat/components/ConversationCompactionBoundary";
 import type { ChatCompactionBoundary } from "@/api/types/chat";
 // import { Avatar, Flex } from "antd";
@@ -371,13 +370,6 @@ export default function AgentScopeRuntimeResponseCard(props: {
   const durationText = useMemo(() => {
     return getMessagesDurationText(messages);
   }, [messages]);
-  const hasModelCallFailed =
-    props.data.error?.code === "model_call_failed" ||
-    messages.some(
-      (message) =>
-        message.type === AgentScopeRuntimeMessageType.ERROR &&
-        message.code === "model_call_failed",
-    );
   if (
     !messages?.length &&
     AgentScopeRuntimeResponseBuilder.maybeGenerating(props.data)
@@ -416,13 +408,7 @@ export default function AgentScopeRuntimeResponseCard(props: {
       {reasoningFallbackText && <Markdown content={reasoningFallbackText} />}
       {props.data.error && <Error data={props.data.error} />}
       {props.beforeActions}
-      <Actions
-        {...props}
-        hideReplace={
-          hasModelCallFailed ||
-          messages.some((message) => Boolean(readStopAppendMetadata(message)))
-        }
-      />
+      <Actions {...props} />
       {props.data.suggestions?.length > 0 && (
         <Suggestions
           suggestions={props.data.suggestions}

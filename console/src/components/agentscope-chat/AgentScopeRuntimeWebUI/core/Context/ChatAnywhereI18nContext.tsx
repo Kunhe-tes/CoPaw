@@ -36,7 +36,6 @@ const messages = {
     "common.saveFailed": "保存失败",
 
     // Actions 相关
-    "actions.regenerate": "重新生成",
 
     // MessageImport 相关
     "messageImport.title": "Sessions 数据导入",
@@ -75,7 +74,6 @@ const messages = {
     "common.saveFailed": "Failed to save",
 
     // Actions related
-    "actions.regenerate": "Regenerate",
 
     // MessageImport related
     "messageImport.title": "Import Sessions Data",

@@ -16,7 +16,10 @@ from ...crons.recheck_context import RecheckStartDenied, active_recheck
 
 from ..command_dispatch import _is_command, run_command_path
 from ..query_attempt import _query_session_execution
-from ..session_lifecycle import admit_user_turn_with_creation
+from ..session_lifecycle import (
+    DuplicateQuestionError,
+    admit_user_turn_with_creation,
+)
 from swe.observability.runner_lifecycle import (
     accept_query_run,
     bind_query_context,
@@ -81,7 +84,11 @@ async def stream_admission(
             from ..chat_index import index_existing_chat
 
             await index_existing_chat(
-                owner, session_execution, request, session_id, user_id,
+                owner,
+                session_execution,
+                request,
+                session_id,
+                user_id,
             )
             attempt_context = (
                 start_query_attempt(run_context)
@@ -166,6 +173,7 @@ async def _admit_observed_turn(
     ):
         return None, None
     from ..chat_index import admitted
+
     candidate_context = prepare_query_run(owner, request, msgs)
     turn_id, is_new_turn, run_context = await admit_user_turn_with_creation(
         session_execution,
@@ -173,6 +181,8 @@ async def _admit_observed_turn(
         request=request,
         observability_context=candidate_context,
     )
+    if turn_id is not None and not is_new_turn:
+        raise DuplicateQuestionError()
     admitted(session_execution, turn_id, is_new_turn)
     if is_new_turn:
         accept_query_run(run_context)

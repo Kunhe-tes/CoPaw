@@ -729,3 +729,7 @@ React 18 的 ref 转发，也未修复重复页面、自引用或编辑器实现
 
 报告、财富工作台与 Console 入口在 App 中共用 Suspense 占位。等待分包时立即
 显示居中的入口图标、对应文案和细线加载指示。启用减少动态效果时细线保持静止。
+
+## 会话诊断中一轮关联多个 Run
+
+按服务单元、Source、租户、Agent、Chat 和提问 ID 核对 MySQL 的 `swe_agentobs_runs`。历史记录可通过 `predecessor_run_id` 辅助识别重复执行。新执行在会话事务内按 `question_id` 拒绝重复受理，入口见[执行受理](../../src/swe/app/runner/query_execution/admission.py)。审批续跑和 Runner 自动重试沿用原 Run。

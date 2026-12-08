@@ -528,34 +528,6 @@ export default function useChatController() {
   );
 
   /**
-   * 处理重新生成
-   */
-  const handleRegenerate = useCallback(
-    async (messageId: string) => {
-      const activeSessionId = sessionHandler.getCurrentSessionId();
-      if (!activeSessionId) {
-        return;
-      }
-
-      setLoading(true);
-
-      // 1. 移除旧消息
-      messageHandler.removeMessageById(messageId);
-
-      // 2. 创建新的响应消息
-      currentQARef.current.abortController = new AbortController();
-      messageHandler.createResponseMessage();
-      const owner = createRequestOwner("regenerate", activeSessionId);
-      currentQARef.current.activeRequestOwner = owner;
-
-      // 3. 发起请求
-      const historyMessages = messageHandler.getHistoryMessages();
-      await request(historyMessages, undefined, owner);
-    },
-    [createRequestOwner, messageHandler, request, sessionHandler, setLoading],
-  );
-
-  /**
    * 处理 SSE 重连（切回未完成的对话时）
    */
   const handleReconnect = useCallback(
@@ -602,14 +574,6 @@ export default function useChatController() {
     },
     [handleReconnect],
   );
-
-  // 监听重新生成事件
-  useChatAnywhereEventEmitter({
-    type: "handleReplace",
-    callback: async (data) => {
-      await handleRegenerate(data.detail.id);
-    },
-  });
 
   useChatAnywhereEventEmitter(
     {

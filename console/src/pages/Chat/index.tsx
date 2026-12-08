@@ -3295,7 +3295,6 @@ export default function ChatPage() {
             },
           },
         ],
-        replace: true,
       },
     } as unknown as IAgentScopeRuntimeWebUIOptions;
   }, [

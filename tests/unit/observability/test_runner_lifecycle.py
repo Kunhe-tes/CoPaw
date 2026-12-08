@@ -11,7 +11,6 @@ from swe.observability import instrumentation
 from swe.observability.instrumentation import Observability
 from swe.observability.projector import _validate_payload
 from swe.observability.models import ObservabilityContext, Scope
-from swe.app.runner.session_lifecycle import admit_user_turn_with_creation
 from swe.app.answer_turn.models import TurnIdentity
 
 
@@ -603,73 +602,62 @@ def test_default_tenant_is_emittable_without_tenant_context(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("capture_enabled", [False, True])
-async def test_terminal_turn_reexecution_is_new_but_active_reconnect_is_not(
-    capture_enabled,
+@pytest.mark.parametrize("status", ["admitted", "completed", "failed"])
+async def test_existing_question_rejects_new_execution_before_emitting_run(
+    monkeypatch,
+    tmp_path,
+    status,
 ):
+    from swe.app.runner.query_execution import admission
+    from swe.app.runner.runner import AgentRunner
+    from swe.app.runner.session import SafeJSONSession
+    from swe.app.runner.session_lifecycle import DuplicateQuestionError
+    from swe.app.answer_turn.models import TurnOutcome
+
+    emitter = _setup(monkeypatch)
     message = _message()
     original = TurnIdentity.create(chat_id="chat-a", msgid=message.id)
-    retry = TurnIdentity.create(chat_id="chat-a", msgid=message.id)
-
-    class Execution:
-        state = {
-            "turn_states": {
-                message.id: {
-                    "status": "completed",
-                    "message": message.to_dict(),
-                    "execution_id": original.turn_id,
-                },
-            },
-        }
-
-        async def hydrate_turn(self, _turn_id):
-            return None
-
-        def mark_state_dirty(self):
-            return None
-
-        async def commit_state(self, _state):
-            self.commits += 1
-
-        commits = 0
-
-    execution = Execution()
-    run_context = (
-        ObservabilityContext.new_run(
-            capture_enabled=True,
-            scope=Scope("swe", "source-a", "tenant-a", "agent-a"),
-            business_ref={"root_question_msgid": message.id},
-        )
-        if capture_enabled
-        else None
+    duplicate = TurnIdentity.create(chat_id="chat-a", msgid=message.id)
+    original_turn = {
+        "status": status,
+        "message": message.to_dict(),
+        "execution_id": original.turn_id,
+    }
+    session = SafeJSONSession(str(tmp_path))
+    await session.save_merged_state(
+        "session-a",
+        user_id="user-a",
+        state={"turn_states": {message.id: original_turn}},
     )
-    for channel_meta in ({}, {"answer_turn_identity": original}):
-        duplicate = await admit_user_turn_with_creation(
-            execution,
-            msgs=[message],
-            request=SimpleNamespace(channel_meta=channel_meta),
-            observability_context=run_context,
-        )
-        assert duplicate == (message.id, False, None)
-    assert execution.state["turn_states"][message.id]["status"] == "completed"
-    assert execution.commits == 0
-    request = SimpleNamespace(channel_meta={"answer_turn_identity": retry})
-    first_admission = await admit_user_turn_with_creation(
-        execution,
-        msgs=[message],
-        request=request,
-        observability_context=run_context,
+    owner = SimpleNamespace(session=session, agent_id="agent-a")
+    request = SimpleNamespace(
+        channel="console",
+        session_id="session-a",
+        user_id="user-a",
+        channel_meta={"chat_id": "chat-a", "answer_turn_identity": duplicate},
     )
-    assert first_admission == (message.id, True, run_context)
-    assert execution.state["turn_states"][message.id]["status"] == "admitted"
-    second_admission = await admit_user_turn_with_creation(
-        execution,
-        msgs=[message],
-        request=request,
-        observability_context=run_context,
+
+    with pytest.raises(DuplicateQuestionError) as rejected:
+        async for _ in admission.stream_admission(
+            owner,
+            [message],
+            request=request,
+            query="hello",
+            session_id="session-a",
+            user_id="user-a",
+        ):
+            pytest.fail("Duplicate question entered execution")
+    await AgentRunner.persist_outcome(
+        owner,
+        TurnOutcome.failed(duplicate, rejected.value),
     )
-    assert second_admission == (message.id, False, None)
-    assert execution.commits == 1
+
+    assert emitter.events == []
+    persisted = await session.get_persisted_session_state_dict(
+        "session-a",
+        "user-a",
+    )
+    assert persisted["turn_states"] == {message.id: original_turn}
 
 
 def test_deferred_runner_settlement_emits_terminal_after_business_commit(

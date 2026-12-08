@@ -3255,6 +3255,9 @@ class AgentRunner(Runner):
 
     async def persist_outcome(self, outcome: TurnOutcome) -> None:
         """Persist a terminal answer-turn outcome in the owning session."""
+        if isinstance(outcome.error, session_lifecycle.DuplicateQuestionError):
+            # The rejected execution never owned the persisted question.
+            return
         runtime, session_execution = self._answer_turn_runtimes.get(
             outcome.identity,
             (None, None),
@@ -7574,6 +7577,7 @@ class AgentRunner(Runner):
         )
         identity = self._answer_turn_identity(request)
         terminal_status: str | None = None
+        terminal_error: Exception | None = None
         channel_meta = getattr(request, "channel_meta", None)
         marker_was_present = (
             isinstance(channel_meta, dict)
@@ -7593,6 +7597,11 @@ class AgentRunner(Runner):
                 terminal_status = self._stream_terminal_status(event) or (
                     terminal_status
                 )
+                if (
+                    getattr(getattr(event, "error", None), "code", None)
+                    == session_lifecycle.DuplicateQuestionError.code
+                ):
+                    terminal_error = session_lifecycle.DuplicateQuestionError()
 
                 trace_id = getattr(request, "trace_id", None)
                 event = self._attach_trace_id_to_event(event, trace_id)
@@ -7606,10 +7615,18 @@ class AgentRunner(Runner):
                     enabled=task_progress_enabled,
                 )
         except asyncio.CancelledError:
-            await self._settle_query_handler_outcome(identity, "cancelled")
+            await self._settle_query_handler_outcome(
+                identity,
+                "failed" if terminal_error else "cancelled",
+                terminal_error,
+            )
             raise
         except Exception as exc:
-            await self._settle_query_handler_outcome(identity, "failed", exc)
+            await self._settle_query_handler_outcome(
+                identity,
+                "failed",
+                terminal_error or exc,
+            )
             raise
         finally:
             if isinstance(channel_meta, dict):
@@ -7626,6 +7643,7 @@ class AgentRunner(Runner):
             await self._settle_query_handler_outcome(
                 identity,
                 terminal_status,
+                terminal_error,
             )
 
     async def init_handler(self, *args, **kwargs):

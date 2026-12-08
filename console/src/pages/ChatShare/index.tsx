@@ -36,7 +36,7 @@ const READONLY_OPTIONS = {
       removeSession: async () => [],
     },
   },
-  actions: { list: [], replace: false },
+  actions: { list: [] },
   api: { replaceMediaURL: (url: string) => url },
 } as unknown as IAgentScopeRuntimeWebUIOptions;
 
