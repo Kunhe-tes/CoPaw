@@ -1,4 +1,4 @@
-Status: open
+Status: resolved
 Type: task
 
 # Source-scoped Answer Closure Assessment switch
@@ -14,3 +14,6 @@ Acceptance criteria:
 - Verify behavior with focused source-system config and Console tests.
 
 ## Answer
+Status: resolved
+
+Registered `feature_switches.answer_closure_assessment_enabled` with a false default, exposed its effective value through source config runtime access, and added the System Config switch. Focused persistence and Console registry coverage pass.

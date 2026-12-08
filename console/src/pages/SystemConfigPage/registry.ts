@@ -113,6 +113,14 @@ export const CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES: CurrentSourceConfigSwitchDef
         "开启后，用户授权即可在切换标签页时收到手动对话的回复提醒。定时任务完成时不会弹出这类通知。",
     },
     {
+      key: "feature_switches.answer_closure_assessment_enabled",
+      path: ["feature_switches", "answer_closure_assessment_enabled"],
+      defaultValue: false,
+      title: "回答闭环判定",
+      description:
+        "开启后，Agent 会在回答完成前额外调用模型检查当前问题是否已解决；未解决时自动继续分析，最多继续 3 轮。",
+    },
+    {
       key: "feature_switches.normal_mode_plan_interaction_tools_enabled",
       path: ["feature_switches", "normal_mode_plan_interaction_tools_enabled"],
       defaultValue: false,

@@ -707,7 +707,7 @@ export default function SystemConfigPage() {
         <section className={styles.drawerSettingSection}>
           <div className={styles.drawerSettingSectionHeader}>
             <span>对话功能</span>
-            <span>3 项设置</span>
+            <span>6 项设置</span>
           </div>
           {CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES.filter(
             (definition) =>
