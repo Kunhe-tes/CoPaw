@@ -4,6 +4,10 @@ This context defines the domain language for Swe's agent orchestration runtime, 
 
 ## Language
 
+**Answer Closure Assessment（回答闭环判定）**:
+A candidate assistant response is complete when it resolves the user's request or clearly states that it cannot be resolved. If neither condition holds, the response remains open for further analysis.
+_Avoid_: answer quality score, factuality check
+
 **Independent Agent Observability (独立 Agent 可观测)**:
 The separately governed view of Agent execution, evidence, assets, failures, and performance. Its execution records and lifecycle are independent of the existing Agent Trace and tracing SDK concepts.
 _Avoid_: SDK upgrade, legacy trace migration, merged tracing pipeline
