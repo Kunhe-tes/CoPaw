@@ -5,17 +5,27 @@ import json
 
 from .dispatch_events import (
     ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
+    TERMINAL_AUTH_ERRORS,
+    TOKEN_FETCH_RATE_LIMIT,
     WORKER_CLEARED,
-    failure_type,
 )
 
 MODEL_ERROR_TYPE = "Prompt"
-MAIN_ERROR_EXCLUSIONS = (
-    "cron auth user_info is expired",
-    "workflow sapid does not match target user",
+NON_AUTH_MAIN_ERROR_EXCLUSIONS = (
     "技能任务结果不可用",
     ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
 )
+MAIN_ERROR_EXCLUSIONS = (
+    *TERMINAL_AUTH_ERRORS,
+    *NON_AUTH_MAIN_ERROR_EXCLUSIONS,
+)
+
+
+def is_terminal_auth_error(message, category=None):
+    text = (message or "").casefold()
+    return any(error in text for error in TERMINAL_AUTH_ERRORS) or (
+        category == "auth_expired" and TOKEN_FETCH_RATE_LIMIT not in text
+    )
 
 
 def _result_metadata(run):
@@ -63,11 +73,6 @@ def is_model_failure(run, history=None):
     if run.get("status") != "error":
         return False
     metadata = _result_metadata(run)
-    if (
-        failure_type(run) == "auth_expired"
-        or metadata.get("failure_type") == "auth_expired"
-    ):
-        return False
     details = [
         (
             history.get("error_message", "")
@@ -79,10 +84,14 @@ def is_model_failure(run, history=None):
         run.get("settled_error_code", ""),
     ]
     combined = " ".join(str(value or "") for value in details).casefold()
-    return not any(error in combined for error in MAIN_ERROR_EXCLUSIONS)
+    return not is_terminal_auth_error(
+        combined, metadata.get("failure_type")
+    ) and (
+        not any(error in combined for error in NON_AUTH_MAIN_ERROR_EXCLUSIONS)
+    )
 
 
-def _sql_stop_condition(run_alias, history_alias):
+def _sql_capacity_exclusions(run_alias, history_alias):
     result_json = (
         f"(CASE WHEN JSON_VALID({run_alias}.result_json) "
         f"THEN {run_alias}.result_json ELSE '{{}}' END)"
@@ -93,15 +102,17 @@ def _sql_stop_condition(run_alias, history_alias):
         f"{run_alias}.error_code",
         f"{run_alias}.settled_error_code",
     )
+    # 获取 Token 限流仍可重试，只从调容失败样本中排除。
+    exclusions = (*MAIN_ERROR_EXCLUSIONS, TOKEN_FETCH_RATE_LIMIT)
     return " OR ".join(
         f"INSTR(LOWER(COALESCE({value},'')), '{error}') > 0"
         for value in error_texts
-        for error in MAIN_ERROR_EXCLUSIONS
+        for error in exclusions
     )
 
 
 def worker_model_failure_sql(run_alias="r", history_alias="h"):
-    """SQL equivalent of is_model_failure for a settled execution row."""
+    """Identify settled execution errors that count against worker capacity."""
     result_json = (
         f"(CASE WHEN JSON_VALID({run_alias}.result_json) "
         f"THEN {run_alias}.result_json ELSE '{{}}' END)"
@@ -110,7 +121,7 @@ def worker_model_failure_sql(run_alias="r", history_alias="h"):
     main_error = (
         f"({run_alias}.status='error' "
         f"AND {error_type} COLLATE utf8mb4_bin <> 'auth_expired' "
-        f"AND NOT ({_sql_stop_condition(run_alias, history_alias)}))"
+        f"AND NOT ({_sql_capacity_exclusions(run_alias, history_alias)}))"
     )
     child_error = (
         f"({history_alias}.status='success' "

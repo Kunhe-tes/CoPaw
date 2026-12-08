@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 from .batch_failures import (
     STOP_TYPES,
+    display_error_messages,
     failure_preview,
     is_failure,
     member_rows,
@@ -149,17 +150,16 @@ class BatchRetryService:
                 raise LookupError("cron_batch_member_not_found")
             await self._lock_candidates(tx, by_id, command.candidates)
             # 等待行锁时执行状态可能变化，必须重读，不用预览快照执行。
-            by_id = {
-                row["member_id"]: row
-                for row in await member_rows(
-                    tx,
-                    receipt,
-                    lock=True,
-                    member_ids=tuple(
-                        item.member_id for item in command.candidates
-                    ),
-                )
-            }
+            rows = await member_rows(
+                tx,
+                receipt,
+                lock=True,
+                member_ids=tuple(
+                    item.member_id for item in command.candidates
+                ),
+            )
+            await display_error_messages(tx, rows)
+            by_id = {row["member_id"]: row for row in rows}
             retry_lane = (
                 "normal"
                 if control is not None

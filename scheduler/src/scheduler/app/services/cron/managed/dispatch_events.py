@@ -74,6 +74,14 @@ DETAIL_FIELDS = frozenset(
 )
 
 
+TOKEN_FETCH_RATE_LIMIT = "获取token失败: 系统限流"
+TERMINAL_AUTH_ERRORS = (
+    "cron auth user_info is expired",
+    "workflow sapid does not match target user",
+)
+AUTH_ERRORS = (*TERMINAL_AUTH_ERRORS, TOKEN_FETCH_RATE_LIMIT)
+
+
 def failure_type(run):
     if run.get("settled_error_code") == "cron_async_subtasks_timeout":
         return "subtask_timeout"
@@ -83,6 +91,12 @@ def failure_type(run):
         meta = json.loads(run.get("result_json") or "{}")
     except (ValueError, TypeError):
         meta = {}
+    detail = meta.get("error_detail") if isinstance(meta, dict) else None
+    for message in (detail, run.get("display_error_message")):
+        if isinstance(message, str) and any(
+            error in message.casefold() for error in AUTH_ERRORS
+        ):
+            return "auth_expired"
     selected = meta.get("failure_type") if isinstance(meta, dict) else None
     if isinstance(selected, str) and selected in FAILURE_TYPES:
         return selected

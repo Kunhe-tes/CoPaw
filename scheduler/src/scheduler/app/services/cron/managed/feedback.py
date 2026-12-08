@@ -93,7 +93,8 @@ class ManagedCapacityFeedback:
         )
         model_failure = worker_model_failure_sql()
         main_sample = (
-            "r.subtask_success_count IS NULL "
+            "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.task_type')),'')<>'workflow' "
+            "AND r.subtask_success_count IS NULL "
             "AND COALESCE(r.settled_error_code,'')<>'cron_async_subtasks_timeout'"
         )
         expressions = {

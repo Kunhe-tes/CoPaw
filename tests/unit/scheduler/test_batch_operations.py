@@ -8,7 +8,13 @@ from tests.unit.scheduler.test_cron_execution_reconciliation import _SqliteDb
 @pytest.mark.parametrize(
     "repair_error,category,label",
     [
-        ("cron auth user_info is expired", "auth_expired", "鉴权过期"),
+        ("cron auth user_info is expired", "auth_expired", "认证失效"),
+        (
+            "workflow sapId does not match target user",
+            "auth_expired",
+            "认证失效",
+        ),
+        ("获取token失败: 系统限流", "auth_expired", "认证失效"),
         ("channel not found", "configuration", "配置或请求校验错误"),
     ],
 )
