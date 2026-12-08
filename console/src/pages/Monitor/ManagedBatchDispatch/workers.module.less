@@ -155,12 +155,23 @@
   overflow: hidden;
 }
 
+// 模型池筛选与刷新/清理按钮同排，腾出的整行高度留给表格。
+.occupantsActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
 .poolFilter {
-  width: 100%;
-  max-width: 320px;
+  width: 220px;
+  max-width: 100%;
 }
 
 .occupantsBody {
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
 }

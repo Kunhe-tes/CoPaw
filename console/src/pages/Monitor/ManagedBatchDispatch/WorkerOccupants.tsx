@@ -181,45 +181,47 @@ export default function WorkerOccupants({
           <h2>当前 Worker 占用{total === undefined ? "" : `（${total}）`}</h2>
           {value && <span>查询时间 {timeText(value.sampled_at)}</span>}
         </div>
-        <Space wrap>
-          <Button
+        <div className={workerStyles.occupantsActions}>
+          <Select
+            aria-label="筛选占用模型池"
+            placeholder="全部模型池"
+            allowClear
+            disabled={preparing || clearing}
             size="small"
-            loading={loading}
-            onClick={() => {
+            className={workerStyles.poolFilter}
+            value={pool ? poolKey(pool) : undefined}
+            options={[...poolOptions].map(([key, item]) => ({
+              value: key,
+              label: `${item.provider_id} / ${item.model_id}`,
+            }))}
+            onChange={(key) => {
+              setPool(poolOptions.get(key));
               setPage(1);
-              setRevision((current) => current + 1);
             }}
-          >
-            刷新占用
-          </Button>
-          <Button
-            size="small"
-            danger
-            loading={preparing}
-            disabled={loading || Boolean(error) || !total}
-            onClick={() => void prepareCleanup()}
-          >
-            清理占用
-          </Button>
-        </Space>
+          />
+          <Space wrap>
+            <Button
+              size="small"
+              loading={loading}
+              onClick={() => {
+                setPage(1);
+                setRevision((current) => current + 1);
+              }}
+            >
+              刷新占用
+            </Button>
+            <Button
+              size="small"
+              danger
+              loading={preparing}
+              disabled={loading || Boolean(error) || !total}
+              onClick={() => void prepareCleanup()}
+            >
+              清理占用
+            </Button>
+          </Space>
+        </div>
       </div>
-      <Select
-        aria-label="筛选占用模型池"
-        placeholder="全部模型池"
-        allowClear
-        disabled={preparing || clearing}
-        size="small"
-        className={workerStyles.poolFilter}
-        value={pool ? poolKey(pool) : undefined}
-        options={[...poolOptions].map(([key, item]) => ({
-          value: key,
-          label: `${item.provider_id} / ${item.model_id}`,
-        }))}
-        onChange={(key) => {
-          setPool(poolOptions.get(key));
-          setPage(1);
-        }}
-      />
       {notice && !targets && <Alert {...notice} showIcon />}
       <div className={workerStyles.occupantsBody}>
         {error ? (
