@@ -145,6 +145,12 @@ CREATE TABLE IF NOT EXISTS swe_cron_executions (
     -- 执行状态
     status          VARCHAR(16) NOT NULL COMMENT '状态: success/error/cancelled/timeout/skipped',
     async_status    VARCHAR(16) DEFAULT NULL COMMENT '异步任务执行状态: success/error',
+    factory_trace_id VARCHAR(64) DEFAULT NULL COMMENT '智能工场trace ID',
+    inTime          DATETIME DEFAULT NULL COMMENT '智能工场最早开始时间',
+    outTime         DATETIME DEFAULT NULL COMMENT '智能工场最晚结束时间',
+    usedTokens      BIGINT DEFAULT NULL COMMENT '智能工场总token消耗',
+    inputToken      BIGINT DEFAULT NULL COMMENT '智能工场输入token消耗',
+    outputToken     BIGINT DEFAULT NULL COMMENT '智能工场输出token消耗',
     error_type      VARCHAR(64) DEFAULT NULL COMMENT '异步失败原始类型，例如 Prompt',
     need_notification TINYINT(1) DEFAULT 0 COMMENT '是否需要通知: 0-否, 1-是',
     error_message   VARCHAR(2048) DEFAULT '' COMMENT '错误信息',
@@ -350,7 +356,9 @@ CREATE TABLE IF NOT EXISTS swe_cron_subtasks (
     notification_content_zhaohu VARCHAR(5000) DEFAULT NULL COMMENT '招乎渠道通知消息内容',
     need_notification TINYINT(1) DEFAULT 1 COMMENT '是否需要通知: 0-否, 1-是',
     has_main_task TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否有关联主任务: 0-否, 1-是',
+    has_plan_task TINYINT(1) NOT NULL DEFAULT 1 COMMENT 'list是否含plan子任务: 0-否, 1-是',
     status       VARCHAR(16) DEFAULT NULL COMMENT '子任务状态: SUC/FAIL/PART_SUC/TIMEOUT',
+    factory_trace_id VARCHAR(64) DEFAULT NULL COMMENT '智能工场trace ID',
     error_type   VARCHAR(128) DEFAULT NULL COMMENT '错误类型',
     error_reason VARCHAR(2048) DEFAULT NULL COMMENT '错误原因',
     info         VARCHAR(2048) DEFAULT '' COMMENT '预留扩展信息',
@@ -736,6 +744,16 @@ ALTER_CRON_EXECUTIONS_ASYNC_STATUS = [
     """,
 ]
 
+ALTER_FACTORY_TRACE_COLUMNS = [
+    "ALTER TABLE swe_cron_subtasks ADD COLUMN factory_trace_id VARCHAR(64) DEFAULT NULL COMMENT '智能工场trace ID'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN factory_trace_id VARCHAR(64) DEFAULT NULL COMMENT '智能工场trace ID'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN inTime DATETIME DEFAULT NULL COMMENT '智能工场最早开始时间'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN outTime DATETIME DEFAULT NULL COMMENT '智能工场最晚结束时间'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN usedTokens BIGINT DEFAULT NULL COMMENT '智能工场总token消耗'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN inputToken BIGINT DEFAULT NULL COMMENT '智能工场输入token消耗'",
+    "ALTER TABLE swe_cron_executions ADD COLUMN outputToken BIGINT DEFAULT NULL COMMENT '智能工场输出token消耗'",
+]
+
 # SQL for adding filename column to cron_subtasks table
 ALTER_CRON_SUBTASKS_FILENAME = """
 ALTER TABLE swe_cron_subtasks
@@ -822,6 +840,13 @@ ALTER TABLE swe_cron_subtasks
 ADD COLUMN has_main_task TINYINT(1) NOT NULL DEFAULT 1
 COMMENT '是否有关联主任务: 0-否, 1-是'
 AFTER need_notification
+"""
+
+ALTER_CRON_SUBTASKS_HAS_PLAN_TASK = """
+ALTER TABLE swe_cron_subtasks
+ADD COLUMN has_plan_task TINYINT(1) NOT NULL DEFAULT 1
+COMMENT 'list是否含plan子任务: 0-否, 1-是'
+AFTER has_main_task
 """
 
 ALTER_CRON_EXECUTIONS_NEED_NOTIFICATION = """
@@ -951,6 +976,15 @@ async def init_database_tables() -> None:
                     raise
         logger.info("Ensured cron execution async_status column")
 
+        for statement in ALTER_FACTORY_TRACE_COLUMNS:
+            try:
+                await db.execute(statement)
+            except Exception as exc:  # pylint: disable=broad-except
+                message = str(exc).lower()
+                if "duplicate" not in message and "exists" not in message:
+                    raise
+        logger.info("Ensured factory trace and statistics columns")
+
         try:
             await db.execute(ALTER_CRON_SUBTASKS_FILENAME)
         except Exception as exc:  # pylint: disable=broad-except
@@ -973,6 +1007,7 @@ async def init_database_tables() -> None:
             "ALTER TABLE swe_cron_executions ADD COLUMN error_type LONGTEXT DEFAULT NULL COMMENT '子任务错误类型，逗号分隔'",
             ALTER_CRON_SUBTASKS_NEED_NOTIFICATION,
             ALTER_CRON_SUBTASKS_HAS_MAIN_TASK,
+            ALTER_CRON_SUBTASKS_HAS_PLAN_TASK,
             ALTER_CRON_EXECUTIONS_NEED_NOTIFICATION,
         ]:
             try:
@@ -990,9 +1025,46 @@ async def init_database_tables() -> None:
         raise
 
 
+DEPENDENCY_REQUIRED_COLUMNS = {
+    "swe_cron_dependencies": (
+        "dependency_id name method url success_json timeout_ms enabled version"
+    ),
+    "swe_cron_dependency_checks": (
+        "check_id batch_id dependency_id checked_at ready http_status "
+        "latency_ms reason"
+    ),
+    "swe_cron_batch_dependencies": (
+        "batch_id status ready_at next_check_at deadline_at version"
+    ),
+}
+
+
+class CronDependencySchemaUnavailable(RuntimeError):
+    """依赖相关表缺失或结构不符，看板不能在此结构上提供依赖视图。"""
+
+    def __init__(self, table: str):
+        self.table = table
+        super().__init__("cron_dependency_schema_unavailable")
+
+
+async def assert_cron_dependency_schema_ready(db) -> None:
+    """只读校验依赖表可读，不建表也不修复结构。"""
+    for table, fields in DEPENDENCY_REQUIRED_COLUMNS.items():
+        columns = ",".join(f"`{name}`" for name in fields.split())
+        try:
+            await db.fetch_one(f"SELECT {columns} FROM `{table}` LIMIT 0")
+        except Exception as exc:  # pylint: disable=broad-except
+            raise CronDependencySchemaUnavailable(table) from exc
+
+
 async def _ensure_cron_jobs_extra_schema() -> None:
     """Ensure newly added cron job columns and indexes exist."""
     db = get_db_connection()
+    await _ensure_cron_job_columns_and_indexes(db)
+    await assert_cron_dependency_schema_ready(db)
+
+
+async def _ensure_cron_job_columns_and_indexes(db) -> None:
     database_row = await db.fetch_one("SELECT DATABASE() AS db_name")
     database_name = database_row.get("db_name") if database_row else None
     if not database_name:

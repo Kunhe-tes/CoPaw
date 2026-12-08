@@ -25,13 +25,20 @@ def identity_join(left, right):
     )
 
 
+def _done(alias):
+    return (
+        f"({alias}.status IN ('error','skipped','cancelled') OR "
+        f"({alias}.status='success' AND {alias}.settled_status IN ('success','error')))"
+    )
+
+
 MEMBER_FROM = (
     f"FROM {MEMBERS} m LEFT JOIN {RUNS} r ON m.current_execution_id=r.execution_id AND {identity_join('m', 'r')} "
     f"LEFT JOIN swe_cron_jobs_v2 d ON {identity_join('m', 'd')} "
     f"LEFT JOIN swe_cron_job_states s ON {identity_join('m', 's')} "
 )
 FAILED = "(r.status='error' OR r.settled_status='error')"
-DONE = "(r.status IN ('error','skipped','cancelled') OR (r.status='success' AND r.settled_status IN ('success','error')))"
+DONE = _done("r")
 ACTIVE = "(r.status IN ('dispatching','accepted','running') OR (r.status='success' AND r.settled_status IS NULL))"
 TEXT_RUN = "(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.task_type')),'')='text')"
 # 关注等级只在父任务有效时参与筛选；已删除或非 Scheduler 管理的父任务视为不可筛。
@@ -73,6 +80,8 @@ LEFT JOIN swe_cron_job_states ps ON {identity_join('c', 'ps')}
 """
 BATCH_FROM = (
     "FROM board_receipts c "
+    "LEFT JOIN swe_cron_batch_dependencies bd ON c.batch_id=bd.batch_id COLLATE utf8mb4_bin "
+    "AND c.source_id=bd.source_id COLLATE utf8mb4_bin "
     f"LEFT JOIN {MEMBERS} m ON c.batch_id=m.batch_id AND c.source_id=m.source_id AND c.source_id COLLATE utf8mb4_bin=m.source_id "
     f"LEFT JOIN {RUNS} r ON m.current_execution_id=r.execution_id AND {identity_join('m', 'r')} "
     f"LEFT JOIN swe_cron_jobs_v2 d ON {identity_join('m', 'd')} "
@@ -96,6 +105,9 @@ MAX(CASE WHEN c.origin='temp_queue' AND r.status IN ('queued','dispatch_failed')
 SUM(CASE WHEN r.status='cancelled' THEN 1 ELSE 0 END) AS cancelled_count,
 MAX(c.batch_worker_ratio) AS batch_worker_ratio,
 MAX(c.batch_worker_ratio_editable) AS batch_worker_ratio_editable,
+MAX(bd.status) AS dependency_status,
+MAX(bd.ready_at) AS dependency_ready_at,
+MAX(bd.next_check_at) AS dependency_next_check_at,
 COUNT(m.member_id) AS member_count,
 SUM(CASE WHEN {DONE} THEN 1 ELSE 0 END) AS done_count,
 SUM(CASE WHEN {FAILED} THEN 1 ELSE 0 END) AS failed_count,
@@ -109,6 +121,27 @@ MAX(c.invalid_parent) AS invalid_parent
 {BATCH_FROM}
 """
 STATE = "CASE WHEN invalid_count>0 OR invalid_parent>0 OR COALESCE(UPPER(manifest_type),'')<>'ARRAY' OR member_count<>expected_member_count THEN 'unavailable' WHEN active_count>0 THEN 'running' WHEN waiting_count>0 THEN 'pending' WHEN member_count=0 THEN 'received' WHEN done_count<>member_count THEN 'unavailable' WHEN failed_count>0 THEN 'failed' WHEN origin='temp_queue' AND cancelled_count>0 THEN 'cancelled' ELSE 'completed' END"
+
+INITIAL_FINISH = (
+    f"CASE WHEN {_done('i')} THEN COALESCE(i.settled_at,i.finished_at) END"
+)
+
+
+def batch_timings(scope_cte):
+    """只查询指定批次范围。派发事件缺失时使用真实受理或开跑时间。"""
+    return f"""
+SELECT b.receipt_id,
+MIN(COALESCE((SELECT MIN(e.occurred_at) FROM {EVENTS} e
+    WHERE e.execution_id=i.execution_id AND e.event_type='dispatching'
+    AND {identity_join('i', 'e')}), i.accepted_at, i.started_at)) AS started_at,
+CASE WHEN COUNT({INITIAL_FINISH})=COUNT(*)
+    THEN MAX({INITIAL_FINISH}) END AS first_finished_at
+FROM {scope_cte} b
+JOIN {MEMBERS} m ON b.batch_id=m.batch_id AND b.source_id=m.source_id
+    AND b.source_id COLLATE utf8mb4_bin=m.source_id
+LEFT JOIN {RUNS} i ON m.initial_execution_id=i.execution_id AND {identity_join('m', 'i')}
+GROUP BY b.receipt_id
+"""
 
 
 def db_time(value):
@@ -223,12 +256,23 @@ def aggregate_query(where):
     return f"{_aggregate_ctes(where)} SELECT * FROM board_batches"
 
 
-def batch_list_filter(filtered, has_members, *, include_unavailable=False):
+def batch_list_filter(
+    filtered,
+    has_members,
+    *,
+    include_unavailable=False,
+    dependency_status=None,
+):
     conditions = ["status=%s"] if filtered else []
     if has_members is not None:
         conditions.append(
             "member_count>0" if has_members else "member_count=0",
         )
+    if dependency_status == "none":
+        conditions.append("dependency_status IS NULL")
+    elif dependency_status in {"waiting", "ready", "exhausted"}:
+        # 枚举白名单直接拼接，避免改变统计与分页的参数顺序。
+        conditions.append(f"dependency_status='{dependency_status}'")
     if not conditions:
         return ""
     predicate = " AND ".join(conditions)
@@ -237,13 +281,25 @@ def batch_list_filter(filtered, has_members, *, include_unavailable=False):
     return f"WHERE {predicate}"
 
 
-def list_query(where, filtered, has_members=None, *, temporary=False):
+def list_query(
+    where,
+    filtered,
+    has_members=None,
+    *,
+    temporary=False,
+    dependency_status=None,
+):
     stats_filter = batch_list_filter(
         filtered,
         has_members,
         include_unavailable=True,
+        dependency_status=dependency_status,
     )
-    page_filter = batch_list_filter(filtered, has_members)
+    page_filter = batch_list_filter(
+        filtered,
+        has_members,
+        dependency_status=dependency_status,
+    )
     origin = "temp_queue" if temporary else "cron"
     origin_filter = (
         page_filter + " AND " if page_filter else "WHERE "
@@ -257,9 +313,12 @@ def list_query(where, filtered, has_members=None, *, temporary=False):
         f"FROM board_batches {stats_filter}), board_tab AS (SELECT * FROM board_batches {origin_filter}), "
         "board_tab_stats AS (SELECT COUNT(*) AS page_total FROM board_tab), board_page AS ("
         "SELECT * FROM board_tab "
-        "ORDER BY logical_fire_at DESC,batch_id DESC LIMIT %s OFFSET %s) "
-        "SELECT board_stats.*,board_tab_stats.page_total,board_page.* FROM board_stats CROSS JOIN board_tab_stats "
+        "ORDER BY logical_fire_at DESC,batch_id DESC LIMIT %s OFFSET %s), "
+        f"board_page_timings AS ({batch_timings('board_page')}) "
+        "SELECT board_stats.*,board_tab_stats.page_total,board_page.*,"
+        "timing.started_at,timing.first_finished_at FROM board_stats CROSS JOIN board_tab_stats "
         "LEFT JOIN board_page ON 1=1 "
+        "LEFT JOIN board_page_timings timing ON timing.receipt_id=board_page.receipt_id "
         "ORDER BY board_page.logical_fire_at DESC,board_page.batch_id DESC"
     )
 

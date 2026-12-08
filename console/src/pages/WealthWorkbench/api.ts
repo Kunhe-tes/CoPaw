@@ -75,6 +75,8 @@ interface PlanView {
   name: string;
   description?: string | null;
   sourceLabel?: string | null;
+  createdUserName?: string | null;
+  createdUserId?: string | null;
   periodStart?: string | null;
   periodEnd?: string | null;
   publishStatus: string;
@@ -202,6 +204,8 @@ function mapPlan(view: PlanView): Plan {
     name: view.name,
     desc: view.description ?? items[0]?.direction ?? "",
     source: view.sourceLabel ?? "我的关注",
+    createdUserName: view.createdUserName?.trim() || undefined,
+    createdUserId: view.createdUserId?.trim() || undefined,
     customers: 0,
     tasks: 0,
     rate: 0,

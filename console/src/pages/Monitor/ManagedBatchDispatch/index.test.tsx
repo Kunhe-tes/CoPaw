@@ -393,10 +393,88 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   });
   render(<ManagedBatchDispatchPage />);
   const row = await screen.findByRole("button", { name: /日报.*parent/ });
-  expect(within(row).getByText("provider / model")).toBeInTheDocument();
+  const model = within(row).getByText("provider / model");
+  expect(model.parentElement).toContainElement(within(row).getByText("parent"));
+  expect(model.nextElementSibling).toBe(within(row).getByText("计划 -"));
   expect(within(row).getByText("成功 2 个")).toBeInTheDocument();
   expect(within(row).getByText("失败 1 个")).toBeInTheDocument();
   expect(within(row).getByText("跳过／取消 1 个")).toBeInTheDocument();
+});
+
+it("原始批次时间在重跑期间仍显示，等待批次的历史时间为空", async () => {
+  const batch = {
+    batch_id: "retrying-batch",
+    job_id: "parent",
+    job_name: "补跑日报",
+    status: "running",
+    member_count: 3,
+    logical_fire_at: "2026-12-07T00:00:00",
+    created_at: "2026-12-07T00:00:15",
+    started_at: "2026-12-07T00:02:30",
+    first_finished_at: "2026-12-07T00:30:45",
+    finished_at: "2026-12-07T01:20:00",
+  };
+  const waiting = {
+    ...batch,
+    batch_id: "waiting-batch",
+    job_name: "等待日报",
+    status: "pending",
+    started_at: null,
+    first_finished_at: null,
+  };
+  api.batches.mockResolvedValue({
+    items: [batch, waiting],
+    total: 2,
+    stats: {},
+  });
+  api.detail.mockResolvedValue({ batch, members: [], events: [] });
+  render(<ManagedBatchDispatchPage />);
+  const item = within(await screen.findByRole("button", { name: /补跑日报/ }));
+  expect(item.queryByText(batch.batch_id)).not.toBeInTheDocument();
+  const plan = item.getByText("计划 2026-12-07 00:00:00");
+  expect(plan.parentElement).toContainElement(item.getByText("parent"));
+  expect(plan.parentElement?.lastElementChild).toBe(plan);
+  const callback = item.getByText("回调 2026-12-07 00:00:15");
+  expect(callback.parentElement?.firstElementChild).toBe(callback);
+  expect(item.getByText("开始 2026-12-07 00:02:30")).toBeInTheDocument();
+  expect(item.getByText("首次完成 2026-12-07 00:30:45")).toBeInTheDocument();
+  expect(item.getByText("结束 -")).toBeInTheDocument();
+  expect(item.queryByText(/01:20:00/)).toBeNull();
+  const pending = within(screen.getByRole("button", { name: /等待日报/ }));
+  expect(pending.getByText("- / -")).toBeInTheDocument();
+  expect(pending.getByText("开始 -")).toBeInTheDocument();
+  expect(pending.getByText("首次完成 -")).toBeInTheDocument();
+});
+
+it("等待依赖的批次只显示一个主状态，下次检查时间单独展示", async () => {
+  const batch = {
+    batch_id: "batch-dependency",
+    job_id: "parent",
+    job_name: "等数据的任务",
+    status: "pending",
+    dependency_status: "waiting",
+    dependency_next_check_at: "2026-12-03T08:20:00Z",
+    member_count: 3,
+    done_count: 0,
+    failed_count: 0,
+    completion_rate: 0,
+  };
+  api.batches.mockResolvedValue({ items: [batch], total: 1, stats: {} });
+  api.detail.mockResolvedValue({
+    batch,
+    members: [],
+    member_total: 3,
+    events: [],
+    event_total: 0,
+  });
+  render(<ManagedBatchDispatchPage />);
+  const row = within(
+    await screen.findByRole("button", { name: /等数据的任务/ }),
+  );
+  expect(row.getByText("等待依赖")).toBeVisible();
+  expect(row.queryByText("等待处理")).toBeNull();
+  expect(row.getByTitle(/^下次检查 /)).toHaveTextContent(/下次 \d\d:\d\d:\d\d/);
+  expect(row.getByText("0/3")).toBeVisible();
 });
 
 it("运行中批次只提示入口暂停，不误称已入队任务暂停", async () => {
@@ -426,7 +504,7 @@ it("运行中批次只提示入口暂停，不误称已入队任务暂停", asyn
   expect(screen.queryByText("后续调度已暂停")).toBeNull();
 });
 
-it("批次进入终态时在列表展示完成时间", async () => {
+it("批次终态在列表展示首次完成和当前结束，详情展示当前完成", async () => {
   const batch = {
     batch_id: "batch-done",
     job_id: "parent",
@@ -443,6 +521,7 @@ it("批次进入终态时在列表展示完成时间", async () => {
     logical_fire_at: "2026-11-25T01:00:00Z",
     physical_fire_at: "2026-11-25T00:59:00Z",
     created_at: "2026-11-25T01:00:05Z",
+    first_finished_at: "2026-11-25T01:10:00Z",
     finished_at: "2026-11-25T01:20:00Z",
     dispatch_paused: false,
     batch_paused: false,
@@ -466,8 +545,12 @@ it("批次进入终态时在列表展示完成时间", async () => {
     event_total: 0,
   });
   render(<ManagedBatchDispatchPage />);
-  // 列表行与详情信息条各展示一处完成时间。
-  expect(await screen.findAllByText(/^完成 /)).toHaveLength(2);
+  const row = within(
+    await screen.findByRole("button", { name: /日报.*parent/ }),
+  );
+  expect(row.getByText(/^首次完成 .*:10:00$/)).toBeInTheDocument();
+  expect(row.getByText(/^结束 .*:20:00$/)).toBeInTheDocument();
+  expect(await screen.findByText(/^完成 .*:20:00$/)).toBeInTheDocument();
 });
 
 it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async () => {
@@ -522,7 +605,20 @@ it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async ()
   const row = matches.map((node) => node.closest("button")).find(Boolean);
   expect(row).not.toBeNull();
   fireEvent.contextMenu(row as HTMLElement);
-  fireEvent.click(await screen.findByText("关注 L4"));
+  const menu = await screen.findByRole("menu", { name: "右键测试任务" });
+  const priority = within(menu).getByRole("menuitem", { name: "设置优先级" });
+  expect(within(menu).getAllByRole("menuitem")).toHaveLength(2);
+  expect(screen.queryByRole("menuitem", { name: "关注 L4" })).toBeNull();
+  fireEvent.mouseEnter(priority);
+  expect(
+    within(
+      await screen.findByRole("menuitem", { name: /不关注/ }),
+    ).getByLabelText("当前等级"),
+  ).toBeInTheDocument();
+  expect(
+    within(menu).getByRole("menuitem", { name: /设置占用 Worker 比例.*100%/ }),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("menuitem", { name: "关注 L4" }));
   await waitFor(() =>
     expect(api.follow).toHaveBeenCalledWith("bank", "batch-ctx", 4),
   );
@@ -539,7 +635,9 @@ it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async ()
     key: "F10",
     shiftKey: true,
   });
-  fireEvent.click(await screen.findByText("最大占用 Worker 比例…"));
+  fireEvent.click(
+    await screen.findByRole("menuitem", { name: /设置占用 Worker 比例/ }),
+  );
   const input = await screen.findByLabelText("最大占用 Worker 比例");
   expect(input).toHaveValue("100");
   fireEvent.change(input, { target: { value: "37" } });

@@ -5,11 +5,13 @@ from .executions import RUN_TABLE
 from .batch_worker_ratio import BATCH_LINK, EXECUTION_LINK, PARENT_FIELDS
 from .operations import IDENTITY_FIELDS, utc_now
 from .run_accounting import (
+    RUN_NOT_IN_PAUSED_BATCH_SQL,
     direct_dispatch_sql,
     occupied_run_sql,
     standalone_direct_sql,
 )
 from .date_policy import BEIJING
+from .dependency_gate import DEPENDENCY_BLOCKED_SQL
 from .temp_queue_control import CLAIMABLE_SQL, GENERATION, WATERMARK
 from datetime import timezone
 
@@ -88,17 +90,14 @@ def _base(running, now=None, *, direct=False, with_parent=False):
     params = [timestamp]
     if not running:
         sql += f" AND {CLAIMABLE_SQL}"
+        sql += (
+            " AND (r.status NOT IN ('queued','dispatch_failed') "
+            f"OR NOT {DEPENDENCY_BLOCKED_SQL})"
+        )
         direction = "" if direct else "NOT "
         sql += f" AND {direction}{direct_dispatch_sql('r')}"
         # 两条派发路径均须在分页前排除已暂停的批次。
-        sql += (
-            " AND (r.status='accepted' OR NOT EXISTS ("
-            "SELECT 1 FROM swe_cron_managed_trigger_receipts p "
-            "JOIN swe_cron_managed_batch_members pm ON pm.batch_id=p.batch_id AND pm.source_id=p.source_id "
-            "WHERE pm.current_execution_id=r.execution_id "
-            "AND p.source_id=r.source_id AND p.kind='batch' "
-            "AND p.status='accepted' AND p.batch_paused=1))"
-        )
+        sql += f" AND (r.status='accepted' OR {RUN_NOT_IN_PAUSED_BATCH_SQL})"
         sql += f" AND (r.not_before_at<=%s OR r.not_before_at IS NULL OR {INVALIDATED})"
         today = moment.astimezone(BEIJING).date().isoformat()
         params.extend((timestamp, today, today))
@@ -178,6 +177,7 @@ class ManagedWorkQuery:
         attempted=(),
         limit=None,
         with_parent=False,
+        pool_full=False,
     ):
         now = utc_now()
         sql, params = _base(
@@ -204,7 +204,10 @@ class ManagedWorkQuery:
                 f"r.{name}=%s" for name in SCOPE_FIELDS
             )
             params.extend(scope[name] for name in SCOPE_FIELDS)
-        if full_parents:
+        if pool_full:
+            sql += f" AND (r.status NOT IN ('queued','dispatch_failed') OR {INVALIDATED})"
+            params.extend((today, today))
+        elif full_parents:
             keys = ",".join("(%s,%s,%s,%s)" for _ in full_parents)
             identity = ",".join(
                 f"{field} COLLATE utf8mb4_bin"

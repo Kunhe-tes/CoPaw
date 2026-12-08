@@ -13,6 +13,7 @@ import {
   buildTaskTree,
   calendarDate,
   calendarRange,
+  planCreator,
   planFrequency,
   planPublishLabel,
   planScheduledOn,
@@ -216,6 +217,9 @@ export function Calendar({
                           <div className={styles.calendarEventTooltip}>
                             <div>规划名称：{p.name}</div>
                             <div>经营场景：{sceneNames}</div>
+                            {dimension === "month" && (
+                              <div>创建人：{planCreator(p)}</div>
+                            )}
                             <div>执行频率：{planFrequency(p)}</div>
                             <div>{planPublishLabel(p)} · 点击查看详情</div>
                           </div>
@@ -259,6 +263,8 @@ export function Calendar({
                           )}
                           {dimension === "week" && (
                             <small>
+                              <span>创建人：{planCreator(p)}</span>
+                              <br />
                               {p.source} · {stat?.customers ?? "--"} 位目标客户
                               <br />
                               已生成 {stat?.tasks ?? "--"} 项任务

@@ -636,6 +636,12 @@
     font-size: 16px;
     font-weight: 650;
   }
+  .planSender {
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 400;
+    overflow-wrap: anywhere;
+  }
   .planDesc {
     font-size: 13px;
     color: var(--text);
@@ -662,6 +668,9 @@
   .metric strong {
     font-size: 15px;
     font-weight: 550;
+  }
+  .creatorMetric strong {
+    overflow-wrap: anywhere;
   }
   .progressLine {
     display: flex;
@@ -1903,8 +1912,8 @@
   @media (min-width: 1700px) {
     .planRow {
       // 恢复任务执行率后调整回来
-      // grid-template-columns: 32px 105px minmax(260px, 1fr) 105px 110px 170px 130px 206px;
-      grid-template-columns: 32px 105px minmax(260px, 1fr) 120px 120px 180px 206px;
+      // grid-template-columns: 32px 105px minmax(260px, 1fr) 100px 105px 110px 170px 130px 206px;
+      grid-template-columns: 32px 105px minmax(260px, 1fr) 100px 120px 120px 180px 206px;
       min-height: 94px;
     }
     .planTitle {

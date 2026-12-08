@@ -1,0 +1,20 @@
+.menu {
+  width: min(248px, calc(100vw - 24px));
+}
+
+.menu,
+.priority {
+  [role="menuitem"]:focus-visible {
+    outline: 2px solid var(--console-management-primary, #3769fc);
+    outline-offset: -2px;
+  }
+
+  .current {
+    background: var(--console-management-primary-soft, #eef4ff);
+  }
+}
+
+.ratio {
+  color: var(--console-management-text-secondary, #4b5563);
+  font-variant-numeric: tabular-nums;
+}

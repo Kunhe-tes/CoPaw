@@ -6,7 +6,7 @@ from datetime import timezone
 from .executions import RUN_TABLE
 from .operations import IDENTITY_FIELDS
 from .settlement import ExecutionSettlement, WORKER_RUN
-from .run_accounting import occupied_run_sql
+from .run_accounting import RUN_NOT_IN_PAUSED_BATCH_SQL, occupied_run_sql
 from .failure_policy import worker_history_join_sql, worker_model_failure_sql
 
 METRICS = (
@@ -17,6 +17,11 @@ METRICS = (
     "failure_count",
     "subtask_success_count",
     "subtask_failure_count",
+)
+PENDING_RUN_SQL = (
+    "(r.status IN ('queued','dispatch_failed') "
+    "AND (r.not_before_at IS NULL OR r.not_before_at<=%s) "
+    f"AND {RUN_NOT_IN_PAUSED_BATCH_SQL})"
 )
 
 
@@ -61,9 +66,7 @@ class ManagedCapacityFeedback:
             "SELECT DISTINCT r.source_id,r.provider_id,r.model_id "
             f"FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {joins} "
             f"WHERE d.management_owner='scheduler' AND {WORKER_RUN} "
-            "AND ((r.status IN ('queued','dispatch_failed') "
-            "AND (r.not_before_at IS NULL OR r.not_before_at<=%s)) "
-            f"OR {occupied_run_sql('r')}) "
+            f"AND ({PENDING_RUN_SQL} OR {occupied_run_sql('r')}) "
             + source_sql
             + " ORDER BY r.source_id,r.provider_id,r.model_id",
             params,
@@ -80,8 +83,7 @@ class ManagedCapacityFeedback:
         clause, params = _scope_filter(scope)
         start, now = _utc_text(since), _utc_text(now_utc)
         state = await self.db.fetch_one(
-            "SELECT SUM(CASE WHEN r.status IN ('queued','dispatch_failed') "
-            "AND (r.not_before_at IS NULL OR r.not_before_at<=%s) THEN 1 ELSE 0 END) AS pending_count, "
+            f"SELECT SUM(CASE WHEN {PENDING_RUN_SQL} THEN 1 ELSE 0 END) AS pending_count, "
             "SUM(CASE WHEN r.status='dispatching' THEN 1 ELSE 0 END) AS claimed_count, "
             "SUM(CASE WHEN r.status IN ('accepted','running') OR "
             "(r.status='success' AND r.settled_status IS NULL) THEN 1 ELSE 0 END) AS running_count "

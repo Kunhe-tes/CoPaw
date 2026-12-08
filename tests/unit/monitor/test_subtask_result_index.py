@@ -2,6 +2,7 @@
 """Tests for cron subtask result indexing."""
 
 import asyncio
+import sqlite3
 from datetime import datetime
 
 from monitor.app.services.subtask import query_service as query_service_module
@@ -377,3 +378,90 @@ def test_batch_update_queries_and_masks_missing_customer_name(monkeypatch):
 
     insert_calls = _result_index_batch_insert_calls(db)
     assert insert_calls[0][1][0][5] == "C***********e"
+
+
+class SqliteSubtaskDb:
+    def __init__(self, connection):
+        self.connection = connection
+
+    async def fetch_all(self, sql, params=None):
+        return [
+            dict(row)
+            for row in self.connection.execute(sql.replace("%s", "?"), params)
+        ]
+
+
+def test_success_lists_require_success_plan_in_same_trace():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.execute(
+            """CREATE TABLE swe_cron_subtasks (
+                id INTEGER, trace_id TEXT, task_id TEXT, filename TEXT,
+                task_type TEXT, custuid TEXT, cust_nm TEXT, bbk_org_id TEXT,
+                template_id INTEGER, result_id TEXT, status TEXT, created_at TEXT,
+                has_plan_task INTEGER NOT NULL DEFAULT 1
+            )""",
+        )
+        cases = [
+            ("plan-only", "plan", "SUC", 1, "doc", 1),
+            ("list-only", "list", "SUC", 1, "doc", 0),
+            ("list-only-default", "list", "SUC", 1, "doc", 1),
+            ("both", "list", "SUC", 1, "list-doc", 1),
+            ("both", "plan", "SUC", 1, "plan-doc", 1),
+            ("failed-plan", "list", "SUC", 1, "doc", 1),
+            ("failed-plan", "plan", "FAIL", 1, "doc", 1),
+            ("pending-plan", "list", "SUC", 1, "doc", 1),
+            ("pending-plan", "plan", None, 1, "doc", 1),
+            ("unindexed-plan", "list", "SUC", 1, "doc", 1),
+            ("unindexed-plan", "plan", "SUC", None, None, 1),
+            ("failed-list", "list", "FAIL", 1, "doc", 1),
+            ("failed-list", "plan", "SUC", 1, "doc", 1),
+        ]
+        for number, (
+            trace,
+            kind,
+            status,
+            template,
+            result,
+            has_plan,
+        ) in enumerate(
+            cases,
+        ):
+            connection.execute(
+                """INSERT INTO swe_cron_subtasks
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    number,
+                    trace,
+                    str(number),
+                    "result.html",
+                    kind,
+                    "customer",
+                    "Customer",
+                    "772",
+                    template,
+                    result,
+                    status,
+                    "2026-12-01 00:00:00",
+                    has_plan,
+                ),
+            )
+        grouped = asyncio.run(
+            QueryService(
+                db=SqliteSubtaskDb(connection),
+            )._get_success_subtasks_for_traces(
+                list(dict.fromkeys(case[0] for case in cases)),
+            ),
+        )
+        assert {
+            trace: {row["task_type"] for row in rows}
+            for trace, rows in grouped.items()
+        } == {
+            "plan-only": {"plan"},
+            "list-only": {"list"},
+            "both": {"list", "plan"},
+            "failed-list": {"plan"},
+        }
+    finally:
+        connection.close()

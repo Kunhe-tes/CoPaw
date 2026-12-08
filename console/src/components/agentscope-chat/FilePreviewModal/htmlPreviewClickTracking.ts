@@ -1,3 +1,4 @@
+import { message } from "antd";
 import type {
   HtmlTrackerPayloadType,
   HtmlPreviewTemplateType,
@@ -57,13 +58,13 @@ function extractTemplateIdFromUrl(url: string): string | null {
   const match = url.match(TEMPLATE_ID_REGEX);
   return match ? match[1] : null;
 }
-const CUSTOMER_NAME_HEADER_PATTERN = /^(kh姓名|kh名称|姓名)$/;
+const CUSTOMER_NAME_HEADER_PATTERN = /^(客户姓名|客户名称|姓名)$/;
 const CUSTOMER_INFO_ALLOWED_KEYS = new Set([
   "customer_id",
   "customer_name",
   "name",
-  "kh姓名",
-  "kh名称",
+  "客户姓名",
+  "客户名称",
   "姓名",
 ]);
 
@@ -261,8 +262,8 @@ function getCustomerIdentity(customerInfo: Record<string, string> | null) {
     customerName:
       info.name ||
       info.customer_name ||
-      info["kh姓名"] ||
-      info["kh名称"] ||
+      info["客户姓名"] ||
+      info["客户名称"] ||
       info["姓名"] ||
       null,
   };
@@ -325,7 +326,9 @@ export function buildHtmlPreviewClickPayload(
   if (!buttonId && !buttonName && !buttonText) {
     return null;
   }
-  const template_type: HtmlPreviewTemplateType = metadata.rootTemplateId ? 'sub' : 'main';
+  const template_type: HtmlPreviewTemplateType = metadata.rootTemplateId
+    ? "sub"
+    : "main";
   return {
     cron_task_id: metadata.cronTaskId || null,
     cron_task_name: metadata.cronTaskName || null,
@@ -347,7 +350,7 @@ export function buildHtmlPreviewClickPayload(
     event_type: "button_click",
     template_type: metadata.templateType || template_type,
     page_source: metadata.pageSource || 'default',
-    platform_source: metadata.platformSource || 'default',
+    platform_source: metadata.platformSource || 'default'
   };
 }
 
@@ -407,6 +410,10 @@ export function buildHtmlPreviewListSnapshotPayload(
   };
 }
 
+export interface HtmlPreviewGenerateHtmlParams {
+  resultId: string;
+}
+
 export function attachHtmlPreviewClickTracker(params: {
   iframe: HTMLIFrameElement;
   metadata: HtmlPreviewClickMetadata;
@@ -414,6 +421,11 @@ export function attachHtmlPreviewClickTracker(params: {
   listSnapshotReporter?: HtmlPreviewListSnapshotReporter;
   onOpenNestedPreview?: (preview: NestedHtmlPreviewRequest) => void;
   getTemplateName?: (templateId: number) => string | undefined;
+  /** 动态渲染链接：打开嵌套预览前触发生成报告接口；
+   * 返回 needsGeneration=true 表示报告需后台重新生成，应提示用户且不打开嵌套预览 */
+  triggerHtmlGeneration?: (
+    payload: HtmlPreviewGenerateHtmlParams,
+  ) => Promise<{ needsGeneration: boolean } | null>;
 }): () => void {
   const doc = params.iframe.contentDocument;
   const view = doc?.defaultView;
@@ -422,13 +434,13 @@ export function attachHtmlPreviewClickTracker(params: {
   }
 
   // 屏蔽「随手改」SnapEdit 可视化编辑器页面（snap-editor/snapHtmlEditor.ts 生成，含 #shell/#blockBar 外壳）的点击埋点
-  if (
-    doc.querySelector("#blockBar") ||
-    doc.querySelector("#shell") ||
-    doc.querySelector("#aiPanel")
-  ) {
-    return () => { };
-  }
+  if (
+    doc.querySelector("#blockBar") ||
+    doc.querySelector("#shell") ||
+    doc.querySelector("#aiPanel")
+  ) {
+    return () => { };
+  }
 
   if (params.listSnapshotReporter) {
     const snapshotPayload = buildHtmlPreviewListSnapshotPayload(
@@ -448,30 +460,31 @@ export function attachHtmlPreviewClickTracker(params: {
     }
   }
 
-  const handleClick = (event: MouseEvent) => {
+  // 从点击事件中解析出可点击元素；导航栏（.nav-item）点击返回 null
+  const resolveClickedElement = (
+    event: MouseEvent,
+  ): HTMLElement | null => {
     const target = event.target;
     if (!(target instanceof view.Element)) {
-      return;
+      return null;
     }
-
     const element = target.closest(CLICKABLE_SELECTOR);
     if (!(element instanceof view.HTMLElement)) {
-      return;
+      return null;
     }
-
     // 导航栏点击事件不记录
     if (element.closest(".nav-item")) {
-      return;
+      return null;
     }
+    return element;
+  };
 
-    const payload = buildHtmlPreviewClickPayload(
-      element,
-      params.metadata,
-    );
+  // 上报点击埋点（异步，不阻断后续流程）
+  const reportClickEvent = (element: HTMLElement) => {
+    const payload = buildHtmlPreviewClickPayload(element, params.metadata);
     if (!payload) {
-      return;
+      return null;
     }
-
     try {
       void Promise.resolve(params.reporter(payload)).catch((error) => {
         console.warn("Failed to record HTML preview click:", error);
@@ -479,56 +492,186 @@ export function attachHtmlPreviewClickTracker(params: {
     } catch (error) {
       console.warn("Failed to record HTML preview click:", error);
     }
+    return payload;
+  };
+
+  // 解析嵌套预览链接目标信息（URL、文件名、客户信息、resultId）
+  const resolveNestedPreviewTarget = (
+    element: HTMLElement,
+    nestedPreviewLink: Element | null,
+  ): {
+    url: string;
+    fileName: string;
+    customerInfo: Record<string, string> | null;
+    resultId: string | null;
+  } | null => {
+    const anchor = element.closest("a");
+    if (anchor && isDynamicRenderLink(anchor)) {
+      // 动态渲染链接：从 href 中提取 URL 并获取模板名称
+      const href = anchor.getAttribute("href") || anchor.href;
+      const templateId = extractTemplateIdFromUrl(href);
+      const fileName =
+        href.split("?")[0]?.split("/").pop() || "preview.html";
+      let resultId: string | null = null;
+      try {
+        const urlObj = new URL(href);
+        resultId =
+          anchor.getAttribute("data-result-id") ||
+          urlObj.searchParams.get("resultId") ||
+          null;
+      } catch {
+        resultId = extractResultIdFromUrl(href);
+      }
+      // 如果提供了 getTemplateName 回调，使用它获取模板名称
+      const previewFileName =
+        (templateId &&
+          params.getTemplateName &&
+          params.getTemplateName(parseInt(templateId, 10))) ||
+        fileName;
+      return {
+        url: href,
+        fileName: previewFileName,
+        customerInfo: getCustomerInfo(element),
+        resultId,
+      };
+    }
+
+    if (
+      nestedPreviewLink instanceof view.HTMLAnchorElement &&
+      nestedPreviewLink.href
+    ) {
+      // data-preview-modal 属性链接
+      const url = resolveNestedPreviewUrl(
+        nestedPreviewLink,
+        params.metadata,
+      );
+      return {
+        url,
+        fileName: getFileNameFromUrl(url),
+        customerInfo: null,
+        resultId: null,
+      };
+    }
+
+    return null;
+  };
+
+
+  // 打开嵌套预览
+  const openNestedPreview = (
+    target: {
+      url: string;
+      fileName: string;
+      customerInfo: Record<string, string> | null;
+      resultId: string | null;
+    },
+    payload: HtmlTrackerPayloadType,
+  ) => {
+    params.onOpenNestedPreview?.({
+      fileUrl: target.url,
+      fileName: target.fileName,
+      listKey: payload.list_key || getListKey(params.metadata),
+      listName: payload.list_name || getListName(params.metadata),
+      customerInfo: payload.customer_info || null,
+      custUid: target.customerInfo?.customer_id || null,
+    });
+  };
+
+  // 正在等待 generate-html 接口返回的元素集合，用于防止重复点击
+  const pendingGenerationElements = new Set<HTMLElement>();
+
+  // 给元素设置/移除 loading 态样式（降低透明度 + 禁用指针样式）
+  const setLoadingState = (element: HTMLElement, loading: boolean) => {
+    if (loading) {
+      pendingGenerationElements.add(element);
+      element.dataset.generating = "true";
+      element.style.opacity = "0.6";
+      element.style.pointerEvents = "none";
+    } else {
+      pendingGenerationElements.delete(element);
+      delete element.dataset.generating;
+      element.style.removeProperty("opacity");
+      element.style.removeProperty("pointer-events");
+    }
+  };
+
+  // 动态渲染链接：先调用 /cust-business/cust/generate-html 检查/触发生成，
+  // 请求期间给点击元素加 loading 态并防止重复点击，并展示外层全局 loading（antd message）；
+  // 若接口返回 data.templateId 有效值（needsGeneration=true），说明该经营方案
+  // 尚未生成、需后台重新生成，仅弹出提示且不打开嵌套预览；其余情况打开嵌套预览
+  const openNestedPreviewAfterGeneration = (
+    clickedElement: HTMLElement,
+    target: {
+      url: string;
+      fileName: string;
+      customerInfo: Record<string, string> | null;
+      resultId: string | null;
+    },
+    payload: HtmlTrackerPayloadType,
+  ) => {
+    if (!params.triggerHtmlGeneration || !target.resultId) {
+      openNestedPreview(target, payload);
+      return;
+    }
+
+    // 请求期间禁用点击元素并防止重复点击
+    setLoadingState(clickedElement, true);
+    // 展示外层全局 loading（antd message），接口返回后关闭
+    const hideLoading = message.loading("正在为您生成报告，请稍候…", 0);
+    void params
+      .triggerHtmlGeneration({ resultId: target.resultId })
+      .then((result) => {
+        if (result?.needsGeneration) {
+          message.info("正在为您生成报告，预计3-5分钟完成。请稍后返回查看！");
+          return;
+        }
+        openNestedPreview(target, payload);
+      })
+      .catch((error) => {
+        console.warn("Failed to generate HTML preview:", error);
+        openNestedPreview(target, payload);
+      })
+      .finally(() => {
+        hideLoading();
+        setLoadingState(clickedElement, false);
+      });
+  };
+
+  const handleClick = (event: MouseEvent) => {
+    const element = resolveClickedElement(event);
+    if (!element) {
+      return;
+    }
+
+    // generate-html 请求进行中：阻止重复点击
+    if (pendingGenerationElements.has(element)) {
+      event.preventDefault();
+      return;
+    }
+
+    const payload = reportClickEvent(element);
+    if (!payload) {
+      return;
+    }
 
     // 处理嵌套预览 - 支持两种方式：
     // 1. 带 data-preview-modal="true" 属性的链接
     // 2. URL 中包含 resultId 和 templateId 的动态渲染链接
+    if (!params.onOpenNestedPreview) {
+      return;
+    }
+
     const nestedPreviewLink = element.closest(NESTED_PREVIEW_SELECTOR);
-    const isDynamicRender = element.closest("a") && isDynamicRenderLink(element.closest("a")!);
+    const target = resolveNestedPreviewTarget(element, nestedPreviewLink);
+    if (!target) {
+      return;
+    }
 
-    if (
-      params.onOpenNestedPreview &&
-      ((nestedPreviewLink instanceof view.HTMLAnchorElement &&
-        nestedPreviewLink.href) ||
-        isDynamicRender)
-    ) {
-      let nestedPreviewUrl: string;
-      let previewFileName: string;
-      let customerInfo: Record<string, string> | null;
-
-      if (isDynamicRender) {
-        // 动态渲染链接：从 href 中提取 URL 并获取模板名称
-        const anchorElement = element.closest("a")!;
-        const href = anchorElement.getAttribute("href") || anchorElement.href;
-        const templateId = extractTemplateIdFromUrl(href);
-        nestedPreviewUrl = href;
-        previewFileName = href.split("?")[0]?.split("/").pop() || "preview.html";
-
-        // 如果提供了 getTemplateName 回调，使用它获取模板名称
-        if (templateId && params.getTemplateName) {
-          previewFileName = params.getTemplateName(parseInt(templateId, 10)) || previewFileName;
-        }
-        // 查找
-        customerInfo = getCustomerInfo(element);
-        console.log('customerInfo', customerInfo);
-      } else {
-        // data-preview-modal 属性链接
-        nestedPreviewUrl = resolveNestedPreviewUrl(
-          nestedPreviewLink as HTMLAnchorElement,
-          params.metadata,
-        );
-        previewFileName = getFileNameFromUrl(nestedPreviewUrl);
-      }
-
-      event.preventDefault();
-      params.onOpenNestedPreview({
-        fileUrl: nestedPreviewUrl,
-        fileName: previewFileName,
-        listKey: payload.list_key || getListKey(params.metadata),
-        listName: payload.list_name || getListName(params.metadata),
-        customerInfo: payload.customer_info || null,
-        custUid: customerInfo?.customer_id || null,
-      });
+    event.preventDefault();
+    if (target.resultId) {
+      openNestedPreviewAfterGeneration(element, target, payload);
+    } else {
+      openNestedPreview(target, payload);
     }
   };
 
@@ -564,7 +707,9 @@ export function buildHtmlPreviewExposurePayload(
   if (!metadata.sectionName) {
     return null;
   }
-  const template_type: HtmlPreviewTemplateType = metadata.rootTemplateId ? 'sub' : 'main';
+  const template_type: HtmlPreviewTemplateType = metadata.rootTemplateId
+    ? "sub"
+    : "main";
   return {
     cron_task_id: metadata.cronTaskId || null,
     cron_task_name: metadata.cronTaskName || null,
@@ -625,7 +770,7 @@ export function attachHtmlPreviewExposureTracker(
 
         if (isEffectivelyExposed(entry)) {
           if (!state.reported) {
-            if(state.timer){
+            if (state.timer) {
               clearTimeout(state.timer);
             }
             state.timer = setTimeout(() => {
@@ -646,7 +791,6 @@ export function attachHtmlPreviewExposureTracker(
     },
     { threshold: [0, 0.1, 0.2, 0.3, 0.4, EXPOSURE_THRESHOLD] }
   );
-
 
   if (elements.length > 0) {
     elements.forEach((el) => {
@@ -684,7 +828,9 @@ export function buildHtmlPreviewLoadPayload(
 ): HtmlTrackerPayloadType | null {
   const customerInfo = metadata.defaultCustomerInfo || null;
   const customerIdentity = getCustomerIdentity(customerInfo);
-  const template_type: HtmlPreviewTemplateType = metadata.rootTemplateId ? 'sub' : 'main';
+  const template_type: HtmlPreviewTemplateType = metadata.rootTemplateId
+    ? "sub"
+    : "main";
 
   return {
     cron_task_id: metadata.cronTaskId || null,

@@ -14,6 +14,19 @@ import {
 } from "antd";
 import { useTranslation } from "react-i18next";
 import isEqual from "lodash/isEqual";
+import {
+  ChevronRight,
+  Clock3,
+  FileText,
+  Gauge,
+  MessageSquareText,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  SlidersHorizontal,
+  Wrench,
+  type LucideIcon,
+} from "lucide-react";
 
 import { PageHeader } from "@/components/PageHeader";
 import { useAppMessage } from "@/hooks/useAppMessage";
@@ -62,23 +75,45 @@ import type {
   LlmRateLimiterConfig,
   ModelCallPolicyConfigKey,
 } from "./registry";
-import {
-  CapabilityGrid,
-  ConfigDetailDrawer,
-  SystemPromptSegments,
-} from "./components";
+import { SystemPromptSegments } from "./components";
 import { SourceToolLibrary } from "./SourceToolLibrary";
 import { CronUnreadPauseBranches } from "./CronUnreadPauseBranches";
 import {
   addPromptSegment,
   buildCapabilitySummaries,
-  filterCapabilitySummaries,
   movePromptSegment,
   removePromptSegment,
-  type CapabilityFilter,
   type CapabilityId,
 } from "./workbench";
 import styles from "./index.module.less";
+
+type ConfigSectionId = CapabilityId | "tools";
+
+const CONFIG_SECTION_ORDER: readonly CapabilityId[] = [
+  "model",
+  "conversation",
+  "cron",
+  "output",
+  "safety",
+];
+
+const CONFIG_SECTION_ICONS: Record<ConfigSectionId, LucideIcon> = {
+  model: Gauge,
+  conversation: MessageSquareText,
+  cron: Clock3,
+  output: FileText,
+  safety: ShieldCheck,
+  tools: Wrench,
+};
+
+const CONFIG_SECTION_LABELS: Record<ConfigSectionId, string> = {
+  model: "模型调用策略",
+  conversation: "系统提示词",
+  cron: "定时任务",
+  output: "工具输出控制",
+  safety: "安全与通知",
+  tools: "工具库",
+};
 
 function formatUpdatedAt(value?: string | null): string {
   if (!value) {
@@ -119,10 +154,8 @@ export default function SystemConfigPage() {
   const [record, setRecord] =
     useState<CurrentSourceSystemConfigResponse | null>(null);
   const [draftConfig, setDraftConfig] = useState<SourceSystemConfig>({});
-  const [capabilityFilter, setCapabilityFilter] =
-    useState<CapabilityFilter>("all");
   const [selectedCapabilityId, setSelectedCapabilityId] =
-    useState<CapabilityId | null>(null);
+    useState<ConfigSectionId>("model");
   const [promptSegments, setPromptSegments] = useState<string[]>([]);
   const [databaseGuardDisablePending, setDatabaseGuardDisablePending] =
     useState(false);
@@ -664,42 +697,79 @@ export default function SystemConfigPage() {
     draftConfig,
     effectiveConfig: effectiveConfigPayload ?? {},
   });
-  const visibleCapabilitySummaries = filterCapabilitySummaries(
-    capabilitySummaries,
-    capabilityFilter,
-  );
   const selectedCapability =
     capabilitySummaries.find(
       (summary) => summary.id === selectedCapabilityId,
     ) ?? null;
   const drawerEditor =
     selectedCapabilityId === "conversation" ? (
-      <SystemPromptSegments
-        disabled={formDisabled}
-        prompts={systemPromptInjections}
-        onAdd={() =>
-          handleSystemPromptInjectionsChange(
-            addPromptSegment(systemPromptInjections),
-          )
-        }
-        onChange={(index, value) =>
-          handleSystemPromptInjectionsChange(
-            systemPromptInjections.map((prompt, promptIndex) =>
-              promptIndex === index ? value : prompt,
-            ),
-          )
-        }
-        onMove={(index, direction) =>
-          handleSystemPromptInjectionsChange(
-            movePromptSegment(systemPromptInjections, index, direction),
-          )
-        }
-        onRemove={(index) =>
-          handleSystemPromptInjectionsChange(
-            removePromptSegment(systemPromptInjections, index),
-          )
-        }
-      />
+      <div className={styles.drawerEditor}>
+        <section className={styles.drawerSettingSection}>
+          <div className={styles.drawerSettingSectionHeader}>
+            <span>对话功能</span>
+            <span>3 项设置</span>
+          </div>
+          {CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES.filter(
+            (definition) =>
+              definition.key.startsWith("feature_switches.") &&
+              definition.key !==
+                "feature_switches.database_access_guard_enabled",
+          ).map((definition) => (
+            <div key={definition.key} className={styles.switchRow}>
+              <div className={styles.switchCopy}>
+                <span className={styles.switchTitle}>{definition.title}</span>
+                <span className={styles.switchDescription}>
+                  {definition.description}
+                </span>
+              </div>
+              <Switch
+                checked={readRegisteredSwitchValue(draftConfig, definition)}
+                disabled={formDisabled}
+                onChange={(checked) =>
+                  handleSwitchChange(definition.key, checked)
+                }
+              />
+            </div>
+          ))}
+        </section>
+        <section className={styles.drawerSettingSection}>
+          <div className={styles.drawerSettingSectionHeader}>
+            <span>系统提示词注入</span>
+            <span>{systemPromptInjections.length} 个片段</span>
+          </div>
+          <div className={styles.promptSectionBody}>
+            <p className={styles.toolResultIntro}>
+              配置当前系统运行时固定追加到对话的系统提示词，保存时自动去除空段和重复段。
+            </p>
+            <SystemPromptSegments
+              disabled={formDisabled}
+              prompts={systemPromptInjections}
+              onAdd={() =>
+                handleSystemPromptInjectionsChange(
+                  addPromptSegment(systemPromptInjections),
+                )
+              }
+              onChange={(index, value) =>
+                handleSystemPromptInjectionsChange(
+                  systemPromptInjections.map((prompt, promptIndex) =>
+                    promptIndex === index ? value : prompt,
+                  ),
+                )
+              }
+              onMove={(index, direction) =>
+                handleSystemPromptInjectionsChange(
+                  movePromptSegment(systemPromptInjections, index, direction),
+                )
+              }
+              onRemove={(index) =>
+                handleSystemPromptInjectionsChange(
+                  removePromptSegment(systemPromptInjections, index),
+                )
+              }
+            />
+          </div>
+        </section>
+      </div>
     ) : selectedCapabilityId === "safety" ? (
       <div className={styles.drawerEditor}>
         <section className={styles.drawerSettingSection}>
@@ -765,7 +835,7 @@ export default function SystemConfigPage() {
             <Tag color={queryRetryState.explicit ? "green" : "blue"}>
               {queryRetryState.explicit
                 ? "当前系统显式覆盖"
-                : "继承 Agent 配置"}
+                : "继承 Agent 运行配置"}
             </Tag>
           </div>
           {queryRetryState.explicit ? (
@@ -826,7 +896,7 @@ export default function SystemConfigPage() {
             <Tag color={llmRateLimiterState.explicit ? "green" : "blue"}>
               {llmRateLimiterState.explicit
                 ? "当前系统显式覆盖"
-                : "继承 Agent 配置"}
+                : "继承 Agent 运行配置"}
             </Tag>
           </div>
           {llmRateLimiterState.explicit ? (
@@ -991,6 +1061,10 @@ export default function SystemConfigPage() {
     ) : selectedCapabilityId === "output" ? (
       <div className={styles.drawerEditor}>
         <section className={styles.toolOutputSection}>
+          <p className={styles.toolResultIntro}>
+            recent_max_bytes 同时控制新产生和近期的工具输出；old_max_bytes
+            仅控制历史工具输出。
+          </p>
           <div className={styles.switchRow}>
             <span className={styles.switchTitle}>启用工具结果压缩</span>
             <Switch
@@ -1091,28 +1165,72 @@ export default function SystemConfigPage() {
 
   return (
     <div className={styles.systemConfigPage}>
-      <PageHeader
-        parent={t("nav.systemSettings")}
-        current={t("nav.currentSourceConfig", {
-          defaultValue: "系统特性配置",
-        })}
-        subRow={
-          <Space size={8}>
-            <Tag color="blue">{activeSourceId}</Tag>
-            {record ? (
-              <Tag color={record.is_default ? "default" : "gold"}>
-                {record.is_default
-                  ? t("sourceSystemConfigPage.defaultState", {
-                      defaultValue: "继承默认值",
-                    })
-                  : t("sourceSystemConfigPage.overrideState", {
-                      defaultValue: "存在显式覆盖",
-                    })}
-              </Tag>
-            ) : null}
-          </Space>
-        }
-      />
+      <div className={styles.pageHeading}>
+        <div className={styles.pageHeadingMain}>
+          <div className={styles.pageHeadingIcon} aria-hidden="true">
+            <SlidersHorizontal size={16} />
+          </div>
+          <nav
+            className={styles.breadcrumbTrail}
+            aria-label="系统特性配置页面路径"
+          >
+            <span className={styles.pageEyebrow}>
+              {t("nav.systemSettings")}
+            </span>
+            <ChevronRight className={styles.breadcrumbChevron} size={10} />
+            <span className={styles.breadcrumbCurrent} aria-current="page">
+              {t("nav.currentSourceConfig", {
+                defaultValue: "系统特性配置",
+              })}
+            </span>
+          </nav>
+          <h1 className={styles.visuallyHiddenHeading}>
+            {t("nav.currentSourceConfig", {
+              defaultValue: "系统特性配置",
+            })}
+          </h1>
+        </div>
+        <div className={styles.actionRow}>
+          {isDirty ? (
+            <span className={styles.dirtySummary}>存在未保存修改</span>
+          ) : (
+            <span className={styles.saveHint}>保存后应用于当前系统</span>
+          )}
+          {isDirty ? (
+            <Button
+              onClick={() => {
+                setDraftConfig(record?.config ?? {});
+                setPromptSegments(
+                  readSystemPromptInjections(record?.config ?? {}),
+                );
+              }}
+            >
+              放弃修改
+            </Button>
+          ) : null}
+          <Button
+            icon={<RotateCcw size={16} />}
+            danger
+            disabled={formDisabled || record?.is_default}
+            onClick={() => {
+              setRestoreDefaultsSourceId(activeSourceId);
+              setRestoreDefaultsPending(true);
+            }}
+          >
+            恢复默认设置
+          </Button>
+          <Button
+            aria-label={t("common.save")}
+            type="primary"
+            icon={<Save size={16} />}
+            loading={saving}
+            disabled={formDisabled}
+            onClick={handleSave}
+          >
+            保存全部修改
+          </Button>
+        </div>
+      </div>
       <div className={styles.pageBody}>
         {requestError ? (
           <Alert
@@ -1151,6 +1269,11 @@ export default function SystemConfigPage() {
                     })}
                   </span>
                   <span className={styles.metaValue}>{activeSourceId}</span>
+                  {record ? (
+                    <Tag color={record.is_default ? "default" : "gold"}>
+                      {record.is_default ? "继承默认值" : "存在显式覆盖"}
+                    </Tag>
+                  ) : null}
                 </div>
                 <div>
                   <span className={styles.metaLabel}>
@@ -1184,609 +1307,135 @@ export default function SystemConfigPage() {
                 </div>
               </div>
             </Card>
-            <SourceToolLibrary sourceId={activeSourceId} />
-
-            <CapabilityGrid
-              summaries={visibleCapabilitySummaries}
-              filter={capabilityFilter}
-              onFilterChange={setCapabilityFilter}
-              onSelect={setSelectedCapabilityId}
-            />
-
-            <ConfigDetailDrawer
-              capability={selectedCapability}
-              hasUnsavedChanges={isDirty}
-              open={selectedCapabilityId !== null}
-              onClose={() => setSelectedCapabilityId(null)}
-            >
-              <div className={styles.drawerSummary}>
-                <span>{selectedCapability?.summary}</span>
-                <span>所有修改仍会通过页面底部统一保存。</span>
-              </div>
-              {drawerEditor}
-            </ConfigDetailDrawer>
-
-            <Card
-              id="system-config-switches"
-              className={styles.switchCard}
-              title={t("sourceSystemConfigPage.switchesTitle", {
-                defaultValue: "受控功能开关",
-              })}
-            >
-              <div className={styles.switchList}>
-                {CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES.map((definition) => (
-                  <div key={definition.key} className={styles.switchRow}>
-                    <div className={styles.switchCopy}>
-                      <span className={styles.switchTitle}>
-                        {definition.title}
-                      </span>
-                      <span className={styles.switchDescription}>
-                        {definition.description}
-                      </span>
-                    </div>
-                    <Switch
-                      checked={readRegisteredSwitchValue(
-                        draftConfig,
-                        definition,
-                      )}
-                      disabled={formDisabled}
-                      onChange={(checked) =>
-                        handleSwitchChange(definition.key, checked)
-                      }
-                    />
-                  </div>
-                ))}
-              </div>
-            </Card>
-
-            <Card
-              id="system-config-prompts"
-              className={styles.switchCard}
-              title={t("sourceSystemConfigPage.systemPromptInjectionsTitle", {
-                defaultValue: "系统提示词注入",
-              })}
-            >
-              <div className={styles.toolResultIntro}>
-                {t("sourceSystemConfigPage.systemPromptInjectionsIntro", {
-                  defaultValue:
-                    "配置当前系统运行时固定追加到对话的系统提示词。多段提示词使用空行分隔，保存时会自动去除空段和重复段。",
-                })}
-              </div>
-              <SystemPromptSegments
-                disabled={formDisabled}
-                prompts={systemPromptInjections}
-                onAdd={() =>
-                  handleSystemPromptInjectionsChange(
-                    addPromptSegment(systemPromptInjections),
-                  )
-                }
-                onChange={(index, value) =>
-                  handleSystemPromptInjectionsChange(
-                    systemPromptInjections.map((prompt, promptIndex) =>
-                      promptIndex === index ? value : prompt,
-                    ),
-                  )
-                }
-                onMove={(index, direction) =>
-                  handleSystemPromptInjectionsChange(
-                    movePromptSegment(systemPromptInjections, index, direction),
-                  )
-                }
-                onRemove={(index) =>
-                  handleSystemPromptInjectionsChange(
-                    removePromptSegment(systemPromptInjections, index),
-                  )
-                }
-              />
-            </Card>
-
-            <Card
-              id="system-config-model"
-              className={styles.switchCard}
-              title={t("sourceSystemConfigPage.modelCallPolicyTitle", {
-                defaultValue: "模型调用策略",
-              })}
-            >
-              <div className={styles.toolResultIntro}>
-                {t("sourceSystemConfigPage.modelCallPolicyIntro", {
-                  defaultValue:
-                    "当前系统下 Query 重试与 LLM 并发限流的显式覆盖。未启用覆盖时继承 Agent 运行配置。",
-                })}
-              </div>
-
-              <section className={styles.toolOutputSection}>
-                <div className={styles.toolOutputSectionHeader}>
-                  <div className={styles.switchCopy}>
-                    <span className={styles.switchTitle}>
-                      {t("sourceSystemConfigPage.queryRetryTitle", {
-                        defaultValue: "查询重试",
-                      })}
-                    </span>
-                    <span className={styles.switchDescription}>
-                      {t("sourceSystemConfigPage.queryRetryDescription", {
-                        defaultValue:
-                          "控制当前系统请求遇到瞬时错误时是否按退避策略重试整轮 Query。",
-                      })}
-                    </span>
-                  </div>
-                  <Tag color={queryRetryState.explicit ? "green" : "blue"}>
-                    {queryRetryState.explicit
-                      ? t("sourceSystemConfigPage.explicitOverrideState", {
-                          defaultValue: "当前系统显式覆盖",
-                        })
-                      : t("sourceSystemConfigPage.inheritedAgentState", {
-                          defaultValue: "继承 Agent 运行配置",
-                        })}
-                  </Tag>
+            <div className={styles.configWorkspace}>
+              <aside className={styles.configSidebar} aria-label="配置分类">
+                <div className={styles.configSidebarHeading}>
+                  <span>配置分类</span>
+                  <span>6</span>
                 </div>
-                {queryRetryState.explicit ? (
-                  <>
-                    <div className={styles.switchRow}>
-                      <div className={styles.switchCopy}>
-                        <span className={styles.switchTitle}>
-                          {t("sourceSystemConfigPage.queryRetryEnabled", {
-                            defaultValue: "启用查询重试",
-                          })}
+                <nav className={styles.configNavigation}>
+                  {CONFIG_SECTION_ORDER.map((id) => {
+                    const summary = capabilitySummaries.find(
+                      (item) => item.id === id,
+                    );
+                    if (!summary) return null;
+                    const Icon = CONFIG_SECTION_ICONS[id];
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`${styles.configNavItem} ${
+                          selectedCapabilityId === id
+                            ? styles.configNavItemSelected
+                            : ""
+                        }`}
+                        aria-pressed={selectedCapabilityId === id}
+                        onClick={() => setSelectedCapabilityId(id)}
+                      >
+                        <Icon size={18} strokeWidth={1.8} />
+                        <span className={styles.configNavCopy}>
+                          <strong>{CONFIG_SECTION_LABELS[id]}</strong>
+                          <small>{summary.description}</small>
                         </span>
-                        <span className={styles.switchDescription}>
-                          {t(
-                            "sourceSystemConfigPage.queryRetryEnabledDescription",
-                            {
-                              defaultValue:
-                                "关闭后当前系统的 Query 失败不会由 Runner 自动重试。",
-                            },
-                          )}
-                        </span>
-                      </div>
-                      <Switch
-                        checked={queryRetryState.config.enabled}
-                        disabled={modelCallPolicyDisabled}
-                        onChange={handleQueryRetryEnabledChange}
-                      />
-                    </div>
-                    <div className={styles.numberGrid}>
-                      {QUERY_RETRY_NUMBER_FIELDS.map((definition) => (
-                        <label
-                          key={definition.key}
-                          className={styles.numberField}
+                        <span
+                          className={`${styles.configNavState} ${
+                            summary.state === "unsaved"
+                              ? styles.configNavStateUnsaved
+                              : ""
+                          }`}
                         >
-                          <span className={styles.numberLabel}>
-                            {definition.title}
-                          </span>
-                          <InputNumber
-                            min={definition.min}
-                            step={definition.step}
-                            value={queryRetryState.config[definition.key]}
-                            disabled={
-                              modelCallPolicyDisabled ||
-                              !queryRetryState.config.enabled
-                            }
-                            onChange={(value) =>
-                              handleQueryRetryNumberChange(
-                                definition.key,
-                                value,
-                              )
-                            }
-                          />
-                        </label>
-                      ))}
-                    </div>
-                    <Button
-                      disabled={modelCallPolicyDisabled}
-                      onClick={() =>
-                        handleRestoreModelCallPolicyInheritance("query_retry")
-                      }
-                    >
-                      {t("sourceSystemConfigPage.restoreInheritance", {
-                        defaultValue: "恢复继承",
-                      })}
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    disabled={modelCallPolicyDisabled}
-                    onClick={() => handleEnableModelCallPolicy("query_retry")}
+                          {summary.state === "unsaved"
+                            ? "未保存"
+                            : summary.sourceLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    className={`${styles.configNavItem} ${
+                      selectedCapabilityId === "tools"
+                        ? styles.configNavItemSelected
+                        : ""
+                    }`}
+                    aria-pressed={selectedCapabilityId === "tools"}
+                    onClick={() => setSelectedCapabilityId("tools")}
                   >
-                    {t("sourceSystemConfigPage.enableOverride", {
-                      defaultValue: "启用覆盖",
-                    })}
-                  </Button>
+                    <Wrench size={18} strokeWidth={1.8} />
+                    <span className={styles.configNavCopy}>
+                      <strong>{CONFIG_SECTION_LABELS.tools}</strong>
+                      <small>当前系统可用工具</small>
+                    </span>
+                  </button>
+                </nav>
+                <div className={styles.configSidebarFooter}>
+                  <ShieldCheck size={16} />
+                  <span>所有修改仅影响当前系统</span>
+                </div>
+              </aside>
+
+              <section
+                className={styles.configContent}
+                aria-label={CONFIG_SECTION_LABELS[selectedCapabilityId]}
+              >
+                <header className={styles.configContentHeader}>
+                  <div>
+                    <h2>{CONFIG_SECTION_LABELS[selectedCapabilityId]}</h2>
+                    <p>
+                      {selectedCapabilityId === "tools"
+                        ? "查看与管理当前系统的可用工具"
+                        : selectedCapability?.description}
+                    </p>
+                  </div>
+                  <div className={styles.configContentStates}>
+                    {selectedCapability?.highImpact ? (
+                      <Tag color="red">高影响</Tag>
+                    ) : null}
+                    {selectedCapability ? (
+                      <Tag
+                        color={
+                          selectedCapability.state === "unsaved"
+                            ? "gold"
+                            : selectedCapability.state === "custom"
+                            ? "green"
+                            : "blue"
+                        }
+                      >
+                        {selectedCapability.state === "unsaved"
+                          ? "有未保存修改"
+                          : selectedCapability.sourceLabel}
+                      </Tag>
+                    ) : null}
+                  </div>
+                </header>
+                {selectedCapabilityId === "tools" ? (
+                  <SourceToolLibrary sourceId={activeSourceId} />
+                ) : (
+                  <>
+                    <div className={styles.configSummary}>
+                      <span>{selectedCapability?.summary}</span>
+                      <span>所有修改仍会通过页面顶部统一保存。</span>
+                    </div>
+                    {drawerEditor}
+                    {selectedCapabilityId === "cron" && canManage ? (
+                      <SystemCronSyncStatus
+                        context={syncContext}
+                        scope="source"
+                        taskTypes={[
+                          "task_session_cleanup",
+                          "archive_maintenance",
+                        ]}
+                        submission={
+                          syncReceipt?.source === activeSourceId
+                            ? syncReceipt.value
+                            : undefined
+                        }
+                      />
+                    ) : null}
+                  </>
                 )}
               </section>
-
-              <section className={styles.toolOutputSection}>
-                <div className={styles.toolOutputSectionHeader}>
-                  <div className={styles.switchCopy}>
-                    <span className={styles.switchTitle}>
-                      {t("sourceSystemConfigPage.llmRateLimiterTitle", {
-                        defaultValue: "LLM 并发限流",
-                      })}
-                    </span>
-                    <span className={styles.switchDescription}>
-                      {t("sourceSystemConfigPage.llmRateLimiterDescription", {
-                        defaultValue:
-                          "控制当前系统请求使用的 LLM 并发、QPM、限流暂停和等待超时策略。",
-                      })}
-                    </span>
-                  </div>
-                  <Tag color={llmRateLimiterState.explicit ? "green" : "blue"}>
-                    {llmRateLimiterState.explicit
-                      ? t("sourceSystemConfigPage.explicitOverrideState", {
-                          defaultValue: "当前系统显式覆盖",
-                        })
-                      : t("sourceSystemConfigPage.inheritedAgentState", {
-                          defaultValue: "继承 Agent 运行配置",
-                        })}
-                  </Tag>
-                </div>
-                {llmRateLimiterState.explicit ? (
-                  <>
-                    <div className={styles.numberGrid}>
-                      {LLM_RATE_LIMITER_NUMBER_FIELDS.map((definition) => (
-                        <label
-                          key={definition.key}
-                          className={styles.numberField}
-                        >
-                          <span className={styles.numberLabel}>
-                            {definition.title}
-                          </span>
-                          <InputNumber
-                            min={definition.min}
-                            step={definition.step}
-                            value={
-                              llmRateLimiterState.config[definition.key] ??
-                              undefined
-                            }
-                            disabled={modelCallPolicyDisabled}
-                            onChange={(value) => {
-                              if (value === null && !definition.nullable) {
-                                return;
-                              }
-                              handleLlmRateLimiterNumberChange(
-                                definition.key,
-                                (value ??
-                                  null) as LlmRateLimiterConfig[typeof definition.key],
-                              );
-                            }}
-                          />
-                        </label>
-                      ))}
-                    </div>
-                    <Button
-                      disabled={modelCallPolicyDisabled}
-                      onClick={() =>
-                        handleRestoreModelCallPolicyInheritance(
-                          "llm_rate_limiter",
-                        )
-                      }
-                    >
-                      {t("sourceSystemConfigPage.restoreInheritance", {
-                        defaultValue: "恢复继承",
-                      })}
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    disabled={modelCallPolicyDisabled}
-                    onClick={() =>
-                      handleEnableModelCallPolicy("llm_rate_limiter")
-                    }
-                  >
-                    {t("sourceSystemConfigPage.enableOverride", {
-                      defaultValue: "启用覆盖",
-                    })}
-                  </Button>
-                )}
-              </section>
-            </Card>
-
-            <Card
-              id="system-config-cron"
-              className={styles.switchCard}
-              title={t("sourceSystemConfigPage.cronTaskSettingsTitle", {
-                defaultValue: "定时任务设置",
-              })}
-            >
-              <div className={styles.switchList}>
-                <section className={styles.scheduledTaskSection}>
-                  {cronBatchMaxAttemptsField}
-                </section>
-                <section className={styles.scheduledTaskSection}>
-                  <div className={styles.switchRow}>
-                    <div className={styles.switchCopy}>
-                      <span className={styles.switchTitle}>
-                        {t("sourceSystemConfigPage.cronUnreadAutoPauseTitle", {
-                          defaultValue: "定时任务未读自动暂停",
-                        })}
-                      </span>
-                      <span className={styles.switchDescription}>
-                        {t(
-                          "sourceSystemConfigPage.cronUnreadAutoPauseDescription",
-                          {
-                            defaultValue:
-                              "开启后，当前渠道的定时任务连续产生未读结果达到阈值时会自动暂停。",
-                          },
-                        )}
-                      </span>
-                    </div>
-                    <Switch
-                      checked={cronUnreadAutoPauseConfig.enabled}
-                      disabled={formDisabled}
-                      onChange={handleCronUnreadAutoPauseEnabledChange}
-                    />
-                  </div>
-                  <div className={styles.numberGrid}>
-                    <label className={styles.numberField}>
-                      <span className={styles.numberLabel}>
-                        {t("sourceSystemConfigPage.cronUnreadPauseThreshold", {
-                          defaultValue: "未读暂停条数",
-                        })}
-                      </span>
-                      <InputNumber
-                        min={1}
-                        step={1}
-                        value={cronUnreadAutoPauseConfig.threshold}
-                        disabled={
-                          formDisabled || !cronUnreadAutoPauseConfig.enabled
-                        }
-                        onChange={handleCronUnreadAutoPauseThresholdChange}
-                      />
-                    </label>
-                  </div>
-                  {cronBranchOverrides}
-                </section>
-                <section className={styles.scheduledTaskSection}>
-                  <div className={styles.switchRow}>
-                    <div className={styles.switchCopy}>
-                      <span className={styles.switchTitle}>
-                        {t(
-                          "sourceSystemConfigPage.cronSkipWeekendZhaohuTitle",
-                          {
-                            defaultValue: "非工作日不发招呼完成通知",
-                          },
-                        )}
-                      </span>
-                      <span className={styles.switchDescription}>
-                        {t(
-                          "sourceSystemConfigPage.cronSkipWeekendZhaohuDescription",
-                          {
-                            defaultValue:
-                              "新版任务按北京时间的原定通知日期（含延迟）判断非工作日；仅抑制招呼提醒，不影响执行结果和未读。旧任务保留原周末规则。",
-                          },
-                        )}
-                      </span>
-                    </div>
-                    <Switch
-                      checked={
-                        cronNotificationConfig.skip_weekend_zhaohu_enabled
-                      }
-                      disabled={formDisabled}
-                      onChange={handleCronSkipWeekendZhaohuEnabledChange}
-                    />
-                  </div>
-                </section>
-                <section className={styles.scheduledTaskSection}>
-                  <div className={styles.switchRow}>
-                    <div className={styles.switchCopy}>
-                      <span className={styles.switchTitle}>
-                        {t(
-                          "sourceSystemConfigPage.cronTaskSessionCleanupTitle",
-                          {
-                            defaultValue: "定时任务会话历史清理",
-                          },
-                        )}
-                      </span>
-                      <span className={styles.switchDescription}>
-                        {t(
-                          "sourceSystemConfigPage.cronTaskSessionCleanupDescription",
-                          {
-                            defaultValue:
-                              "每天按配置时间清理超过保留天数的定时任务会话历史。",
-                          },
-                        )}
-                      </span>
-                    </div>
-                    <Switch
-                      checked={cronTaskSessionCleanupConfig.enabled}
-                      disabled={formDisabled}
-                      onChange={handleCronTaskSessionCleanupEnabledChange}
-                    />
-                  </div>
-                  <div className={styles.numberGrid}>
-                    <label className={styles.numberField}>
-                      <span className={styles.numberLabel}>
-                        {t(
-                          "sourceSystemConfigPage.cronTaskSessionCleanupRetention",
-                          {
-                            defaultValue: "历史保留天数",
-                          },
-                        )}
-                      </span>
-                      <InputNumber
-                        min={1}
-                        step={1}
-                        value={cronTaskSessionCleanupConfig.retention_days}
-                        disabled={
-                          formDisabled || !cronTaskSessionCleanupConfig.enabled
-                        }
-                        onChange={handleCronTaskSessionCleanupRetentionChange}
-                      />
-                    </label>
-                    <label className={styles.numberField}>
-                      <span className={styles.numberLabel}>
-                        {t(
-                          "sourceSystemConfigPage.cronTaskSessionCleanupRunTime",
-                          {
-                            defaultValue: "每日运行时间",
-                          },
-                        )}
-                      </span>
-                      <Select
-                        aria-label={t(
-                          "sourceSystemConfigPage.cronTaskSessionCleanupRunTime",
-                          {
-                            defaultValue: "每日运行时间",
-                          },
-                        )}
-                        value={cronTaskSessionCleanupConfig.run_time}
-                        disabled={
-                          formDisabled || !cronTaskSessionCleanupConfig.enabled
-                        }
-                        options={CRON_TASK_SESSION_CLEANUP_RUN_TIME_OPTIONS.map(
-                          (runTime) => ({
-                            label: runTime,
-                            value: runTime,
-                          }),
-                        )}
-                        onChange={handleCronTaskSessionCleanupRunTimeChange}
-                      />
-                    </label>
-                  </div>
-                </section>
-                <section className={styles.scheduledTaskSection}>
-                  <div className={styles.switchRow}>
-                    <div className={styles.switchCopy}>
-                      <span className={styles.switchTitle}>
-                        {t("sourceSystemConfigPage.archiveMaintenanceTitle", {
-                          defaultValue: "文件归档维护",
-                        })}
-                      </span>
-                      <span className={styles.switchDescription}>
-                        {t(
-                          "sourceSystemConfigPage.archiveMaintenanceDescription",
-                          {
-                            defaultValue:
-                              "每天按 source 维度归档旧孤儿文件，不会自动删除归档文件。",
-                          },
-                        )}
-                      </span>
-                    </div>
-                    <Switch
-                      checked={archiveMaintenanceConfig.enabled}
-                      disabled={formDisabled}
-                      onChange={handleArchiveMaintenanceEnabledChange}
-                    />
-                  </div>
-                  <div className={styles.numberGrid}>
-                    <label className={styles.numberField}>
-                      <span className={styles.numberLabel}>
-                        {t("sourceSystemConfigPage.archiveMaintenanceRunTime", {
-                          defaultValue: "归档维护每日运行时间",
-                        })}
-                      </span>
-                      <Select
-                        aria-label={t(
-                          "sourceSystemConfigPage.archiveMaintenanceRunTime",
-                          {
-                            defaultValue: "归档维护每日运行时间",
-                          },
-                        )}
-                        value={archiveMaintenanceConfig.run_time}
-                        disabled={
-                          formDisabled || !archiveMaintenanceConfig.enabled
-                        }
-                        options={ARCHIVE_MAINTENANCE_RUN_TIME_OPTIONS.map(
-                          (runTime) => ({
-                            label: runTime,
-                            value: runTime,
-                          }),
-                        )}
-                        onChange={handleArchiveMaintenanceRunTimeChange}
-                      />
-                    </label>
-                  </div>
-                </section>
-              </div>
-              {canManage && (
-                <SystemCronSyncStatus
-                  context={syncContext}
-                  scope="source"
-                  taskTypes={["task_session_cleanup", "archive_maintenance"]}
-                  submission={
-                    syncReceipt?.source === activeSourceId
-                      ? syncReceipt.value
-                      : undefined
-                  }
-                />
-              )}
-            </Card>
-
-            <Card
-              id="system-config-output"
-              className={styles.switchCard}
-              title={t("sourceSystemConfigPage.toolResultCompactTitle", {
-                defaultValue: "工具输出控制",
-              })}
-            >
-              <div className={styles.toolResultIntro}>
-                {t("sourceSystemConfigPage.toolResultCompactIntro", {
-                  defaultValue:
-                    "recent_max_bytes 同时控制新产生和近期的工具输出；old_max_bytes 仅控制历史工具输出。",
-                })}
-              </div>
-              <section className={styles.toolOutputSection}>
-                <div className={styles.toolOutputSectionHeader}>
-                  <div className={styles.switchCopy}>
-                    <span className={styles.switchTitle}>
-                      {t("sourceSystemConfigPage.historyToolResultTitle", {
-                        defaultValue: "历史工具结果压缩",
-                      })}
-                    </span>
-                    <span className={styles.switchDescription}>
-                      {t(
-                        "sourceSystemConfigPage.historyToolResultDescription",
-                        {
-                          defaultValue:
-                            "未保存系统覆盖时继承 Agent 配置；保存后当前系统下请求使用这些历史压缩阈值。",
-                        },
-                      )}
-                    </span>
-                  </div>
-                </div>
-                <div className={styles.switchRow}>
-                  <div className={styles.switchCopy}>
-                    <span className={styles.switchTitle}>
-                      {t("sourceSystemConfigPage.toolResultEnabled", {
-                        defaultValue: "启用工具结果压缩",
-                      })}
-                    </span>
-                    <span className={styles.switchDescription}>
-                      {t(
-                        "sourceSystemConfigPage.toolResultEnabledDescription",
-                        {
-                          defaultValue:
-                            "关闭后当前系统的历史工具结果不再压缩为 toolresult 文件。",
-                        },
-                      )}
-                    </span>
-                  </div>
-                  <Switch
-                    checked={toolResultCompactConfig.enabled}
-                    disabled={formDisabled}
-                    onChange={handleToolResultEnabledChange}
-                  />
-                </div>
-                <div className={styles.numberGrid}>
-                  {TOOL_RESULT_COMPACT_NUMBER_FIELDS.map((definition) => (
-                    <label key={definition.key} className={styles.numberField}>
-                      <span className={styles.numberLabel}>
-                        {definition.title}
-                      </span>
-                      <InputNumber
-                        min={definition.min}
-                        max={definition.max}
-                        step={definition.step}
-                        value={toolResultCompactConfig[definition.key]}
-                        disabled={formDisabled}
-                        onChange={(value) =>
-                          handleToolResultNumberChange(definition.key, value)
-                        }
-                      />
-                    </label>
-                  ))}
-                </div>
-              </section>
-            </Card>
+            </div>
 
             <Modal
               cancelText="继续编辑"
@@ -1840,46 +1489,6 @@ export default function SystemConfigPage() {
               关闭后，模型可通过 Python
               或命令行直连数据库。此修改会在统一保存后生效。
             </Modal>
-
-            <div className={styles.actionRow}>
-              {isDirty ? (
-                <span className={styles.dirtySummary}>存在未保存修改</span>
-              ) : null}
-              {isDirty ? (
-                <Button
-                  onClick={() => {
-                    setDraftConfig(record?.config ?? {});
-                    setPromptSegments(
-                      readSystemPromptInjections(record?.config ?? {}),
-                    );
-                  }}
-                >
-                  放弃修改
-                </Button>
-              ) : null}
-              <span className={styles.restoreDefaultsHint}>
-                清除自定义项并恢复继承默认值
-              </span>
-              <Button
-                danger
-                disabled={formDisabled || record?.is_default}
-                onClick={() => {
-                  setRestoreDefaultsSourceId(activeSourceId);
-                  setRestoreDefaultsPending(true);
-                }}
-              >
-                恢复默认设置
-              </Button>
-              <Button
-                aria-label={t("common.save")}
-                type="primary"
-                loading={saving}
-                disabled={formDisabled}
-                onClick={handleSave}
-              >
-                保存全部修改
-              </Button>
-            </div>
           </>
         )}
       </div>

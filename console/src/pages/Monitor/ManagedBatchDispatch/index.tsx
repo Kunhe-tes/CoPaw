@@ -16,11 +16,13 @@ import {
   Spin,
   Tag,
   message,
+  type MenuProps,
 } from "antd";
 import dayjs, { type Dayjs } from "dayjs";
-import { RefreshCw } from "lucide-react";
+import { Check, ChevronRight, RefreshCw } from "lucide-react";
 import {
   managedBatchBoard,
+  type ManagedBatch,
   type ManagedRetryResult,
 } from "../../../api/modules/managedBatchBoard";
 import { useIframeStore } from "../../../stores/iframeStore";
@@ -28,7 +30,8 @@ import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
-import { batchPriority, statusTag, timeText } from "./format";
+import actionStyles from "./batchActions.module.less";
+import { batchPriority, batchStatusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
 import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
 import { useBoardResource } from "./useBoardResource";
@@ -47,6 +50,48 @@ const followFilterOptions = [
   { value: "4", label: "关注 L4" },
   { value: "5", label: "关注 L5" },
 ];
+
+function editableWorkerRatio(item: ManagedBatch) {
+  return item.batch_worker_ratio_editable ? item.batch_worker_ratio : undefined;
+}
+
+function canOpenBatchMenu(item: ManagedBatch, temporary: boolean) {
+  return (
+    !temporary &&
+    (typeof item.batch_follow_level === "number" ||
+      typeof editableWorkerRatio(item) === "number")
+  );
+}
+
+function batchMenuItems(item: ManagedBatch): MenuProps["items"] {
+  const items: NonNullable<MenuProps["items"]> = [];
+  if (typeof item.batch_follow_level === "number") {
+    items.push({
+      key: "priority",
+      label: "设置优先级",
+      popupClassName: actionStyles.priority,
+      children: followLevelOptions.map(({ value, label }) => ({
+        key: String(value),
+        label,
+        className:
+          value === item.batch_follow_level ? actionStyles.current : undefined,
+        extra:
+          value === item.batch_follow_level ? (
+            <Check size={16} role="img" aria-label="当前等级" />
+          ) : null,
+      })),
+    });
+  }
+  const ratio = editableWorkerRatio(item);
+  if (typeof ratio === "number") {
+    items.push({
+      key: "worker-ratio",
+      label: "设置占用 Worker 比例",
+      extra: <span className={actionStyles.ratio}>{ratio}%</span>,
+    });
+  }
+  return items;
+}
 
 /** 关注筛选转成看板接口的等级区间；空值表示不筛选。 */
 function followRange(value: string) {
@@ -84,6 +129,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
   const [status, setStatus] = useState("");
   const [memberPresence, setMemberPresence] = useState("");
   const [followFilter, setFollowFilter] = useState("");
+  const [dependencyFilter, setDependencyFilter] = useState("");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState("");
@@ -118,8 +164,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
       has_members: memberPresence ? memberPresence === "true" : undefined,
       query,
       ...followRange(followFilter),
+      dependency_status: dependencyFilter || undefined,
     }),
-    [start, end, status, memberPresence, query, followFilter],
+    [start, end, status, memberPresence, query, followFilter, dependencyFilter],
   );
   const loadBatches = useCallback(
     (signal: AbortSignal) => {
@@ -332,6 +379,22 @@ function Board({ source, actor }: { source: string; actor: string }) {
             setPage(1);
           }}
         />
+        <Select
+          aria-label="依赖状态筛选"
+          value={dependencyFilter}
+          className={styles.statusSelect}
+          options={[
+            { value: "", label: "全部依赖状态" },
+            { value: "waiting", label: "等待依赖" },
+            { value: "ready", label: "依赖已就绪" },
+            { value: "exhausted", label: "等待超时" },
+            { value: "none", label: "无依赖" },
+          ]}
+          onChange={(value) => {
+            setDependencyFilter(value);
+            setPage(1);
+          }}
+        />
       </section>
       <section className={styles.summaryStrip} aria-label="新版批调度概览">
         {metrics.map(([title, value]) => (
@@ -384,8 +447,8 @@ function Board({ source, actor }: { source: string; actor: string }) {
           }
         />
       )}
-      <section className={styles.workspace}>
-        <article className={styles.batchPane}>
+      <section className={`${styles.workspace} ${styles.workspaceWithTimes}`}>
+        <article className={`${styles.batchPane} ${styles.batchPaneWithTimes}`}>
           <div className={styles.paneHeader}>
             <div>
               <h2>所有批次</h2>
@@ -404,7 +467,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
           />
           <div className={styles.batchListHeader}>
             <span>任务 / 批次</span>
-            <span>计划 / 回调</span>
+            <span>批次时间</span>
             <span>状态 / 进度</span>
           </div>
           <Spin
@@ -417,7 +480,12 @@ function Board({ source, actor }: { source: string; actor: string }) {
                   key={item.batch_id}
                   trigger={["contextMenu"]}
                   autoFocus
-                  open={!temporary && menuBatch === item.batch_id}
+                  destroyOnHidden
+                  overlayClassName={actionStyles.menu}
+                  open={
+                    canOpenBatchMenu(item, temporary) &&
+                    menuBatch === item.batch_id
+                  }
                   onOpenChange={(open) =>
                     setMenuBatch((current) =>
                       open
@@ -427,31 +495,24 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         : current,
                     )
                   }
-                  disabled={
-                    temporary ||
-                    (typeof item.batch_follow_level !== "number" &&
-                      !item.batch_worker_ratio_editable)
-                  }
+                  disabled={!canOpenBatchMenu(item, temporary)}
                   menu={{
-                    items: [
-                      ...(typeof item.batch_follow_level === "number"
-                        ? followLevelOptions.map((option) => ({
-                            key: String(option.value),
-                            label: option.label,
-                          }))
-                        : []),
-                      ...(item.batch_worker_ratio_editable &&
-                      typeof item.batch_worker_ratio === "number"
-                        ? [
-                            {
-                              key: "worker-ratio",
-                              label: "最大占用 Worker 比例…",
-                            },
-                          ]
-                        : []),
-                    ],
+                    "aria-label": item.job_name || "未命名任务",
+                    items: batchMenuItems(item),
+                    expandIcon: <ChevronRight size={14} aria-hidden="true" />,
+                    triggerSubMenuAction: "hover",
                     selectable: true,
                     selectedKeys: [String(item.batch_follow_level ?? 0)],
+                    onKeyDown: (event) => {
+                      if (
+                        event.key === "Escape" &&
+                        event.target instanceof Node &&
+                        !event.currentTarget.contains(event.target)
+                      ) {
+                        // The submenu handles Escape before the outer Dropdown.
+                        event.stopPropagation();
+                      }
+                    },
                     onClick: ({ key }: { key: string }) => {
                       setMenuBatch(null);
                       if (
@@ -470,10 +531,18 @@ function Board({ source, actor }: { source: string; actor: string }) {
                 >
                   <button
                     type="button"
+                    aria-haspopup={
+                      canOpenBatchMenu(item, temporary) ? "menu" : undefined
+                    }
+                    aria-expanded={
+                      canOpenBatchMenu(item, temporary)
+                        ? menuBatch === item.batch_id
+                        : undefined
+                    }
                     onClick={() => setSelected(item.batch_id)}
                     onKeyDown={(event) => {
                       if (
-                        !temporary &&
+                        canOpenBatchMenu(item, temporary) &&
                         (event.key === "ContextMenu" ||
                           (event.shiftKey && event.key === "F10"))
                       ) {
@@ -493,22 +562,62 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         item.batch_follow_level,
                         item.batch_worker_ratio,
                       )}
-                      <em title={item.batch_id}>{item.batch_id}</em>
                       <small>{item.job_id}</small>
-                    </span>
-                    <span className={styles.batchTiming}>
-                      <strong>{timeText(item.logical_fire_at)}</strong>
-                      <em>回调 {timeText(item.created_at)}</em>
-                      {["completed", "failed"].includes(item.status) &&
-                        item.finished_at && (
-                          <em>完成 {timeText(item.finished_at)}</em>
-                        )}
                       <small title="父任务本次执行的冻结模型；各成员模型见成员列表">
                         {item.provider_id || "-"} / {item.model_id || "-"}
                       </small>
+                      <small
+                        className={styles.batchPlannedTime}
+                        title={`计划 ${timeText(item.logical_fire_at)}`}
+                      >
+                        计划 {timeText(item.logical_fire_at)}
+                      </small>
+                    </span>
+                    <span className={styles.batchTiming}>
+                      <em title={`回调 ${timeText(item.created_at)}`}>
+                        回调 {timeText(item.created_at)}
+                      </em>
+                      <em title={`开始运行 ${timeText(item.started_at)}`}>
+                        开始 {timeText(item.started_at)}
+                      </em>
+                      <em
+                        title={`首次完成 ${timeText(item.first_finished_at)}`}
+                      >
+                        首次完成 {timeText(item.first_finished_at)}
+                      </em>
+                      <em>
+                        结束{" "}
+                        {timeText(
+                          ["completed", "failed"].includes(item.status)
+                            ? item.finished_at
+                            : undefined,
+                        )}
+                      </em>
                     </span>
                     <span className={styles.batchProgress}>
-                      {statusTag(item.status)}
+                      {batchStatusTag(item)}
+                      {item.dependency_status === "waiting" &&
+                        item.dependency_next_check_at && (
+                          <small
+                            className={styles.batchDependencyTime}
+                            title={`下次检查 ${timeText(item.dependency_next_check_at)}`}
+                          >
+                            下次{" "}
+                            {dayjs(item.dependency_next_check_at).format(
+                              "HH:mm:ss",
+                            )}
+                          </small>
+                        )}
+                      {item.dependency_status === "ready" &&
+                        item.dependency_ready_at && (
+                          <small
+                            className={styles.batchDependencyTime}
+                            title={`依赖就绪 ${timeText(item.dependency_ready_at)}`}
+                          >
+                            就绪{" "}
+                            {dayjs(item.dependency_ready_at).format("HH:mm:ss")}
+                          </small>
+                        )}
                       {item.batch_paused && (
                         <Tag color="warning">本批已暂停</Tag>
                       )}

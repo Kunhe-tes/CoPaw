@@ -16,6 +16,7 @@ import {
   calendarRange,
   cycleRange,
   dateKey,
+  planCreator,
   planFrequency,
   planPublishLabel,
   planScheduledOn,
@@ -39,6 +40,10 @@ function statusClass(status: string) {
     return styles.blue;
   }
   return "";
+}
+
+function PlanCreator({ plan }: { plan: Plan }) {
+  return <div className={styles.planSender}>创建人：{planCreator(plan)}</div>;
 }
 
 /** 列表模式 / 详情弹窗共用的规划操作按钮语义由父级注入 */
@@ -221,7 +226,10 @@ export default function Board() {
                 {entries.length ? (
                   entries.map((p) => (
                     <tr key={p.id}>
-                      <td className={styles.detailName}>{p.name}</td>
+                      <td className={styles.detailName}>
+                        {p.name}
+                        <PlanCreator plan={p} />
+                      </td>
                       <td>
                         <span
                           className={cx(
@@ -611,6 +619,10 @@ export default function Board() {
                           {planFrequency(p)}
                         </span>
                       </div>
+                    </div>
+                    <div className={cx(styles.metric, styles.creatorMetric)}>
+                      <small>创建人</small>
+                      <strong>{planCreator(p)}</strong>
                     </div>
                     <div className={styles.metric} aria-busy={statsLoading}>
                       <small>目标客户</small>

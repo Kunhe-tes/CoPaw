@@ -922,6 +922,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
                   (t) => t.templateId === templateId,
                 )?.templateName;
               },
+              triggerHtmlGeneration: htmlPreviewEventsApi.generateHtml,
             }
             : null,
         exposure:

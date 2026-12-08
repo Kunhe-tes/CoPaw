@@ -139,6 +139,12 @@ def _error(exc):
     if isinstance(exc, ManagedCronNotFound):
         return HTTPException(404, "cron_job_or_operation_not_found")
     if isinstance(exc, ValueError):
+        if str(exc) in {
+            "cron_dependency_reference_unavailable",
+            "cron_child_dependencies_inherited",
+            "invalid_cron_dependency_wait",
+        }:
+            return HTTPException(400, str(exc))
         return HTTPException(400, "invalid_cron_management_request")
     return HTTPException(503, "cron_management_storage_unavailable")
 
@@ -218,6 +224,7 @@ async def delete_job(
 ):
     """先写逻辑删除，再停用平台定时器并清理自身执行资源，不自动级联子任务。
 
+    父任务有未逻辑删除的子任务时返回 409 cron_delete_requires_no_children。
     身份沿用可信网关 Header：X-User-Id、X-Source-Id 必填，tenant、Agent 和 scope 按现有约定解析。
     Body 带 request_id 和 expected_definition_version；在途执行正常结束，清理等待可返回 202，503 也可能已经逻辑删除。
     """

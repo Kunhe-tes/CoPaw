@@ -205,7 +205,10 @@ async def model_pools(reader, source):
 async def collect(reader, source, business_date, now):
     ctes, params = batch_ctes(source, business_date, now)
     rows = await reader.fetch_all(
-        f"{ctes} SELECT * FROM board_batches ORDER BY logical_fire_at,batch_id",
+        f"{ctes}, board_timings AS ({sql.batch_timings('board_batches')}) "
+        "SELECT b.*, timing.started_at,timing.first_finished_at FROM board_batches b "
+        "LEFT JOIN board_timings timing ON timing.receipt_id=b.receipt_id "
+        "ORDER BY b.logical_fire_at,b.batch_id",
         params,
     )
     batches = [row for row in rows if reportable(row)]
@@ -236,6 +239,10 @@ async def collect(reader, source, business_date, now):
                 "batch_id": row["batch_id"],
                 "name": row["job_name"] or "未命名任务",
                 "logical_fire_at": sql.time_text(row["logical_fire_at"]),
+                "started_at": sql.time_text(row.get("started_at")),
+                "first_finished_at": sql.time_text(
+                    row.get("first_finished_at"),
+                ),
                 "finished_at": sql.time_text(row.get("finished_at")),
                 "status": row["status"],
                 "follow_level": int(row.get("batch_follow_level") or 0),
