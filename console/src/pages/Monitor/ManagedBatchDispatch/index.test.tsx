@@ -299,8 +299,6 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
         started_at: null,
         status: "accepted",
         execution_type: "daily_failure_retry",
-        subtask_running: 1,
-        subtask_total: 2,
         subtask_attempt_id: "one",
       },
     ],
@@ -399,9 +397,6 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
     failed_count: 1,
     success_count: 2,
     skipped_count: 1,
-    subtask_total: 6,
-    subtask_success: 4,
-    subtask_failed: 0,
     status: "failed",
     completion_rate: 1,
     dispatch_paused: true,
@@ -411,7 +406,6 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   api.batches.mockResolvedValue({
     items: [batch],
     total: 1,
-    stats: { total_subtasks: 6 },
   });
   api.detail.mockResolvedValue({
     batch,
@@ -428,14 +422,6 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   expect(within(row).getByText("成功 2 个")).toBeInTheDocument();
   expect(within(row).getByText("失败 1 个")).toBeInTheDocument();
   expect(within(row).getByText("跳过／取消 1 个")).toBeInTheDocument();
-  expect(within(row).getByText("全部子任务 6")).toBeInTheDocument();
-  expect(within(row).getByText("成功子任务 4")).toBeInTheDocument();
-  expect(within(row).queryByText(/失败子任务/)).toBeNull();
-  expect(
-    within(screen.getByRole("region", { name: "新版批调度概览" })).getByText(
-      "6",
-    ),
-  ).toBeInTheDocument();
 });
 
 it("原始批次时间在重跑期间仍显示，等待批次的历史时间为空", async () => {

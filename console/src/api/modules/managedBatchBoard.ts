@@ -84,9 +84,6 @@ export interface ManagedBatch {
   done_count: number;
   failed_count: number;
   success_count?: number;
-  subtask_total?: number;
-  subtask_success?: number;
-  subtask_failed?: number;
   skipped_count?: number;
   provider_id?: string | null;
   model_id?: string | null;
@@ -189,7 +186,6 @@ export interface ManagedBatchList {
     done_members: number;
     failed_members: number;
     running_batches: number;
-    total_subtasks?: number;
   };
 }
 export interface ManagedBatchDetail {
@@ -333,8 +329,6 @@ export interface ManagedWorkerOccupant extends ManagedWorkerPool {
   started_at: string | null;
   status: string;
   execution_type: string;
-  subtask_total?: number;
-  subtask_running?: number;
   subtask_attempt_id?: string | null;
 }
 

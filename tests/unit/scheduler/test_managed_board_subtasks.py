@@ -48,16 +48,10 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
             SELECT 'bank',history_execution_id,1,'skill-1' FROM swe_cron_execution_runs;
     """)
     board = ManagedBoardQuery(db)
-    before = await board.batches("bank")
-    assert before["stats"]["total_subtasks"] == 2
-    assert before["items"][0]["subtask_total"] == 2
-    assert before["items"][0]["subtask_failed"] == 1
-    assert before["items"][0]["subtask_success"] == 0
     retry = BatchRetryService(db)
     await retry.retry(
         caller, batch, retry_body(await retry.preview(caller, batch))
     )
-    assert (await board.batches("bank"))["stats"]["total_subtasks"] == 0
     latest = await db.fetch_one(
         "SELECT current_execution_id FROM swe_cron_managed_batch_members"
     )

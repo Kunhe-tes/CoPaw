@@ -331,7 +331,6 @@ function Board({ source, actor }: { source: string; actor: string }) {
         : "-",
     ],
     ["失败任务", stats?.failed_members],
-    ["全部子任务", stats?.total_subtasks],
     [
       "有效 Worker",
       workers.value?.current_capacity.reduce(
@@ -692,7 +691,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         item.dependency_next_check_at && (
                           <small
                             className={styles.batchDependencyTime}
-                            title={`下次检查 ${timeText(item.dependency_next_check_at)}`}
+                            title={`下次检查 ${timeText(
+                              item.dependency_next_check_at,
+                            )}`}
                           >
                             下次{" "}
                             {dayjs(item.dependency_next_check_at).format(
@@ -704,7 +705,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         item.dependency_ready_at && (
                           <small
                             className={styles.batchDependencyTime}
-                            title={`依赖就绪 ${timeText(item.dependency_ready_at)}`}
+                            title={`依赖就绪 ${timeText(
+                              item.dependency_ready_at,
+                            )}`}
                           >
                             就绪{" "}
                             {dayjs(item.dependency_ready_at).format("HH:mm:ss")}
@@ -742,17 +745,6 @@ function Board({ source, actor }: { source: string; actor: string }) {
                             status={item.failed_count ? "exception" : "normal"}
                           />
                         </>
-                      )}
-                      {(item.subtask_total ?? 0) > 0 && (
-                        <small className={workerStyles.batchSubtasks}>
-                          <span>全部子任务 {item.subtask_total}</span>
-                          {(item.subtask_success ?? 0) > 0 && (
-                            <span>成功子任务 {item.subtask_success}</span>
-                          )}
-                          {(item.subtask_failed ?? 0) > 0 && (
-                            <span>失败子任务 {item.subtask_failed}</span>
-                          )}
-                        </small>
                       )}
                     </span>
                   </button>

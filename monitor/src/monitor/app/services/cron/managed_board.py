@@ -39,8 +39,6 @@ def batch_item(row):
         "dependency_status",
     )
     result = {name: row[name] for name in fields}
-    for name in ("subtask_total", "subtask_success", "subtask_failed"):
-        result[name] = int(row.get(name) or 0)
     result["dependency_ready_at"] = sql.time_text(
         row.get("dependency_ready_at"),
     )
