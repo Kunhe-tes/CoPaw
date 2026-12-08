@@ -119,19 +119,17 @@ class ManagedCapacityGate:
             permit.policy,
             exclude_execution_id=row["execution_id"],
         )
-        if available <= 0:
-            return available
-        priority = await tx.fetch_one(
-            *next_preempted(permit.scope, self._now().replace(tzinfo=None))
-        )
-        if priority is not None:
-            if priority["execution_id"] != row["execution_id"]:
-                raise WorkerPriorityPending
-            return available
-        if parent is not None and ratio < 100:
-            occupants = await occupied_by_parent(cur, permit.scope, parent)
-            if occupants[0]["occupied"] >= worker_cap(effective, ratio):
-                raise BatchWorkerQuotaReached(parent)
+        if available > 0:
+            priority = await tx.fetch_one(
+                *next_preempted(permit.scope, self._now().replace(tzinfo=None))
+            )
+            if priority is not None:
+                if priority["execution_id"] != row["execution_id"]:
+                    raise WorkerPriorityPending
+            elif parent is not None and ratio < 100:
+                occupants = await occupied_by_parent(cur, permit.scope, parent)
+                if occupants[0]["occupied"] >= worker_cap(effective, ratio):
+                    raise BatchWorkerQuotaReached(parent)
         return available
 
 
