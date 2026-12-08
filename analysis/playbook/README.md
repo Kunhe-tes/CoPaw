@@ -1,7 +1,7 @@
 # Swe Playbook
 
 `analysis/playbook/` 用于沉淀重复问题的处理经验，重点记录报错样式、定位入口、日志入口和排查顺序。
-当前会话迁移与回退步骤见 [会话元数据迁移](conversation-metadata-migration.md)。bundle 时代的命令与设计已删除，相关文档已标为历史。
+会话元数据迁移已完成，历史记录见[会话元数据迁移](conversation-metadata-migration.md)。
 
 ## 文档索引
 
@@ -53,7 +53,7 @@
 | [agent-trace-sdk-capture.md](agent-trace-sdk-capture.md) | AgentTraceSDK chat I/O 缺口、operation 必填、测试替身盲区与 0.2.2 升级设计入口 |
 | [独立 Agent 可观测设计](../../docs/superpowers/specs/2026-11-15-independent-agent-observability-design.md) | 双轨追踪、模型/工具计数、身份/权限与 Span 增强设计 |
 | [troubleshooting-order.md](troubleshooting-order.md) | 从现象边界、取证、收敛到验证的推荐顺序 |
-| [conversation-metadata-migration.md](conversation-metadata-migration.md) | 会话元数据入库的现行迁移、校验、回退与排错入口 |
+| [conversation-metadata-migration.md](conversation-metadata-migration.md) | 已完成的会话元数据迁移历史记录 |
 | [console-upload-500.md](console-upload-500.md) | Console 附件上传 500 的响应正文映射、写盘边界与证据 |
 | [cron-notification-source-scope.md](cron-notification-source-scope.md) | 定时任务通知按 source 限定领取、锁过期与积压判断 |
 | [mysql-startup-cipher-none.md](mysql-startup-cipher-none.md) | MySQL 非 TLS 连接初始化失败的根因与显式 `ssl_disabled` 修复 |
