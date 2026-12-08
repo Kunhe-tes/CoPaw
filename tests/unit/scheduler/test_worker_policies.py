@@ -154,7 +154,7 @@ async def test_worker_policy_route_uses_trusted_source_and_manager_role(
 
 
 @pytest.mark.asyncio
-async def test_admin_can_create_a_strategy_then_assign_it(
+async def test_manager_can_create_a_strategy_then_assign_it(
     policy_db, monkeypatch
 ):
     from aiomysql import IntegrityError
@@ -203,22 +203,26 @@ async def test_admin_can_create_a_strategy_then_assign_it(
             },
         ],
     }
+    actor = {
+        key: value for key, value in manager.items() if key != "x-user-role"
+    }
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
+        # 非管理者仍不可维护全局策略。
         assert (
             await client.post(
-                f"{root}/strategies", headers=manager, json=strategy
+                f"{root}/strategies", headers=actor, json=strategy
             )
         ).status_code == 403
         invalid = {**strategy, "max_workers": 2}
         assert (
             await client.post(
-                f"{root}/strategies", headers=admin, json=invalid
+                f"{root}/strategies", headers=manager, json=invalid
             )
         ).status_code == 422
         created = await client.post(
-            f"{root}/strategies", headers=admin, json=strategy
+            f"{root}/strategies", headers=manager, json=strategy
         )
         assert created.status_code == 201
         assert created.json() == {
@@ -256,10 +260,7 @@ async def test_admin_can_create_a_strategy_then_assign_it(
         )
         strategy_path = f"{root}/strategies?strategy_id=morning"
         patch = {**strategy, "max_workers": 9, "revision": record["revision"]}
-        assert (
-            await client.put(strategy_path, headers=manager, json=patch)
-        ).status_code == 403
-        edited = await client.put(strategy_path, headers=admin, json=patch)
+        edited = await client.put(strategy_path, headers=manager, json=patch)
         assert edited.status_code == 200
         assert (
             await client.put(strategy_path, headers=admin, json=patch)
@@ -267,7 +268,9 @@ async def test_admin_can_create_a_strategy_then_assign_it(
         settings = (await client.get(policy, headers=admin)).json()
         assert settings["active_strategy"]["max_workers"] == 9
         removal = f'{strategy_path}&revision={edited.json()["revision"]}'
-        assert (await client.delete(removal, headers=admin)).status_code == 409
+        assert (
+            await client.delete(removal, headers=manager)
+        ).status_code == 409
         update = {
             "revision": settings["revision"],
             "default_strategy_id": "normal",
@@ -296,13 +299,17 @@ async def test_admin_can_create_a_strategy_then_assign_it(
                 ),
             ),
         )
-        assert (await client.delete(removal, headers=admin)).status_code == 409
+        assert (
+            await client.delete(removal, headers=manager)
+        ).status_code == 409
         settings = (await client.get(policy, headers=admin)).json()
         update.update(revision=settings["revision"], strategy_schedule=[])
         assert (
             await client.put(policy, headers=admin, json=update)
         ).status_code == 204
-        assert (await client.delete(removal, headers=admin)).status_code == 204
+        assert (
+            await client.delete(removal, headers=manager)
+        ).status_code == 204
         assert (
             await client.get(
                 f"{root}/strategies/detail?strategy_id=morning", headers=admin

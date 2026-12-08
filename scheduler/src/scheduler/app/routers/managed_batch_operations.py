@@ -120,8 +120,9 @@ async def add_worker_strategy(
     caller: CallerIdentity = Depends(caller_identity),
     db=Depends(management_database),
 ):
-    if not caller.is_manager or not _is_worker_admin(request):
-        raise HTTPException(403, "worker_policy_global_admin_required")
+    # 全局策略的维护权限已从超级管理员下放到任务管理者（经理）。
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
     try:
         return await create_worker_strategy(db, body)
     except PolicyConflict as exc:
@@ -136,8 +137,9 @@ async def worker_strategy_catalog(
 ):
     if not caller.is_manager:
         raise HTTPException(403, "cron_batch_manager_required")
+    # 该接口本身已要求 manager 身份，因此调用方均具备维护权限。
     return {
-        "editable": _is_worker_admin(request),
+        "editable": True,
         "items": await list_worker_strategies(db),
     }
 
@@ -150,8 +152,9 @@ async def edit_worker_strategy(
     caller: CallerIdentity = Depends(caller_identity),
     db=Depends(management_database),
 ):
-    if not caller.is_manager or not _is_worker_admin(request):
-        raise HTTPException(403, "worker_policy_global_admin_required")
+    # 全局策略的维护权限已从超级管理员下放到任务管理者（经理）。
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
     if strategy_id != body.strategy_id:
         raise HTTPException(422, "worker_strategy_id_mismatch")
     try:
@@ -172,8 +175,9 @@ async def remove_worker_strategy(
     caller: CallerIdentity = Depends(caller_identity),
     db=Depends(management_database),
 ):
-    if not caller.is_manager or not _is_worker_admin(request):
-        raise HTTPException(403, "worker_policy_global_admin_required")
+    # 全局策略的维护权限已从超级管理员下放到任务管理者（经理）。
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
     try:
         await delete_worker_strategy(db, strategy_id, revision)
     except PolicyConflict as exc:
