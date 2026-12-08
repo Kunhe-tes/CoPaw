@@ -11,11 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from scheduler.app.database import get_db_connection
 from .dispatch_gate import lock_batch_control, read_batch_identity
 from .batch_run_state import RunStateNotReady
-from .managed.dispatch_events import WORKER_CLEARED_MESSAGE
+from .managed.dispatch_events import AUTH_ERRORS, WORKER_CLEARED_MESSAGE
 
 # Ordered, narrow signatures shared by Python classification and SQL counts.
 FAILURE_RULES = (
-    ("auth_expired", "鉴权过期", ("cron auth user_info is expired",)),
+    ("auth_expired", "认证失效", AUTH_ERRORS),
     ("subtask_timeout", "子任务状态超时", ("获取子任务状态超时",)),
     ("subtask_failed", "子任务执行失败", ("子任务执行失败",)),
     (
