@@ -89,7 +89,6 @@ export interface ManagedBatch {
   model_id?: string | null;
   dispatch_paused?: boolean;
   batch_paused?: boolean;
-  worker_preempted?: boolean;
   batch_follow_level?: number | null;
   batch_worker_ratio?: number | null;
   batch_worker_ratio_editable?: boolean;
@@ -385,11 +384,6 @@ function call<T>(
 }
 /** 所有权限 Header 仍由统一认证层实时产生；不从批次记录推导角色。 */
 export const managedBatchBoard = {
-  preemptWorkers: (source: string, batch: string) =>
-    request<{ batch_id: string; worker_preempted: boolean }>(
-      `${SCHEDULER}/${idPath(batch)}/worker-preemption`,
-      { method: "POST", headers: { "X-Source-Id": source } },
-    ),
   attemptSubtasks: (
     target: ManagedSubtaskTarget,
     page: number,

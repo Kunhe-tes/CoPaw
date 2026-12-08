@@ -2,11 +2,6 @@
 """只遍历已登记工作，按模型池轮转，不能从任务定义生成新触发。"""
 
 from .executions import RUN_TABLE
-from .dispatch_events import (
-    BATCH_WORKER_PREEMPTION,
-    EVENTS,
-    preemption_key_prefix,
-)
 from .batch_worker_ratio import BATCH_LINK, EXECUTION_LINK, PARENT_FIELDS
 from .operations import IDENTITY_FIELDS, utc_now
 from .run_accounting import (
@@ -32,15 +27,6 @@ INVALIDATED = (
     "(d.run_start_date IS NULL OR d.run_end_date IS NULL OR d.run_start_date>%s OR d.run_end_date<%s)))"
 )
 
-PREEMPTION_LINK = (
-    f"{BATCH_LINK} JOIN {EVENTS} w ON w.batch_id=c.batch_id AND w.source_id=c.source_id "
-    f"AND w.event_type='{BATCH_WORKER_PREEMPTION}'"
-)
-PREEMPTION_POSITION = (
-    f"(SELECT MIN(w.event_order) FROM {PREEMPTION_LINK} WHERE {EXECUTION_LINK} "
-    "AND c.origin='cron' AND c.batch_paused=0)"
-)
-
 
 def _batch_order(*, direct=False):
     """新工作使用冻结元数据，存量工作仍由真实回执和成员关系确定顺序。"""
@@ -58,13 +44,8 @@ def _batch_order(*, direct=False):
         "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT("
         "r.dispatch_meta_json,'$.batch_follow_level')) AS SIGNED),0)"
     )
-    preemption = (
-        ""
-        if direct
-        else (f"COALESCE({PREEMPTION_POSITION},18446744073709551615),")
-    )
     return (
-        f" ORDER BY {standalone_order}{preemption}CASE WHEN r.dispatch_lane='urgent' THEN 0 ELSE 1 END,"
+        f" ORDER BY {standalone_order}CASE WHEN r.dispatch_lane='urgent' THEN 0 ELSE 1 END,"
         f"{level} DESC,"
         f"{received},{first},r.dispatch_order,r.queue_order"
     )
@@ -162,36 +143,6 @@ def priority_candidates(scope, now, *, with_parent=False):
     )
 
 
-def next_preempted(scope, now):
-    """Restrict the readiness check to promoted batch members of this source."""
-    query, params = _base(False, now)
-    today = (
-        now.replace(tzinfo=timezone.utc).astimezone(BEIJING).date().isoformat()
-    )
-    return (
-        "SELECT r.execution_id"
-        + query
-        + f" AND r.status IN ('queued','dispatch_failed') AND NOT {INVALIDATED} "
-        + "AND r.source_id=%s AND r.provider_id=%s AND r.model_id=%s "
-        "AND r.source_id COLLATE utf8mb4_bin=%s AND r.provider_id COLLATE utf8mb4_bin=%s "
-        "AND r.model_id COLLATE utf8mb4_bin=%s"
-        + f" AND r.execution_id IN (SELECT m.current_execution_id FROM {PREEMPTION_LINK} "
-        "WHERE w.event_key LIKE %s AND w.source_id=%s AND c.origin='cron' AND c.batch_paused=0)"
-        + f" AND {PREEMPTION_POSITION} IS NOT NULL"
-        + _batch_order()
-        + " LIMIT 1",
-        (
-            *params,
-            today,
-            today,
-            *scope,
-            *scope,
-            preemption_key_prefix(scope[0]) + "%",
-            scope[0],
-        ),
-    )
-
-
 class ManagedWorkQuery:
     def __init__(self, db, limit):
         self.db = db
@@ -248,7 +199,7 @@ class ManagedWorkQuery:
         if with_parent:
             fields += (
                 f",{PARENT_PROJECTION}, CASE WHEN r.status IN ('queued','dispatch_failed') "
-                f"AND NOT {INVALIDATED} AND {PREEMPTION_POSITION} IS NULL THEN 1 ELSE 0 END AS needs_worker"
+                f"AND NOT {INVALIDATED} THEN 1 ELSE 0 END AS needs_worker"
             )
             params[:0] = (today, today)
         if scope is not None:
@@ -267,7 +218,7 @@ class ManagedWorkQuery:
             )
             sql += (
                 " AND (r.status NOT IN ('queued','dispatch_failed') OR "
-                f"{INVALIDATED} OR {PREEMPTION_POSITION} IS NOT NULL OR NOT EXISTS (SELECT 1 FROM {BATCH_LINK} "
+                f"{INVALIDATED} OR NOT EXISTS (SELECT 1 FROM {BATCH_LINK} "
                 f"WHERE {EXECUTION_LINK} AND c.origin='cron' AND ({identity}) IN ({keys})))"
             )
             params.extend(

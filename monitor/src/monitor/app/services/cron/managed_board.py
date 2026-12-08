@@ -47,7 +47,6 @@ def batch_item(row):
     )
     result["dispatch_paused"] = bool(row["dispatch_paused"])
     result["batch_paused"] = bool(row["batch_paused"])
-    result["worker_preempted"] = bool(row.get("worker_preempted"))
     result["batch_follow_level"] = row.get("batch_follow_level")
     result["origin"] = row.get("origin", "cron")
     result["cancelable"] = bool(row.get("cancelable"))

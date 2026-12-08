@@ -22,7 +22,7 @@ class FollowLevelDatabase(ManagementDatabase):
         super().__init__()
         add_board_tables(self.conn)
         self.conn.execute(
-            "CREATE TABLE swe_cron_subtasks (trace_id TEXT, status TEXT)"
+            "CREATE TABLE swe_cron_subtasks (trace_id TEXT, status TEXT)",
         )
         self.conn.create_function("JSON_UNQUOTE", 1, lambda value: value)
         for column, definition in (
@@ -257,10 +257,18 @@ async def test_dispatch_orders_urgent_then_level_descending(database):
     )
 
     db = database
-    _, low = seed_batch(db, "b-low", 0, batch_order=1)
+    low_parent, low = seed_batch(db, "b-low", 0, batch_order=1)
     _, mid = seed_batch(db, "b-mid", 3, batch_order=2)
     _, high = seed_batch(db, "b-high", 5, batch_order=3)
     _, urgent = seed_batch(db, "b-urgent", 0, batch_order=4, lane="urgent")
+    db.conn.execute(
+        "INSERT INTO swe_cron_managed_dispatch_events "
+        "(event_id,event_key,tenant_id,source_id,agent_id,job_id,batch_id,"
+        "event_type,actor_id,occurred_at,details_json) "
+        "VALUES ('past-priority','past-priority','alice','bank','default',?,"
+        "'b-low','batch_worker_preemption','manager','2026-10-27 01:00:00','{}')",
+        (low_parent,),
+    )
     rows = await ManagedWorkQuery(db, 10).rows(running=False)
     order = [row["execution_id"] for row in rows]
     assert order == [

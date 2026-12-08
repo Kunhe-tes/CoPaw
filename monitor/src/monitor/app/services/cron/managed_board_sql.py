@@ -318,8 +318,6 @@ def list_query(
         "ORDER BY logical_fire_at DESC,batch_id DESC LIMIT %s OFFSET %s), "
         f"board_page_timings AS ({batch_timings('board_page')}) "
         "SELECT board_stats.*,board_tab_stats.page_total,board_page.*,"
-        f"EXISTS (SELECT 1 FROM {EVENTS} w WHERE w.batch_id=board_page.batch_id "
-        "AND w.source_id=board_page.source_id AND w.event_type='batch_worker_preemption') AS worker_preempted,"
         "timing.started_at,timing.first_finished_at FROM board_stats CROSS JOIN board_tab_stats "
         "LEFT JOIN board_page ON 1=1 "
         "LEFT JOIN board_page_timings timing ON timing.receipt_id=board_page.receipt_id "

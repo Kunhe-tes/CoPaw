@@ -38,11 +38,7 @@ from .dispatch_events import (
 from .date_policy import reason as date_reason
 from .batch_follow import read_batch_follow_level
 from .batch_worker_ratio import read_ratio_state
-from .capacity import (
-    BatchWorkerQuotaReached,
-    ModelPoolFull,
-    WorkerPriorityPending,
-)
+from .capacity import BatchWorkerQuotaReached, ModelPoolFull
 from .temp_queue_control import (
     GENERATION,
     WATERMARK,
@@ -317,8 +313,6 @@ class ExecutionDispatcher:
         except ModelPoolFull:
             if report_capacity:
                 raise
-            return None
-        except WorkerPriorityPending:
             return None
 
     @staticmethod
