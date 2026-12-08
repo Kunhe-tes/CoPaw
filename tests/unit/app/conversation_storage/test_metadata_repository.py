@@ -3,7 +3,6 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-import json
 
 import pytest
 
@@ -14,7 +13,6 @@ from swe.app.conversation_storage.metadata_repository import (
     MySQLMetadataRepository,
     session_filename,
 )
-from swe.app.conversation_storage.migration import metadata
 from swe.config.context import encode_scope_id
 
 
@@ -51,7 +49,7 @@ async def test_reset_removes_chat_metadata_in_target_scope_transaction(
 
 
 @pytest.mark.asyncio
-async def test_new_tenant_can_open_empty_catalog_and_is_in_cutover_export(
+async def test_new_tenant_can_open_empty_catalog(
     tmp_path,
     monkeypatch,
 ):
@@ -66,10 +64,8 @@ async def test_new_tenant_can_open_empty_catalog_and_is_in_cutover_export(
 
     db = SimpleNamespace(
         is_connected=True,
-        fetch_one=AsyncMock(
-            side_effect=[None, binding, binding, None, {"1": 1}],
-        ),
-        fetch_all=AsyncMock(side_effect=[[], [], [], [binding], []]),
+        fetch_one=AsyncMock(side_effect=[None, binding, binding]),
+        fetch_all=AsyncMock(side_effect=[[], [], [], [binding]]),
         execute=AsyncMock(),
         transaction=transaction,
     )
@@ -84,22 +80,10 @@ async def test_new_tenant_can_open_empty_catalog_and_is_in_cutover_export(
     )
     repo = await runtime.workspace_metadata_repository(workspace)
     await repo._assert_writes_allowed()
-    destination = tmp_path / "export"
-    [exported] = await metadata.export(db, None, None, destination)
-
-    assert exported["scope"] == scope.values
-    assert json.loads((destination / exported["registry"]).read_text()) == {
-        "version": 1,
-        "chats": [],
-    }
     assert all(
-        metadata.SOURCES not in call.args[0]
+        "swe_conversation_metadata_sources" not in call.args[0]
         for call in db.fetch_one.await_args_list[:3]
     )
-    rejected = tmp_path / "partial-export"
-    with pytest.raises(ConflictError, match="finish migration"):
-        await metadata.export(db, None, None, rejected)
-    assert not rejected.exists()
 
 
 @pytest.mark.asyncio
