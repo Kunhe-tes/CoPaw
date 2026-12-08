@@ -155,19 +155,52 @@
   overflow: hidden;
 }
 
+.occupants > .occupantsHeader {
+  margin-bottom: 0;
+}
+
+.subtaskSummary.subtaskSummary {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  background-color: var(--console-management-border, #eaecf0);
+
+  > div:nth-child(n) {
+    border: 0;
+    background: #fff;
+  }
+}
+
+.batchSubtasks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  margin-top: 4px;
+  line-height: 1.3;
+}
+
+.batchSubtasks > span {
+  white-space: nowrap;
+}
+
 // 模型池筛选与刷新/清理按钮同排，腾出的整行高度留给表格。
 .occupantsActions {
   display: flex;
+  flex: 0 1 370px;
   align-items: center;
   justify-content: flex-end;
-  flex-wrap: wrap;
   gap: 8px;
   min-width: 0;
 }
 
+.occupantsActions > :last-child {
+  flex: none;
+}
+
 .poolFilter {
-  width: 220px;
-  max-width: 100%;
+  flex: 1 1 100px;
+  min-width: 0;
+  max-width: 220px;
 }
 
 .occupantsBody {
@@ -177,6 +210,9 @@
 }
 
 @media (max-width: 1080px) {
+  .subtaskSummary.subtaskSummary {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
   .workerGrid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -203,5 +239,20 @@
 
   .occupantsBody {
     max-height: 340px;
+  }
+}
+
+@media (max-width: 640px) {
+  .subtaskSummary.subtaskSummary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .occupants > .occupantsHeader {
+    flex-wrap: wrap;
+  }
+
+  .occupantsActions {
+    justify-content: flex-start;
+    max-width: 100%;
   }
 }

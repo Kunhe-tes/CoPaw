@@ -35,6 +35,7 @@ import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
 import actionStyles from "./batchActions.module.less";
+import workerStyles from "./workers.module.less";
 import { batchPriority, batchStatusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
 import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
@@ -71,7 +72,14 @@ function canOpenBatchMenu(item: ManagedBatch, temporary: boolean) {
     !temporary &&
     (typeof item.batch_follow_level === "number" ||
       typeof editableWorkerRatio(item) === "number" ||
-      canReschedule(item))
+      canReschedule(item) ||
+      canPreempt(item))
+  );
+}
+
+function canPreempt(item: ManagedBatch) {
+  return (
+    item.origin !== "temp_queue" && ["running", "pending"].includes(item.status)
   );
 }
 
@@ -104,6 +112,14 @@ function batchMenuItems(item: ManagedBatch): MenuProps["items"] {
   }
   if (canReschedule(item)) {
     items.push({ key: "reschedule", label: "重新调度" });
+  }
+  if (canPreempt(item)) {
+    items.push({
+      key: "preempt-workers",
+      label: "抢占所有资源",
+      danger: true,
+      disabled: Boolean(item.worker_preempted || item.batch_paused),
+    });
   }
   return items;
 }
@@ -142,6 +158,8 @@ function Board({ source, actor }: { source: string; actor: string }) {
     null,
   );
   const [rescheduling, setRescheduling] = useState(false);
+  const [preemptTarget, setPreemptTarget] = useState<ManagedBatch | null>(null);
+  const [preempting, setPreempting] = useState(false);
   const [menuBatch, setMenuBatch] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState("today");
   const [range, setRange] = useState<[Dayjs, Dayjs]>(() => buildRange("today"));
@@ -157,6 +175,29 @@ function Board({ source, actor }: { source: string; actor: string }) {
     null,
   );
   const reload = useCallback(() => setRefresh((value) => value + 1), []);
+  const preemptWorkers = async () => {
+    if (!preemptTarget || preempting) return;
+    setPreempting(true);
+    try {
+      await managedBatchBoard.preemptWorkers(source, preemptTarget.batch_id);
+      message.success("抢占已开启，本批次将优先领取空闲 Worker");
+      setPreemptTarget(null);
+      reload();
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        error.message === "cron_batch_preemption_unavailable"
+      ) {
+        message.error("当前批次已暂停或没有未结束的 Worker 任务");
+        setPreemptTarget(null);
+        reload();
+      } else {
+        message.error("开启抢占失败，请重试");
+      }
+    } finally {
+      setPreempting(false);
+    }
+  };
   const reschedule = async () => {
     if (!rescheduleTarget || rescheduling) return;
     setRescheduling(true);
@@ -290,6 +331,7 @@ function Board({ source, actor }: { source: string; actor: string }) {
         : "-",
     ],
     ["失败任务", stats?.failed_members],
+    ["全部子任务", stats?.total_subtasks],
     [
       "有效 Worker",
       workers.value?.current_capacity.reduce(
@@ -439,7 +481,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
           }}
         />
       </section>
-      <section className={styles.summaryStrip} aria-label="新版批调度概览">
+      <section
+        className={`${styles.summaryStrip} ${workerStyles.subtaskSummary}`}
+        aria-label="新版批调度概览"
+      >
         {metrics.map(([title, value]) => (
           <div className={styles.summaryMetric} key={title}>
             <span>{title}</span>
@@ -560,6 +605,8 @@ function Board({ source, actor }: { source: string; actor: string }) {
                       setMenuBatch(null);
                       if (key === "reschedule") {
                         setRescheduleTarget(item);
+                      } else if (key === "preempt-workers") {
+                        setPreemptTarget(item);
                       } else if (
                         key === "worker-ratio" &&
                         typeof item.batch_worker_ratio === "number"
@@ -666,6 +713,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                       {item.batch_paused && (
                         <Tag color="warning">本批已暂停</Tag>
                       )}
+                      {item.worker_preempted && canPreempt(item) && (
+                        <Tag color="error">抢占已开启</Tag>
+                      )}
                       {item.dispatch_paused &&
                         item.done_count < item.member_count && (
                           <Tag color="warning">批调度入口已暂停</Tag>
@@ -692,6 +742,17 @@ function Board({ source, actor }: { source: string; actor: string }) {
                             status={item.failed_count ? "exception" : "normal"}
                           />
                         </>
+                      )}
+                      {(item.subtask_total ?? 0) > 0 && (
+                        <small className={workerStyles.batchSubtasks}>
+                          <span>全部子任务 {item.subtask_total}</span>
+                          {(item.subtask_success ?? 0) > 0 && (
+                            <span>成功子任务 {item.subtask_success}</span>
+                          )}
+                          {(item.subtask_failed ?? 0) > 0 && (
+                            <span>失败子任务 {item.subtask_failed}</span>
+                          )}
+                        </small>
                       )}
                     </span>
                   </button>
@@ -735,6 +796,26 @@ function Board({ source, actor }: { source: string; actor: string }) {
           )}
         </article>
       </section>
+      {preemptTarget && (
+        <Modal
+          open
+          title={`抢占「${
+            preemptTarget.job_name || preemptTarget.job_id
+          }」的模型池资源？`}
+          okText="确认抢占"
+          cancelText="取消"
+          okButtonProps={{ danger: true }}
+          cancelButtonProps={{ disabled: preempting }}
+          confirmLoading={preempting}
+          closable={!preempting}
+          maskClosable={!preempting}
+          keyboard={!preempting}
+          onOk={() => void preemptWorkers()}
+          onCancel={() => setPreemptTarget(null)}
+        >
+          本批次优先领取相关模型池后续空出的 Worker，已领取的任务继续执行。
+        </Modal>
+      )}
       {rescheduleTarget && (
         <Modal
           open

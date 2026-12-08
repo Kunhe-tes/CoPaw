@@ -8,6 +8,7 @@ from .dispatch_events import (
     TERMINAL_AUTH_ERRORS,
     TOKEN_FETCH_RATE_LIMIT,
     WORKER_CLEARED,
+    was_worker_cleared,
 )
 
 MODEL_ERROR_TYPE = "Prompt"
@@ -56,10 +57,7 @@ def _history_matches(run, history):
 
 def is_model_failure(run, history=None):
     """A correlated Prompt subtask failure or an existing retryable main error."""
-    if WORKER_CLEARED in (
-        run.get("error_code"),
-        run.get("settled_error_code"),
-    ):
+    if was_worker_cleared(run):
         return False
     child_failed_with_model = (
         _history_matches(run, history)

@@ -76,6 +76,40 @@ def retry_body(preview, request_id="retry-1", *, stopped=False):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "message",
+    [
+        "workflow sapId does not match target user",
+        "获取token失败: 系统限流",
+        "cron auth user_info is expired; please refresh cron auth configuration",
+    ],
+)
+async def test_failure_preview_classifies_history_before_filtering(
+    callback_setup, message
+):
+    from scheduler.app.services.cron.managed.batch_failures import (
+        failure_preview,
+    )
+
+    db = callback_setup[0]
+    caller, batch = await failed_batch(callback_setup, category="other")
+    db.conn.execute(
+        "UPDATE swe_cron_executions SET error_message=?", (message,)
+    )
+
+    preview = await failure_preview(db, caller, batch)
+    assert preview["items"][0]["failure_type"] == "auth_expired"
+    assert [
+        (item["failure_type"], item["count"]) for item in preview["counts"]
+    ] == [
+        ("auth_expired", 1),
+    ]
+    selected = await failure_preview(db, caller, batch, ("auth_expired",))
+    assert selected["matched_count"] == 1
+    assert selected["items"] == preview["items"]
+
+
+@pytest.mark.asyncio
 async def test_new_result_switches_final_history_only_after_business_retry_finishes(
     callback_setup,
 ):

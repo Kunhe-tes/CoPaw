@@ -47,10 +47,17 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
         INSERT INTO swe_cron_result_index
             SELECT 'bank',history_execution_id,1,'skill-1' FROM swe_cron_execution_runs;
     """)
+    board = ManagedBoardQuery(db)
+    before = await board.batches("bank")
+    assert before["stats"]["total_subtasks"] == 2
+    assert before["items"][0]["subtask_total"] == 2
+    assert before["items"][0]["subtask_failed"] == 1
+    assert before["items"][0]["subtask_success"] == 0
     retry = BatchRetryService(db)
     await retry.retry(
         caller, batch, retry_body(await retry.preview(caller, batch))
     )
+    assert (await board.batches("bank"))["stats"]["total_subtasks"] == 0
     latest = await db.fetch_one(
         "SELECT current_execution_id FROM swe_cron_managed_batch_members"
     )
@@ -116,3 +123,18 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
             headers=headers,
         )
         assert current.json()["items"] == []
+        current_id = latest["current_execution_id"]
+        db.conn.execute(
+            "UPDATE swe_cron_execution_runs SET trace_id='different-trace',status='running',"
+            "spec_json=JSON_SET(spec_json,'$.task_type','agent') WHERE execution_id=?",
+            (current_id,),
+        )
+        occupied = await client.get(
+            f"/monitor/cron/managed-dispatch/workers/occupants/managed:{current_id}/subtasks",
+            headers=headers,
+            params={"attempt_id": current_id},
+        )
+        assert occupied.status_code == 200
+        assert [row["task_id"] for row in occupied.json()["items"]] == [
+            "outside"
+        ]

@@ -60,7 +60,7 @@ class ExecutionDatabase(ManagementDatabase):
                 is_final INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE swe_cron_subtasks (
-                trace_id TEXT, task_id TEXT, status TEXT, error_type TEXT,
+                trace_id TEXT, task_id TEXT, status TEXT, error_type TEXT, created_at TEXT,
                 PRIMARY KEY (trace_id, task_id)
             );
         """)

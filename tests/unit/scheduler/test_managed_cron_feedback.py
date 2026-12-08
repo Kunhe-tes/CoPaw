@@ -107,7 +107,7 @@ async def test_workflow_feedback_uses_only_frozen_subtask_counts(
         (history,),
     )
     await db.execute(
-        "INSERT INTO swe_cron_subtasks VALUES "
+        "INSERT INTO swe_cron_subtasks(trace_id,task_id,status,error_type) VALUES "
         "('workflow-trace','ok','SUC',NULL), "
         "('workflow-trace','model','FAIL','HTTP,Prompt'), "
         "('workflow-trace','business','PART_SUC','HTTP'), "
@@ -128,7 +128,7 @@ async def test_workflow_feedback_uses_only_frozen_subtask_counts(
     )
     assert await feedback.tick() == 1
     await db.execute(
-        "INSERT INTO swe_cron_subtasks VALUES ('workflow-trace','late','FAIL','Prompt')",
+        "INSERT INTO swe_cron_subtasks(trace_id,task_id,status,error_type) VALUES ('workflow-trace','late','FAIL','Prompt')",
     )
     await db.execute(
         "UPDATE swe_cron_subtasks SET status='SUC' WHERE task_id='pending'",
@@ -312,7 +312,7 @@ async def test_one_capacity_controller_merges_old_and_new_feedback_once(
         (history,),
     )
     await db.execute(
-        "INSERT INTO swe_cron_subtasks VALUES ('child-trace','child','FAIL','Prompt')",
+        "INSERT INTO swe_cron_subtasks(trace_id,task_id,status,error_type) VALUES ('child-trace','child','FAIL','Prompt')",
     )
     now = datetime.now(timezone.utc)
     await ExecutionStore(db).enqueue(

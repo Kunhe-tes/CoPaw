@@ -27,6 +27,7 @@ const operations: { value: WorkerStrategyOperation; label: string }[] = [
 ];
 const failureMessages: Record<string, string> = {
   worker_strategy_already_exists: "该策略 ID 已存在，请换一个 ID。",
+  worker_strategy_reserved_id: "default 是系统保留的策略 ID，请换一个 ID。",
   worker_policy_global_admin_required: "需要任务管理权限才能管理策略。",
   cron_batch_manager_required: "需要任务管理权限才能管理策略。",
   worker_strategy_revision_conflict: "策略已被修改，请关闭表单并刷新策略列表。",
@@ -185,6 +186,9 @@ export default function WorkerStrategyForm({
         {(rules, { add, remove }) => (
           <>
             <h4 className={styles.policyTableTitle}>失败率调整规则</h4>
+            <p className={styles.policyNotice}>
+              区间含下限、不含上限。上限留空表示不限，上下限相同时仅匹配该值。
+            </p>
             {rules.map(({ key, name }) => (
               <div key={key} className={styles.strategyRule}>
                 <Form.Item

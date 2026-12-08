@@ -11,7 +11,7 @@ import {
 } from "antd";
 import {
   managedBatchBoard,
-  type ManagedAttemptTarget,
+  type ManagedSubtaskTarget,
   type ManagedSubtask,
 } from "@/api/modules/managedBatchBoard";
 import { timeText } from "./format";
@@ -30,7 +30,7 @@ function SubtaskDetail({
   target,
   taskId,
 }: {
-  target: ManagedAttemptTarget;
+  target: ManagedSubtaskTarget;
   taskId: string;
 }) {
   const load = useCallback(
@@ -68,7 +68,7 @@ function SubtaskDetail({
   );
 }
 
-function SubtaskList({ target }: { target: ManagedAttemptTarget }) {
+function SubtaskList({ target }: { target: ManagedSubtaskTarget }) {
   const [page, setPage] = useState(1);
   const [detail, setDetail] = useState<{ taskId: string; version: number }>();
   const load = useCallback(
@@ -193,7 +193,7 @@ export default function MemberSubtasks({
   label,
   children,
 }: {
-  target: ManagedAttemptTarget;
+  target: ManagedSubtaskTarget;
   label: string;
   children: ReactNode;
 }) {

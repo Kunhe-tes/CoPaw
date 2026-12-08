@@ -94,6 +94,7 @@ it("模型配置直接展示生效策略和时段，并在原页签编辑与预�
   );
   expect(await screen.findByText("当前生效策略")).toBeInTheDocument();
   expect(screen.getByText("增加 3")).toBeInTheDocument();
+  expect(screen.getByText("[0%, 2%)")).toBeInTheDocument();
   expect(screen.getByText("23:00")).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "编辑模型配置" }));

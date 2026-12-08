@@ -12,6 +12,7 @@ from .batch_worker_ratio import (
     worker_cap,
 )
 from .operations import utc_now
+from .work_query import next_preempted
 
 
 class TransactionCursor:
@@ -118,7 +119,16 @@ class ManagedCapacityGate:
             permit.policy,
             exclude_execution_id=row["execution_id"],
         )
-        if available > 0 and parent is not None and ratio < 100:
+        if available <= 0:
+            return available
+        priority = await tx.fetch_one(
+            *next_preempted(permit.scope, self._now().replace(tzinfo=None))
+        )
+        if priority is not None:
+            if priority["execution_id"] != row["execution_id"]:
+                raise WorkerPriorityPending
+            return available
+        if parent is not None and ratio < 100:
             occupants = await occupied_by_parent(cur, permit.scope, parent)
             if occupants[0]["occupied"] >= worker_cap(effective, ratio):
                 raise BatchWorkerQuotaReached(parent)
@@ -133,3 +143,7 @@ class BatchWorkerQuotaReached(Exception):
 
 class ModelPoolFull(Exception):
     """领取事务确认模型池没有空闲槽位。"""
+
+
+class WorkerPriorityPending(Exception):
+    """A promoted batch has a claimable execution for this pool."""

@@ -225,10 +225,10 @@ async def _retry_candidate(cur, source, batch, actor, candidate, body, now):
         if isinstance(rows[0], Mapping)
         else rows[0][0]
     ) or ""
-    if error == WORKER_CLEARED_MESSAGE:
-        return 0
     category = classify_failure(error)
-    if category in STOP_TYPES and not body.confirm_stopped:
+    if (
+        error == WORKER_CLEARED_MESSAGE or category in STOP_TYPES
+    ) and not body.confirm_stopped:
         raise ValueError("请核对旧执行，并确认旧执行已停止")
     await cur.execute(
         "INSERT INTO swe_cron_dispatch_events "

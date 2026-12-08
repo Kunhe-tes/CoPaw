@@ -270,6 +270,29 @@ async def confirm_worker_cleanup(
         raise batch_error(exc) from exc
 
 
+@router.post(
+    "/{batch_id}/worker-preemption",
+    summary="优先领取本批次后续所需的 Worker",
+    dependencies=[Depends(require_managed_runtime)],
+)
+async def preempt_batch_workers(
+    batch_id: str,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    from ..services.cron.managed.batch_worker_preemption import (
+        WorkerPreemptionUnavailable,
+        preempt_workers,
+    )
+
+    try:
+        return await preempt_workers(db, caller, batch_id)
+    except WorkerPreemptionUnavailable as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:
+        raise batch_error(exc) from exc
+
+
 @router.get("/{batch_id}/failures", summary="查看新版批次当前失败成员及分类")
 async def failures(
     batch_id: str,

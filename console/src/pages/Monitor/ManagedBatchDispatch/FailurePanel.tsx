@@ -98,13 +98,15 @@ export default function FailurePanel({
   const pageItems = group?.slice(startInGroup, startInGroup + pageSize);
   const retryableItems =
     group?.filter((item) => item.retryable !== false) ?? [];
-  const danger = retryableItems.some((item) =>
-    [
-      "other",
-      "outcome_unknown",
-      "execution_timeout",
-      "subtask_timeout",
-    ].includes(item.failure_type),
+  const danger = retryableItems.some(
+    (item) =>
+      item.requires_stopped_confirmation ??
+      [
+        "other",
+        "outcome_unknown",
+        "execution_timeout",
+        "subtask_timeout",
+      ].includes(item.failure_type),
   );
   const blocked =
     submitting ||

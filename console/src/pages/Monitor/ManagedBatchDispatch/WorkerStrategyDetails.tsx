@@ -98,12 +98,13 @@ export default function StrategyDetails({
           {
             title: "失败率",
             key: "rate",
-            render: (_, rule) =>
-              rule.max_error_rate == null
-                ? `${percent(rule.min_error_rate ?? 0)} 及以上`
-                : `${percent(rule.min_error_rate ?? 0)} – ${percent(
-                    rule.max_error_rate,
-                  )}`,
+            render: (_, rule) => {
+              const min = rule.min_error_rate ?? 0;
+              const max = rule.max_error_rate;
+              if (max == null) return `${percent(min)} 及以上`;
+              if (Number(min) === Number(max)) return `等于 ${percent(min)}`;
+              return `[${percent(min)}, ${percent(max)})`;
+            },
           },
           {
             title: "Worker 调整",

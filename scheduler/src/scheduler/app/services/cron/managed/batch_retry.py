@@ -7,19 +7,19 @@ from dataclasses import replace
 from datetime import datetime, timezone
 
 from .batch_failures import (
-    STOP_TYPES,
     display_error_messages,
     failure_preview,
     is_failure,
     member_rows,
     read_batch,
+    requires_stopped_confirmation,
     retry_block_reason,
 )
 from .batch_members import MEMBERS
 from .batch_follow import read_batch_follow_level
 from .batch_retry_contract import BatchRetryConflict, ManagedBatchRetryRequest
 from .definition import canonical, request_hash
-from .dispatch_events import EVENTS, append_run_event, failure_type
+from .dispatch_events import EVENTS, append_run_event
 from .executions import (
     ExecutionConflict,
     ExecutionRequest,
@@ -342,7 +342,7 @@ class BatchRetryService:
             return blocked
         if row["status"] == "dispatch_failed" and row.get("accepted_at"):
             return "cron_retry_acceptance_inconsistent"
-        if failure_type(row) in STOP_TYPES and not confirmed:
+        if requires_stopped_confirmation(row) and not confirmed:
             raise ValueError("cron_retry_confirmation_required")
         return None
 

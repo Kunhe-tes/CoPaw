@@ -21,6 +21,9 @@ class FollowLevelDatabase(ManagementDatabase):
     def __init__(self):
         super().__init__()
         add_board_tables(self.conn)
+        self.conn.execute(
+            "CREATE TABLE swe_cron_subtasks (trace_id TEXT, status TEXT)"
+        )
         self.conn.create_function("JSON_UNQUOTE", 1, lambda value: value)
         for column, definition in (
             ("dispatch_meta_json", "TEXT"),
@@ -40,6 +43,7 @@ class FollowLevelDatabase(ManagementDatabase):
             ("error_code", "TEXT"),
             ("settled_error_code", "TEXT"),
             ("history_execution_id", "TEXT"),
+            ("trace_id", "TEXT"),
             ("dispatch_attempt", "INTEGER DEFAULT 0"),
             ("enqueued_state_version", "INTEGER DEFAULT 1"),
             ("kind", "TEXT DEFAULT 'batch'"),

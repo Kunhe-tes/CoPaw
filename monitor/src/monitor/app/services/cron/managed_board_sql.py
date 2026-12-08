@@ -15,7 +15,10 @@ STATS_FIELDS = (
     "done_members",
     "failed_members",
     "running_batches",
+    "total_subtasks",
 )
+SUBTASK_FAILED = "('FAIL','PART_SUC','TIMEOUT')"
+SUBTASK_TERMINAL = "('SUC','FAIL','PART_SUC','TIMEOUT')"
 
 
 def identity_join(left, right):
@@ -305,19 +308,33 @@ def list_query(
         page_filter + " AND " if page_filter else "WHERE "
     ) + f"origin='{origin}'"
     return (
-        f"{_aggregate_ctes(where)}, board_stats AS ("
+        f"{_aggregate_ctes(where)}, board_visible AS (SELECT * FROM board_batches {stats_filter}), "
+        "board_traces AS (SELECT DISTINCT b.receipt_id,r.trace_id FROM board_visible b "
+        f"JOIN {MEMBERS} m ON b.batch_id=m.batch_id AND b.source_id COLLATE utf8mb4_bin=m.source_id "
+        f"JOIN {RUNS} r ON r.execution_id=m.current_execution_id AND {identity_join('m', 'r')} "
+        "WHERE b.status<>'unavailable' AND r.trace_id<>''), "
+        "board_subtasks AS (SELECT t.receipt_id,COUNT(*) AS subtask_total,"
+        "SUM(CASE WHEN s.status='SUC' THEN 1 ELSE 0 END) AS subtask_success,"
+        f"SUM(CASE WHEN s.status IN {SUBTASK_FAILED} THEN 1 ELSE 0 END) AS subtask_failed "
+        "FROM board_traces t JOIN swe_cron_subtasks s ON s.trace_id=t.trace_id "
+        "AND s.trace_id COLLATE utf8mb4_bin=t.trace_id GROUP BY t.receipt_id), board_stats AS ("
         "SELECT COUNT(*) AS total_batches, SUM(member_count) AS total_members, "
         "SUM(done_count) AS done_members, SUM(failed_count) AS failed_members, "
         "SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running_batches, "
-        "SUM(CASE WHEN status='unavailable' THEN 1 ELSE 0 END) AS unavailable_batches "
-        f"FROM board_batches {stats_filter}), board_tab AS (SELECT * FROM board_batches {origin_filter}), "
+        "SUM(CASE WHEN status='unavailable' THEN 1 ELSE 0 END) AS unavailable_batches, "
+        "(SELECT SUM(subtask_total) FROM board_subtasks) AS total_subtasks "
+        f"FROM board_visible), board_tab AS (SELECT * FROM board_batches {origin_filter}), "
         "board_tab_stats AS (SELECT COUNT(*) AS page_total FROM board_tab), board_page AS ("
         "SELECT * FROM board_tab "
         "ORDER BY logical_fire_at DESC,batch_id DESC LIMIT %s OFFSET %s), "
         f"board_page_timings AS ({batch_timings('board_page')}) "
         "SELECT board_stats.*,board_tab_stats.page_total,board_page.*,"
+        f"EXISTS (SELECT 1 FROM {EVENTS} w WHERE w.batch_id=board_page.batch_id "
+        "AND w.source_id=board_page.source_id AND w.event_type='batch_worker_preemption') AS worker_preempted,"
+        "subtasks.subtask_total,subtasks.subtask_success,subtasks.subtask_failed,"
         "timing.started_at,timing.first_finished_at FROM board_stats CROSS JOIN board_tab_stats "
         "LEFT JOIN board_page ON 1=1 "
+        "LEFT JOIN board_subtasks subtasks ON subtasks.receipt_id=board_page.receipt_id "
         "LEFT JOIN board_page_timings timing ON timing.receipt_id=board_page.receipt_id "
         "ORDER BY board_page.logical_fire_at DESC,board_page.batch_id DESC"
     )

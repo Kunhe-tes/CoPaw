@@ -84,11 +84,15 @@ export interface ManagedBatch {
   done_count: number;
   failed_count: number;
   success_count?: number;
+  subtask_total?: number;
+  subtask_success?: number;
+  subtask_failed?: number;
   skipped_count?: number;
   provider_id?: string | null;
   model_id?: string | null;
   dispatch_paused?: boolean;
   batch_paused?: boolean;
+  worker_preempted?: boolean;
   batch_follow_level?: number | null;
   batch_worker_ratio?: number | null;
   batch_worker_ratio_editable?: boolean;
@@ -185,6 +189,7 @@ export interface ManagedBatchList {
     done_members: number;
     failed_members: number;
     running_batches: number;
+    total_subtasks?: number;
   };
 }
 export interface ManagedBatchDetail {
@@ -256,6 +261,14 @@ export interface ManagedAttemptTarget {
   memberId: string;
   executionId: string;
 }
+
+export type ManagedSubtaskTarget =
+  | ManagedAttemptTarget
+  | {
+      source: string;
+      occupantId: string;
+      attemptId: string;
+    };
 export interface RetryCandidate {
   member_id: string;
   execution_id: string;
@@ -275,6 +288,7 @@ export interface FailureMember extends RetryCandidate {
   status: string;
   transport_only: boolean;
   retryable?: boolean;
+  requires_stopped_confirmation?: boolean;
   execution_definition_version: number;
 }
 export interface ManagedFailurePreview {
@@ -319,6 +333,9 @@ export interface ManagedWorkerOccupant extends ManagedWorkerPool {
   started_at: string | null;
   status: string;
   execution_type: string;
+  subtask_total?: number;
+  subtask_running?: number;
+  subtask_attempt_id?: string | null;
 }
 
 export interface ManagedWorkerOccupancy {
@@ -336,6 +353,7 @@ export interface ManagedWorkerTrendPoint {
   failed: number;
   requests: number;
   retries: number;
+  subtasks?: number;
 }
 
 export interface ManagedWorkerTrends {
@@ -352,10 +370,12 @@ const WORKER_POLICY = "/scheduler/cron/managed-dispatch/workers/policy";
 const WORKER_STRATEGIES = "/scheduler/cron/managed-dispatch/workers/strategies";
 type WorkerPolicyPool = { provider_id: string; model_id: string };
 const idPath = (id: string) => encodeURIComponent(id);
-const subtaskPath = (target: ManagedAttemptTarget) =>
-  `${MONITOR}/batches/${idPath(target.batchId)}/members/${idPath(
-    target.memberId,
-  )}/attempts/${idPath(target.executionId)}/subtasks`;
+const subtaskPath = (target: ManagedSubtaskTarget) =>
+  "occupantId" in target
+    ? `${MONITOR}/workers/occupants/${idPath(target.occupantId)}/subtasks`
+    : `${MONITOR}/batches/${idPath(target.batchId)}/members/${idPath(
+        target.memberId,
+      )}/attempts/${idPath(target.executionId)}/subtasks`;
 function call<T>(
   source: string,
   path: string,
@@ -372,8 +392,13 @@ function call<T>(
 }
 /** 所有权限 Header 仍由统一认证层实时产生；不从批次记录推导角色。 */
 export const managedBatchBoard = {
+  preemptWorkers: (source: string, batch: string) =>
+    request<{ batch_id: string; worker_preempted: boolean }>(
+      `${SCHEDULER}/${idPath(batch)}/worker-preemption`,
+      { method: "POST", headers: { "X-Source-Id": source } },
+    ),
   attemptSubtasks: (
-    target: ManagedAttemptTarget,
+    target: ManagedSubtaskTarget,
     page: number,
     pageSize: number,
     signal?: AbortSignal,
@@ -381,18 +406,27 @@ export const managedBatchBoard = {
     call<{ items: ManagedSubtask[]; total: number }>(
       target.source,
       subtaskPath(target),
-      { page, page_size: pageSize },
+      {
+        page,
+        page_size: pageSize,
+        attempt_id: "attemptId" in target ? target.attemptId : undefined,
+      },
       signal,
     ),
   attemptSubtaskDetail: (
-    target: ManagedAttemptTarget,
+    target: ManagedSubtaskTarget,
     taskId: string,
     signal?: AbortSignal,
   ) =>
     call<ManagedSubtaskDetail>(
       target.source,
-      `${subtaskPath(target)}/detail`,
-      { task_id: taskId },
+      "occupantId" in target
+        ? subtaskPath(target)
+        : `${subtaskPath(target)}/detail`,
+      {
+        task_id: taskId,
+        attempt_id: "attemptId" in target ? target.attemptId : undefined,
+      },
       signal,
     ),
   workerStrategies: (source: string, signal?: AbortSignal) =>

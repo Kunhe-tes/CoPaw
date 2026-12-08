@@ -20,7 +20,10 @@ from ..services.cron.managed_board_subtasks import (
 )
 from ..services.cron.managed_board_sql import db_time
 from ..services.cron.managed_board_workers import shared_workers
-from ..services.cron.managed_board_occupancy import worker_occupants
+from ..services.cron.managed_board_occupancy import (
+    occupant_subtask_run,
+    worker_occupants,
+)
 from ..services.cron.managed_worker_trends import worker_trends
 
 router = APIRouter(
@@ -134,6 +137,34 @@ async def occupants(
 ):
     try:
         return await worker_occupants(service.db, source, filters)
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get(
+    "/workers/occupants/{occupant_id}/subtasks",
+    summary="读取当前占用尝试的子任务",
+)
+async def occupant_subtasks(
+    occupant_id: str,
+    attempt_id: str = Query(min_length=1, max_length=128),
+    task_id: str | None = Query(default=None, min_length=1, max_length=128),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    try:
+        run = await occupant_subtask_run(
+            service.db,
+            source,
+            occupant_id,
+            attempt_id,
+            detail=task_id is not None,
+        )
+        if task_id is not None:
+            return await attempt_subtask_detail(service.db, run, task_id)
+        return await attempt_subtasks(service.db, run, page, page_size)
     except Exception as exc:
         raise board_error(exc) from exc
 

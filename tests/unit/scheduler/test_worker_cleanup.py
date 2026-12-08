@@ -9,13 +9,14 @@ from tests.unit.scheduler.test_managed_cron_callbacks import callback_setup
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("main_status", ["running", "success"])
-async def test_cleanup_preserves_main_success_and_blocks_retries(
+async def test_cleanup_preserves_main_success_and_requires_confirmation_for_manual_retry(
     callback_setup,
     main_status,
 ):
     from scheduler.app.services.cron.managed.batch_retry import (
         BatchRetryService,
     )
+    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
     from scheduler.app.services.cron.managed.failure_policy import (
         is_model_failure,
     )
@@ -63,6 +64,7 @@ async def test_cleanup_preserves_main_success_and_blocks_retries(
     assert row["settled_status"] == "error"
     assert row["settled_error_code"] == "cron_worker_cleared"
     assert not is_model_failure(row)
+    assert await AutoBatchRetry(db).tick() == 0
     if main_status == "running":
         state = await db.fetch_one(
             "SELECT last_status,last_error FROM swe_cron_job_states",
@@ -81,13 +83,17 @@ async def test_cleanup_preserves_main_success_and_blocks_retries(
     retry = BatchRetryService(db)
     preview = await retry.preview(caller, batch)
     assert preview["items"][0]["error_message"] == "worker清理"
-    assert preview["items"][0]["retryable"] is False
+    assert preview["items"][0]["retryable"] is True
+    assert preview["items"][0]["requires_stopped_confirmation"] is True
+    with pytest.raises(ValueError, match="cron_retry_confirmation_required"):
+        await retry.retry(caller, batch, retry_body(preview))
     result = await retry.retry(
         caller,
         batch,
         retry_body(preview, stopped=True),
     )
-    assert result["queued"] == 0
+    assert result["queued"] == 1
+    assert result["results"][0]["execution_id"] != row["execution_id"]
 
 
 @pytest.mark.asyncio

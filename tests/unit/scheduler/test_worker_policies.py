@@ -221,6 +221,14 @@ async def test_manager_can_create_a_strategy_then_assign_it(
                 f"{root}/strategies", headers=manager, json=invalid
             )
         ).status_code == 422
+        for reserved_id in ("default", " DEFAULT "):
+            reserved = await client.post(
+                f"{root}/strategies",
+                headers=manager,
+                json={**strategy, "strategy_id": reserved_id},
+            )
+            assert reserved.status_code == 409
+            assert reserved.json()["detail"] == "worker_strategy_reserved_id"
         created = await client.post(
             f"{root}/strategies", headers=manager, json=strategy
         )

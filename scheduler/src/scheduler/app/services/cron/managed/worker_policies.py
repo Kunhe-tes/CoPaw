@@ -24,6 +24,7 @@ from .storage import transaction
 
 POLICIES = "swe_cron_dispatch_model_worker_policy"
 STRATEGIES = "swe_cron_dispatch_worker_strategy"
+DEFAULT_STRATEGY_ID = "default"
 STRATEGY_COLUMNS = (
     "strategy_id",
     "description",
@@ -167,6 +168,8 @@ async def _lock_strategy(tx, strategy_id, revision):
 
 
 async def create_worker_strategy(db, strategy: WorkerStrategyCreate):
+    if strategy.strategy_id.casefold() == DEFAULT_STRATEGY_ID:
+        raise PolicyConflict("worker_strategy_reserved_id")
     try:
         async with transaction(db) as tx:
             await tx.execute(
@@ -174,6 +177,13 @@ async def create_worker_strategy(db, strategy: WorkerStrategyCreate):
                 "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,1)",
                 _strategy_values(strategy),
             )
+            # 按调度查询实际使用的列排序规则检查新记录是否会成为隐式默认策略。
+            default = await tx.fetch_one(
+                f"SELECT strategy_id FROM {STRATEGIES} WHERE strategy_id=%s",
+                (DEFAULT_STRATEGY_ID,),
+            )
+            if default and default["strategy_id"] == strategy.strategy_id:
+                raise PolicyConflict("worker_strategy_reserved_id")
     except IntegrityError as exc:
         if exc.args[0] != 1062:
             raise
@@ -209,7 +219,7 @@ async def delete_worker_strategy(db, strategy_id, revision):
             "WHERE default_strategy_id=%s OR strategy_schedule IS NOT NULL",
             (strategy_id,),
         )
-        references = {"default"}
+        references = {DEFAULT_STRATEGY_ID}
         for policy in policies:
             references.add(policy["default_strategy_id"])
             windows = _valid_windows(_parse_json(policy["strategy_schedule"]))
