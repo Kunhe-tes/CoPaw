@@ -347,7 +347,6 @@ export interface ManagedWorkerTrendPoint {
   failed: number;
   requests: number;
   retries: number;
-  subtasks?: number;
 }
 
 export interface ManagedWorkerTrends {

@@ -297,7 +297,7 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
         job_id: "worker-job",
         job_name: "日报定时任务",
         started_at: null,
-        status: "accepted",
+        status: "waiting_subtasks",
         execution_type: "daily_failure_retry",
         subtask_attempt_id: "one",
       },
@@ -317,7 +317,7 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
   const subtasks = screen.getByRole("button", {
     name: "查看 测试人员 的占用子任务",
   });
-  expect(subtasks).toHaveTextContent("1/2");
+  expect(subtasks).toHaveTextContent("等待子任务");
   fireEvent.click(subtasks);
   expect(await screen.findByText("暂无子任务记录")).toBeInTheDocument();
   expect(api.attemptSubtasks).toHaveBeenCalledWith(

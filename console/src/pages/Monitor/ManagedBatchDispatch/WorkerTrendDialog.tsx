@@ -113,11 +113,6 @@ function workerTrendOption(
           data: trend((point) => point.failed),
           color: "#C63C56",
         },
-        {
-          name: "累计已触发子任务",
-          data: trend((point) => point.subtasks ?? 0),
-          color: "#8059AE",
-        },
       ],
     },
     {
