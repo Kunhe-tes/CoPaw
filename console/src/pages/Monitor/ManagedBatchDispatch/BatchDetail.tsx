@@ -37,6 +37,7 @@ import { DependencyPanel } from "./DependencyPanel";
 import FailurePanel from "./FailurePanel";
 import PriorityOrder from "./PriorityOrder";
 import MemberAttempts from "./MemberAttempts";
+import MemberSubtasks from "./MemberSubtasks";
 import { getBbkDisplayName } from "../../../constants/bbk";
 
 const skipReasonLabels: Record<string, string> = {
@@ -137,12 +138,31 @@ const memberColumns = (
   {
     title: "状态 / 子任务",
     width: 132,
-    render: (_, item) => (
-      <>
-        {statusTag(item.status)}
-        <div>{settledStatusTag(item.status, item.settled_status)}</div>
-      </>
-    ),
+    render: (_, item) => {
+      const subtaskStatus = settledStatusTag(item.status, item.settled_status);
+      return (
+        <>
+          {statusTag(item.status)}
+          <div>
+            {item.settled_status || item.status === "success" ? (
+              <MemberSubtasks
+                label={`查看成员 ${item.tenant_id} 的子任务列表`}
+                target={{
+                  source,
+                  batchId,
+                  memberId: item.member_id,
+                  executionId: item.execution_id,
+                }}
+              >
+                {subtaskStatus}
+              </MemberSubtasks>
+            ) : (
+              subtaskStatus
+            )}
+          </div>
+        </>
+      );
+    },
   },
   {
     title: "模型 / 热度",
