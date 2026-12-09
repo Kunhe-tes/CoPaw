@@ -2,6 +2,7 @@
 """Bounded snapshots at the logical model boundary."""
 
 from datetime import datetime
+from sys import getsizeof
 
 from pydantic import BaseModel
 
@@ -230,36 +231,134 @@ class ModelCapture:
         return self.state
 
 
-def _merge_delta(target, delta):
-    """Merge OpenAI delta fields, retaining indexed tool calls in order."""
-    for key, value in delta.items():
-        if value is None:
-            continue
-        if key == "tool_calls" and isinstance(value, list):
-            calls = target.setdefault(key, [])
-            for item in value:
-                index = item.get("index", 0)
-                existing = next(
-                    (call for call in calls if call.get("index") == index),
-                    None,
-                )
-                if existing is None:
-                    existing = {"index": index}
-                    calls.append(existing)
-                _merge_delta(existing, item)
-        elif isinstance(value, dict):
-            _merge_delta(target.setdefault(key, {}), value)
-        elif key in {
-            "content",
-            "reasoning",
-            "reasoning_content",
-            "refusal",
-            "arguments",
-            "name",
-        } and isinstance(value, str):
-            target[key] = target.get(key, "") + value
+_CONTAINER_BYTES = 64
+_LIST_ITEM_BYTES = 8
+_FIELD_BYTES = 32
+_TEXT_DELTA_FIELDS = {
+    "content",
+    "reasoning",
+    "reasoning_content",
+    "refusal",
+    "arguments",
+    "name",
+}
+
+
+def _field_size(key):
+    return _FIELD_BYTES + getsizeof(key)
+
+
+def _retained_size(value):
+    """Estimate an owned subtree without encoding its strings."""
+    if isinstance(value, dict):
+        return _CONTAINER_BYTES + sum(
+            _field_size(key) + _retained_size(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, list):
+        return _CONTAINER_BYTES + sum(
+            _LIST_ITEM_BYTES + _retained_size(item) for item in value
+        )
+    return getsizeof(value)
+
+
+class _StreamMerge:
+    """Keep the merged result and each frame's temporary bytes on one reservation."""
+
+    def __init__(self, reservation):
+        self.reservation = reservation
+        self.retained = 0
+        self.result = None
+
+    def _grow(self, size):
+        if not self.reservation.grow(size):
+            raise _BudgetExceeded
+
+    def _set(self, target, key, value):
+        # Values copied from the frame already have capacity. Charge new
+        # entries now, then count the transferred subtree in the retained size.
+        if key in target:
+            self.retained -= _retained_size(target[key])
         else:
-            target[key] = value
+            field_size = _field_size(key)
+            self._grow(field_size)
+            self.retained += field_size
+        target[key] = value
+        self.retained += _retained_size(value)
+
+    def _container(self, target, key, factory):
+        if key not in target:
+            self._grow(_CONTAINER_BYTES)
+            self._set(target, key, factory())
+        return target[key]
+
+    def _indexed(self, items, index):
+        for item in items:
+            if item["index"] == index:
+                return item
+        container_size = _LIST_ITEM_BYTES + _CONTAINER_BYTES
+        self._grow(container_size)
+        self.retained += container_size
+        item = {}
+        self._set(item, "index", index)
+        items.append(item)
+        return item
+
+    def _append_text(self, target, key, value):
+        previous = target.get(key, "")
+        if not isinstance(previous, str):
+            raise TypeError("Expected a text delta")
+        if not previous or not value:
+            self._set(target, key, previous or value)
+            return
+        # The prefix, frame fragment and new string coexist during concat.
+        # A non-ASCII fragment can widen every code point in the new string.
+        width = 1 if previous.isascii() and value.isascii() else 4
+        peak = width * (len(previous) + len(value)) + 80
+        self._grow(peak)
+        merged = previous + value
+        self._set(target, key, merged)
+        released = peak - getsizeof(merged) + getsizeof(previous)
+        del previous
+        self._grow(-released)
+
+    def _merge_delta(self, target, delta):
+        for key, value in delta.items():
+            if value is None:
+                continue
+            if key == "tool_calls" and isinstance(value, list):
+                calls = self._container(target, key, list)
+                for item in value:
+                    existing = self._indexed(calls, item.get("index", 0))
+                    self._merge_delta(existing, item)
+            elif isinstance(value, dict):
+                self._merge_delta(self._container(target, key, dict), value)
+            elif key in _TEXT_DELTA_FIELDS and isinstance(value, str):
+                self._append_text(target, key, value)
+            else:
+                self._set(target, key, value)
+
+    def _merge_frame(self, frame):
+        if self.result is None:
+            self._grow(_CONTAINER_BYTES)
+            self.retained = _CONTAINER_BYTES
+            self.result = {}
+        choices = self._container(self.result, "choices", list)
+        for choice in frame.get("choices") or ():
+            current = self._indexed(choices, choice.get("index", 0))
+            message = self._container(current, "message", dict)
+            self._merge_delta(message, choice.get("delta") or {})
+            if choice.get("finish_reason") is not None:
+                self._set(current, "finish_reason", choice["finish_reason"])
+
+    def observe(self, value):
+        frame = _copy(value, self.reservation)
+        if isinstance(frame, dict):
+            self._merge_frame(frame)
+        # No frame-only data survives this synchronous boundary.
+        del frame
+        if not self.reservation.replace_size(self.retained):
+            raise _BudgetExceeded
 
 
 class RequestCapture(ModelCapture):
@@ -268,6 +367,7 @@ class RequestCapture(ModelCapture):
     def __init__(self, span):
         super().__init__(span)
         self.response_complete = False
+        self._stream = None
         self.streaming = bool(span._base["streaming"])
 
     def input_request(self, kwargs):
@@ -299,37 +399,30 @@ class RequestCapture(ModelCapture):
         if not self.output:
             return
         try:
-            frame = _copy(value, self.output)
-            if not isinstance(frame, dict):
-                return
-            if not self.streaming:
-                self.result = frame
-                self.response_complete = True
-                return
-            if self.result is None:
-                self.result = {"choices": []}
-            choices = self.result["choices"]
-            for choice in frame.get("choices") or []:
-                index = choice.get("index", 0)
-                current = next(
-                    (item for item in choices if item["index"] == index),
-                    None,
+            if self.streaming:
+                if self._stream is None:
+                    self._stream = _StreamMerge(self.output)
+                self._stream.observe(value)
+                self.result = self._stream.result
+                choices = self.result["choices"] if self.result else ()
+                self.response_complete = bool(choices) and all(
+                    item.get("finish_reason") is not None for item in choices
                 )
-                if current is None:
-                    current = {"index": index, "message": {}}
-                    choices.append(current)
-                _merge_delta(current["message"], choice.get("delta") or {})
-                if choice.get("finish_reason") is not None:
-                    current["finish_reason"] = choice["finish_reason"]
-            self.response_complete = bool(choices) and all(
-                item.get("finish_reason") is not None for item in choices
-            )
+            else:
+                frame = _copy(value, self.output)
+                if isinstance(frame, dict):
+                    self.result = frame
+                    self.response_complete = True
         except Exception:
-            oversize = self.output.oversize
-            self.output.discard()
-            self.output = None
-            self.result = None
-            self.states["output"] = "oversize" if oversize else "dropped"
+            self._drop_output()
+
+    def _drop_output(self):
+        oversize = self.output.oversize
+        self.output.discard()
+        self.output = None
+        self.result = None
+        self._stream = None
+        self.states["output"] = "oversize" if oversize else "dropped"
 
     def finish(self, complete):
         if self.finished:
@@ -337,20 +430,30 @@ class RequestCapture(ModelCapture):
         self.finished = True
         complete_result = complete or self.response_complete
         if self.output:
-            self._commit(
-                "output",
-                self.output,
-                {
-                    "version": 1,
-                    "boundary": "model.request_attempt",
-                    "completeness": (
-                        "complete" if complete_result else "partial"
-                    ),
-                    "result": self.result,
-                },
-                "queued" if complete_result else "partial",
-            )
-            self.output = None
+            payload = {
+                "version": 1,
+                "boundary": "model.request_attempt",
+                "completeness": "complete" if complete_result else "partial",
+                "result": self.result,
+            }
+            try:
+                # JSON escapes and UTF-8 may exceed the in-memory text size.
+                if self._stream and not self.output.replace_size(
+                    max(self._stream.retained, _json_size(payload)),
+                ):
+                    raise _BudgetExceeded
+            except Exception:
+                self._drop_output()
+            else:
+                self._commit(
+                    "output",
+                    self.output,
+                    payload,
+                    "queued" if complete_result else "partial",
+                )
+                self.output = None
+                self._stream = None
+                self.result = None
         if self.states["output"] is None:
             self.states["output"] = "unknown"
         self.state = self.states["output"] or self.states["input"] or "unknown"

@@ -534,10 +534,297 @@ async def test_openai_media_payloads_are_sanitized(snapshots):
     }
 
 
-def test_streamed_refusal_fragments_are_combined():
-    from swe.observability.model_io import _merge_delta
+@pytest.fixture
+async def content_store(monkeypatch):
+    import json
 
-    message = {}
-    _merge_delta(message, {"refusal": "I cannot "})
-    _merge_delta(message, {"refusal": "help with that."})
-    assert message["refusal"] == "I cannot help with that."
+    import httpx
+
+    from swe.content.store import ContentStore
+    from swe.observability import model_io
+
+    written = {}
+    documents = {}
+
+    class RecordingStore(ContentStore):
+        def reserve(self, document):
+            documents[document.document_id] = document
+            return super().reserve(document)
+
+    async def es(request):
+        if request.method == "PUT":
+            written[request.url.path.rsplit("/", 1)[-1]] = json.loads(
+                request.content,
+            )
+            return httpx.Response(201)
+        [document_id] = json.loads(request.content)["query"]["ids"]["values"]
+        return httpx.Response(
+            200,
+            json={
+                "timed_out": False,
+                "_shards": {"failed": 0},
+                "hits": {
+                    "hits": [
+                        {"_id": document_id, "_source": written[document_id]},
+                    ],
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(
+        base_url="http://elasticsearch",
+        transport=httpx.MockTransport(es),
+    ) as client:
+        async with RecordingStore(client) as store:
+            monkeypatch.setattr(model_io, "get_content_store", lambda: store)
+            monkeypatch.setattr(
+                "swe.observability.instrumentation.default_emitter",
+                lambda: JsonlEmitter(stream=io.StringIO()),
+            )
+            yield store, documents, written
+
+
+@pytest.mark.asyncio
+async def test_sdk_stream_budget_depends_on_retained_result(content_store):
+    from openai.types.chat import ChatCompletionChunk
+
+    store, documents, written = content_store
+    text = "a" * (16 * 1024)
+    charges = []
+
+    class SDK:
+        async def create(self, **kwargs):
+            return None
+
+    completion = _ObservableOpenAICompletions(SDK())
+
+    class Model:
+        stream = False
+
+        def __init__(self, frames):
+            self.frames = frames
+
+        async def __call__(self, messages):
+            await completion.create(model="m", messages=messages, stream=True)
+            await store.join()
+            width = len(text) // self.frames
+            for offset in range(0, len(text), width):
+                last = offset + width == len(text)
+                observe_openai_response(
+                    ChatCompletionChunk.model_validate(
+                        {
+                            "id": "response",
+                            "object": "chat.completion.chunk",
+                            "created": 1,
+                            "model": "m",
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": {
+                                        "content": text[
+                                            offset : offset + width
+                                        ],
+                                    },
+                                    "finish_reason": "stop" if last else None,
+                                },
+                            ],
+                        },
+                    ),
+                )
+            charges.append(store.reserved_bytes)
+
+    for frames in (1, 32, 1024):
+        with bind_context(context()):
+            await ObservabilityModelWrapper(
+                Model(frames),
+                provider_key="p",
+                model_key="m",
+                count_requests=True,
+            )([])
+        await store.join()
+        assert store.reserved_bytes == 0
+
+    output_ids = [
+        doc_id
+        for doc_id, value in written.items()
+        if value["direction"] == "output"
+        and value["payload"]["boundary"] == "model.request_attempt"
+    ]
+    assert len(output_ids) == 3
+    for doc_id in output_ids:
+        payload = await store.read_model(documents[doc_id])
+        assert payload["result"] == {
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"content": text},
+                    "finish_reason": "stop",
+                },
+            ],
+        }
+    assert max(charges) - min(charges) <= 1024, charges
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "finish_reason", "completeness"),
+    [
+        (asyncio.CancelledError, None, "partial"),
+        (RuntimeError, None, "partial"),
+        (RuntimeError, "tool_calls", "complete"),
+    ],
+)
+async def test_sdk_stream_preserves_choices_and_tool_calls(
+    content_store,
+    error,
+    finish_reason,
+    completeness,
+):
+    store, documents, written = content_store
+
+    class SDK:
+        async def create(self, **kwargs):
+            return None
+
+    completion = _ObservableOpenAICompletions(SDK())
+
+    class Model:
+        stream = False
+
+        async def __call__(self, messages):
+            await completion.create(model="m", messages=messages, stream=True)
+            for index, word in enumerate(("first", "second")):
+                observe_openai_response(
+                    Obj(
+                        choices=[
+                            Obj(
+                                index=2,
+                                delta=Obj(
+                                    tool_calls=[
+                                        Obj(
+                                            index=tool_index,
+                                            function=Obj(arguments=word),
+                                        )
+                                        for tool_index in (1, 0)
+                                    ],
+                                    reasoning_content=word,
+                                ),
+                                finish_reason=finish_reason if index else None,
+                            ),
+                            Obj(
+                                index=0,
+                                delta=Obj(refusal=word, reasoning=word),
+                                finish_reason="stop" if index else None,
+                            ),
+                        ],
+                    ),
+                )
+            raise error()
+
+    with bind_context(context()):
+        with pytest.raises(error):
+            await ObservabilityModelWrapper(
+                Model(),
+                provider_key="p",
+                model_key="m",
+                count_requests=True,
+            )([])
+    await store.join()
+    assert store.reserved_bytes == 0
+    [output_id] = [
+        doc_id
+        for doc_id, value in written.items()
+        if value["direction"] == "output"
+        and value["payload"]["boundary"] == "model.request_attempt"
+    ]
+    output = await store.read_model(documents[output_id])
+    assert output["completeness"] == completeness
+    tool_choice = {
+        "index": 2,
+        "message": {
+            "tool_calls": [
+                {"index": index, "function": {"arguments": "firstsecond"}}
+                for index in (1, 0)
+            ],
+            "reasoning_content": "firstsecond",
+        },
+    }
+    if finish_reason:
+        tool_choice["finish_reason"] = finish_reason
+    assert output["result"]["choices"] == [
+        tool_choice,
+        {
+            "index": 0,
+            "message": {
+                "refusal": "firstsecond",
+                "reasoning": "firstsecond",
+            },
+            "finish_reason": "stop",
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_sdk_stream_drops_when_concat_peak_exceeds_budget(monkeypatch):
+    import httpx
+
+    from swe.content.store import ContentStore
+    from swe.observability import model_io
+    from swe.observability.instrumentation import _current_model_call
+
+    async with httpx.AsyncClient(
+        base_url="http://elasticsearch",
+        transport=httpx.MockTransport(lambda _: httpx.Response(201)),
+    ) as client:
+        async with ContentStore(
+            client,
+            budget_bytes=72 * 1024,
+            chat_reserve_bytes=0,
+        ) as store:
+            monkeypatch.setattr(model_io, "get_content_store", lambda: store)
+            monkeypatch.setattr(
+                "swe.observability.instrumentation.default_emitter",
+                lambda: JsonlEmitter(stream=io.StringIO()),
+            )
+
+            class Model:
+                stream = False
+
+                async def __call__(self, messages):
+                    from swe.observability.instrumentation import (
+                        record_openai_request,
+                    )
+
+                    record_openai_request(
+                        streaming=True,
+                        request_model="m",
+                        kwargs={},
+                    )
+                    await store.join()
+                    capture = _current_model_call.get().request.capture
+                    frame = Obj(
+                        choices=[Obj(index=0, delta=Obj(content="x" * 8192))],
+                    )
+                    observe_openai_response(frame)
+                    assert (
+                        capture.result["choices"][0]["message"]["content"]
+                        == "x" * 8192
+                    )
+                    retained_bytes = store.reserved_bytes
+                    assert 2 * retained_bytes < 72 * 1024
+                    observe_openai_response(frame)
+                    assert capture.result is None
+                    assert capture.states == {
+                        "input": "queued",
+                        "output": "dropped",
+                    }
+
+            with bind_context(context()):
+                await ObservabilityModelWrapper(
+                    Model(),
+                    provider_key="p",
+                    model_key="m",
+                    count_requests=True,
+                )([])
+            await store.join()
+            assert store.reserved_bytes == 0

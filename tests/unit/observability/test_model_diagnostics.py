@@ -40,7 +40,7 @@ class Reservation:
         self.discarded = True
 
     def replace_size(self, _size):
-        return None
+        return True
 
 
 class Store:
