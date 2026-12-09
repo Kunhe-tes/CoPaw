@@ -5,16 +5,18 @@ import asyncio
 import hashlib
 from collections import deque
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from functools import partial
 from hashlib import sha256
 from io import StringIO
 import json
 import logging
 import os
+from queue import SimpleQueue
 import re
-from threading import Event
+from threading import Event, Thread
 from time import monotonic
 from typing import Any, Callable, ClassVar
 
@@ -205,15 +207,16 @@ class Reservation:
     def grow(self, size: int) -> bool:
         return self.replace_size(self._size + size)
 
-    def replace_size(self, size: int) -> bool:
+    def replace_size(self, size: int, *, extra_bytes: int = 0) -> bool:
+        """Reserve size with encoding headroom and optional extra memory."""
         if self._state != "capture":
             return False
         if not self._store._accepting:
             self.discard("shutdown")
             return False
-        charge = _BASE_RESERVATION + _BUFFER_FACTOR * size
+        charge = _BASE_RESERVATION + _BUFFER_FACTOR * size + extra_bytes
         delta = charge - self._charge
-        if size < 0 or not self._store._charge(delta):
+        if size < 0 or extra_bytes < 0 or not self._store._charge(delta):
             self.discard("budget")
             return False
         self._size = size
@@ -387,6 +390,46 @@ class _Write:
         return bytes(body)
 
 
+class _Encoders:
+    """Run at most one encode per writer, without blocking process exit."""
+
+    def __init__(self) -> None:
+        self._jobs: SimpleQueue[
+            tuple[Future[bytes], Callable[[], bytes]] | None
+        ] = SimpleQueue()
+        for index in range(_WRITER_COUNT):
+            Thread(
+                target=self._run,
+                name=f"content-encoder-{index}",
+                daemon=True,
+            ).start()
+
+    def submit(self, encode: Callable[[], bytes]) -> asyncio.Future[bytes]:
+        result: Future[bytes] = Future()
+        self._jobs.put((result, encode))
+        return asyncio.wrap_future(result)
+
+    def close(self) -> None:
+        for _ in range(_WRITER_COUNT):
+            self._jobs.put(None)
+
+    def _run(self) -> None:
+        while (job := self._jobs.get()) is not None:
+            result, encode = job
+            del job
+            try:
+                body = encode()
+            except BaseException as exc:  # noqa: B036
+                # Propagate worker failures to the event loop through the future.
+                del encode
+                result.set_exception(exc)
+            else:
+                del encode
+                result.set_result(body)
+                del body
+            del result
+
+
 class ContentStore:
     """Two background writers sharing a byte budget and FIFO queue."""
 
@@ -417,10 +460,7 @@ class ContentStore:
 
     async def __aenter__(self) -> "ContentStore":
         self._accepting = True
-        self._encoders = ThreadPoolExecutor(
-            max_workers=_WRITER_COUNT,
-            thread_name_prefix="content-encoder",
-        )
+        self._encoders = _Encoders()
         self._workers = [
             asyncio.create_task(self._run(), name=f"content-writer-{index}")
             for index in range(_WRITER_COUNT)
@@ -447,7 +487,7 @@ class ContentStore:
             try:
                 await asyncio.gather(*tasks, return_exceptions=True)
             finally:
-                self._encoders.shutdown()
+                self._encoders.close()
 
     @property
     def reserved_bytes(self) -> int:
@@ -482,45 +522,23 @@ class ContentStore:
         while True:
             while self._queue:
                 self._in_flight += 1
-                try:
-                    await self._write(self._queue.popleft())
-                finally:
-                    self._in_flight -= 1
-                    if not self._queue and not self._in_flight:
-                        self._idle.set()
+                await self._write(self._queue.popleft())
             if not self._accepting:
                 return
             self._ready.clear()
             await self._ready.wait()
 
-    async def _encode(self, item: _Write, deadline: float) -> bytes:
-        stop = Event()
-        encoding = asyncio.get_running_loop().run_in_executor(
-            self._encoders,
-            item.encode,
-            deadline,
-            stop,
-        )
-        try:
-            return await asyncio.shield(encoding)
-        except asyncio.CancelledError:
-            # A cancelled await does not stop a thread. Keep its writer slot
-            # and reservation until it observes the stop signal and exits.
-            stop.set()
-            while not encoding.done():
-                try:
-                    await asyncio.wait((encoding,))
-                except asyncio.CancelledError:
-                    continue
-            encoding.exception()
-            raise
-
     async def _write(self, item: _Write) -> None:
         document = item.reservation.document
         reason = "shutdown"
+        encoding = None
+        stop = Event()
         try:
             deadline = monotonic() + self._timeout
-            body = await self._encode(item, deadline)
+            encoding = self._encoders.submit(
+                partial(item.encode, deadline, stop),
+            )
+            body = await asyncio.shield(encoding)
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise asyncio.TimeoutError
@@ -554,12 +572,36 @@ class ContentStore:
             reason = "unexpected"
             logger.warning("Unexpected content writer failure")
         finally:
-            item.reservation._finish(reason)
-            METRICS.record_content_timing(
-                document.kind,
-                "write",
-                monotonic() - item.queued_at,
-            )
+            if encoding is not None and not encoding.done():
+                # Shutdown can continue while the encoder still owns the item.
+                stop.set()
+                encoding.add_done_callback(
+                    partial(self._finish_cancelled_encode, item),
+                )
+            else:
+                if encoding is not None and not encoding.cancelled():
+                    encoding.exception()
+                self._finish_write(item, reason)
+
+    def _finish_cancelled_encode(
+        self,
+        item: _Write,
+        encoding: asyncio.Future[bytes],
+    ) -> None:
+        if not encoding.cancelled():
+            encoding.exception()
+        self._finish_write(item, "shutdown")
+
+    def _finish_write(self, item: _Write, reason: str | None) -> None:
+        item.reservation._finish(reason)
+        METRICS.record_content_timing(
+            item.reservation.document.kind,
+            "write",
+            monotonic() - item.queued_at,
+        )
+        self._in_flight -= 1
+        if not self._queue and not self._in_flight:
+            self._idle.set()
 
     def _sample_visibility(self, document: ChatDocument) -> None:
         now = monotonic()

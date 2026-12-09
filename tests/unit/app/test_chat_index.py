@@ -16,7 +16,7 @@ class Reservation:
         self.payload = None
         self.size = 0
 
-    def replace_size(self, size):
+    def replace_size(self, size, *, extra_bytes=0):
         self.size = size
         return self.size < 10000
 
@@ -42,10 +42,13 @@ def test_committed_messages_filter_history_and_hidden_text(monkeypatch):
     store = Store()
     monkeypatch.setattr(chat_index, "get_content_store", lambda: store)
     scope = SimpleNamespace(
-        service_unit_id="s", source_id="source", tenant_id="t", agent_id="a"
+        service_unit_id="s",
+        source_id="source",
+        tenant_id="t",
+        agent_id="a",
     )
     owner = SimpleNamespace(
-        _chat_manager=SimpleNamespace(_repo=SimpleNamespace(scope=scope))
+        _chat_manager=SimpleNamespace(_repo=SimpleNamespace(scope=scope)),
     )
     chat = SimpleNamespace(id="c", user_id="u", channel="console")
     old = {"id": "old", "role": "assistant", "content": "old"}
@@ -53,7 +56,7 @@ def test_committed_messages_filter_history_and_hidden_text(monkeypatch):
         state={
             "agent": {"memory": {"content": [[old, []]]}},
             "turn_states": {},
-        }
+        },
     )
     request = SimpleNamespace(channel="console", skip_history=False)
     chat_index.begin_capture(execution, request)
@@ -65,7 +68,7 @@ def test_committed_messages_filter_history_and_hidden_text(monkeypatch):
             HIDDEN_CONTEXT_METADATA_KEY: {
                 "visible_text": "visible",
                 "suffix": " secret",
-            }
+            },
         },
     }
     execution.state["turn_states"]["q"] = {"message": user}
@@ -83,7 +86,7 @@ def test_committed_messages_filter_history_and_hidden_text(monkeypatch):
                 ],
             },
             [],
-        ]
+        ],
     )
     chat_index.index_committed(owner, execution, chat)
     chat_index.index_committed(owner, execution, chat)
@@ -92,7 +95,10 @@ def test_committed_messages_filter_history_and_hidden_text(monkeypatch):
         for doc, reservation in store.writes
     ] == [("q", {"text": "visible"}), ("new", {"text": "answer"})]
     assert store.writes[0][0].scope == chat_index.ContentScope(
-        "s", "source", "t", "a"
+        "s",
+        "source",
+        "t",
+        "a",
     )
 
 
@@ -100,18 +106,22 @@ def test_disabled_and_reconnect_do_not_index(monkeypatch):
     monkeypatch.setenv("SWE_CHAT_SEARCH_ENABLED", "true")
     execution = SimpleNamespace(
         state={
-            "turn_states": {"q": {"message": {"role": "user", "content": "x"}}}
-        }
+            "turn_states": {
+                "q": {"message": {"role": "user", "content": "x"}},
+            },
+        },
     )
     chat_index.begin_capture(
-        execution, SimpleNamespace(channel="console", skip_history=False)
+        execution,
+        SimpleNamespace(channel="console", skip_history=False),
     )
     chat_index.admitted(execution, "q", False)
     assert not hasattr(execution, "chat_index_user")
     monkeypatch.setenv("SWE_CHAT_SEARCH_ENABLED", "false")
     execution = SimpleNamespace(state={})
     chat_index.begin_capture(
-        execution, SimpleNamespace(channel="console", skip_history=False)
+        execution,
+        SimpleNamespace(channel="console", skip_history=False),
     )
     assert not hasattr(execution, "chat_index_existing")
 
@@ -124,10 +134,13 @@ def test_writer_failure_does_not_interrupt_chat(monkeypatch):
         lambda: (_ for _ in ()).throw(RuntimeError("unavailable")),
     )
     scope = SimpleNamespace(
-        service_unit_id="s", source_id="source", tenant_id="t", agent_id="a"
+        service_unit_id="s",
+        source_id="source",
+        tenant_id="t",
+        agent_id="a",
     )
     owner = SimpleNamespace(
-        _chat_manager=SimpleNamespace(_repo=SimpleNamespace(scope=scope))
+        _chat_manager=SimpleNamespace(_repo=SimpleNamespace(scope=scope)),
     )
     chat = SimpleNamespace(id="c", user_id="u", channel="console")
     chat_index.index_message(
@@ -185,7 +198,7 @@ async def test_chat_index_charges_full_compact_json_and_writes_text(
         base_url="http://es",
         transport=httpx.MockTransport(handler),
     ) as client:
-        budget = 1024 + 3 * expected_size
+        budget = 1024 + 6 * expected_size
         async with ContentStore(client, budget_bytes=budget) as store:
             monkeypatch.setattr(chat_index, "get_content_store", lambda: store)
             monkeypatch.setattr(
@@ -203,7 +216,10 @@ async def test_chat_index_charges_full_compact_json_and_writes_text(
                 ],
             }
             chat_index.index_message(owner, chat, message, "answer", date)
-            assert store.reserved_bytes == budget
+            assert (
+                store.reserved_bytes
+                >= 1024 + 2 * expected_size + text.__sizeof__()
+            )
             await store.join()
             assert store.reserved_bytes == 0
             message["content"][-1]["text"] += "x"
@@ -229,3 +245,25 @@ async def test_chat_index_charges_full_compact_json_and_writes_text(
     assert requests[1].url.path == requests[0].url.path
     assert requests[1].url.params["version"] == "2"
     assert json.loads(requests[1].content) == {**expected_body, "text": ""}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parts", [["x" * 120_000, "😀"], ["x"] * 40_000])
+async def test_chat_index_reserves_memory_before_joining(parts):
+    document = chat_index.ChatDocument(
+        chat_index.ContentScope("s", "source", "t", "a"),
+        "chat",
+        "user",
+        "message",
+        "assistant",
+        datetime.now(timezone.utc),
+    )
+    content = [{"text": part} for part in parts]
+    body = chat_index._document_body(document, {"text": "\n".join(parts)})
+    budget = 1024 + 3 * chat_index._json_size(body)
+
+    async with httpx.AsyncClient(base_url="http://es") as client:
+        async with ContentStore(client, budget_bytes=budget) as store:
+            reservation = store.reserve(document)
+            chat_index._submit_visible_text(reservation, document, content)
+            assert store.reserved_bytes == 0

@@ -787,7 +787,9 @@ async def test_timeout_close_cleans_queue_probe_and_inflight_writers(
 
 
 @pytest.mark.asyncio
-async def test_close_keeps_slot_until_cancelled_encoder_stops(monkeypatch):
+async def test_close_returns_while_cancelled_encoder_still_owns_slot(
+    monkeypatch,
+):
     encoder_started = Event()
     release_encoder = Event()
     attempted = []
@@ -815,14 +817,13 @@ async def test_close_keeps_slot_until_cancelled_encoder_stops(monkeypatch):
         assert reservation.submit({"text": "snapshot"})
         await asyncio.wait_for(asyncio.to_thread(encoder_started.wait, 1), 1)
 
-        close = asyncio.create_task(store.__aexit__(None, None, None))
-        await asyncio.sleep(0.1)
-        assert not close.done()
+        await asyncio.wait_for(content_store.stop_content_store(store), 0.5)
+        assert client.is_closed
         assert store.reserved_bytes > 0
         assert store._in_flight == 1
 
         release_encoder.set()
-        await asyncio.wait_for(close, 1)
+        await asyncio.wait_for(store.join(), 1)
         assert store.reserved_bytes == 0
         assert store._in_flight == 0
         assert attempted == []
