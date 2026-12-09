@@ -5,15 +5,18 @@ import asyncio
 import hashlib
 from collections import deque
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+from io import StringIO
 import json
 import logging
 import os
 import re
+from threading import Event
 from time import monotonic
-from typing import Any, ClassVar
+from typing import Any, Callable, ClassVar
 
 import httpx
 
@@ -22,6 +25,7 @@ from swe.performance_metrics import METRICS
 DEFAULT_INDEX_TEMPLATE = "swe-content-v1"
 _MIB = 1024 * 1024
 _BASE_RESERVATION = 1024
+_WRITER_COUNT = 2
 # Account for the retained snapshot, JSON string and HTTP request bytes.
 _BUFFER_FACTOR = 3
 logger = logging.getLogger(__name__)
@@ -204,6 +208,9 @@ class Reservation:
     def replace_size(self, size: int) -> bool:
         if self._state != "capture":
             return False
+        if not self._store._accepting:
+            self.discard("shutdown")
+            return False
         charge = _BASE_RESERVATION + _BUFFER_FACTOR * size
         delta = charge - self._charge
         if size < 0 or not self._store._charge(delta):
@@ -254,6 +261,8 @@ class Reservation:
             self._finish(reason)
 
     def _finish(self, reason: str | None = None) -> None:
+        if self._state == "finished":
+            return
         if reason is not None:
             METRICS.record_content_drop(self.document.kind, reason)
         self._store._charge(-self._charge)
@@ -264,14 +273,22 @@ class _BodyTooLarge(ValueError):
     pass
 
 
-_JSON = json.JSONEncoder(ensure_ascii=False, allow_nan=False)
+_JSON = json.JSONEncoder(
+    ensure_ascii=False,
+    allow_nan=False,
+    separators=(",", ":"),
+)
+_MANIFEST_JSON = json.JSONEncoder(ensure_ascii=False, allow_nan=False)
 
 
-def _json_parts(value: Any) -> Iterator[str]:
+def _json_parts(
+    value: Any,
+    encoder: json.JSONEncoder = _JSON,
+) -> Iterator[str]:
     if isinstance(value, str):
         yield '"'
         for offset in range(0, len(value), 4096):
-            yield _JSON.encode(value[offset : offset + 4096])[1:-1]
+            yield encoder.encode(value[offset : offset + 4096])[1:-1]
         yield '"'
     elif isinstance(value, dict):
         yield "{"
@@ -279,20 +296,20 @@ def _json_parts(value: Any) -> Iterator[str]:
             if not isinstance(key, str):
                 raise TypeError("JSON object keys must be strings")
             if index:
-                yield ","
-            yield from _json_parts(key)
-            yield ":"
-            yield from _json_parts(item)
+                yield encoder.item_separator
+            yield from _json_parts(key, encoder)
+            yield encoder.key_separator
+            yield from _json_parts(item, encoder)
         yield "}"
     elif isinstance(value, (tuple, list)):
         yield "["
         for index, item in enumerate(value):
             if index:
-                yield ","
-            yield from _json_parts(item)
+                yield encoder.item_separator
+            yield from _json_parts(item, encoder)
         yield "]"
     else:
-        yield _JSON.encode(value)
+        yield encoder.encode(value)
 
 
 def _json_size(value: Any) -> int:
@@ -319,40 +336,50 @@ class _Write:
     payload: dict[str, Any]
     queued_at: float
 
-    def encode(self, deadline: float) -> bytes:
+    def encode(self, deadline: float, stop: Event) -> bytes:
+        def check() -> None:
+            if stop.is_set() or monotonic() >= deadline:
+                raise TimeoutError
+
+        check()
         document = self.reservation.document
         if isinstance(document, ChatDocument):
             return self._encode_fields(
                 {"text": self.payload["text"]},
-                deadline,
+                check,
             )
         if isinstance(document, ApprovalDocument):
-            return self._encode_fields({"payload": self.payload}, deadline)
+            return self._encode_fields({"payload": self.payload}, check)
         from ..observability.model_media import iter_media_references
 
         fields = {"payload": self.payload}
-        manifest = _JSON.encode(
-            {
-                "identity": _model_identity_digest(document),
-                "references": sorted(set(iter_media_references(self.payload))),
-            },
-        )
+        references = set(iter_media_references(self.payload, check=check))
+        check()
+        manifest_fields = {
+            "identity": _model_identity_digest(document),
+            "references": sorted(references),
+        }
+        manifest_buffer = StringIO()
+        for part in _json_parts(manifest_fields, _MANIFEST_JSON):
+            check()
+            manifest_buffer.write(part)
+        manifest = manifest_buffer.getvalue()
+        manifest_buffer.close()
         try:
             return self._encode_fields(
                 {**fields, "model_media_manifest": manifest},
-                deadline,
+                check,
             )
         except _BodyTooLarge:
             # Preserve snapshots near the existing byte limit.
-            return self._encode_fields(fields, deadline)
+            return self._encode_fields(fields, check)
 
-    def _encode_fields(self, fields, deadline: float) -> bytes:
+    def _encode_fields(self, fields, check: Callable[[], None]) -> bytes:
         document = self.reservation.document
         body = bytearray()
         limit = min(document.body_limit, self.reservation._size + 1024)
         for part in _json_parts(_document_body(document, fields)):
-            if monotonic() >= deadline:
-                raise TimeoutError
+            check()
             data = part.encode("utf-8")
             if len(body) + len(data) > limit:
                 raise _BodyTooLarge
@@ -361,7 +388,7 @@ class _Write:
 
 
 class ContentStore:
-    """Single-event-loop writer with a shared byte budget and FIFO queue."""
+    """Two background writers sharing a byte budget and FIFO queue."""
 
     def __init__(
         self,
@@ -377,6 +404,7 @@ class ContentStore:
         self._timeout = timeout
         self._used = 0
         self._queue: deque[_Write] = deque()
+        self._in_flight = 0
         self._ready = asyncio.Event()
         self._idle = asyncio.Event()
         self._idle.set()
@@ -389,26 +417,37 @@ class ContentStore:
 
     async def __aenter__(self) -> "ContentStore":
         self._accepting = True
-        self._worker = asyncio.create_task(self._run(), name="content-writer")
+        self._encoders = ThreadPoolExecutor(
+            max_workers=_WRITER_COUNT,
+            thread_name_prefix="content-encoder",
+        )
+        self._workers = [
+            asyncio.create_task(self._run(), name=f"content-writer-{index}")
+            for index in range(_WRITER_COUNT)
+        ]
         return self
 
     async def __aexit__(self, *_exc) -> None:
         self._accepting = False
         self._ready.set()
         try:
-            await asyncio.wait_for(self._worker, self._timeout)
-        except asyncio.TimeoutError:
-            pass
+            await asyncio.wait(self._workers, timeout=self._timeout)
         finally:
+            for worker in self._workers:
+                if not worker.done():
+                    worker.cancel()
             while self._queue:
                 self._queue.popleft().reservation._finish("shutdown")
+            if not self._in_flight:
+                self._idle.set()
+            tasks = self._workers.copy()
             if self._visibility_probe is not None:
                 self._visibility_probe.cancel()
-                await asyncio.gather(
-                    self._visibility_probe,
-                    return_exceptions=True,
-                )
-            self._idle.set()
+                tasks.append(self._visibility_probe)
+            try:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                self._encoders.shutdown()
 
     @property
     def reserved_bytes(self) -> int:
@@ -441,20 +480,47 @@ class ContentStore:
 
     async def _run(self) -> None:
         while True:
-            await self._ready.wait()
-            self._ready.clear()
             while self._queue:
-                await self._write(self._queue.popleft())
-            self._idle.set()
+                self._in_flight += 1
+                try:
+                    await self._write(self._queue.popleft())
+                finally:
+                    self._in_flight -= 1
+                    if not self._queue and not self._in_flight:
+                        self._idle.set()
             if not self._accepting:
                 return
+            self._ready.clear()
+            await self._ready.wait()
+
+    async def _encode(self, item: _Write, deadline: float) -> bytes:
+        stop = Event()
+        encoding = asyncio.get_running_loop().run_in_executor(
+            self._encoders,
+            item.encode,
+            deadline,
+            stop,
+        )
+        try:
+            return await asyncio.shield(encoding)
+        except asyncio.CancelledError:
+            # A cancelled await does not stop a thread. Keep its writer slot
+            # and reservation until it observes the stop signal and exits.
+            stop.set()
+            while not encoding.done():
+                try:
+                    await asyncio.wait((encoding,))
+                except asyncio.CancelledError:
+                    continue
+            encoding.exception()
+            raise
 
     async def _write(self, item: _Write) -> None:
         document = item.reservation.document
         reason = "shutdown"
         try:
             deadline = monotonic() + self._timeout
-            body = await asyncio.to_thread(item.encode, deadline)
+            body = await self._encode(item, deadline)
             remaining = deadline - monotonic()
             if remaining <= 0:
                 raise asyncio.TimeoutError

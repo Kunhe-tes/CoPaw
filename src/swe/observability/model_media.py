@@ -57,7 +57,9 @@ def _local_reference(value):
     return path
 
 
-def iter_media_references(value):
+def iter_media_references(value, *, check=None):
+    if check is not None:
+        check()
     if isinstance(value, dict):
         reference = value.get("media_reference")
         if value.get("type") in ("image", "audio") and isinstance(
@@ -66,10 +68,10 @@ def iter_media_references(value):
         ):
             yield reference
         for item in value.values():
-            yield from iter_media_references(item)
+            yield from iter_media_references(item, check=check)
     elif isinstance(value, (list, tuple)):
         for item in value:
-            yield from iter_media_references(item)
+            yield from iter_media_references(item, check=check)
 
 
 def contains_media_reference(value, reference):
