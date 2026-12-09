@@ -99,11 +99,10 @@ async def _fetch_batch_retry_overrides():
 async def create_managed_worker(db):
     await assert_managed_schema_ready(db)
     await assert_managed_board_schema_ready(db)
-    # 在启动旧循环之前启用合并统计，即使后续新客户端配置失败，
-    # 已有新运行占位也不能被旧循环忽略。这里没有新增环境开关。
+    # 容量调整循环启动前先完成新版共库检查并绑定反馈。
     enable_managed_capacity_accounting()
-    legacy = get_cron_scheduling_service()
-    legacy.bind_managed_feedback(ManagedCapacityFeedback(db))
+    scheduling = get_cron_scheduling_service()
+    scheduling.bind_managed_feedback(ManagedCapacityFeedback(db))
     rechecks_enabled = await prepare_recheck_storage(db)
     base = os.environ.get("SCHEDULER_SWE_API_BASE_URL", "")
     resources = ManagedSweClient(base)
@@ -117,14 +116,14 @@ async def create_managed_worker(db):
         execution,
         limit=managed_recovery_limit(),
         dispatch_budget_seconds=managed_dispatch_budget(),
-        capacity=ManagedCapacityGate(legacy),
+        capacity=ManagedCapacityGate(scheduling),
         rechecks_enabled=rechecks_enabled,
         retry_overrides=retry_policy.read_overrides,
     )
 
 
 async def prepare_managed_runtime(app):
-    """在旧循环启动前只准备一次，结构或配置不足时保留旧启动行为。"""
+    """只准备一次，结构或配置不足时由就绪状态反映失败。"""
     set_managed_priority(False)
     app.state.managed_cron_runtime_prepared = True
     app.state.managed_cron_runtime_ready = False
@@ -136,7 +135,7 @@ async def prepare_managed_runtime(app):
         app.state.managed_cron_worker = await create_managed_worker(db)
     except Exception as exc:
         logger.warning(
-            "新版定时后台未启动，旧链路保持原入口 table=%s error_type=%s",
+            "新版定时后台未启动 table=%s error_type=%s",
             getattr(exc, "table", None),
             type(exc).__name__,
         )

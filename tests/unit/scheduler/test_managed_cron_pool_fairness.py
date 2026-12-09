@@ -2,6 +2,8 @@
 """一个热模型池或同任务并发限制不能挡住后面的可运行工作。"""
 
 import asyncio
+import importlib
+import logging
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -9,6 +11,7 @@ import pytest
 from tests.unit.scheduler.test_managed_cron_capacity import configure_pool
 from tests.unit.scheduler.test_managed_cron_capacity_dispatch import (
     RuntimePolicy,
+    ranked_batch_request,
     run_for,
 )
 from tests.unit.scheduler.test_managed_cron_dispatch_state import mode_setup
@@ -47,6 +50,7 @@ def worker(setup, monkeypatch, *, limit=1, **options):
 async def test_refill_crosses_page_limit_and_stops_when_pool_is_full(
     mode_setup,
     monkeypatch,
+    caplog,
 ):
     from scheduler.app.services.cron.managed import recovery
 
@@ -61,10 +65,87 @@ async def test_refill_crosses_page_limit_and_stops_when_pool_is_full(
         return await dispatch(execution_id, **options)
 
     monkeypatch.setattr(runtime.dispatcher, "dispatch_registered", tracked)
+    # 提前完成 SWE 的日志初始化，再设置捕获级别。
+    importlib.import_module("swe.app.crons.managed_results")
+    for name in (
+        recovery.__name__,
+        "scheduler.app.services.cron.managed.dispatcher",
+    ):
+        caplog.set_level(logging.INFO, logger=name)
     await runtime._dispatch()
 
     assert client.calls == [row["execution_id"] for row in rows[:2]]
-    assert attempted == [row["execution_id"] for row in rows[:3]]
+    assert attempted == [row["execution_id"] for row in rows[:2]]
+    messages = [record.getMessage() for record in caplog.records]
+    summary = next(
+        message for message in messages if "phase=pool_end" in message
+    )
+    assert "claimed=2" in summary
+    assert "pages=2" in summary
+    assert "result=pool_full" in summary
+    assert "budget_reached=False" in summary
+    scan_id = summary.split("scan_id=", 1)[1].split()[0]
+    pages = [
+        message for message in messages if "phase=candidate_page" in message
+    ]
+    assert len(pages) == 2
+    assert all(
+        "query_ms=" in page
+        and "claim_ms=" in page
+        and f"scan_id={scan_id}" in page
+        for page in pages
+    )
+    assert any(
+        "phase=capacity" in message and "result=ready" in message
+        for message in messages
+    )
+    assert any(
+        "phase=parent_quota" in message and "elapsed_ms=" in message
+        for message in messages
+    )
+    assert (
+        sum(
+            "http_confirmed=True" in message and "reconcile_ms=" in message
+            for message in messages
+        )
+        == 2
+    )
+    sweep_end = next(
+        message for message in messages if "phase=sweep_end" in message
+    )
+    assert f"scan_id={scan_id}" in sweep_end
+    assert "claimed=2" in sweep_end
+
+
+@pytest.mark.asyncio
+async def test_scan_counts_only_claims_that_submit_delivery(
+    mode_setup,
+    monkeypatch,
+    caplog,
+):
+    from scheduler.app.services.cron.managed import recovery
+
+    first, second = [await run_for(mode_setup, index) for index in range(2)]
+    runtime, client = worker(mode_setup, monkeypatch)
+    dispatch = runtime.dispatcher.dispatch_registered
+
+    async def skip_first(execution_id, **options):
+        if execution_id == first["execution_id"]:
+            return first
+        return await dispatch(execution_id, **options)
+
+    monkeypatch.setattr(runtime.dispatcher, "dispatch_registered", skip_first)
+    caplog.set_level(logging.INFO, logger=recovery.__name__)
+
+    assert await runtime._dispatch() == 2
+    assert client.calls == [second["execution_id"]]
+    summary = next(
+        record.getMessage()
+        for record in caplog.records
+        if "phase=pool_end" in record.getMessage()
+    )
+    assert "checked=2" in summary
+    assert "claimed=1" in summary
 
 
 @pytest.mark.asyncio
@@ -233,6 +314,7 @@ async def test_refill_stops_starting_dispatches_when_budget_expires(
     options,
     duration,
     first_wave,
+    caplog,
 ):
     from scheduler.app.services.cron.managed import recovery
 
@@ -249,8 +331,18 @@ async def test_refill_stops_starting_dispatches_when_budget_expires(
 
     monkeypatch.setattr(recovery, "monotonic", lambda: elapsed)
     monkeypatch.setattr(runtime.dispatcher, "_claim", slow_claim)
+    caplog.set_level(logging.INFO, logger=recovery.__name__)
     await runtime._dispatch()
     assert client.calls == [row["execution_id"] for row in rows[:first_wave]]
+    summary = next(
+        record.getMessage()
+        for record in caplog.records
+        if "phase=pool_end" in record.getMessage()
+    )
+    assert f"claimed={first_wave}" in summary
+    assert f"scan_ms={duration * first_wave * 1000}" in summary
+    assert f"over_budget_ms={1000 if duration == 3 else 0}" in summary
+    assert "budget_reached=True" in summary
 
     await runtime._dispatch()
     assert client.calls == [row["execution_id"] for row in rows[:2]]
@@ -261,10 +353,7 @@ async def test_full_hot_pool_does_not_starve_later_model_pool(
     mode_setup,
     monkeypatch,
 ):
-    from scheduler.app.services.cron.managed.executions import (
-        ExecutionRequest,
-        ExecutionStore,
-    )
+    from scheduler.app.services.cron.managed.executions import ExecutionStore
     from scheduler.app.services.cron.managed.operations import utc_now
     from tests.unit.scheduler.test_managed_cron_management import (
         create_payload,
@@ -282,18 +371,13 @@ async def test_full_hot_pool_does_not_starve_later_model_pool(
     second, _ = await ExecutionStore(db).enqueue(
         caller,
         created["job_id"],
-        ExecutionRequest(
-            "batch",
-            "other-model-claim",
-            datetime.now(timezone.utc),
-        ),
+        ranked_batch_request("other-model-claim", datetime.now(timezone.utc)),
     )
     runtime, client = worker(mode_setup, monkeypatch)
-    db.conn.execute(
-        "INSERT INTO swe_cron_dispatch_intents VALUES (1,'bank','tenant-provider','tenant-model','dispatched')",
-    )
-    db.conn.execute(
-        "INSERT INTO swe_cron_dispatch_intents VALUES (2,'bank','tenant-provider','tenant-model','dispatched')",
+    busy = [await run_for(mode_setup, index) for index in (3, 4)]
+    db.conn.executemany(
+        "UPDATE swe_cron_execution_runs SET status='running' WHERE execution_id=?",
+        [(row["execution_id"],) for row in busy],
     )
     db.conn.execute(
         "INSERT INTO swe_cron_dispatch_scope_leases VALUES ('bank','z-provider','z-model','worker',?)",
@@ -314,10 +398,7 @@ async def test_concurrency_blocked_head_does_not_hide_other_task_in_same_pool(
     mode_setup,
     monkeypatch,
 ):
-    from scheduler.app.services.cron.managed.executions import (
-        ExecutionRequest,
-        ExecutionStore,
-    )
+    from scheduler.app.services.cron.managed.executions import ExecutionStore
     from scheduler.app.services.cron.managed.operations import utc_now
     from swe.app.crons.managed_results import ExecutionWriter
 
@@ -334,10 +415,9 @@ async def test_concurrency_blocked_head_does_not_hide_other_task_in_same_pool(
     await ExecutionStore(db).enqueue(
         caller,
         busy["job_id"],
-        ExecutionRequest(
-            "batch",
+        ranked_batch_request(
             "next-period",
-            scheduled_at=utc_now().replace(tzinfo=timezone.utc),
+            utc_now().replace(tzinfo=timezone.utc),
         ),
     )
     other = await run_for(mode_setup, 2)
@@ -385,14 +465,21 @@ async def test_full_pool_keeps_redelivery_and_invalidated_work_reachable(
     )
     runtime, client = worker(mode_setup, monkeypatch)
     db.conn.execute(
-        "INSERT INTO swe_cron_dispatch_intents VALUES (1,'bank','tenant-provider','tenant-model','dispatched')",
+        "UPDATE swe_cron_dispatch_worker_capacity SET effective_workers=1",
     )
     db.conn.execute(
         "UPDATE swe_cron_jobs_v2 SET enabled=0 WHERE job_id=?",
         (invalidated["job_id"],),
     )
     await runtime._dispatch()
-    assert client.calls == [row["execution_id"], invalidated["execution_id"]]
+    assert client.calls == []
+    result = await runtime.tick()
+    assert result["model_redelivery"] == 1
+    assert result["model_invalidation"] == 1
+    assert set(client.calls) == {
+        row["execution_id"],
+        invalidated["execution_id"],
+    }
     current = await db.fetch_one(
         "SELECT status FROM swe_cron_execution_runs WHERE execution_id=%s",
         (queued["execution_id"],),
@@ -423,10 +510,7 @@ async def test_invalid_policy_in_one_scope_does_not_abort_other_scopes(
     mode_setup,
     monkeypatch,
 ):
-    from scheduler.app.services.cron.managed.executions import (
-        ExecutionRequest,
-        ExecutionStore,
-    )
+    from scheduler.app.services.cron.managed.executions import ExecutionStore
     from scheduler.app.services.cron.managed.operations import utc_now
     from tests.unit.scheduler.test_managed_cron_management import (
         create_payload,
@@ -444,7 +528,7 @@ async def test_invalid_policy_in_one_scope_does_not_abort_other_scopes(
     healthy, _ = await ExecutionStore(db).enqueue(
         caller,
         created["job_id"],
-        ExecutionRequest("batch", "healthy-claim", datetime.now(timezone.utc)),
+        ranked_batch_request("healthy-claim", datetime.now(timezone.utc)),
     )
     runtime, client = worker(mode_setup, monkeypatch, limit=2)
     db.conn.execute(

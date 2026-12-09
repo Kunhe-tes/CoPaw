@@ -42,6 +42,8 @@ REQUIRED_COLUMNS = {
     ),
     "swe_cron_execution_runs": (
         "execution_id execution_key queue_order dispatch_order dispatch_lane "
+        "dispatch_sort_lane dispatch_sort_follow dispatch_sort_batch_at "
+        "dispatch_sort_batch_order dispatch_sort_complete "
         "tenant_id source_id agent_id job_id "
         "scope_id actor_id definition_version provider_id model_id "
         "enqueued_state_version started_order kind trigger_key "
@@ -126,7 +128,6 @@ REQUIRED_COLUMNS = {
         "error_rate matched_rule avg_latency_ms "
         "decision_reason created_at"
     ),
-    "swe_cron_dispatch_intents": "id source_id provider_id model_id status",
     "swe_cron_dispatch_model_worker_policy": (
         "source_id provider_id model_id default_strategy_id "
         "strategy_schedule enabled"

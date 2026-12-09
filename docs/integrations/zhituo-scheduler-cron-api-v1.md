@@ -878,7 +878,7 @@ GET {SweBaseUrl}/api/cron/workflow-bindings/{skill_id}
 
 ## 十五 手动触发整批
 
-请求体只传父任务 `jobId`。受理返回 `202` 和新批次 ID，已有未结束批次时返回 `409` 和现有批次 ID。完整参数、授权和错误响应见 [Scheduler 整批触发接口](scheduler-external-batch-run.md)。
+请求体只传父任务 `jobId`。受理返回 `202` 和新批次 ID，已有未暂停的未结束批次时返回 `409` 和现有批次 ID。完整参数、授权和错误响应见 [Scheduler 整批触发接口](scheduler-external-batch-run.md)。
 
 ## 附录 Postman 文件
 

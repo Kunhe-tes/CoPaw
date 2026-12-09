@@ -80,14 +80,14 @@ async def test_missing_call_table_does_not_block_existing_lanes(
     )
     seen = []
 
-    async def dispatch():
+    async def dispatch(_deliveries):
         seen.append(True)
         return 1
 
     async def recover():
         return 0
 
-    monkeypatch.setattr(worker, "_dispatch", dispatch)
+    monkeypatch.setattr(worker, "_scan_model_pools", dispatch)
     monkeypatch.setattr(worker, "_recover", recover)
     result = await worker.tick()
     assert result["daily_failure_retry"] == 0

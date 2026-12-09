@@ -85,7 +85,8 @@ def retry_body(preview, request_id="retry-1", *, stopped=False):
     ],
 )
 async def test_failure_preview_classifies_history_before_filtering(
-    callback_setup, message
+    callback_setup,
+    message,
 ):
     from scheduler.app.services.cron.managed.batch_failures import (
         failure_preview,
@@ -94,7 +95,8 @@ async def test_failure_preview_classifies_history_before_filtering(
     db = callback_setup[0]
     caller, batch = await failed_batch(callback_setup, category="other")
     db.conn.execute(
-        "UPDATE swe_cron_executions SET error_message=?", (message,)
+        "UPDATE swe_cron_executions SET error_message=?",
+        (message,),
     )
 
     preview = await failure_preview(db, caller, batch)
@@ -358,6 +360,9 @@ async def test_manual_business_retry_keeps_member_count_and_same_request_result(
     assert runs[1]["scheduled_fire_at"] == runs[0]["scheduled_fire_at"]
     assert runs[1]["actor_id"] == caller.actor_id
     assert json.loads(runs[1]["dispatch_meta_json"])["batch_follow_level"] == 5
+    assert runs[1]["dispatch_sort_complete"] == 1
+    assert runs[1]["dispatch_sort_follow"] == 5
+    assert runs[1]["dispatch_sort_batch_order"] == runs[0]["queue_order"]
 
 
 @pytest.mark.asyncio

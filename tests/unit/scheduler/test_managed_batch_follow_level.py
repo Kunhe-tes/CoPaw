@@ -7,7 +7,10 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from tests.fakes.managed_board_schema import add_board_tables
+from tests.fakes.managed_board_schema import (
+    add_board_tables,
+    add_candidate_sort_columns,
+)
 from tests.unit.scheduler.test_managed_cron_management import (
     ManagementDatabase,
 )
@@ -53,6 +56,7 @@ class FollowLevelDatabase(ManagementDatabase):
             self.conn.execute(
                 f"ALTER TABLE swe_cron_execution_runs ADD COLUMN {column} {definition}",
             )
+        add_candidate_sort_columns(self.conn)
 
     async def fetch_all(self, query, params=None):
         # SQLite 没有 JSON 列类型；只替换类型转换，仍执行真实聚合。
@@ -297,6 +301,13 @@ async def test_level_change_reorders_already_queued_batches(database):
     ]
     assert before == [first[0], second[0]]
     await set_batch_follow_level(db, manager(), "b-second", 5)
+    assert tuple(
+        db.conn.execute(
+            "SELECT dispatch_sort_follow,dispatch_sort_complete "
+            "FROM swe_cron_execution_runs WHERE execution_id=?",
+            (second[0],),
+        ).fetchone(),
+    ) == (5, 1)
     after = [
         row["execution_id"]
         for row in await ManagedWorkQuery(db, 10).rows(running=False)

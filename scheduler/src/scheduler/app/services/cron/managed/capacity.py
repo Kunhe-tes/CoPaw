@@ -117,6 +117,7 @@ class ManagedCapacityGate:
             self._beijing_now(),
             permit.policy,
             exclude_execution_id=row["execution_id"],
+            managed_only=True,
         )
         if available > 0 and parent is not None and ratio < 100:
             occupants = await occupied_by_parent(cur, permit.scope, parent)
