@@ -478,7 +478,7 @@ describe("WealthWorkbench store", () => {
     ]);
   });
 
-  it("经营视角按所选场景查询，各名单与角标携带对应客户数，未配置则省略", async () => {
+  it("经营视角排除不展示技能，各名单与角标携带对应客户数", async () => {
     useIframeStore.setState({ userId: "10086" });
     const plan = makeTodayPlan();
     useWealthStore.setState({
@@ -492,6 +492,12 @@ describe("WealthWorkbench store", () => {
               id: FINANCE,
               sceneName: "理财场景",
               custNum: 500,
+            },
+            {
+              ...plan.items[0],
+              id: "hidden-skill",
+              sceneName: "不在工作台展示的场景",
+              showInWorkbench: false,
             },
           ],
         },

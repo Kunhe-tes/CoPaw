@@ -31,9 +31,12 @@ beforeEach(() => {
   auth.token = "initial";
   auth.refresh.mockReset();
   useIframeStore.getState().clearContext();
-  useIframeStore
-    .getState()
-    .setContext({ userId: "0001", bbk: "100", positionId: "RB0101" });
+  useIframeStore.getState().setContext({
+    userId: "0001",
+    userName: "张经理",
+    bbk: "100",
+    positionId: "RB0101",
+  });
   vi.stubGlobal("fetch", vi.fn());
 });
 afterEach(() => {
@@ -71,6 +74,48 @@ it.each([
     );
   },
 );
+
+it("移除客户按约定提交客户经理、客户和原因对象", async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(
+    Response.json({ code: "200", data: true }),
+  );
+  await expect(
+    api.removeCustomer({
+      custUid: "CUST-001",
+      custName: "赵雅琴",
+      reasonType: "recently_contacted",
+      reasonName: "近期联系过",
+    }),
+  ).resolves.toBe(true);
+  const [url, options] = vi.mocked(fetch).mock.calls[0];
+  expect(new URL(String(url)).pathname).toBe(
+    "/api/agent/workspace/name-list/remove",
+  );
+  expect(options?.method).toBe("POST");
+  expect(JSON.parse(String(options?.body))).toEqual({
+    sapId: "0001",
+    sapName: "张经理",
+    bbkId: "100",
+    custUid: "CUST-001",
+    custName: "赵雅琴",
+    reasonType: "recently_contacted",
+    reasonName: "近期联系过",
+  });
+});
+
+it("移除客户业务失败时不返回成功", async () => {
+  vi.mocked(fetch).mockResolvedValueOnce(
+    Response.json({ code: "500", data: false }),
+  );
+  await expect(
+    api.removeCustomer({
+      custUid: "CUST-001",
+      custName: "赵雅琴",
+      reasonType: "other",
+      reasonName: "其他",
+    }),
+  ).rejects.toThrow("客户移除接口返回失败：500");
+});
 
 it("规划通过统一 request 拼接 API base 和 /api 前缀", async () => {
   vi.mocked(fetch).mockResolvedValueOnce(

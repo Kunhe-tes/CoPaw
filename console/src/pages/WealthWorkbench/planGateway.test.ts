@@ -135,6 +135,31 @@ describe("Java 规划网关契约", () => {
     expect(planItemScheduledOn(plan, item, "2026-10-26")).toBe(true);
   });
 
+  it("工作台展示开关随规划提交，缺省回显为开启", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(ok({ id: "plan-a" }))
+      .mockResolvedValueOnce(ok({ items: [view] }));
+    const { plans } = await api.publishPlan(
+      account,
+      {
+        ...draft,
+        items: [{ ...draft.items[0], showInWorkbench: false }],
+      },
+      null,
+      [],
+    );
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.scenes[0].unShow).toBe(1);
+    expect(body.scenes[0]).not.toHaveProperty("showInWorkbench");
+    expect(plans[0].items![0].showInWorkbench).toBe(true);
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      ok({ items: [{ ...view, scenes: [{ ...view.scenes[0], unShow: 1 }] }] }),
+    );
+    const hiddenPlans = await api.fetchPlanList(true);
+    expect(hiddenPlans[0].items![0].showInWorkbench).toBe(false);
+  });
+
   it.each(["daily", "weekly"] as const)(
     "%s 名单推送未设置时间时提交08:00，督办仍为17:00",
     async (type) => {
@@ -258,6 +283,7 @@ describe("Java 规划网关契约", () => {
             category: "finance",
             itemId: "item-a",
             direction: "方向",
+            unShow: 0,
             cycle: "自定义",
             startDate: "2026-10-19",
             endDate: "2026-10-31",

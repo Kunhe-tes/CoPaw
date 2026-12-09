@@ -854,7 +854,7 @@
 
 - **现象**：表头文字换行到不同列，推送客户数、排序和删除按钮掉到下一行，任务周期与执行频率重叠。
 - **典型来源**：`console/src/pages/WealthWorkbench/index.module.less` 的表头和数据行曾使用 `grid-template-columns: subgrid`；Chromium 从 117 才支持该值，客户常用的 108 内核也不支持。忽略该声明后会暴露之前的六列布局。
-- **处理**：移除 subgrid，表头和各行使用普通 Grid。当前布局为场景/方向、执行周期、督办策略、客户数、操作五列；组内各配置行的控件横向排列，任务周期的日期范围与按钮同排，执行频率的附加控件在按钮下一行，督办策略内控件保持横向排列；超宽时只滚动对应配置行，不撑宽整表；窄屏切换分组布局。拖动、上移和下移入口已移除；不要恢复旧的整表 nowrap 和固定最小表宽。新字段存储规则见 `console/src/pages/WealthWorkbench/COMPATIBILITY.md`。
+- **处理**：移除 subgrid，表头和各行使用普通 Grid。当前布局为场景/方向、执行周期、督办策略、客户数、是否在工作台展示、操作六列（无督办权限时不显示督办策略列）；组内各配置行的控件横向排列，任务周期的日期范围与按钮同排，执行频率的附加控件在按钮下一行，督办策略内控件保持横向排列；超宽时只滚动对应配置行，不撑宽整表；窄屏切换分组布局。拖动、上移和下移入口已移除；不要恢复旧的整表 nowrap 和固定最小表宽。新字段存储规则见 `console/src/pages/WealthWorkbench/COMPATIBILITY.md`。
 - **周期自定义后遮挡频率列**：App 的 ConfigProvider 使用 `prefixCls="swe"`，只匹配 `.ant-picker` 的日期框尺寸规则在正式页面不会生效，日期框会越过周期列边界。通过 `.taskDatePicker` 自有类名控制宽度、高度和输入字体，避免依赖组件前缀；验证同时覆盖 `swe` 与 `ant`，并使用正式 ConfigProvider、主题和全局样式。只挂裸页面的模拟验证不能代表正式尺寸。
 - **其他检查**：顶栏和 Toast 的 inset 改用常规定位；焦点提示改用 :focus；min-inline-size 和 border-block-color 改用常规宽度及上下边框。`clamp()`、普通 Grid 已兼容 Chromium 80，保留；Flex gap 在 80–83 不支持，按用户确认暂不整改。Popover 和请求取消 API 已有能力检测或兼容处理。
 - **验证**：普通/自定义周期、多条不同排程、长场景名、客户数、排序、删除、空状态，及 1280、1440、1920 宽度与头部隐藏场景。真实内核版本和极速/兼容模式仍需在目标环境确认；仅修改 User-Agent 不能模拟 CSS 支持能力。完整边界见 [财富工作台兼容性记录](../../console/src/pages/WealthWorkbench/COMPATIBILITY.md)。

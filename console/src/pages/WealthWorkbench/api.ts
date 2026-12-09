@@ -52,6 +52,7 @@ interface PlanSceneView {
   itemId?: string | null;
   direction?: string | null;
   custNum?: number | null;
+  unShow?: 0 | 1 | null;
   schedule?: 1 | 2 | null;
   monitorTimeCron?: string | null;
   finishRate?: number | null;
@@ -160,6 +161,7 @@ function mapSceneItem(scene: PlanSceneView): PlanItem {
     mcpRelations: scene.mcpRelations ?? [],
     direction: scene.direction ?? "",
     custNum: scene.custNum ?? undefined,
+    showInWorkbench: scene.unShow !== 1,
     cycle: scene.cycle ?? "自定义",
     start: scene.startDate ?? undefined,
     end: scene.endDate ?? undefined,
@@ -345,8 +347,49 @@ export async function fetchSkillStats(
 }
 
 // ---------------------------------------------------------------------------
-// 客户名单查询：统一 request 调用 /agent/workspace/name-list
+// 客户名单查询与移除：统一 request 调用 /agent/workspace/name-list
 // ---------------------------------------------------------------------------
+
+export interface RemoveCustomerReason {
+  reasonType: string;
+  reasonName: string;
+}
+
+export interface RemoveCustomerInput extends RemoveCustomerReason {
+  custUid: string;
+  custName: string;
+}
+
+interface RemoveCustomerResponse {
+  code: string | number;
+  data?: boolean;
+}
+
+/** 将客户移出今日任务或待触达名单，失败时上抛由页面统一提示。 */
+export async function removeCustomer(
+  input: RemoveCustomerInput,
+): Promise<boolean> {
+  const context = getWorkbenchContext();
+  const payload = await request<RemoveCustomerResponse>(
+    "/agent/workspace/name-list/remove",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        sapId: getUserId(),
+        sapName: context.userName ?? "",
+        bbkId: context.bbk ?? DEFAULT_BBK_ID,
+        custUid: input.custUid,
+        custName: input.custName,
+        reasonType: input.reasonType,
+        reasonName: input.reasonName,
+      }),
+    },
+  );
+  if (String(payload.code) !== "200" || payload.data !== true) {
+    throw new Error(`客户移除接口返回失败：${payload.code}`);
+  }
+  return true;
+}
 
 export interface NameListSkillInput {
   skillId: string;
@@ -864,6 +907,7 @@ interface PlanScenePayload {
   itemId?: string | null;
   direction?: string;
   custNum?: number;
+  unShow: 0 | 1;
   cycle?: string;
   startDate?: string;
   endDate?: string;
@@ -911,6 +955,7 @@ function buildScenePayload(
     cronExample: item.cronExample ?? null,
     direction: item.direction,
     ...(item.custNum !== undefined ? { custNum: item.custNum } : {}),
+    unShow: item.showInWorkbench === false ? 1 : 0,
     cycle: item.cycle,
     startDate: item.start,
     endDate: item.end,
