@@ -776,11 +776,7 @@ async def test_sdk_stream_drops_when_concat_peak_exceeds_budget(monkeypatch):
         base_url="http://elasticsearch",
         transport=httpx.MockTransport(lambda _: httpx.Response(201)),
     ) as client:
-        async with ContentStore(
-            client,
-            budget_bytes=72 * 1024,
-            chat_reserve_bytes=0,
-        ) as store:
+        async with ContentStore(client, budget_bytes=72 * 1024) as store:
             monkeypatch.setattr(model_io, "get_content_store", lambda: store)
             monkeypatch.setattr(
                 "swe.observability.instrumentation.default_emitter",
