@@ -255,7 +255,6 @@ const chatCardRenderers = {
   }) => <RuntimeRequestCard {...props} />,
   AgentScopeRuntimeResponseCard: (props: {
     data: ChatRuntimeResponseCardData;
-    isLast?: boolean;
   }) => <RuntimeResponseCard {...props} />,
   ResponseFeedback: (props: { data: ChatRuntimeResponseCardData }) => {
     const feedback = useChatFeedbackRenderContext();

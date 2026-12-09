@@ -35,7 +35,7 @@ const messages = {
     "common.saveSuccess": "保存成功",
     "common.saveFailed": "保存失败",
 
-    // Actions 相关
+    "error.duplicateQuestion": "这条消息已提交，请勿重复提交。",
 
     // MessageImport 相关
     "messageImport.title": "Sessions 数据导入",
@@ -73,7 +73,7 @@ const messages = {
     "common.saveSuccess": "Saved successfully",
     "common.saveFailed": "Failed to save",
 
-    // Actions related
+    "error.duplicateQuestion": "This message has already been submitted.",
 
     // MessageImport related
     "messageImport.title": "Import Sessions Data",

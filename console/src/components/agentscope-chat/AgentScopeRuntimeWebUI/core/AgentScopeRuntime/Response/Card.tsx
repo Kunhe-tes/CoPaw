@@ -298,7 +298,6 @@ function messagesForGroupedItem(
 
 export default function AgentScopeRuntimeResponseCard(props: {
   data: IAgentScopeRuntimeResponse;
-  isLast?: boolean;
   beforeActions?: ReactNode;
 }) {
   // const avatar = useChatAnywhereOptions((v) => v.welcome.avatar);

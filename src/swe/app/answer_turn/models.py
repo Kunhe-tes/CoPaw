@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, ClassVar
 
+DUPLICATE_QUESTION_CODE = "DUPLICATE_QUESTION"
+
 
 class TurnStatus(str, Enum):
     ADMITTING = "admitting"
@@ -92,7 +94,7 @@ class TurnOutcome:
     def failed(
         cls,
         identity: TurnIdentity,
-        error: BaseException | str,
+        error: BaseException | str | None,
     ) -> "TurnOutcome":
         return cls(identity, TurnStatus.FAILED, error=error)
 

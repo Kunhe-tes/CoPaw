@@ -95,7 +95,7 @@ function NestedTaskRunMessages(props: {
 }) {
   return (
     <>
-      {props.messages.map((message, messageIndex) => (
+      {props.messages.map((message) => (
         <Fragment key={message.id}>
           {(message.cards || []).map((card, cardIndex) => {
             const key = `${message.id}-${card.id || card.code}-${cardIndex}`;
@@ -112,10 +112,6 @@ function NestedTaskRunMessages(props: {
                 <RuntimeResponseCard
                   key={key}
                   data={card.data as ChatRuntimeResponseCardData}
-                  isLast={
-                    messageIndex === props.messages.length - 1 &&
-                    cardIndex === (message.cards || []).length - 1
-                  }
                 />
               );
             }

@@ -228,7 +228,10 @@ async def test_stream_query_settles_failed_when_wrapper_processing_raises(
 
 
 @pytest.mark.asyncio
-async def test_stream_query_preserves_duplicate_question_outcome(tmp_path):
+async def test_stream_query_preserves_duplicate_question_outcome(
+    tmp_path,
+    caplog,
+):
     from swe.app.runner.session import SafeJSONSession
     from swe.app.runner.session_lifecycle import DuplicateQuestionError
 
@@ -271,6 +274,13 @@ async def test_stream_query_preserves_duplicate_question_outcome(tmp_path):
 
     assert events[-1].status == "failed"
     assert events[-1].error.code == DuplicateQuestionError.code
+    assert events[-1].error.message == DuplicateQuestionError.code
+    assert not [
+        record
+        for record in caplog.records
+        if record.levelname == "ERROR"
+        and record.name == "agentscope_runtime.engine.runner"
+    ]
     assert len(outcomes) == 1
     assert isinstance(outcomes[0].error, DuplicateQuestionError)
     persisted = await runner.session.get_persisted_session_state_dict(

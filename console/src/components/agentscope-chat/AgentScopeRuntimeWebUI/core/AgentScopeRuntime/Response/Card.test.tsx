@@ -216,7 +216,7 @@ it("keeps response actions for appended messages", () => {
     ...textMessage("runtime-id", "supplement"),
     metadata: { stop_append: { message_id: "append-1" } },
   };
-  render(<AgentScopeRuntimeResponseCard data={response([appended])} isLast />);
+  render(<AgentScopeRuntimeResponseCard data={response([appended])} />);
   expect(screen.getByTestId("actions")).toBeInTheDocument();
   expect(screen.getByText("supplement")).toBeTruthy();
 });
@@ -682,7 +682,6 @@ describe("AgentScopeRuntimeResponseCard", () => {
   it("keeps model_call_failed response errors directly visible with partial output", () => {
     render(
       <AgentScopeRuntimeResponseCard
-        isLast
         data={{
           ...response(
             [textMessage("message-1", "partial answer")],

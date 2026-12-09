@@ -194,15 +194,12 @@ function ReadOnlyPlanInteractionCard({
   return <ReadOnlyGoalProposalCard data={data} />;
 }
 
-function ReadOnlyResponseCard(props: {
-  data: ChatRuntimeResponseCardData;
-  isLast?: boolean;
-}) {
+function ReadOnlyResponseCard(props: { data: ChatRuntimeResponseCardData }) {
   const data = useMemo(
     () => ({ ...props.data, suggestions: [] }),
     [props.data],
   );
-  return <AgentScopeRuntimeResponseCard data={data} isLast={false} />;
+  return <AgentScopeRuntimeResponseCard data={data} />;
 }
 
 const READONLY_CARDS = {

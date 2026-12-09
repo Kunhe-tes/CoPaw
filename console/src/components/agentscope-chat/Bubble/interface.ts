@@ -62,10 +62,4 @@ export interface BubbleProps<ContentType extends BubbleContentType = string>
    * @descriptionEn Unique identifier for the message, used for state management and event handling
    */
   id?: any;
-
-  /**
-   * @description 是否是最后一条消息
-   * @descriptionEn Whether the message is the last message
-   */
-  isLast?: boolean;
 }

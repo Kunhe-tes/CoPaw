@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from agentscope_runtime.engine.schemas.exception import ConflictException
 
 from ...agents.skill_runtime_snapshot import WorkspaceSkillSnapshot
-from ..answer_turn.models import TurnIdentity
+from ..answer_turn.models import DUPLICATE_QUESTION_CODE
 from .query_contracts import _QueryRuntime
 from .session import (
     SESSION_SKILL_SNAPSHOT_STATE_KEY,
@@ -27,10 +27,10 @@ TURN_STATES_KEY = "turn_states"
 class DuplicateQuestionError(ConflictException):
     """The question already has a committed admission in this session."""
 
-    code = "DUPLICATE_QUESTION"
+    code = DUPLICATE_QUESTION_CODE
 
     def __init__(self) -> None:
-        super().__init__(self.code, "This question was already submitted.")
+        super().__init__(self.code, self.code)
 
 
 def _user_turn_anchor(
@@ -232,16 +232,9 @@ async def _admit_user_turn(
     if isinstance(turn_states.get(turn_id), dict):
         return turn_id, False, None
     channel_meta = getattr(request, "channel_meta", None) or {}
-    identity = channel_meta.get("answer_turn_identity")
-    execution_id = (
-        identity.turn_id
-        if isinstance(identity, TurnIdentity) and identity.msgid == turn_id
-        else None
-    )
     turn_states[turn_id] = _admitted_turn_state(
         message,
         channel_meta,
-        execution_id,
         observability_context,
     )
     execution.mark_state_dirty()
@@ -252,7 +245,6 @@ async def _admit_user_turn(
 def _admitted_turn_state(
     message,
     channel_meta,
-    execution_id,
     observability_context,
 ):
     admitted_state = {
@@ -260,8 +252,6 @@ def _admitted_turn_state(
         "message": message,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    if execution_id is not None:
-        admitted_state["execution_id"] = execution_id
     chat_id = channel_meta.get("chat_id")
     if isinstance(chat_id, str) and chat_id:
         admitted_state["chat_id"] = chat_id

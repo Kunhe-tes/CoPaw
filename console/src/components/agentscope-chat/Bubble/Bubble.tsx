@@ -30,7 +30,6 @@ export const BubbleContext = React.createContext<BubbleContextProps>({});
 
 const Bubble: React.FC<BubbleProps> = (props) => {
   const {
-    isLast,
     className,
     rootClassName,
     style,
@@ -111,7 +110,6 @@ const Bubble: React.FC<BubbleProps> = (props) => {
       <Cards
         cards={cards}
         id={id}
-        isLast={isLast}
         className={classnames(
           `${prefixCls}-content`,
           `${prefixCls}-content-wrapper-card`,

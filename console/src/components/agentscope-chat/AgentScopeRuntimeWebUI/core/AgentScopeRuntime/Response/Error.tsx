@@ -9,6 +9,7 @@ import {
 } from "@agentscope-ai/icons";
 import { Bubble, useProviderContext } from "@/components/agentscope-chat";
 import { copy } from "@/components/agentscope-chat/Util/copy";
+import { useTranslation } from "../../Context/ChatAnywhereI18nContext";
 import { IAgentScopeRuntimeError, IAgentScopeRuntimeMessage } from "../types";
 import { ModelCallFailedStyle } from "./Error.style";
 
@@ -218,6 +219,15 @@ export default function Error({
 }: {
   data: IAgentScopeRuntimeError | IAgentScopeRuntimeMessage;
 }) {
+  const { t } = useTranslation();
+  if (data.code === "DUPLICATE_QUESTION") {
+    return (
+      <Bubble.Interrupted
+        type="error"
+        title={t?.("error.duplicateQuestion") ?? "这条消息已提交，请勿重复提交。"}
+      />
+    );
+  }
   if (data.code === MODEL_CALL_FAILED_CODE) {
     return <ModelCallFailedCard data={data} />;
   }

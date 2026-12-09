@@ -21,6 +21,7 @@ from agentscope.pipeline import stream_printing_messages
 from agentscope_runtime.engine.runner import Runner
 from agentscope_runtime.engine.schemas.agent_schemas import (
     AgentRequest,
+    Error,
     Event,
     Message,
     RunStatus,
@@ -7062,6 +7063,13 @@ class AgentRunner(Runner):
                     "failed",
                     exc,
                 )
+            response = kwargs.get("response")
+            if response is not None and isinstance(
+                exc,
+                session_lifecycle.DuplicateQuestionError,
+            ):
+                response.error = Error(code=exc.code, message=exc.message)
+                return
             raise
         else:
             completed = True
@@ -7594,14 +7602,17 @@ class AgentRunner(Runner):
             async for event in normalize_reasoning_boundary_stream(
                 super().stream_query(request, **kwargs),
             ):
-                terminal_status = self._stream_terminal_status(event) or (
-                    terminal_status
-                )
                 if (
-                    getattr(getattr(event, "error", None), "code", None)
+                    getattr(event, "object", None) == "response"
+                    and getattr(getattr(event, "error", None), "code", None)
                     == session_lifecycle.DuplicateQuestionError.code
                 ):
                     terminal_error = session_lifecycle.DuplicateQuestionError()
+                    # The runtime marks a normally exhausted handler completed.
+                    event.failed(event.error)
+                terminal_status = self._stream_terminal_status(event) or (
+                    terminal_status
+                )
 
                 trace_id = getattr(request, "trace_id", None)
                 event = self._attach_trace_id_to_event(event, trace_id)

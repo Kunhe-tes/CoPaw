@@ -75,7 +75,6 @@ const READONLY_CARDS = {
   }) => <RuntimeRequestCard {...props} />,
   AgentScopeRuntimeResponseCard: (props: {
     data: ChatRuntimeResponseCardData;
-    isLast?: boolean;
   }) => (
     <>
       <RuntimeResponseCard
