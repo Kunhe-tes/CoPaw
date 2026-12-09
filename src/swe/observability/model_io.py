@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Bounded snapshots at the logical model boundary."""
 
+from dataclasses import dataclass
 from datetime import datetime
 
 from pydantic import BaseModel
@@ -19,8 +20,13 @@ class _BudgetExceeded(Exception):
     pass
 
 
-def _copy(value, reservation, seen=None):
-    """Copy supported values while charging before retaining each value."""
+@dataclass
+class _JsonSize:
+    bytes: int = 0
+
+
+def _copy(value, reservation, seen=None, *, size: _JsonSize | None = None):
+    """Charge before retaining each value and optionally tally its JSON bytes."""
     descriptor = media_descriptor(value)
     if descriptor is not None:
         value = descriptor
@@ -29,51 +35,77 @@ def _copy(value, reservation, seen=None):
     if value is None or isinstance(value, (bool, int, float)):
         if not reservation.grow(32):
             raise _BudgetExceeded
+        if size is not None:
+            size.bytes += _json_size(value)
         return value
     if isinstance(value, str):
-        if not reservation.grow(_json_size(value) + 16):
+        encoded_size = _json_size(value)
+        if not reservation.grow(encoded_size + 16):
             raise _BudgetExceeded
+        if size is not None:
+            size.bytes += encoded_size
         return value
     if isinstance(value, bytes):
         # Account for the retained descriptor even when the binary is empty.
         if not reservation.grow(256):
             raise _BudgetExceeded
-        return {"type": "binary", "available": False}
+        result = {"type": "binary", "available": False}
+        if size is not None:
+            size.bytes += _json_size(result)
+        return result
     if isinstance(value, type) and issubclass(value, BaseModel):
-        return _copy(value.model_json_schema(), reservation, seen)
+        return _copy(value.model_json_schema(), reservation, seen, size=size)
     identity = id(value)
     if identity in seen:
+        if size is not None:
+            size.bytes += _json_size(None)
         return None
     seen.add(identity)
     try:
         if isinstance(value, (list, tuple)):
             if not reservation.grow(len(value) * 8 + 64):
                 raise _BudgetExceeded
-            return [_copy(item, reservation, seen) for item in value]
+            result = [
+                _copy(item, reservation, seen, size=size) for item in value
+            ]
+            if size is not None:
+                size.bytes += 2 + max(0, len(result) - 1)
+            return result
         public_only = not isinstance(value, dict)
         fields = getattr(value, "__dict__", None) if public_only else value
-        return (
-            _copy_fields(fields, reservation, seen, public_only=public_only)
-            if isinstance(fields, dict)
-            else None
-        )
+        if isinstance(fields, dict):
+            return _copy_fields(
+                fields,
+                reservation,
+                seen,
+                public_only=public_only,
+                size=size,
+            )
+        if size is not None:
+            size.bytes += _json_size(None)
+        return None
     finally:
         seen.remove(identity)
 
 
-def _copy_fields(fields, reservation, seen, *, public_only):
+def _copy_fields(fields, reservation, seen, *, public_only, size):
     if not reservation.grow(len(fields) * 32 + 64):
         raise _BudgetExceeded
     result = {}
     for key, item in fields.items():
         if not isinstance(key, str) or (public_only and key.startswith("_")):
             continue
-        if not reservation.grow(_json_size(key) + 16):
+        encoded_size = _json_size(key)
+        if not reservation.grow(encoded_size + 16):
             raise _BudgetExceeded
+        if size is not None:
+            size.bytes += encoded_size + 1
         if key == "audio" and isinstance(item, dict) and "data" in item:
             # This SDK output contains encoded sound with no stable local reference.
             item = {"type": "audio", "media_reference": None}
-        result[key] = _copy(item, reservation, seen)
+        result[key] = _copy(item, reservation, seen, size=size)
+    if size is not None:
+        size.bytes += 2 + max(0, len(result) - 1)
     return result
 
 
@@ -135,10 +167,18 @@ class ModelCapture:
             self.states[direction] = "dropped"
         return reservation
 
-    def _commit(self, direction, reservation, payload, state):
+    def _commit(
+        self,
+        direction,
+        reservation,
+        payload,
+        state,
+        *,
+        json_size=None,
+    ):
         """提交一个方向的快照；失败时只把该方向记为丢弃。"""
         try:
-            if reservation.submit(payload):
+            if reservation.submit(payload, json_size=json_size):
                 self.states[direction] = state
                 self.document_ids[direction] = reservation.document.document_id
                 return
@@ -165,27 +205,36 @@ class ModelCapture:
         return states
 
     def input(self, messages, args, kwargs):
+        self._capture_input(
+            {
+                "version": 1,
+                "boundary": "model.call",
+                "messages": messages,
+                "args": args,
+                "kwargs": kwargs,
+            },
+        )
+
+    def _capture_input(self, value):
         try:
             reservation = self._reserve("input")
             if reservation:
+                size = _JsonSize()
                 try:
-                    payload = _copy(
-                        {
-                            "version": 1,
-                            "boundary": "model.call",
-                            "messages": messages,
-                            "args": args,
-                            "kwargs": kwargs,
-                        },
-                        reservation,
-                    )
+                    payload = _copy(value, reservation, size=size)
                 except Exception:
                     reservation.discard()
                     self.states["input"] = (
                         "oversize" if reservation.oversize else "dropped"
                     )
                 else:
-                    self._commit("input", reservation, payload, "queued")
+                    self._commit(
+                        "input",
+                        reservation,
+                        payload,
+                        "queued",
+                        json_size=size.bytes,
+                    )
             self.output = self._reserve("output")
         except Exception:
             self.output = None
@@ -271,29 +320,13 @@ class RequestCapture(ModelCapture):
         self.streaming = bool(span._base["streaming"])
 
     def input_request(self, kwargs):
-        try:
-            reservation = self._reserve("input")
-            if reservation:
-                try:
-                    payload = _copy(
-                        {
-                            "version": 1,
-                            "boundary": "model.request_attempt",
-                            "kwargs": kwargs,
-                        },
-                        reservation,
-                    )
-                except Exception:
-                    reservation.discard()
-                    self.states["input"] = (
-                        "oversize" if reservation.oversize else "dropped"
-                    )
-                else:
-                    self._commit("input", reservation, payload, "queued")
-            self.output = self._reserve("output")
-        except Exception:
-            self.output = None
-            self.states["output"] = "dropped"
+        self._capture_input(
+            {
+                "version": 1,
+                "boundary": "model.request_attempt",
+                "kwargs": kwargs,
+            },
+        )
 
     def observe(self, value):
         if not self.output:
