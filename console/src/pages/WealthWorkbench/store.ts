@@ -182,6 +182,7 @@ interface WealthState {
   setItemMonitoring: (id: string, patch: Partial<SceneMonitoring>) => void;
   setItemDirection: (id: string, direction: string) => void;
   setItemCustNum: (id: string, custNum: number | undefined) => void;
+  setItemShowInWorkbench: (id: string, showInWorkbench: boolean) => void;
   normalizeDraft: () => void;
   saveDraft: () => Promise<void>;
 
@@ -259,6 +260,7 @@ function normalizeItems(draft: Draft): Draft {
     const range = cycleRange(cycle) ?? cycleRange("本月");
     return {
       ...x,
+      showInWorkbench: x.showInWorkbench ?? true,
       cycle,
       start: x.start ?? range?.[0],
       end: x.end ?? range?.[1],
@@ -407,11 +409,7 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
 
   init: async (options) => {
     const standaloneTasks = options?.standaloneTasks ?? false;
-    if (
-      get().initialized &&
-      get().standaloneTasks === standaloneTasks
-    )
-      return;
+    if (get().initialized && get().standaloneTasks === standaloneTasks) return;
     const contextVersion = get().initialized
       ? get().contextVersion + 1
       : get().contextVersion;
@@ -666,6 +664,7 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
               cronExample: scene.cronExample,
               mcpRelations: scene.mcpRelations,
               direction: scene.desc,
+              showInWorkbench: true,
               cycle: "本月",
               start: range?.[0],
               end: range?.[1],
@@ -780,6 +779,17 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
         ...state.draft,
         items: state.draft.items.map((item) =>
           item.id === id ? { ...item, custNum } : item,
+        ),
+      },
+    }));
+  },
+
+  setItemShowInWorkbench: (id, showInWorkbench) => {
+    set((state) => ({
+      draft: {
+        ...state.draft,
+        items: state.draft.items.map((item) =>
+          item.id === id ? { ...item, showInWorkbench } : item,
         ),
       },
     }));

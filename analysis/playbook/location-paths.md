@@ -494,6 +494,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 保险核心跟踪客户列表不分页，直接展示接口返回的全部客户；搜索仅过滤当前列表，底部保留筛选后的记录总数。顶部统计依次仅展示“跟踪客户”和“高意向客户”，移除重复的“客户数量”。
 - “加入保险跟踪”弹窗局部为 input、select、textarea、button 提供 `:focus-visible` 蓝色轮廓，便于键盘定位，不改变控件常态样式。
 - 今日任务经营视角在 `console/src/pages/WealthWorkbench/Tasks/index.tsx` 的保险分类首项展示固定入口；当天无保险场景时单独补分组。该入口不是技能，不加入 `buildTaskTree()`、`skillIds` 或原有任务角标统计。
+- 规划场景的后端字段 `unShow=1` 在 `api.ts` 映射为 `showInWorkbench=false`。`utils.ts` 的 `buildTaskTree()` 统一过滤这些场景，因此“工作任务”不展示，Store 的今日任务、客户视角、待触达、已完成及角标请求也不会把对应 `skillId` 传给 `name-list`；缺省或 `unShow=0` 均展示。回归入口为 `utils.test.ts`、`store.test.ts` 和 `planGateway.test.ts`。
 - 保险列表复用工作台 `index.module.less` 的 `customerTable`、`tableWrap`、`taskSummary`、`summaryMetrics`、`contactActions`、`btn` 和 `link`；局部样式只维护列宽、内容折行和编辑入口，避免表头配色、字体、边框及执行按钮另起一套。
 - 保险表格“客户姓名”列仅展示姓名，不展示支行；在途“保存中”状态放在执行列。保险计划、接触安排、沟通记录三个文本框统一限制 1000 字，展示实时计数及上限提示；原生输入上限与提交校验采用相同的字符串长度口径，历史超长数据保持原文，必须删减至上限后才能提交。
 - 保险名单在“执行”左侧增加“经营方案”列，按钮复用原表格 `link` 样式和任务页同一个 `showScheme` 处理函数。外部 `filename` 在保险适配层映射至 `link`；有地址时使用原 `CustomerSchemePreview` 弹窗、每次打开附加 `_t` 并重新挂载，iframe 继续透传登录上下文；无地址显示“暂无经营方案”，不改为新窗口跳转；cust-trace 查询返回 filename；加入跟踪时从原清单 Customer.link 原样携带到 batch-create.items[].filename，不传预览弹窗临时追加的时间戳。原清单无地址时不构造字段，查询无地址仍保留空态。

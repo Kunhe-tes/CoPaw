@@ -52,6 +52,7 @@ interface PlanSceneView {
   itemId?: string | null;
   direction?: string | null;
   custNum?: number | null;
+  unShow?: 0 | 1 | null;
   schedule?: 1 | 2 | null;
   monitorTimeCron?: string | null;
   finishRate?: number | null;
@@ -160,6 +161,7 @@ function mapSceneItem(scene: PlanSceneView): PlanItem {
     mcpRelations: scene.mcpRelations ?? [],
     direction: scene.direction ?? "",
     custNum: scene.custNum ?? undefined,
+    showInWorkbench: scene.unShow !== 1,
     cycle: scene.cycle ?? "自定义",
     start: scene.startDate ?? undefined,
     end: scene.endDate ?? undefined,
@@ -864,6 +866,7 @@ interface PlanScenePayload {
   itemId?: string | null;
   direction?: string;
   custNum?: number;
+  unShow: 0 | 1;
   cycle?: string;
   startDate?: string;
   endDate?: string;
@@ -911,6 +914,7 @@ function buildScenePayload(
     cronExample: item.cronExample ?? null,
     direction: item.direction,
     ...(item.custNum !== undefined ? { custNum: item.custNum } : {}),
+    unShow: item.showInWorkbench === false ? 1 : 0,
     cycle: item.cycle,
     startDate: item.start,
     endDate: item.end,
