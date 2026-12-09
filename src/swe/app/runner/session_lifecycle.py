@@ -30,7 +30,7 @@ class DuplicateQuestionError(ConflictException):
     code = DUPLICATE_QUESTION_CODE
 
     def __init__(self) -> None:
-        super().__init__(self.code, self.code)
+        super().__init__(self.code, "This question was already submitted.")
 
 
 def _user_turn_anchor(

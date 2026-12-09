@@ -582,7 +582,7 @@ class BaseChannel(ABC):
 
             err_msg = self._get_response_error_message(
                 last_response,
-                prefix="Error: ",
+                default_prefix="Error: ",
             )
             if err_msg:
                 await self._on_consume_error(
@@ -1013,7 +1013,7 @@ class BaseChannel(ABC):
                     await self.on_event_response(request, event)
             err_msg = self._get_response_error_message(
                 last_response,
-                prefix="Error: ",
+                default_prefix="Error: ",
             )
             if err_msg:
                 await self._on_consume_error(
@@ -1042,7 +1042,7 @@ class BaseChannel(ABC):
         self,
         last_response: Any,
         *,
-        prefix: str = "",
+        default_prefix: str = "",
     ) -> Optional[str]:
         """
         Extract error message from runtime response event.
@@ -1065,7 +1065,7 @@ class BaseChannel(ABC):
             message = getattr(err, "message", None)
         if code == DUPLICATE_QUESTION_CODE:
             return "这条消息已提交，请勿重复提交。"
-        return f"{prefix}{message or str(err)}"
+        return f"{default_prefix}{message or str(err)}"
 
     async def _before_consume_process(self, request: "AgentRequest") -> None:
         """

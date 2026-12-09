@@ -61,6 +61,8 @@ describe("duplicate question error", () => {
 
   it.each([
     ["cn", "这条消息已提交，请勿重复提交。"],
+    ["zh-CN", "这条消息已提交，请勿重复提交。"],
+    ["fr", "This message has already been submitted."],
     ["en", "This message has already been submitted."],
   ] as const)("shows the localized message in %s", (locale, message) => {
     render(
@@ -72,6 +74,14 @@ describe("duplicate question error", () => {
     );
 
     expect(screen.getByTestId("interrupted")).toHaveTextContent(message);
+  });
+
+  it("shows the default notice outside the provider", () => {
+    render(<Error data={{ code: "DUPLICATE_QUESTION", message: "Duplicate" }} />);
+
+    expect(screen.getByTestId("interrupted")).toHaveTextContent(
+      "这条消息已提交，请勿重复提交。",
+    );
   });
 });
 

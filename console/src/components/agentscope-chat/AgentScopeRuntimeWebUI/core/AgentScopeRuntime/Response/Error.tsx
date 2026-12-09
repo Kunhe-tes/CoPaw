@@ -224,7 +224,7 @@ export default function Error({
     return (
       <Bubble.Interrupted
         type="error"
-        title={t?.("error.duplicateQuestion") ?? "这条消息已提交，请勿重复提交。"}
+        title={t("error.duplicateQuestion")}
       />
     );
   }

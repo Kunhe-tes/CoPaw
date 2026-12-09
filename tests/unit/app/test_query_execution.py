@@ -274,7 +274,7 @@ async def test_stream_query_preserves_duplicate_question_outcome(
 
     assert events[-1].status == "failed"
     assert events[-1].error.code == DuplicateQuestionError.code
-    assert events[-1].error.message == DuplicateQuestionError.code
+    assert events[-1].error.message == "This question was already submitted."
     assert not [
         record
         for record in caplog.records

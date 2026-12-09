@@ -28,7 +28,7 @@ def test_response_error_message_localizes_duplicate_question() -> None:
     assert (
         channel._get_response_error_message(
             response,
-            prefix="Error: ",
+            default_prefix="Error: ",
         )
         == "这条消息已提交，请勿重复提交。"
     )
@@ -37,7 +37,7 @@ def test_response_error_message_localizes_duplicate_question() -> None:
     assert (
         channel._get_response_error_message(
             response,
-            prefix="Error: ",
+            default_prefix="Error: ",
         )
         == "Error: original error"
     )
