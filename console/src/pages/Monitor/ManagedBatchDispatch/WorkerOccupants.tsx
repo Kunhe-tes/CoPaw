@@ -68,37 +68,33 @@ const columns = (source: string): ColumnsType<ManagedWorkerOccupant> => [
   {
     title: "类型 / 状态",
     width: 96,
-    render: (_, row) => (
-      <div className={styles.stackCell}>
-        <strong>{typeLabels[row.execution_type] ?? row.execution_type}</strong>
-        <span>
-          {row.status === "waiting_subtasks"
-            ? "等待子任务"
-            : labels[row.status] ?? row.status}
-        </span>
-      </div>
-    ),
-  },
-  {
-    title: "子任务情况",
-    width: 88,
-    render: (_, row) =>
-      row.subtask_total && row.subtask_attempt_id ? (
-        <MemberSubtasks
-          target={{
-            source,
-            occupantId: row.id,
-            attemptId: row.subtask_attempt_id,
-          }}
-          label={`查看 ${row.tenant_name || row.tenant_id} 的占用子任务`}
-        >
-          <span title="未结束 / 全部">
-            {row.subtask_running ?? 0}/{row.subtask_total}
-          </span>
-        </MemberSubtasks>
-      ) : (
-        "—"
-      ),
+    render: (_, row) => {
+      const statusText =
+        row.status === "waiting_subtasks"
+          ? "等待子任务"
+          : labels[row.status] ?? row.status;
+      return (
+        <div className={styles.stackCell}>
+          <strong>
+            {typeLabels[row.execution_type] ?? row.execution_type}
+          </strong>
+          {row.status === "waiting_subtasks" && row.subtask_attempt_id ? (
+            <MemberSubtasks
+              target={{
+                source,
+                occupantId: row.id,
+                attemptId: row.subtask_attempt_id,
+              }}
+              label={`查看 ${row.tenant_name || row.tenant_id} 的占用子任务`}
+            >
+              <span>{statusText}</span>
+            </MemberSubtasks>
+          ) : (
+            <span>{statusText}</span>
+          )}
+        </div>
+      );
+    },
   },
 ];
 

@@ -112,7 +112,9 @@ async def worker_policy_details(
 
 
 @worker_router.post(
-    "/strategies", status_code=201, summary="添加全局 Worker 策略"
+    "/strategies",
+    status_code=201,
+    summary="添加全局 Worker 策略",
 )
 async def add_worker_strategy(
     body: WorkerStrategyCreate,
@@ -166,7 +168,9 @@ async def edit_worker_strategy(
 
 
 @worker_router.delete(
-    "/strategies", status_code=204, summary="删除未被引用的 Worker 策略"
+    "/strategies",
+    status_code=204,
+    summary="删除未被引用的 Worker 策略",
 )
 async def remove_worker_strategy(
     request: Request,
@@ -266,29 +270,6 @@ async def confirm_worker_cleanup(
 ):
     try:
         return await cleanup_workers(db, caller, body)
-    except Exception as exc:
-        raise batch_error(exc) from exc
-
-
-@router.post(
-    "/{batch_id}/worker-preemption",
-    summary="优先领取本批次后续所需的 Worker",
-    dependencies=[Depends(require_managed_runtime)],
-)
-async def preempt_batch_workers(
-    batch_id: str,
-    caller: CallerIdentity = Depends(caller_identity),
-    db=Depends(management_database),
-):
-    from ..services.cron.managed.batch_worker_preemption import (
-        WorkerPreemptionUnavailable,
-        preempt_workers,
-    )
-
-    try:
-        return await preempt_workers(db, caller, batch_id)
-    except WorkerPreemptionUnavailable as exc:
-        raise HTTPException(409, str(exc)) from exc
     except Exception as exc:
         raise batch_error(exc) from exc
 

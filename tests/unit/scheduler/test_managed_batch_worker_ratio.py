@@ -169,10 +169,33 @@ async def test_recovery_uses_page_before_refilling(
     assert calls == pages
 
 
+class TupleCursor:
+    """模拟 aiomysql 默认游标：按 SELECT 列顺序返回 tuple 行。"""
+
+    def __init__(self, db):
+        self.db = db
+        self.rows = []
+
+    async def execute(self, sql, params):
+        rows = await self.db.fetch_all(
+            sql,
+            tuple(
+                value.isoformat(" ") if hasattr(value, "isoformat") else value
+                for value in params
+            ),
+        )
+        self.rows = [tuple(row.values()) for row in rows]
+
+    async def fetchall(self):
+        return self.rows
+
+
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cursor_factory", ["mapping", "tuple"])
 async def test_legacy_only_reserves_remaining_parent_quota(
     database,
     monkeypatch,
+    cursor_factory,
 ):
     from scheduler.app.services.cron import capacity_claim
     from scheduler.app.services.cron.managed.operations import utc_now
@@ -224,9 +247,14 @@ async def test_legacy_only_reserves_remaining_parent_quota(
         "min_workers": 1,
         "max_workers": 10,
     }
+    cursor = (
+        Cursor(database)
+        if cursor_factory == "mapping"
+        else TupleCursor(database)
+    )
     assert (
         await capacity_claim.legacy_available_capacity(
-            Cursor(database),
+            cursor,
             ("bank", "tenant-provider", "tenant-model"),
             "worker",
             now,

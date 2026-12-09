@@ -173,10 +173,8 @@ async def test_worker_occupants_scopes_totals_and_current_attempt(
         assert by_tenant["alice"]["execution_type"] == "daily_failure_retry"
         assert by_tenant["alice"]["status"] == "waiting_subtasks"
         assert by_tenant["alice"]["started_at"]
-        assert (
-            by_tenant["alice"]["subtask_running"],
-            by_tenant["alice"]["subtask_total"],
-        ) == (1, 2)
+        assert "subtask_running" not in by_tenant["alice"]
+        assert "subtask_total" not in by_tenant["alice"]
         assert "trace_id" not in by_tenant["alice"]
         stale_link = await client.get(
             f'{path}/{by_tenant["alice"]["id"]}/subtasks',

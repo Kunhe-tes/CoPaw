@@ -81,7 +81,8 @@ const skippedColumns: ColumnsType<ManagedSkippedMember> = [
 ];
 
 function eventLabel(event: ManagedBatchEvent) {
-  if (event.event_type === "batch_worker_preemption") return "Worker 抢占已开启";
+  if (event.event_type === "batch_worker_preemption")
+    return "历史 Worker 抢占请求";
   if (event.event_type === "auto_retry_blocked") {
     if (event.details.reason === "manual") return "手动停用，重试未入队";
     if (event.details.reason === "auto_unread_threshold")

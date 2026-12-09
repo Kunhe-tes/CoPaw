@@ -84,15 +84,11 @@ export interface ManagedBatch {
   done_count: number;
   failed_count: number;
   success_count?: number;
-  subtask_total?: number;
-  subtask_success?: number;
-  subtask_failed?: number;
   skipped_count?: number;
   provider_id?: string | null;
   model_id?: string | null;
   dispatch_paused?: boolean;
   batch_paused?: boolean;
-  worker_preempted?: boolean;
   batch_follow_level?: number | null;
   batch_worker_ratio?: number | null;
   batch_worker_ratio_editable?: boolean;
@@ -189,7 +185,6 @@ export interface ManagedBatchList {
     done_members: number;
     failed_members: number;
     running_batches: number;
-    total_subtasks?: number;
   };
 }
 export interface ManagedBatchDetail {
@@ -333,8 +328,6 @@ export interface ManagedWorkerOccupant extends ManagedWorkerPool {
   started_at: string | null;
   status: string;
   execution_type: string;
-  subtask_total?: number;
-  subtask_running?: number;
   subtask_attempt_id?: string | null;
 }
 
@@ -353,7 +346,6 @@ export interface ManagedWorkerTrendPoint {
   failed: number;
   requests: number;
   retries: number;
-  subtasks?: number;
 }
 
 export interface ManagedWorkerTrends {
@@ -392,11 +384,6 @@ function call<T>(
 }
 /** 所有权限 Header 仍由统一认证层实时产生；不从批次记录推导角色。 */
 export const managedBatchBoard = {
-  preemptWorkers: (source: string, batch: string) =>
-    request<{ batch_id: string; worker_preempted: boolean }>(
-      `${SCHEDULER}/${idPath(batch)}/worker-preemption`,
-      { method: "POST", headers: { "X-Source-Id": source } },
-    ),
   attemptSubtasks: (
     target: ManagedSubtaskTarget,
     page: number,

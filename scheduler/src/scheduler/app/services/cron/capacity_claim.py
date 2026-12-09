@@ -140,16 +140,13 @@ async def legacy_available_capacity(cur, scope, owner, now, policy):
     from .managed.date_policy import BEIJING
     from .managed.batch_worker_ratio import restricted_parent_slots
     from .managed.operations import IDENTITY_FIELDS
-    from .managed.work_query import next_preempted, priority_candidates
+    from .managed.work_query import priority_candidates
 
     moment = (
         now.replace(tzinfo=BEIJING)
         .astimezone(timezone.utc)
         .replace(tzinfo=None)
     )
-    await cur.execute(*next_preempted(scope, moment))
-    if await cur.fetchall():
-        return 0
     parent_slots = await restricted_parent_slots(cur, scope, effective)
     await cur.execute(
         *priority_candidates(scope, moment, with_parent=bool(parent_slots)),

@@ -39,8 +39,6 @@ def batch_item(row):
         "dependency_status",
     )
     result = {name: row[name] for name in fields}
-    for name in ("subtask_total", "subtask_success", "subtask_failed"):
-        result[name] = int(row.get(name) or 0)
     result["dependency_ready_at"] = sql.time_text(
         row.get("dependency_ready_at"),
     )
@@ -49,7 +47,6 @@ def batch_item(row):
     )
     result["dispatch_paused"] = bool(row["dispatch_paused"])
     result["batch_paused"] = bool(row["batch_paused"])
-    result["worker_preempted"] = bool(row.get("worker_preempted"))
     result["batch_follow_level"] = row.get("batch_follow_level")
     result["origin"] = row.get("origin", "cron")
     result["cancelable"] = bool(row.get("cancelable"))

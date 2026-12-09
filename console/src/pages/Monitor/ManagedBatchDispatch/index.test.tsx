@@ -24,7 +24,6 @@ const api = vi.hoisted(() => ({
   failures: vi.fn(),
   follow: vi.fn(),
   setWorkerRatio: vi.fn(),
-  preemptWorkers: vi.fn(),
 }));
 const context = vi.hoisted(() => ({
   source: "bank",
@@ -297,10 +296,8 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
         job_id: "worker-job",
         job_name: "日报定时任务",
         started_at: null,
-        status: "accepted",
+        status: "waiting_subtasks",
         execution_type: "daily_failure_retry",
-        subtask_running: 1,
-        subtask_total: 2,
         subtask_attempt_id: "one",
       },
     ],
@@ -319,7 +316,7 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
   const subtasks = screen.getByRole("button", {
     name: "查看 测试人员 的占用子任务",
   });
-  expect(subtasks).toHaveTextContent("1/2");
+  expect(subtasks).toHaveTextContent("等待子任务");
   fireEvent.click(subtasks);
   expect(await screen.findByText("暂无子任务记录")).toBeInTheDocument();
   expect(api.attemptSubtasks).toHaveBeenCalledWith(
@@ -399,9 +396,6 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
     failed_count: 1,
     success_count: 2,
     skipped_count: 1,
-    subtask_total: 6,
-    subtask_success: 4,
-    subtask_failed: 0,
     status: "failed",
     completion_rate: 1,
     dispatch_paused: true,
@@ -411,7 +405,6 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   api.batches.mockResolvedValue({
     items: [batch],
     total: 1,
-    stats: { total_subtasks: 6 },
   });
   api.detail.mockResolvedValue({
     batch,
@@ -428,14 +421,6 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   expect(within(row).getByText("成功 2 个")).toBeInTheDocument();
   expect(within(row).getByText("失败 1 个")).toBeInTheDocument();
   expect(within(row).getByText("跳过／取消 1 个")).toBeInTheDocument();
-  expect(within(row).getByText("全部子任务 6")).toBeInTheDocument();
-  expect(within(row).getByText("成功子任务 4")).toBeInTheDocument();
-  expect(within(row).queryByText(/失败子任务/)).toBeNull();
-  expect(
-    within(screen.getByRole("region", { name: "新版批调度概览" })).getByText(
-      "6",
-    ),
-  ).toBeInTheDocument();
 });
 
 it("原始批次时间在重跑期间仍显示，等待批次的历史时间为空", async () => {
@@ -761,7 +746,7 @@ it.each([false, true])(
   },
 );
 
-it("右键抢占需要二次确认，受理后刷新当前批次", async () => {
+it("旧版抢占状态不改变批次右键菜单", async () => {
   const batch = {
     batch_id: "priority-batch",
     job_id: "parent",
@@ -769,15 +754,12 @@ it("右键抢占需要二次确认，受理后刷新当前批次", async () => {
     member_count: 4,
     done_count: 1,
     failed_count: 0,
+    batch_follow_level: 3,
     status: "running",
     completion_rate: 0.25,
+    worker_preempted: true,
   };
-  api.batches
-    .mockResolvedValueOnce({ items: [batch], total: 1 })
-    .mockResolvedValue({
-      items: [{ ...batch, worker_preempted: true }],
-      total: 1,
-    });
+  api.batches.mockResolvedValue({ items: [batch], total: 1 });
   api.detail.mockResolvedValue({
     batch,
     members: [],
@@ -785,25 +767,15 @@ it("右键抢占需要二次确认，受理后刷新当前批次", async () => {
     events: [],
     event_total: 0,
   });
-  api.preemptWorkers.mockResolvedValue({
-    batch_id: batch.batch_id,
-    worker_preempted: true,
-  });
   render(<ManagedBatchDispatchPage />);
   fireEvent.contextMenu(
     await screen.findByRole("button", { name: /优先任务.*parent/ }),
   );
-  fireEvent.click(
-    await screen.findByRole("menuitem", { name: "抢占所有资源" }),
-  );
-  expect(api.preemptWorkers).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "确认抢占" }));
-  await waitFor(() =>
-    expect(api.preemptWorkers).toHaveBeenCalledWith("bank", "priority-batch"),
-  );
   expect(
-    await screen.findByText("抢占已开启", { exact: true }),
+    await screen.findByRole("menuitem", { name: "设置优先级" }),
   ).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "抢占所有资源" })).toBeNull();
+  expect(screen.queryByText("抢占已开启", { exact: true })).toBeNull();
 }, 20000);
 
 it("有关注等级时在任务名下方展示星星图标", async () => {

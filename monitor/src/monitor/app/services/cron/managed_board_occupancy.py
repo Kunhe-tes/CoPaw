@@ -101,16 +101,9 @@ async def worker_occupants(db, source, filters: BoardOccupancyQuery):
     rows = await db.fetch_all(
         f"WITH occupants AS ({_MANAGED} UNION ALL {_LEGACY}), "
         f"filtered AS (SELECT * FROM occupants{where}), "
-        f"paged AS (SELECT * FROM filtered ORDER BY {_ORDER} LIMIT %s OFFSET %s), "
-        "page_traces AS (SELECT DISTINCT trace_id FROM paged WHERE trace_id<>''), "
-        "subtasks AS (SELECT t.trace_id,COUNT(*) AS subtask_total,"
-        f"SUM(CASE WHEN s.status IN {sql.SUBTASK_TERMINAL} THEN 0 ELSE 1 END) AS subtask_running "
-        "FROM page_traces t JOIN swe_cron_subtasks s ON s.trace_id=t.trace_id "
-        "AND s.trace_id COLLATE utf8mb4_bin=t.trace_id GROUP BY t.trace_id) "
-        "SELECT p.*, totals.total,COALESCE(subtasks.subtask_total,0) AS subtask_total,"
-        "COALESCE(subtasks.subtask_running,0) AS subtask_running "
+        f"paged AS (SELECT * FROM filtered ORDER BY {_ORDER} LIMIT %s OFFSET %s) "
+        "SELECT p.*, totals.total "
         "FROM (SELECT COUNT(*) AS total FROM filtered) totals LEFT JOIN paged p ON 1=1 "
-        "LEFT JOIN subtasks ON subtasks.trace_id COLLATE utf8mb4_bin=p.trace_id "
         f"ORDER BY {','.join(f'p.{key}' for key in _ORDER.split(','))}",
         (
             *params,
