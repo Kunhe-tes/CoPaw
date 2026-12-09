@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+import asyncio
 import io
 import json
 from types import SimpleNamespace
@@ -345,3 +346,239 @@ async def test_model_input_reuses_captured_json_size(
                 "extra": {"visible": None},
                 "flags": [True, False, 17, 2.5],
             }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["complete", "close", "cancel", "error"])
+async def test_logical_cumulative_stream_encodes_only_appended_text(  # pylint: disable=too-many-statements
+    monkeypatch,
+    model_writes,
+    ending,
+):
+    from agentscope.model import ChatResponse
+
+    from swe.observability import model_io
+
+    _, transport = model_writes
+    first = '中文"\\\n' * 4096
+    suffix = "🙂more"
+    long_values = []
+    peaks = []
+    output_document = None
+    submitted_outputs = []
+    original_size = model_io._json_size
+    original_replace = content.Reservation.replace_size
+    original_submit = content.Reservation.submit
+
+    def size(value):
+        if isinstance(value, str) and len(value) >= len(first):
+            long_values.append(value)
+        return original_size(value)
+
+    def replace(reservation, amount):
+        nonlocal output_document
+        if reservation.document.direction == "output":
+            output_document = reservation.document
+            peaks.append(amount)
+        return original_replace(reservation, amount)
+
+    def submit(reservation, payload, *, json_size=None):
+        if reservation.document.direction == "output":
+            submitted_outputs.append((payload, json_size))
+        return original_submit(reservation, payload, json_size=json_size)
+
+    response = ChatResponse(content=[{"type": "text", "text": first}])
+
+    class Model:
+        stream = True
+
+        async def __call__(self, messages):
+            async def chunks():
+                yield response
+                response.content[0]["text"] += suffix
+                yield response
+                # Writes after the last delivery must never change the snapshot.
+                response.content[0]["text"] = "unseen"
+                if ending == "error":
+                    raise RuntimeError("stream interrupted")
+                if ending == "cancel":
+                    raise asyncio.CancelledError()
+
+            return chunks()
+
+    monkeypatch.setattr(model_io, "_json_size", size)
+    monkeypatch.setattr(content.Reservation, "replace_size", replace)
+    monkeypatch.setattr(content.Reservation, "submit", submit)
+    context = ObservabilityContext.new_run(
+        capture_enabled=True,
+        model_io_enabled=True,
+        scope=Scope("svc", "source", "tenant", "agent"),
+        business_ref={"chat_id": "chat"},
+    ).new_attempt()
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=transport,
+    ) as client:
+        async with content.ContentStore(client) as store:
+            monkeypatch.setattr(model_io, "get_content_store", lambda: store)
+            with bind_context(context):
+                stream = await ObservabilityModelWrapper(
+                    Model(),
+                    provider_key="p",
+                    model_key="m",
+                )([])
+                await anext(stream)
+                first_charge = peaks[-1]
+                start = len(peaks)
+                await anext(stream)
+                assert max(peaks[start:]) >= first_charge + len(first)
+                assert peaks[-1] < max(peaks[start:])
+                assert long_values == [first]
+                if ending == "close":
+                    response.content.clear()
+                    await stream.aclose()
+                else:
+                    error = {
+                        "cancel": asyncio.CancelledError,
+                        "error": RuntimeError,
+                        "complete": StopAsyncIteration,
+                    }[ending]
+                    with pytest.raises(error):
+                        await anext(stream)
+            assert store.reserved_bytes > 0
+            await store.join()
+            assert store.reserved_bytes == 0
+            snapshot = await store.read_model(output_document)
+    assert snapshot["completeness"] == (
+        "complete" if ending == "complete" else "partial"
+    )
+    assert snapshot["result"]["content"] == [
+        {"type": "text", "text": first + suffix},
+    ]
+    payload, json_size = submitted_outputs[-1]
+    assert json_size == len(
+        json.dumps(
+            payload,
+            ensure_ascii=False,
+            allow_nan=False,
+            separators=(",", ":"),
+        ).encode("utf-8"),
+    )
+
+
+@pytest.mark.asyncio
+async def test_logical_cumulative_stream_refreshes_changed_blocks(
+    monkeypatch,
+    model_writes,
+):
+    from agentscope.model import ChatResponse
+
+    from swe.observability import model_io
+
+    _, transport = model_writes
+    original_observe = model_io._LogicalSnapshot.observe
+    full_copies = []
+    captured = []
+    output_documents = []
+
+    class Unbounded:
+        def grow(self, _):
+            return True
+
+    def observe(snapshot, value):
+        full_copies.append(model_io._copy(value, Unbounded()))
+        original_observe(snapshot, value)
+        captured.append(snapshot.result)
+        output_documents.append(snapshot.reservation.document)
+
+    response = ChatResponse(content=[{"type": "text", "text": "prefix"}])
+
+    class Model:
+        stream = True
+
+        async def __call__(self, messages):
+            async def chunks():
+                yield response
+                response.content[0]["text"] += " append"
+                yield response
+                response.content[0]["text"] = "rewrite append"
+                yield response
+                response.content[0]["text"] = "rewrite"
+                yield response
+                response.content[0] = {"type": "thinking", "thinking": "new"}
+                yield response
+                response.content.clear()
+                yield response
+                response.content.append(
+                    {"type": "text", "text": "new prefix"},
+                )
+                yield response
+                # An additional field makes a text prefix insufficient.
+                response.content[0]["text"] += " tail"
+                response.content[0]["annotations"] = [{"id": 1}]
+                yield response
+                response.content[0]["annotations"][0]["id"] = 2
+
+            return chunks()
+
+    monkeypatch.setattr(model_io._LogicalSnapshot, "observe", observe)
+    context = ObservabilityContext.new_run(
+        capture_enabled=True,
+        model_io_enabled=True,
+        scope=Scope("svc", "source", "tenant", "agent"),
+        business_ref={"chat_id": "chat"},
+    ).new_attempt()
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=transport,
+    ) as client:
+        async with content.ContentStore(client) as store:
+            monkeypatch.setattr(model_io, "get_content_store", lambda: store)
+            with bind_context(context):
+                stream = await ObservabilityModelWrapper(
+                    Model(),
+                    provider_key="p",
+                    model_key="m",
+                )([])
+                async for _ in stream:
+                    pass
+            await store.join()
+            saved = await store.read_model(output_documents[-1])
+            assert store.reserved_bytes == 0
+    assert len(captured) == 8
+    assert captured == full_copies
+    assert saved["result"] == full_copies[-1]
+
+
+def test_logical_replacement_keeps_previous_snapshot_charged():
+    from agentscope.model import ChatResponse
+
+    from swe.observability import model_io
+
+    class Reservation:
+        def __init__(self):
+            self.size = 0
+            self.sizes = []
+
+        def grow(self, amount):
+            return self.replace_size(self.size + amount)
+
+        def replace_size(self, size):
+            self.size = size
+            self.sizes.append(size)
+            return True
+
+    reservation = Reservation()
+    snapshot = model_io._LogicalSnapshot(reservation)
+    snapshot.observe(ChatResponse(content=[{"type": "text", "text": "first"}]))
+    previous_size = reservation.size
+
+    start = len(reservation.sizes)
+    snapshot.observe(
+        ChatResponse(content=[{"type": "text", "text": "replacement"}]),
+    )
+    replacement_sizes = reservation.sizes[start:]
+
+    assert 0 not in replacement_sizes
+    assert max(replacement_sizes) > previous_size
+    assert replacement_sizes[-1] < max(replacement_sizes)

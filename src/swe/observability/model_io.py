@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from sys import getsizeof
 
+from agentscope.model import ChatResponse
 from pydantic import BaseModel
 
 from swe.content.store import (
@@ -89,7 +90,15 @@ def _copy(value, reservation, seen=None, *, size: _JsonSize | None = None):
         seen.remove(identity)
 
 
-def _copy_fields(fields, reservation, seen, *, public_only, size):
+def _copy_fields(
+    fields,
+    reservation,
+    seen,
+    *,
+    public_only,
+    size,
+    copy_content=None,
+):
     if not reservation.grow(len(fields) * 32 + 64):
         raise _BudgetExceeded
     result = {}
@@ -104,10 +113,142 @@ def _copy_fields(fields, reservation, seen, *, public_only, size):
         if key == "audio" and isinstance(item, dict) and "data" in item:
             # This SDK output contains encoded sound with no stable local reference.
             item = {"type": "audio", "media_reference": None}
-        result[key] = _copy(item, reservation, seen, size=size)
+        if key == "content" and copy_content is not None:
+            result[key] = copy_content()
+        else:
+            result[key] = _copy(item, reservation, seen, size=size)
     if size is not None:
         size.bytes += 2 + max(0, len(result) - 1)
     return result
+
+
+class _SnapshotCharge:
+    """Track the new snapshot while the reservation also holds the old one."""
+
+    def __init__(self, reservation):
+        self.reservation = reservation
+        self.retained = 0
+
+    def grow(self, amount):
+        if not self.reservation.grow(amount):
+            return False
+        self.retained += amount
+        return True
+
+
+_EMPTY_TEXT_CONTENT = [{"type": "text", "text": ""}]
+_TEXT_CONTENT_OVERHEAD = _json_size(_EMPTY_TEXT_CONTENT) - 2
+
+
+def _plain_text(value):
+    """Return the immutable text for the supported ChatResponse shape."""
+    if type(value) is not ChatResponse or value.get("type") != "chat":
+        return None
+    blocks = value.get("content")
+    if type(blocks) is not list or len(blocks) != 1:
+        return None
+    block = blocks[0]
+    if (
+        type(block) is dict
+        and set(block) == {"type", "text"}
+        and type(block["type"]) is str
+        and block["type"] == "text"
+        and type(block["text"]) is str
+    ):
+        return block["text"]
+    return None
+
+
+def _suffix_json_size(text, offset, charge):
+    if offset == len(text):
+        return 0
+    # Bound the live slice and its JSON/UTF-8 buffers to one chunk. Each
+    # code point can use four bytes in memory or six after JSON escaping.
+    scratch = 24 * min(4096, len(text) - offset) + 256
+    if not charge.grow(scratch):
+        raise _BudgetExceeded
+    size = sum(
+        _json_size(text[start : start + 4096]) - 2
+        for start in range(offset, len(text), 4096)
+    )
+    if not charge.grow(-scratch):
+        raise _BudgetExceeded
+    return size
+
+
+class _LogicalSnapshot:
+    def __init__(self, reservation):
+        self.reservation = reservation
+        self.result = None
+        self.json_size = None
+        self.text_size = None
+        self.content_charge = 0
+
+    def observe(self, value):
+        text = _plain_text(value)
+        append = False
+        if text is not None and self.text_size is not None:
+            previous_text = self.result["content"][0]["text"]
+            append = text.startswith(previous_text)
+            offset = len(previous_text)
+            del previous_text
+
+        charge = _SnapshotCharge(self.reservation)
+        size = _JsonSize()
+        text_size = None
+        had_snapshot = self.json_size is not None
+        if text is None:
+            result = _copy(value, charge, size=size)
+        else:
+            if append:
+                text_size = self.text_size + _suffix_json_size(
+                    text,
+                    offset,
+                    charge,
+                )
+            else:
+                text_size = _json_size(text)
+            result = _copy_fields(
+                value,
+                charge,
+                {id(value)},
+                public_only=False,
+                size=size,
+                copy_content=lambda: self._copy_text(
+                    text,
+                    text_size,
+                    size,
+                    charge,
+                    append,
+                ),
+            )
+        # Keep the previous snapshot charged until its replacement is built.
+        # This makes the temporary old/new peak visible to the shared budget.
+        if had_snapshot and not self.reservation.replace_size(charge.retained):
+            raise _BudgetExceeded
+        self.result = result
+        self.json_size = size.bytes
+        self.text_size = text_size
+
+    def _copy_text(self, text, text_size, size, charge, append):
+        size.bytes += _TEXT_CONTENT_OVERHEAD + text_size
+        if append and text_size == self.text_size:
+            # These copied containers and the immutable string are still owned
+            # by the capture. The next frame's containers stay with the caller.
+            charge.retained += self.content_charge
+            return self.result["content"]
+
+        # Reuse the upstream immutable string and build fresh containers.
+        # The previous string remains charged until the snapshot is replaced.
+        content_charge = (
+            _retained_size(_EMPTY_TEXT_CONTENT)
+            - getsizeof("")
+            + max(getsizeof(text), text_size + 16)
+        )
+        if not charge.grow(content_charge):
+            raise _BudgetExceeded
+        self.content_charge = content_charge
+        return [{"type": "text", "text": text}]
 
 
 class ModelCapture:
@@ -121,6 +262,7 @@ class ModelCapture:
         self.span = span
         self.output = None
         self.result = None
+        self._logical_snapshot = None
         self.finished = False
         self.state = None
         self.states = {"input": None, "output": None}
@@ -245,16 +387,14 @@ class ModelCapture:
         if not self.output:
             return
         try:
-            # AgentScope streams expose cumulative model responses.
-            if self.result is not None:
-                self.result = None
-                self.output.replace_size(0)
-            self.result = _copy(value, self.output)
+            if self._logical_snapshot is None:
+                self._logical_snapshot = _LogicalSnapshot(self.output)
+            self._logical_snapshot.observe(value)
         except Exception:
             oversize = self.output.oversize
+            self._logical_snapshot = None
             self.output.discard()
             self.output = None
-            self.result = None
             self.states["output"] = "oversize" if oversize else "dropped"
 
     def finish(self, complete):
@@ -262,18 +402,26 @@ class ModelCapture:
             return self.state
         self.finished = True
         if self.output:
+            snapshot = self._logical_snapshot
+            payload = {
+                "version": 1,
+                "boundary": "model.call",
+                "completeness": "complete" if complete else "partial",
+                "result": None,
+            }
+            json_size = _json_size(payload)
+            if snapshot is not None:
+                payload["result"] = snapshot.result
+                json_size += snapshot.json_size - _json_size(None)
             self._commit(
                 "output",
                 self.output,
-                {
-                    "version": 1,
-                    "boundary": "model.call",
-                    "completeness": "complete" if complete else "partial",
-                    "result": self.result,
-                },
+                payload,
                 "queued" if complete else "partial",
+                json_size=json_size,
             )
             self.output = None
+            self._logical_snapshot = None
         if self.states["output"] is None:
             self.states["output"] = "unknown"
         self.state = self.states["output"] or self.states["input"] or "unknown"
