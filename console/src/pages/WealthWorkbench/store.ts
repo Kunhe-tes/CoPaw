@@ -196,6 +196,12 @@ interface WealthState {
     userId: string | null;
   }) => Promise<boolean>;
   removePlan: (id: string) => Promise<void>;
+  removeCustomer: (
+    input: api.RemoveCustomerInput,
+    page: "today" | "pending",
+    view: "business" | "customer",
+    skillId?: string,
+  ) => Promise<void>;
 
   // —— 全局 UI ——
   markInsuranceCustomerTraced: (custUid: string) => void;
@@ -954,6 +960,30 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
       if (get().contextVersion !== contextVersion) return;
       set({ plans, dialog: null });
       get().toast("规划已移除");
+    } catch (error) {
+      if (get().contextVersion !== contextVersion) return;
+      get().toast(
+        error instanceof Error ? `移除失败：${error.message}` : "移除失败",
+      );
+    } finally {
+      if (get().contextVersion === contextVersion) set({ acting: false });
+    }
+  },
+
+  removeCustomer: async (input, page, view, skillId) => {
+    if (get().acting) return;
+    const contextVersion = get().contextVersion;
+    set({ acting: true });
+    try {
+      await api.removeCustomer(input);
+      if (get().contextVersion !== contextVersion) return;
+      set({ dialog: null });
+      get().toast("客户已移除");
+      if (page === "pending") {
+        await get().loadPendingCustomers();
+      } else {
+        await get().refreshTodayCustomers(view, skillId);
+      }
     } catch (error) {
       if (get().contextVersion !== contextVersion) return;
       get().toast(

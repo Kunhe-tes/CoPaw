@@ -249,7 +249,16 @@
   }
   .contactActions {
     display: flex;
+    flex-wrap: wrap;
     gap: 7px;
+  }
+  .contactActions .removeCustomerButton {
+    color: var(--red);
+    background: #fff5f5;
+    border-color: #edc7c9;
+  }
+  .contactActions .removeCustomerButton:hover {
+    background: #ffeded;
   }
   .contactActions .btn {
     min-height: 31px;

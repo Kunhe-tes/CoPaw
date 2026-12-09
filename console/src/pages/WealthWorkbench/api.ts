@@ -347,8 +347,49 @@ export async function fetchSkillStats(
 }
 
 // ---------------------------------------------------------------------------
-// 客户名单查询：统一 request 调用 /agent/workspace/name-list
+// 客户名单查询与移除：统一 request 调用 /agent/workspace/name-list
 // ---------------------------------------------------------------------------
+
+export interface RemoveCustomerReason {
+  reasonType: string;
+  reasonName: string;
+}
+
+export interface RemoveCustomerInput extends RemoveCustomerReason {
+  custUid: string;
+  custName: string;
+}
+
+interface RemoveCustomerResponse {
+  code: string | number;
+  data?: boolean;
+}
+
+/** 将客户移出今日任务或待触达名单，失败时上抛由页面统一提示。 */
+export async function removeCustomer(
+  input: RemoveCustomerInput,
+): Promise<boolean> {
+  const context = getWorkbenchContext();
+  const payload = await request<RemoveCustomerResponse>(
+    "/agent/workspace/name-list/remove",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        sapId: getUserId(),
+        sapName: context.userName ?? "",
+        bbkId: context.bbk ?? DEFAULT_BBK_ID,
+        custUid: input.custUid,
+        custName: input.custName,
+        reasonType: input.reasonType,
+        reasonName: input.reasonName,
+      }),
+    },
+  );
+  if (String(payload.code) !== "200" || payload.data !== true) {
+    throw new Error(`客户移除接口返回失败：${payload.code}`);
+  }
+  return true;
+}
 
 export interface NameListSkillInput {
   skillId: string;
