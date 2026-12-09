@@ -36,7 +36,7 @@ def snapshots(monkeypatch):
         def replace_size(self, size):
             return True
 
-        def submit(self, payload):
+        def submit(self, payload, *, json_size=None):
             documents.append((self.document, payload))
             return True
 

@@ -213,31 +213,35 @@ class Reservation:
         self._charge = charge
         return True
 
-    def submit(self, payload: dict[str, Any]) -> bool:
+    def submit(
+        self,
+        payload: dict[str, Any],
+        *,
+        json_size: int | None = None,
+    ) -> bool:
+        """Submit using the optional compact JSON UTF-8 size of the body value.
+
+        The value is the payload object, or its text string for chat documents.
+        An optional media manifest is added by the writer if it fits.
+        """
         if self._state != "capture":
             return False
         if not self._store._accepting:
             self.discard("shutdown")
             return False
         document = self.document
-        fields = (
-            {"text": payload["text"]}
-            if isinstance(
-                document,
-                ChatDocument,
+        key = "text" if isinstance(document, ChatDocument) else "payload"
+        if json_size is None:
+            value = payload[key] if key == "text" else payload
+            # Preserve the existing headroom for unmeasured submissions.
+            body_size = (
+                _json_size(_document_body(document, {key: value})) + 2048
             )
-            else {"payload": payload}
-        )
-        body = {
-            **document.identity,
-            "partition_at": document.partition_at_text,
-            "occurred_at": document.occurred_at.astimezone(
-                timezone.utc,
-            ).isoformat(),
-            **fields,
-        }
-        # Model documents may also include a bounded media manifest.
-        if _json_size(body) + 2048 > document.body_limit:
+        else:
+            # Count the envelope with a two-byte empty string as a placeholder.
+            envelope_size = _json_size(_document_body(document, {key: ""})) - 2
+            body_size = envelope_size + json_size
+        if body_size > document.body_limit:
             self.oversize = True
             self.discard("oversize")
             return False
@@ -295,6 +299,20 @@ def _json_size(value: Any) -> int:
     return sum(len(part.encode("utf-8")) for part in _json_parts(value))
 
 
+def _document_body(
+    document: Document,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        **document.identity,
+        "partition_at": document.partition_at_text,
+        "occurred_at": document.occurred_at.astimezone(
+            timezone.utc,
+        ).isoformat(),
+        **fields,
+    }
+
+
 @dataclass(frozen=True)
 class _Write:
     reservation: Reservation
@@ -332,16 +350,7 @@ class _Write:
         document = self.reservation.document
         body = bytearray()
         limit = min(document.body_limit, self.reservation._size + 1024)
-        for part in _json_parts(
-            {
-                **document.identity,
-                "partition_at": document.partition_at_text,
-                "occurred_at": document.occurred_at.astimezone(
-                    timezone.utc,
-                ).isoformat(),
-                **fields,
-            },
-        ):
+        for part in _json_parts(_document_body(document, fields)):
             if monotonic() >= deadline:
                 raise TimeoutError
             data = part.encode("utf-8")
