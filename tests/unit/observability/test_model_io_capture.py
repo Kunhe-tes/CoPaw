@@ -375,12 +375,12 @@ async def test_logical_cumulative_stream_encodes_only_appended_text(  # pylint: 
             long_values.append(value)
         return original_size(value)
 
-    def replace(reservation, amount):
+    def replace(reservation, amount, *, extra_bytes=0):
         nonlocal output_document
         if reservation.document.direction == "output":
             output_document = reservation.document
             peaks.append(amount)
-        return original_replace(reservation, amount)
+        return original_replace(reservation, amount, extra_bytes=extra_bytes)
 
     def submit(reservation, payload, *, json_size=None):
         if reservation.document.direction == "output":

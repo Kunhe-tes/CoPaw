@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 from datetime import datetime, timezone
+from sys import getsizeof
 from types import SimpleNamespace
 
 import httpx
@@ -266,4 +267,44 @@ async def test_chat_index_reserves_memory_before_joining(parts):
         async with ContentStore(client, budget_bytes=budget) as store:
             reservation = store.reserve(document)
             chat_index._submit_visible_text(reservation, document, content)
+            assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suffix", ["é", "中", "😀"])
+async def test_chat_index_uses_joined_string_width_for_budget(suffix):
+    document = chat_index.ChatDocument(
+        chat_index.ContentScope("s", "source", "t", "a"),
+        "chat",
+        "user",
+        "message",
+        "assistant",
+        datetime.now(timezone.utc),
+    )
+    parts = ["x" * 120_000, suffix]
+    joined = "\n".join(parts)
+    body = chat_index._document_body(document, {"text": joined})
+    body_size = chat_index._json_size(body)
+    list_headroom = 256
+    budget = 1024 + 3 * body_size + max(0, getsizeof(joined) - body_size)
+    written = []
+
+    def handler(request):
+        if request.method == "PUT":
+            written.append(json.loads(request.content)["text"])
+        return httpx.Response(409)
+
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(
+            client,
+            budget_bytes=budget + list_headroom,
+        ) as store:
+            reservation = store.reserve(document)
+            content = [{"text": part} for part in parts]
+            chat_index._submit_visible_text(reservation, document, content)
+            await store.join()
+            assert written == [joined]
             assert store.reserved_bytes == 0

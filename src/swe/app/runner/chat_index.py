@@ -18,7 +18,7 @@ from .hidden_context_injection import HIDDEN_CONTEXT_METADATA_KEY
 
 _LIST_HEADER_BYTES = getsizeof([])
 _LIST_SLOT_BYTES = calcsize("P")
-_TEXT_HEADER_BYTES = getsizeof("😀") - 4
+_TEXT_HEADER_BYTES = str.__sizeof__("é") - 1
 
 logger = logging.getLogger(__name__)
 
@@ -151,6 +151,19 @@ def index_message(
         logger.warning("Failed to index committed chat message", exc_info=True)
 
 
+def _text_character_width(text: str) -> int:
+    if text.isascii():
+        return 1
+    # CPython compact non-ASCII strings have the same header at every width.
+    # Cached representations can add bytes, so round up to a supported width.
+    data_bytes = str.__sizeof__(text) - _TEXT_HEADER_BYTES
+    if data_bytes <= len(text):
+        return 1
+    if data_bytes <= 2 * len(text):
+        return 2
+    return 4
+
+
 def _submit_visible_text(reservation, document, content):
     blocks = ()
     if isinstance(content, str):
@@ -167,7 +180,7 @@ def _submit_visible_text(reservation, document, content):
     text_size = 2
     parts = []
     characters = 0
-    ascii_only = True
+    width = 1
     for block in blocks:
         if not isinstance(block, str) or not block:
             continue
@@ -183,10 +196,8 @@ def _submit_visible_text(reservation, document, content):
             return
         text_size += block_size
         characters += len(block) + bool(parts)
-        ascii_only = ascii_only and block.isascii()
+        width = max(width, _text_character_width(block))
         if parts:
-            # A non-ASCII code point can widen every character in the join.
-            width = 1 if ascii_only else 4
             string_size = _TEXT_HEADER_BYTES + width * characters
         else:
             string_size = getsizeof(block)

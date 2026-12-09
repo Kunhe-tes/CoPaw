@@ -28,9 +28,17 @@ DEFAULT_INDEX_TEMPLATE = "swe-content-v1"
 _MIB = 1024 * 1024
 _BASE_RESERVATION = 1024
 _WRITER_COUNT = 2
+_DROP_SHUTDOWN = "shutdown"
 # Account for the retained snapshot, JSON string and HTTP request bytes.
 _BUFFER_FACTOR = 3
 logger = logging.getLogger(__name__)
+
+
+def _record_write_metric(record: Callable[..., None], *args: Any) -> None:
+    try:
+        record(*args)
+    except Exception:
+        logger.warning("Failed to record content write metric", exc_info=True)
 
 
 @dataclass(frozen=True)
@@ -200,19 +208,23 @@ class Reservation:
         self._store = store
         self.document = document
         self._size = 0
+        self._extra_bytes = 0
         self._charge = 0
         self._state = "capture"
         self.oversize = False
 
     def grow(self, size: int) -> bool:
-        return self.replace_size(self._size + size)
+        return self.replace_size(
+            self._size + size,
+            extra_bytes=self._extra_bytes,
+        )
 
     def replace_size(self, size: int, *, extra_bytes: int = 0) -> bool:
         """Reserve size with encoding headroom and optional extra memory."""
         if self._state != "capture":
             return False
         if not self._store._accepting:
-            self.discard("shutdown")
+            self.discard(_DROP_SHUTDOWN)
             return False
         charge = _BASE_RESERVATION + _BUFFER_FACTOR * size + extra_bytes
         delta = charge - self._charge
@@ -220,6 +232,7 @@ class Reservation:
             self.discard("budget")
             return False
         self._size = size
+        self._extra_bytes = extra_bytes
         self._charge = charge
         return True
 
@@ -237,7 +250,7 @@ class Reservation:
         if self._state != "capture":
             return False
         if not self._store._accepting:
-            self.discard("shutdown")
+            self.discard(_DROP_SHUTDOWN)
             return False
         document = self.document
         key = "text" if isinstance(document, ChatDocument) else "payload"
@@ -266,10 +279,14 @@ class Reservation:
     def _finish(self, reason: str | None = None) -> None:
         if self._state == "finished":
             return
-        if reason is not None:
-            METRICS.record_content_drop(self.document.kind, reason)
         self._store._charge(-self._charge)
         self._state = "finished"
+        if reason is not None:
+            _record_write_metric(
+                METRICS.record_content_drop,
+                self.document.kind,
+                reason,
+            )
 
 
 class _BodyTooLarge(ValueError):
@@ -417,6 +434,9 @@ class _Encoders:
         while (job := self._jobs.get()) is not None:
             result, encode = job
             del job
+            if not result.set_running_or_notify_cancel():
+                del result, encode
+                continue
             try:
                 body = encode()
             except BaseException as exc:  # noqa: B036
@@ -477,7 +497,7 @@ class ContentStore:
                 if not worker.done():
                     worker.cancel()
             while self._queue:
-                self._queue.popleft().reservation._finish("shutdown")
+                self._queue.popleft().reservation._finish(_DROP_SHUTDOWN)
             if not self._in_flight:
                 self._idle.set()
             tasks = self._workers.copy()
@@ -501,7 +521,11 @@ class ContentStore:
 
     def reserve(self, document: Document) -> Reservation | None:
         if not self._accepting:
-            METRICS.record_content_drop(document.kind, "shutdown")
+            _record_write_metric(
+                METRICS.record_content_drop,
+                document.kind,
+                _DROP_SHUTDOWN,
+            )
             return None
         reservation = Reservation(self, document)
         return reservation if reservation.grow(0) else None
@@ -530,7 +554,7 @@ class ContentStore:
 
     async def _write(self, item: _Write) -> None:
         document = item.reservation.document
-        reason = "shutdown"
+        reason = _DROP_SHUTDOWN
         encoding = None
         stop = Event()
         try:
@@ -557,7 +581,10 @@ class ContentStore:
                 else "http"
             )
             if reason is None:
-                METRICS.increment(f"content_{document.kind}_written")
+                _record_write_metric(
+                    METRICS.increment,
+                    f"content_{document.kind}_written",
+                )
             if response.is_success and isinstance(document, ChatDocument):
                 self._sample_visibility(document)
         except _BodyTooLarge:
@@ -590,18 +617,21 @@ class ContentStore:
     ) -> None:
         if not encoding.cancelled():
             encoding.exception()
-        self._finish_write(item, "shutdown")
+        self._finish_write(item, _DROP_SHUTDOWN)
 
     def _finish_write(self, item: _Write, reason: str | None) -> None:
-        item.reservation._finish(reason)
-        METRICS.record_content_timing(
-            item.reservation.document.kind,
-            "write",
-            monotonic() - item.queued_at,
-        )
-        self._in_flight -= 1
-        if not self._queue and not self._in_flight:
-            self._idle.set()
+        try:
+            item.reservation._finish(reason)
+            _record_write_metric(
+                METRICS.record_content_timing,
+                item.reservation.document.kind,
+                "write",
+                monotonic() - item.queued_at,
+            )
+        finally:
+            self._in_flight -= 1
+            if not self._queue and not self._in_flight:
+                self._idle.set()
 
     def _sample_visibility(self, document: ChatDocument) -> None:
         now = monotonic()

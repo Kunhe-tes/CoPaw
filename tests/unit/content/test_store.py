@@ -442,6 +442,87 @@ async def test_model_capture_keeps_output_after_input_exhausts_budget(
 
 
 @pytest.mark.asyncio
+async def test_growing_reservation_preserves_extra_bytes():
+    async with httpx.AsyncClient(base_url="http://es") as client:
+        async with ContentStore(client) as store:
+            reservation = store.reserve(model())
+            assert reservation.replace_size(100, extra_bytes=400)
+            before = store.reserved_bytes
+            assert reservation.grow(10)
+            assert store.reserved_bytes == before + 30
+            assert reservation.grow(-10)
+            assert store.reserved_bytes == before
+            reservation.discard()
+            assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "metric",
+    ["record_content_drop", "record_content_timing"],
+)
+async def test_writer_drains_when_metrics_fail(monkeypatch, metric):
+    def fail_metric(*_args):
+        raise ValueError("metric failed")
+
+    attempts = []
+
+    def handler(request):
+        attempts.append(request.url.path)
+        return httpx.Response(500)
+
+    monkeypatch.setattr(METRICS, metric, fail_metric)
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(client) as store:
+            for index in range(3):
+                reservation = store.reserve(model(str(index)))
+                assert reservation.grow(1024)
+                assert reservation.submit({"text": "snapshot"})
+
+            await asyncio.wait_for(store.join(), 1)
+            assert len(attempts) == 3
+            assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_encoder_survives_cancellation(monkeypatch):
+    monkeypatch.setattr(content_store, "_WRITER_COUNT", 1)
+    encoders = content_store._Encoders()
+    started = Event()
+    release = Event()
+    queued_ran = Event()
+
+    def blocking_encode():
+        started.set()
+        assert release.wait(2)
+        return b"encoded"
+
+    def queued_encode():
+        queued_ran.set()
+        return b"queued"
+
+    try:
+        running = encoders.submit(blocking_encode)
+        assert await asyncio.to_thread(started.wait, 1)
+        queued = encoders.submit(queued_encode)
+        assert running.cancel()
+        assert queued.cancel()
+        await asyncio.sleep(0)
+        release.set()
+        assert (
+            await asyncio.wait_for(encoders.submit(lambda: b"next"), 1)
+            == b"next"
+        )
+        assert not queued_ran.is_set()
+    finally:
+        release.set()
+        encoders.close()
+
+
+@pytest.mark.asyncio
 async def test_shared_budget_covers_capture_queue_and_write(monkeypatch):
     from swe.performance_metrics import METRICS
 
