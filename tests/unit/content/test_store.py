@@ -2,6 +2,8 @@
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from threading import Event
+from time import monotonic
 from types import SimpleNamespace
 import json
 
@@ -9,6 +11,7 @@ import httpx
 import pytest
 
 from swe.content import search
+import swe.content.store as content_store
 from swe.content.store import (
     ChatDocument,
     ContentIdentityMismatch,
@@ -21,6 +24,7 @@ from swe.content.store import (
     start_content_store,
     stop_content_store,
 )
+from swe.performance_metrics import METRICS
 
 SCOPE = ContentScope("service", "source", "tenant", "agent")
 NOW = datetime(2026, 12, 1, 1, tzinfo=timezone(timedelta(hours=8)))
@@ -490,6 +494,344 @@ async def test_shared_budget_covers_capture_queue_and_write(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_two_writers_hold_budget_until_both_are_idle():
+    documents = [model("first"), tool(), approval(), chat()]
+    entered = [asyncio.Event() for _ in documents]
+    finish = [asyncio.Event() for _ in documents]
+    attempts = []
+
+    async def handler(request):
+        assert request.method == "PUT"
+        index = next(
+            index
+            for index, document in enumerate(documents)
+            if request.url.path.endswith(f"/{document.document_id}")
+        )
+        attempts.append(index)
+        entered[index].set()
+        await finish[index].wait()
+        return httpx.Response(409 if index == 1 else 201)
+
+    mib = 1024 * 1024
+    # Account for the base charge and estimate only a tiny body as test data.
+    sizes = [mib * amount // 3 - 342 for amount in (30, 30, 50, 20)]
+    charges = [1024 + 3 * size for size in sizes]
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(client, timeout=3) as store:
+            first, second, third, capture = [
+                store.reserve(document) for document in documents
+            ]
+            for lease, size in zip((first, second, third, capture), sizes):
+                assert lease.grow(size)
+            for lease in (first, second, third):
+                assert lease.submit({"body": "saved"})
+
+            join = asyncio.create_task(store.join())
+            await asyncio.wait_for(entered[0].wait(), 1)
+            await asyncio.wait_for(entered[1].wait(), 1)
+            assert not entered[2].is_set()
+            assert not join.done()
+            assert store.reserved_bytes == sum(charges)
+
+            spare = store.reserve(model("spare"))
+            assert spare.grow(20 * mib // 3 - 342)
+            assert not spare.grow(10)
+            assert store.reserved_bytes == sum(charges)
+
+            finish[0].set()
+            await asyncio.wait_for(entered[2].wait(), 1)
+            assert store.reserved_bytes == sum(charges[1:])
+            finish[2].set()
+            await asyncio.sleep(0)
+            assert not join.done()
+            finish[1].set()
+            await asyncio.wait_for(join, 1)
+            assert sorted(attempts[:2]) == [0, 1]
+            assert attempts[2:] == [2]
+            assert store.reserved_bytes == charges[3]
+            capture.discard()
+            assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_normal_close_drains_both_writers_before_stopping():
+    documents = [model("first"), tool(), approval()]
+    entered = [asyncio.Event() for _ in documents]
+    finishes = [asyncio.Event() for _ in documents]
+    attempts = []
+
+    async def handler(request):
+        index = next(
+            index
+            for index, document in enumerate(documents)
+            if request.url.path.endswith(f"/{document.document_id}")
+        )
+        attempts.append(index)
+        entered[index].set()
+        await finishes[index].wait()
+        return httpx.Response(201)
+
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        store = ContentStore(client, timeout=1)
+        await store.__aenter__()
+        try:
+            for document in documents:
+                reservation = store.reserve(document)
+                assert reservation.grow(64)
+                assert reservation.submit({"body": "saved"})
+            await asyncio.wait_for(entered[0].wait(), 1)
+            await asyncio.wait_for(entered[1].wait(), 1)
+
+            close = asyncio.create_task(store.__aexit__(None, None, None))
+            await asyncio.sleep(0)
+            assert not store._accepting
+            assert store.reserve(model("late")) is None
+            assert not entered[2].is_set()
+
+            finishes[0].set()
+            await asyncio.wait_for(entered[2].wait(), 1)
+            finishes[2].set()
+            await asyncio.sleep(0)
+            assert not close.done()
+            finishes[1].set()
+            await asyncio.wait_for(close, 1)
+        finally:
+            for finish in finishes:
+                finish.set()
+
+    assert sorted(attempts) == [0, 1, 2]
+    assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_writer_releases_each_outcome_once(monkeypatch):
+    documents = {
+        label: model(label)
+        for label in (
+            "success",
+            "conflict",
+            "http",
+            "connection",
+            "timeout",
+            "encoding",
+        )
+    }
+    by_path = {
+        f"/swe-content-v1/_doc/{document.document_id}": label
+        for label, document in documents.items()
+    }
+    attempted = []
+    dropped = []
+    written = []
+    finished = []
+    encode = content_store._Write.encode
+    finish = content_store.Reservation._finish
+
+    def encode_with_failure(item, deadline, stop):
+        if item.reservation.document.span_id == "encoding":
+            raise ValueError("invalid snapshot")
+        return encode(item, deadline, stop)
+
+    def record_finish(reservation, reason=None):
+        document = reservation.document
+        identifier = getattr(
+            document,
+            "span_id",
+            getattr(document, "message_key", "unknown"),
+        )
+        finished.append((identifier, reservation._state, reason))
+        finish(reservation, reason)
+
+    async def handler(request):
+        label = by_path[request.url.path]
+        attempted.append(label)
+        if label == "success":
+            return httpx.Response(201)
+        if label == "conflict":
+            return httpx.Response(409)
+        if label == "http":
+            return httpx.Response(503)
+        if label == "connection":
+            raise httpx.ConnectError("connection failed", request=request)
+        await asyncio.sleep(1)
+        return httpx.Response(201)
+
+    monkeypatch.setattr(content_store._Write, "encode", encode_with_failure)
+    monkeypatch.setattr(content_store.Reservation, "_finish", record_finish)
+    monkeypatch.setattr(
+        METRICS,
+        "record_content_drop",
+        lambda kind, reason: dropped.append((kind, reason)),
+    )
+    monkeypatch.setattr(METRICS, "increment", written.append)
+
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(client, timeout=0.2) as store:
+            for document in documents.values():
+                reservation = store.reserve(document)
+                assert reservation.grow(64)
+                assert reservation.submit({"text": "snapshot"})
+
+            oversized = chat()
+            oversized_reservation = store.reserve(oversized)
+            assert oversized_reservation.grow(oversized.body_limit + 1)
+            assert not oversized_reservation.submit(
+                {"text": "x" * oversized.body_limit},
+            )
+
+            await asyncio.wait_for(store.join(), 2)
+            assert store.reserved_bytes == 0
+
+    assert sorted(attempted) == sorted(documents.keys() - {"encoding"})
+    assert sorted(dropped) == sorted(
+        [
+            ("model_io", "http"),
+            ("model_io", "connection"),
+            ("model_io", "timeout"),
+            ("model_io", "encoding"),
+            ("chat_message", "oversize"),
+        ],
+    )
+    assert written == ["content_model_io_written"] * 2
+    assert {span for span, _, _ in finished} == {
+        *documents.keys(),
+        "message",
+    }
+    assert len(finished) == len(documents) + 1
+
+
+@pytest.mark.asyncio
+async def test_timeout_close_cleans_queue_probe_and_inflight_writers(
+    monkeypatch,
+):
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    blocked_attempts = []
+    queued_attempted = []
+    dropped = []
+
+    def probe():
+        return replace(chat(), message_key="probe")
+
+    blocked = [model("blocked-1"), model("blocked-2")]
+    queued = model("queued")
+
+    async def handler(request):
+        if request.url.path.endswith(f"/{probe().document_id}"):
+            return httpx.Response(201)
+        if request.url.path.endswith(f"/{queued.document_id}"):
+            queued_attempted.append(request.url.path)
+            return httpx.Response(201)
+        blocked_attempts.append(request.url.path)
+        if len(blocked_attempts) == len(blocked):
+            entered.set()
+        await release.wait()
+        return httpx.Response(201)
+
+    monkeypatch.setattr(
+        METRICS,
+        "record_content_drop",
+        lambda kind, reason: dropped.append((kind, reason)),
+    )
+    client = httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    )
+    store = ContentStore(client, timeout=1)
+    await store.__aenter__()
+    try:
+        assert store.reserve(probe()).submit({"text": "visible"})
+        await store.join()
+        visibility_probe = store._visibility_probe
+        assert visibility_probe is not None
+        assert not visibility_probe.done()
+
+        for document in (*blocked, queued):
+            reservation = store.reserve(document)
+            assert reservation.grow(64)
+            assert reservation.submit({"text": "snapshot"})
+        await asyncio.wait_for(entered.wait(), 1)
+
+        capture = store.reserve(model("capture"))
+        assert capture.grow(2048)
+        store._timeout = 0.05
+        close_started = monotonic()
+        await asyncio.wait_for(store.__aexit__(None, None, None), 1)
+        assert monotonic() - close_started < 0.5
+    finally:
+        release.set()
+        await client.aclose()
+
+    assert visibility_probe.cancelled()
+    assert sorted(blocked_attempts) == sorted(
+        f"/swe-content-v1/_doc/{document.document_id}" for document in blocked
+    )
+    assert queued_attempted == []
+    assert dropped == [
+        ("model_io", "shutdown"),
+        ("model_io", "shutdown"),
+        ("model_io", "shutdown"),
+    ]
+    assert store.reserved_bytes == 1024 + 3 * 2048
+    assert not capture.grow(1)
+    assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_close_keeps_slot_until_cancelled_encoder_stops(monkeypatch):
+    encoder_started = Event()
+    release_encoder = Event()
+    attempted = []
+    encode = content_store._Write.encode
+
+    def blocking_encode(item, deadline, stop):
+        encoder_started.set()
+        assert release_encoder.wait(2)
+        return encode(item, deadline, stop)
+
+    async def handler(request):
+        attempted.append(request.url.path)
+        return httpx.Response(201)
+
+    monkeypatch.setattr(content_store._Write, "encode", blocking_encode)
+    client = httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    )
+    store = ContentStore(client, timeout=0.05)
+    await store.__aenter__()
+    try:
+        reservation = store.reserve(model("slow-encoder"))
+        assert reservation.grow(64)
+        assert reservation.submit({"text": "snapshot"})
+        await asyncio.wait_for(asyncio.to_thread(encoder_started.wait, 1), 1)
+
+        close = asyncio.create_task(store.__aexit__(None, None, None))
+        await asyncio.sleep(0.1)
+        assert not close.done()
+        assert store.reserved_bytes > 0
+        assert store._in_flight == 1
+
+        release_encoder.set()
+        await asyncio.wait_for(close, 1)
+        assert store.reserved_bytes == 0
+        assert store._in_flight == 0
+        assert attempted == []
+    finally:
+        release_encoder.set()
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_missing_document_is_distinct_from_missing_service_route():
     responses = iter(
         [
@@ -544,10 +886,10 @@ async def test_transfer_exception_and_encoded_overflow_do_not_stop_writer():
                 assert lease.grow(len(text) * 4 + 400)
                 assert lease.submit({"text": text})
             await asyncio.wait_for(store.join(), 1)
-            assert attempted == [
+            assert sorted(attempted) == sorted(
                 f"/swe-content-v1/_doc/{model(span).document_id}"
                 for span in ("failed", "succeeded")
-            ]
+            )
             assert store.reserved_bytes == 0
 
 
@@ -584,15 +926,26 @@ async def test_cross_day_revision_sends_original_partition_and_external_version(
         for document in (revised, replace(revised, revision=2), original):
             assert store.reserve(document).submit({"text": "body"})
         await store.join()
-        assert [params for params, _ in writes] == [
-            {"version_type": "external", "version": "3"},
-            {"version_type": "external", "version": "2"},
-            {"op_type": "create"},
-        ]
+        by_revision = {
+            params.get("version", "1"): (params, body)
+            for params, body in writes
+        }
+        assert len(writes) == len(by_revision) == 3
+        assert by_revision["3"][0] == {
+            "version_type": "external",
+            "version": "3",
+        }
+        assert by_revision["2"][0] == {
+            "version_type": "external",
+            "version": "2",
+        }
+        assert by_revision["1"][0] == {"op_type": "create"}
         assert {item["partition_at"] for _, item in writes} == {
             "2026-11-30T17:00:00",
         }
-        assert writes[0][1]["occurred_at"] == "2026-12-01T17:00:00+00:00"
+        assert (
+            by_revision["3"][1]["occurred_at"] == "2026-12-01T17:00:00+00:00"
+        )
     finally:
         await stop_content_store(store)
 
