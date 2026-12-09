@@ -10,7 +10,7 @@ import { getIframeContext } from "../../stores/iframeStore";
 import { DEFAULT_BBK_ID, DEFAULT_SOURCE_ID } from "../../constants/identity";
 import { getUserId } from "../../utils/identity";
 import { useAgentStore } from "../../stores/agentStore";
-import { resolveRole } from "./permissions";
+import { resolveRole, type WealthRole } from "./permissions";
 import { getWorkbenchContext, isOperationsMode } from "./operations";
 import { throwIfRequestAborted } from "./abortSignal";
 // import { Base64 } from "js-base64";
@@ -430,10 +430,16 @@ interface ExternalNameListResponse {
  * 客户名单直接通过同源 Nginx 查询，使用 fetch 默认的同源凭证策略。
  * 经营视角传当前场景，其余口径传当天任务树全部技能；空范围不查询。
  */
+export interface NameListRequestOptions {
+  /** 独立客户任务页：来源从 iframe/URL 解析，不传岗位和支行。 */
+  standalone?: boolean;
+}
+
 export async function fetchNameList(
   skills: NameListSkillInput[],
   sapId?: string,
   touched?: number,
+  options: NameListRequestOptions = {},
 ): Promise<NameListResponse> {
   const skillsById = new Map<string, NameListSkillInput>();
   for (const skill of skills) {
@@ -449,6 +455,13 @@ export async function fetchNameList(
   const timeout = setTimeout(() => controller.abort(), 60000);
   try {
     const context = getIframeContext();
+    const urlParams = new URLSearchParams(window.location.search);
+    const pageSource = options.standalone
+      ? context.pageSource || urlParams.get("pageSource") || "default"
+      : "WP_AGENT_WORKSPACE_TASK_LIST";
+    const platformSource = options.standalone
+      ? context.platformSource || urlParams.get("platformSource") || "default"
+      : "WP";
     const payload = await request<ExternalNameListResponse>(
       "/agent/workspace/name-list",
       {
@@ -456,12 +469,16 @@ export async function fetchNameList(
         body: JSON.stringify({
           skillIds: [...skillsById.values()],
           bbkId: context.bbk || DEFAULT_BBK_ID,
-          platformSource: "WP",
-          pageSource: "WP_AGENT_WORKSPACE_TASK_LIST",
+          platformSource,
+          pageSource,
           ...(touched !== undefined ? { touched } : {}),
           ...(sapId ? { sapId } : {}),
-          ...(context.orgCode ? { subBbkId: context.orgCode } : {}),
-          ...(context.positionId ? { posId: context.positionId } : {}),
+          ...(!options.standalone && context.orgCode
+            ? { subBbkId: context.orgCode }
+            : {}),
+          ...(!options.standalone && context.positionId
+            ? { posId: context.positionId }
+            : {}),
         }),
         signal: controller.signal,
       },
@@ -548,6 +565,7 @@ export async function fetchTodayCustomers(
   tasks: TodayTaskRef[],
   sapId: string | undefined,
   view: "business" | "customer",
+  options: NameListRequestOptions = {},
 ): Promise<CustomerListResult> {
   const uniqueTasks = [...new Map(tasks.map((t) => [t.skillId, t])).values()];
   if (view === "customer") {
@@ -558,7 +576,7 @@ export async function fetchTodayCustomers(
   const groups = await Promise.all(
     uniqueTasks.map(async (t) => ({
       task: t,
-      response: await fetchNameList([t], sapId, TOUCHED_ALL),
+      response: await fetchNameList([t], sapId, TOUCHED_ALL, options),
     })),
   );
   const seen = new Set<string>();
@@ -799,11 +817,15 @@ interface PlanResult<T> {
   data: T;
 }
 
-function planViewer(): { sapId: string; role: string; bbkId: string } {
+function planViewer(role?: WealthRole): {
+  sapId: string;
+  role: string;
+  bbkId: string;
+} {
   const context = getWorkbenchContext();
   return {
     sapId: getUserId(),
-    role: resolveRole(context.positionId),
+    role: role ?? resolveRole(context.positionId),
     bbkId: context.bbk || DEFAULT_BBK_ID,
   };
 }
@@ -905,8 +927,11 @@ function buildScenePayload(
   };
 }
 
-async function fetchPlans(signal?: AbortSignal): Promise<Plan[]> {
-  const query = new URLSearchParams(planViewer());
+async function fetchPlans(
+  signal?: AbortSignal,
+  role?: WealthRole,
+): Promise<Plan[]> {
+  const query = new URLSearchParams(planViewer(role));
   const resp = await requestPlan<PlanListResponse>(
     `${PLAN_PATH}?${query}`,
     signal ? { signal } : undefined,
@@ -921,9 +946,10 @@ let planListErrorWarned = false;
 export async function fetchPlanList(
   throwOnError = false,
   signal?: AbortSignal,
+  role?: WealthRole,
 ): Promise<Plan[]> {
   try {
-    const plans = await fetchPlans(signal);
+    const plans = await fetchPlans(signal, role);
     planListErrorWarned = false;
     return plans;
   } catch (error) {
@@ -975,12 +1001,12 @@ export interface BootstrapData {
 
 /** 拉取账户视角下的工作台基础数据（规划走真实接口；客户名单由各页面单独加载） */
 export async function fetchBootstrap(
-  accountId: string,
+  accountId: WealthRole,
 ): Promise<BootstrapData> {
   const cached = isOperationsMode() ? undefined : db.drafts[accountId];
   let plans: Plan[];
   try {
-    plans = await fetchPlans();
+    plans = await fetchPlans(undefined, accountId);
   } catch (error) {
     console.warn("[Wealth] 规划接口不可用，返回空列表", error);
     plans = [];

@@ -3,7 +3,11 @@ import { createGlobalStyle } from "antd-style";
 export const ModelCallFailedStyle = createGlobalStyle`
 .${(p) => p.theme.prefixCls}-model-call-failed {
   container-type: inline-size;
+  align-self: stretch;
+  flex: 0 0 auto;
+  box-sizing: border-box;
   width: 100%;
+  min-width: 0;
   overflow: hidden;
   border: 1px solid ${({ theme }) => theme.colorErrorBorder};
   border-radius: 12px;
@@ -13,6 +17,9 @@ export const ModelCallFailedStyle = createGlobalStyle`
   margin-top: 4px;
 
   &-main {
+    box-sizing: border-box;
+    width: 100%;
+    min-width: 0;
     padding: 14px 18px;
   }
 

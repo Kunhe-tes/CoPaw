@@ -185,6 +185,47 @@ describe("fetchAndSetUserName", () => {
     },
   );
 
+  it("独立客户任务页等待无岗位参数的 USER_DATA 后初始化", async () => {
+    window.history.pushState({}, "", "/customerListView?skillId=skill-1");
+    mockInIframe();
+    initIframeMessageListener();
+    expect(isWealthMessageEntry()).toBe(true);
+
+    const completed = vi.fn();
+    const ready = waitForWealthUserData().then(completed);
+    await Promise.resolve();
+    expect(completed).not.toHaveBeenCalled();
+
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        origin: "https://parent.example",
+        data: {
+          type: "USER_DATA",
+          data: {
+            source: "RCZT",
+            sapId: "00800001",
+            bbkId: "755",
+            pageSource: "RM",
+            platformSource: "SKILL_CONFIG",
+          },
+        },
+      }),
+    );
+
+    await ready;
+    expect(useIframeStore.getState()).toMatchObject({
+      initialized: true,
+      source: "RCZT",
+      userId: "00800001",
+      bbk: "755",
+      positionId: null,
+      pageSource: "RM",
+      platformSource: "SKILL_CONFIG",
+    });
+    expect(mockedFetchUserInfo).not.toHaveBeenCalled();
+  });
+
   it("origin=Y 财富入口保持 RMASSIST 和 Cookie 身份初始化", async () => {
     mockInIframe();
     window.history.pushState({}, "", "/wealth/board?origin=Y&hideLogo=true");

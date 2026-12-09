@@ -271,7 +271,14 @@ export function CustomerLabel({ label }: { label: string }) {
   );
 }
 
-export default function Tasks({ page }: { page: TaskPageKind }) {
+export default function Tasks({
+  page,
+  businessOnly = false,
+}: {
+  page: TaskPageKind;
+  /** 独立路由固定经营视角，不展示客户视角切换。 */
+  businessOnly?: boolean;
+}) {
   const canViewTasks = useCanAccess("tasks");
   const customers = useWealthStore((s) => s.customers);
   const counts = useWealthStore((s) =>
@@ -762,7 +769,8 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
         <div className={styles.sectionHead}>
           <h2>{title}</h2>
           {page === "today" ? (
-            !isInsurance && (
+            !isInsurance &&
+            !businessOnly && (
               <div className={styles.switch} aria-label="任务视角">
                 <button
                   disabled={customersLoading}

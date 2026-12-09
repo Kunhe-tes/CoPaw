@@ -151,6 +151,7 @@
 // 嵌入入口 hideLogo=true：移除品牌头部、信息播报及其占位。
 .root.withoutHeader {
   --sidebar: 0px;
+  --tasks-viewport-offset: 44px;
 
   .sidebar {
     top: 0;
@@ -162,6 +163,8 @@
     scroll-margin-top: 18px;
   }
   @media (max-width: 950px) {
+    --tasks-viewport-offset: 41px;
+
     .main {
       padding-top: 17px;
     }

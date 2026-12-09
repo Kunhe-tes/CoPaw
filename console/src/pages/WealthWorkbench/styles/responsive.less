@@ -219,6 +219,7 @@
   }
   @media (max-width: 950px) {
     --sidebar: 76px;
+    --tasks-viewport-offset: 107px;
     .navLabel,
     .badge,
     .collapse span,
@@ -451,8 +452,12 @@
       grid-template-columns: 1fr;
     }
     .taskTree {
+      height: auto;
       max-height: 250px;
       overflow: auto;
+    }
+    .tasksLayout.business .taskPanel {
+      min-height: 0;
     }
     .taskPanel .sectionHead {
       flex-wrap: wrap;

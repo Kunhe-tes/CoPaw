@@ -105,6 +105,29 @@ describe("model call failed card", () => {
     expect(screen.getByText("已复制")).toBeInTheDocument();
   });
 
+  it("shows the complete timeout message and recovery guidance", () => {
+    render(
+      <MemoryRouter>
+        <Error
+          data={{
+            code: "model_call_failed",
+            message: "The model provider request timed out",
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByText("模型响应超时，暂时无法生成回复。"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "请稍后重新发送消息；如问题持续，请检查模型服务状态。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveClass("swe-model-call-failed");
+  });
+
   it("keeps the existing interrupted component for other errors", () => {
     render(
       <MemoryRouter>
