@@ -524,21 +524,13 @@ class ContentStore:
         )
 
     async def _measure_visibility(self, document: ChatDocument) -> None:
-        # A non-realtime GET checks the refreshed shard without waiting in the writer.
+        # Search checks refreshed shards without waiting in the writer.
         deadline = monotonic() + 5
         try:
             while deadline - monotonic() > 0.25:
                 await asyncio.sleep(0.25)
-                response = await asyncio.wait_for(
-                    self._client.get(
-                        self._document_path(document),
-                        params={"realtime": "false", "_source": "false"},
-                    ),
-                    max(0, deadline - monotonic()),
-                )
-                if response.status_code == 404:
+                if await self._search_document(document, source=False) is None:
                     continue
-                response.raise_for_status()
                 METRICS.record_content_timing(
                     document.kind,
                     "search_visible",
@@ -547,7 +539,7 @@ class ContentStore:
                     ).total_seconds(),
                 )
                 return
-        except (asyncio.TimeoutError, httpx.HTTPError):
+        except ContentUnavailable:
             pass
 
     async def search_messages(self, scope, user_id, query, offset, size):
@@ -568,23 +560,16 @@ class ContentStore:
         self,
         document: ModelDocument,
         reference: str,
-    ) -> bool:
+    ) -> bool | None:
         try:
-            response = await asyncio.wait_for(
-                self._client.get(
-                    self._document_path(document),
-                    params={
-                        "stored_fields": "model_media_manifest",
-                        "_source": "false",
-                    },
-                ),
-                self._timeout,
+            hit = await self._search_document(
+                document,
+                source=False,
+                stored_fields=["model_media_manifest"],
             )
-            body = response.json()
-            if response.status_code == 404 and _is_missing(body):
-                return False
-            response.raise_for_status()
-            values = body.get("fields", {}).get("model_media_manifest")
+            if hit is None:
+                return None
+            values = hit.get("fields", {}).get("model_media_manifest")
             if values is not None:
                 manifest = json.loads(values[0])
                 if manifest["identity"] != _model_identity_digest(document):
@@ -622,15 +607,10 @@ class ContentStore:
 
     async def _read_payload(self, document: Document) -> dict | None:
         try:
-            response = await asyncio.wait_for(
-                self._client.get(self._document_path(document)),
-                self._timeout,
-            )
-            body = response.json()
-            if response.status_code == 404 and _is_missing(body):
+            hit = await self._search_document(document)
+            if hit is None:
                 return None
-            response.raise_for_status()
-            source = body["_source"]
+            source = hit["_source"]
             if not isinstance(source, dict) or any(
                 source.get(key) != value
                 for key, value in document.identity.items()
@@ -649,14 +629,74 @@ class ContentStore:
         ) as exc:
             raise ContentUnavailable from exc
 
+    async def _search_document(
+        self,
+        document: Document,
+        *,
+        source: bool = True,
+        stored_fields=None,
+    ) -> dict | None:
+        body = {
+            "size": 2,
+            "query": {"ids": {"values": [document.document_id]}},
+            "_source": source,
+        }
+        if stored_fields is not None:
+            body["stored_fields"] = stored_fields
+        try:
+            response = await asyncio.wait_for(
+                self._client.post(
+                    f"{self._document_endpoint}/_search",
+                    json=body,
+                ),
+                self._timeout,
+            )
+            if not response.is_success:
+                logger.warning(
+                    "Content search HTTP error: kind=%s status=%s",
+                    document.kind,
+                    response.status_code,
+                )
+            response.raise_for_status()
+            result = response.json()
+            hits = result["hits"]["hits"]
+            if (
+                result["timed_out"]
+                or result["_shards"]["failed"]
+                or not isinstance(hits, list)
+                or len(hits) > 1
+            ):
+                logger.warning(
+                    "Content search incomplete or duplicate: kind=%s",
+                    document.kind,
+                )
+                raise ContentUnavailable
+            if not hits:
+                return None
+            if (
+                not isinstance(hits[0], dict)
+                or hits[0].get("_id") != document.document_id
+            ):
+                raise ContentUnavailable
+            return hits[0]
+        except (
+            asyncio.TimeoutError,
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            KeyError,
+        ) as exc:
+            logger.warning(
+                "Content search failed: kind=%s error=%s",
+                document.kind,
+                type(exc).__name__,
+            )
+            raise ContentUnavailable from exc
+
 
 def _model_identity_digest(document: ModelDocument) -> str:
     encoded = json.dumps(document.identity, sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _is_missing(body: Any) -> bool:
-    return isinstance(body, dict) and body.get("found") is False
 
 
 _content_store: ContentStore | None = None

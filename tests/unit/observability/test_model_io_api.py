@@ -264,6 +264,49 @@ async def test_tool_io_does_not_read_documents_for_disabled_capture(
 
 
 @pytest.mark.asyncio
+async def test_tool_queued_missing_document_is_temporarily_pending(api):
+    from swe.content.store import ContentScope, ToolDocument
+
+    api.span.update(
+        span_type="Tool",
+        tool_key="shell",
+        tool_input_state="queued",
+    )
+    document = ToolDocument(
+        ContentScope("svc", "source", "tenant", "agent"),
+        "chat",
+        api.span["run_id"],
+        api.span["attempt_id"],
+        api.span["span_id"],
+        "input",
+        api.now,
+        "shell",
+    )
+    api.span["tool_input_es_doc_id"] = document.document_id
+    api.content_store.read_tool = AsyncMock(return_value=None)
+    response = await api.client.get(
+        api.path.replace("model-io?", "tool-io?"),
+        headers={"X-User-Role": "manager"},
+    )
+    assert response.json() == {"status": "pending", "reason": "write_pending"}
+
+
+@pytest.mark.asyncio
+async def test_media_search_pending_returns_retryable_response(api):
+    api.span["model_io_input_state"] = "queued"
+    api.content_store.model_contains_media.side_effect = None
+    api.content_store.model_contains_media.return_value = None
+    response = await api.client.get(
+        api.path.replace("model-io?", "model-io/media?"),
+        params={"direction": "input", "reference": "/uploads/example.png"},
+        headers={"X-User-Role": "manager"},
+    )
+    assert response.status_code == 503
+    assert response.json() == {"detail": "write_pending"}
+    assert response.headers["retry-after"] == "2"
+
+
+@pytest.mark.asyncio
 async def test_media_read_rechecks_chat_and_limits_reference(
     api,
     tmp_path,

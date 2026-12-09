@@ -29,6 +29,19 @@ def model(span="span"):
     return ModelDocument(SCOPE, "chat", "run", "attempt", span, "input", NOW)
 
 
+def search_response(document_id, source=None, fields=None):
+    hit = {"_id": document_id}
+    if source is not None:
+        hit["_source"] = source
+    if fields is not None:
+        hit["fields"] = fields
+    return {
+        "timed_out": False,
+        "_shards": {"failed": 0},
+        "hits": {"hits": [hit]},
+    }
+
+
 def chat():
     return ChatDocument(SCOPE, "chat", "user", "message", "assistant", NOW)
 
@@ -45,7 +58,14 @@ async def test_tool_and_approval_documents_round_trip_with_stable_identity():
             writes.append(document)
             stored[path] = document
             return httpx.Response(201)
-        return httpx.Response(200, json={"_source": stored[path]})
+        document_id = json.loads(request.content)["query"]["ids"]["values"][0]
+        return httpx.Response(
+            200,
+            json=search_response(
+                document_id,
+                stored[f"/swe-content-v1/_doc/{document_id}"],
+            ),
+        )
 
     tool = ToolDocument(
         SCOPE,
@@ -113,7 +133,14 @@ async def test_conditionally_writes_chat_before_model_and_reads_by_template():
                 return httpx.Response(409)
             stored[path] = document
             return httpx.Response(201)
-        return httpx.Response(200, json={"_source": stored[path]})
+        document_id = json.loads(request.content)["query"]["ids"]["values"][0]
+        return httpx.Response(
+            200,
+            json=search_response(
+                document_id,
+                stored[f"/swe-content-v1/_doc/{document_id}"],
+            ),
+        )
 
     async with httpx.AsyncClient(
         base_url="http://es",
@@ -164,18 +191,27 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
     }
 
     def handler(request):
-        assert request.url.path == (
-            f"/test-content/_doc/{document.document_id}"
-        )
         if request.method == "PUT":
+            assert (
+                request.url.path
+                == f"/test-content/_doc/{document.document_id}"
+            )
             stored.update(json.loads(request.content))
             return httpx.Response(201)
-        reads.append(dict(request.url.params))
-        if request.url.params.get("_source") == "false":
+        assert request.url.path == "/test-content/_doc/_search"
+        body = json.loads(request.content)
+        reads.append(body)
+        if body["_source"] is False:
             manifest = stored.get("model_media_manifest")
             fields = {"model_media_manifest": [manifest]} if manifest else {}
-            return httpx.Response(200, json={"fields": fields})
-        return httpx.Response(200, json={"_source": stored})
+            return httpx.Response(
+                200,
+                json=search_response(document.document_id, fields=fields),
+            )
+        return httpx.Response(
+            200,
+            json=search_response(document.document_id, stored),
+        )
 
     async with httpx.AsyncClient(
         base_url="http://es",
@@ -199,8 +235,10 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
                 "/uploads/other.png",
             )
             restricted = {
-                "_source": "false",
-                "stored_fields": "model_media_manifest",
+                "size": 2,
+                "query": {"ids": {"values": [document.document_id]}},
+                "_source": False,
+                "stored_fields": ["model_media_manifest"],
             }
             assert reads == [restricted, restricted]
 
@@ -219,7 +257,14 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
                 document,
                 "/uploads/example.png",
             )
-            assert reads[-2:] == [restricted, {}]
+            assert reads[-2:] == [
+                restricted,
+                {
+                    "size": 2,
+                    "query": {"ids": {"values": [document.document_id]}},
+                    "_source": True,
+                },
+            ]
 
 
 @pytest.mark.asyncio
@@ -253,7 +298,36 @@ async def test_releases_budget_after_timeout_and_reserves_capacity_for_chat():
             assert store.reserved_bytes == 0
             with pytest.raises(ContentUnavailable):
                 await store.read_model(model())
-            assert attempts == ["PUT", "PUT", "GET"]
+            assert attempts == ["PUT", "PUT", "POST"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure",
+    ["duplicate", "shard", "timeout", "wrong_id"],
+)
+async def test_document_search_rejects_incomplete_or_ambiguous_results(
+    failure,
+):
+    document = model()
+    result = search_response(document.document_id, document.identity)
+    if failure == "duplicate":
+        result["hits"]["hits"].append(result["hits"]["hits"][0])
+    elif failure == "shard":
+        result["_shards"]["failed"] = 1
+    elif failure == "timeout":
+        result["timed_out"] = True
+    else:
+        result["hits"]["hits"][0]["_id"] = "wrong"
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json=result),
+        ),
+    ) as client:
+        async with ContentStore(client) as store:
+            with pytest.raises(ContentUnavailable):
+                await store.read_model(document)
 
 
 @pytest.mark.asyncio
@@ -305,7 +379,14 @@ async def test_tool_content_cannot_use_capacity_reserved_for_chat():
 async def test_missing_document_is_distinct_from_missing_service_route():
     responses = iter(
         [
-            httpx.Response(404, json={"found": False}),
+            httpx.Response(
+                200,
+                json={
+                    "timed_out": False,
+                    "_shards": {"failed": 0},
+                    "hits": {"hits": []},
+                },
+            ),
             httpx.Response(
                 404,
                 json={"error": {"type": "index_not_found_exception"}},

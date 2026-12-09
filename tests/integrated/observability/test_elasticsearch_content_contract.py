@@ -172,7 +172,10 @@ async def test_elasticsearch_content_write_read_identity_limits_and_failure_cont
         timeout=3,
         trust_env=False,
     ) as client:
-        response = await client.put(f"/{index_name}")
+        response = await client.put(
+            f"/{index_name}",
+            json={"settings": {"refresh_interval": "-1"}},
+        )
         response.raise_for_status()
         try:
             async with ContentStore(
@@ -204,6 +207,9 @@ async def test_elasticsearch_content_write_read_identity_limits_and_failure_cont
                     assert reservation.submit(payload)
                 await asyncio.wait_for(store.join(), 30)
                 assert store.reserved_bytes == 0
+                assert await store.read_model(documents[0]) is None
+                response = await client.post(f"/{index_name}/_refresh")
+                response.raise_for_status()
                 assert await store.read_model(documents[0]) == payloads[0]
                 assert await store.read_model(documents[1]) == payloads[1]
                 assert await store.read_tool(documents[2]) == payloads[2]
