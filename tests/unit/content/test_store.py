@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 import json
 
 import httpx
@@ -27,6 +28,23 @@ NOW = datetime(2026, 12, 1, 1, tzinfo=timezone(timedelta(hours=8)))
 
 def model(span="span"):
     return ModelDocument(SCOPE, "chat", "run", "attempt", span, "input", NOW)
+
+
+def tool():
+    return ToolDocument(
+        SCOPE,
+        "chat",
+        "run",
+        "attempt",
+        "span",
+        "input",
+        NOW,
+        "shell",
+    )
+
+
+def approval():
+    return ApprovalDocument(SCOPE, "chat", "approval-id", "requested", NOW)
 
 
 def search_response(document_id, source=None, fields=None):
@@ -67,30 +85,15 @@ async def test_tool_and_approval_documents_round_trip_with_stable_identity():
             ),
         )
 
-    tool = ToolDocument(
-        SCOPE,
-        "chat",
-        "run",
-        "attempt",
-        "span",
-        "input",
-        NOW,
-        "shell",
-    )
-    approval = ApprovalDocument(
-        SCOPE,
-        "chat",
-        "approval-id",
-        "requested",
-        NOW,
-    )
+    tool_document = tool()
+    approval_document = approval()
     async with httpx.AsyncClient(
         base_url="http://es",
         transport=httpx.MockTransport(handler),
     ) as client:
         async with ContentStore(client) as store:
-            tool_reservation = store.reserve(tool)
-            approval_reservation = store.reserve(approval)
+            tool_reservation = store.reserve(tool_document)
+            approval_reservation = store.reserve(approval_document)
             assert tool_reservation and approval_reservation
             assert tool_reservation.grow(1024)
             assert approval_reservation.grow(1024)
@@ -99,26 +102,27 @@ async def test_tool_and_approval_documents_round_trip_with_stable_identity():
                 {"content": {"decision": "approved"}},
             )
             await store.join()
-            assert await store.read_tool(tool) == {
+            assert await store.read_tool(tool_document) == {
                 "payload": {"command": "pwd"},
             }
-            assert await store.read_approval(approval) == {
+            assert await store.read_approval(approval_document) == {
                 "content": {"decision": "approved"},
             }
-    assert [item["doc_kind"] for item in writes] == [
-        "tool_io",
-        "approval_context",
-    ]
+    assert len(writes) == 2
+    by_kind = {item["doc_kind"]: item for item in writes}
     assert {item["partition_at"] for item in writes} == {
         "2026-11-30T17:00:00",
     }
-    assert writes[0]["tool_key"] == "shell"
-    assert writes[1]["approval_request_id"] == "approval-id"
-    assert writes[1]["fact_type"] == "requested"
+    assert by_kind["tool_io"]["tool_key"] == "shell"
+    assert by_kind["approval_context"]["approval_request_id"] == "approval-id"
+    assert by_kind["approval_context"]["fact_type"] == "requested"
 
 
 @pytest.mark.asyncio
-async def test_conditionally_writes_chat_before_model_and_reads_by_template():
+async def test_conditionally_writes_mixed_documents_in_submission_order(
+    monkeypatch,
+):
+    claims = []
     writes = []
     stored = {}
 
@@ -147,22 +151,36 @@ async def test_conditionally_writes_chat_before_model_and_reads_by_template():
         transport=httpx.MockTransport(handler),
     ) as client:
         async with ContentStore(client) as store:
+            write = store._write
+
+            async def record_claim(item):
+                claims.append(item.reservation.document.kind)
+                await write(item)
+
+            monkeypatch.setattr(store, "_write", record_claim)
             contents = {"messages": [{"content": "原值"}]}
             occurred_at = NOW.replace(microsecond=123456)
-            for document, payload in [
+            documents = [
                 (model(), contents),
+                (approval(), {"content": {"command": "pwd"}}),
+                (tool(), {"payload": {"command": "pwd"}}),
                 (chat(), {"text": "visible"}),
                 (model(), contents),
-            ]:
-                lease = store.reserve(
-                    replace(document, occurred_at=occurred_at),
-                )
+            ]
+            reservations = [
+                store.reserve(replace(document, occurred_at=occurred_at))
+                for document, _ in reversed(documents)
+            ]
+            for lease, (_, payload) in zip(reversed(reservations), documents):
                 assert lease.grow(256)
                 assert lease.submit(payload)
             await store.join()
-            assert [item["doc_kind"] for item in writes] == [
-                "chat_message",
+            assert len(writes) == len(documents)
+            assert claims == [
                 "model_io",
+                "approval_context",
+                "tool_io",
+                "chat_message",
                 "model_io",
             ]
             assert {item["partition_at"] for item in writes} == {
@@ -268,7 +286,7 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
 
 
 @pytest.mark.asyncio
-async def test_releases_budget_after_timeout_and_reserves_capacity_for_chat():
+async def test_releases_budget_after_write_timeout():
     attempts = []
 
     async def handler(request):
@@ -282,7 +300,6 @@ async def test_releases_budget_after_timeout_and_reserves_capacity_for_chat():
         async with ContentStore(
             client,
             budget_bytes=8192,
-            chat_reserve_bytes=4096,
             timeout=0.01,
         ) as store:
             too_large = store.reserve(model("large"))
@@ -331,48 +348,145 @@ async def test_document_search_rejects_incomplete_or_ambiguous_results(
 
 
 @pytest.mark.asyncio
-async def test_tool_content_cannot_use_capacity_reserved_for_chat():
+@pytest.mark.parametrize("document", [chat(), model(), tool(), approval()])
+async def test_any_document_kind_can_use_the_default_budget(document):
+    async with httpx.AsyncClient() as client:
+        async with ContentStore(client) as store:
+            reservation = store.reserve(document)
+            # A capture can account for temporary copies as well as its
+            # retained payload. No large payload is needed to test the ledger.
+            budget = 157_286_400
+            size = (budget - store.reserved_bytes) // 3
+            assert reservation.grow(size)
+            assert budget - 3 < store.reserved_bytes <= budget
+            assert not reservation.grow(1)
+            assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("document", "mib"),
+    [
+        (chat(), 1),
+        (model(), 16),
+        (replace(model(), direction="output"), 4),
+        (tool(), 16),
+        (replace(tool(), direction="output"), 4),
+        (approval(), 16),
+        (replace(approval(), fact_type="decision"), 4),
+    ],
+)
+async def test_shared_budget_preserves_document_size_limit(document, mib):
+    async with httpx.AsyncClient() as client:
+        async with ContentStore(client) as store:
+            assert document.body_limit == mib * 1024 * 1024
+            reservation = store.reserve(document)
+            assert reservation.grow(document.body_limit + 1)
+            text = "x" * document.body_limit
+            assert not reservation.submit({"text": text})
+            assert reservation.oversize
+            assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_model_capture_keeps_output_after_input_exhausts_budget(
+    monkeypatch,
+):
+    from swe.observability import model_io
+
+    written = []
+
+    def handler(request):
+        written.append(json.loads(request.content))
+        return httpx.Response(201)
+
     async with httpx.AsyncClient(
         base_url="http://es",
-        transport=httpx.MockTransport(lambda _: httpx.Response(201)),
+        transport=httpx.MockTransport(handler),
     ) as client:
-        async with ContentStore(
-            client,
-            budget_bytes=8192,
-            chat_reserve_bytes=4096,
-        ) as store:
-            tool = ToolDocument(
-                SCOPE,
-                "chat",
-                "run",
-                "attempt",
-                "span",
-                "input",
-                NOW,
-                "shell",
+        async with ContentStore(client, budget_bytes=4096) as store:
+            monkeypatch.setattr(model_io, "get_content_store", lambda: store)
+            context = SimpleNamespace(
+                scope=SCOPE,
+                model_io_enabled=True,
+                business_ref={"chat_id": "chat"},
+                obs_run_id="run",
+                obs_attempt_id="attempt",
             )
-            tool_reservation = store.reserve(tool)
-            assert not tool_reservation.grow(1400)
-
-            chat_reservation = store.reserve(chat())
-            assert chat_reservation.grow(1300)
-            assert chat_reservation.submit({"text": "visible"})
-
-            remaining_tool = store.reserve(
-                ToolDocument(
-                    SCOPE,
-                    "chat",
-                    "run",
-                    "attempt",
-                    "second-span",
-                    "input",
-                    NOW,
-                    "shell",
+            capture = model_io.ModelCapture(
+                SimpleNamespace(
+                    _context=context,
+                    span_id="span",
+                    _started_at=NOW.isoformat(),
                 ),
             )
-            assert remaining_tool.grow(100)
-            assert remaining_tool.submit({"command": "pwd"})
+            capture.input([{"content": "x" * 4096}], (), {})
+            capture.observe({"content": "answer"})
+            capture.finish(complete=True)
+
+            assert capture.direction_states() == {
+                "model_io_input_state": "dropped",
+                "model_io_output_state": "queued",
+                "model_io_output_es_doc_id": replace(
+                    model(),
+                    direction="output",
+                ).document_id,
+            }
             await store.join()
+            assert [body["direction"] for body in written] == ["output"]
+            assert store.reserved_bytes == 0
+
+
+@pytest.mark.asyncio
+async def test_shared_budget_covers_capture_queue_and_write(monkeypatch):
+    from swe.performance_metrics import METRICS
+
+    dropped = []
+    monkeypatch.setattr(
+        METRICS,
+        "record_content_drop",
+        lambda *args: dropped.append(args),
+    )
+    entered = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def handler(request):
+        assert request.method == "PUT"
+        entered.set()
+        await finish.wait()
+        return httpx.Response(409)
+
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(client, budget_bytes=8192) as store:
+            writing = store.reserve(model())
+            assert writing.grow(400)
+            assert writing.submit({"messages": []})
+            await asyncio.wait_for(entered.wait(), 1)
+            assert store.reserved_bytes == 2224
+
+            queued = store.reserve(chat())
+            assert queued.grow(300)
+            assert queued.submit({"text": "visible"})
+            capturing = store.reserve(tool())
+            assert capturing.grow(300)
+            assert store.reserved_bytes == 6072
+
+            rejected = store.reserve(approval())
+            assert rejected.grow(365)
+            assert store.reserved_bytes == 8191
+            assert not rejected.grow(1)
+            assert store.reserved_bytes == 6072
+            assert dropped == [("approval_context", "budget")]
+
+            finish.set()
+            await store.join()
+            assert store.reserved_bytes == 1924
+            assert capturing.submit({"command": "pwd"})
+            await store.join()
+            assert store.reserved_bytes == 0
 
 
 @pytest.mark.asyncio

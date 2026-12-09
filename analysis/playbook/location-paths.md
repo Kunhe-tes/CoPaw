@@ -7,6 +7,7 @@
 - 正文证据查询见 `src/swe/observability/query.py` 和 `docs/deployment/agent-observability-operations.md`。
 - Model IO 快照：`src/swe/observability/{model_io,model_media}.py`；接口 `/runs/{run_id}/spans/{span_id}/model-io`、`/media`；Console `AgentObservability/ModelIO.tsx`；决策见 ADR 0054/0055。
 - Chat search / content store：`src/swe/app/runner/chat_search.py`、`chat_index.py`、`src/swe/content/{search,store}.py`；接口 `/-/search`、`/-/search-capability`；Console `ChatSidebar/ChatSearchModal.tsx`；决策见 ADR 0053。
+- 会话可打开且标题可检索、但新消息正文搜不到时，检查 `content_chat_message_dropped_budget`。聊天、模型、工具和审批正文共享每进程 150 MiB 估算预算，采集、排队和在途写入均占用额度。
 - 正文写入或查询异常时，检查 `SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE` 是否对应平台注册的模板名，核对 `partition_at` UTC 分区规则。跨天复核时，用同一文档 ID 检查模板名读写路径、外部版本和平台路由。[部署验收](../../observa_deploy.md#3-elasticsearch-索引)
 
 ## Console 轮次身份

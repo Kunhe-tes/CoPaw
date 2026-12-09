@@ -206,10 +206,7 @@ class Reservation:
             return False
         charge = _BASE_RESERVATION + _BUFFER_FACTOR * size
         delta = charge - self._charge
-        if size < 0 or not self._store._charge(
-            self.document.kind,
-            delta,
-        ):
+        if size < 0 or not self._store._charge(delta):
             self.discard("budget")
             return False
         self._size = size
@@ -255,7 +252,7 @@ class Reservation:
     def _finish(self, reason: str | None = None) -> None:
         if reason is not None:
             METRICS.record_content_drop(self.document.kind, reason)
-        self._store._charge(self.document.kind, -self._charge)
+        self._store._charge(-self._charge)
         self._state = "finished"
 
 
@@ -355,31 +352,22 @@ class _Write:
 
 
 class ContentStore:
-    """Single-event-loop writer with chat priority and shared byte accounting."""
+    """Single-event-loop writer with a shared byte budget and FIFO queue."""
 
     def __init__(
         self,
         client: httpx.AsyncClient,
         *,
         index_template: str = DEFAULT_INDEX_TEMPLATE,
-        budget_bytes: int = 64 * _MIB,
-        chat_reserve_bytes: int = 8 * _MIB,
+        budget_bytes: int = 150 * _MIB,
         timeout: float = 2.0,
     ):
         self._client = client
         self._document_endpoint = f"/{index_template}/_doc"
         self._budget = budget_bytes
-        self._model_budget = budget_bytes - chat_reserve_bytes
         self._timeout = timeout
-        self._used = {
-            "chat_message": 0,
-            "model_io": 0,
-            "tool_io": 0,
-            "approval_context": 0,
-        }
-        self._queues: dict[str, deque[_Write]] = {
-            kind: deque() for kind in self._used
-        }
+        self._used = 0
+        self._queue: deque[_Write] = deque()
         self._ready = asyncio.Event()
         self._idle = asyncio.Event()
         self._idle.set()
@@ -403,9 +391,8 @@ class ContentStore:
         except asyncio.TimeoutError:
             pass
         finally:
-            for queue in self._queues.values():
-                while queue:
-                    queue.popleft().reservation._finish("shutdown")
+            while self._queue:
+                self._queue.popleft().reservation._finish("shutdown")
             if self._visibility_probe is not None:
                 self._visibility_probe.cancel()
                 await asyncio.gather(
@@ -416,19 +403,12 @@ class ContentStore:
 
     @property
     def reserved_bytes(self) -> int:
-        return sum(self._used.values())
+        return self._used
 
-    def _charge(self, kind: str, delta: int) -> bool:
-        if delta > 0 and (
-            self.reserved_bytes + delta > self._budget
-            or (
-                kind != "chat_message"
-                and self.reserved_bytes - self._used["chat_message"] + delta
-                > self._model_budget
-            )
-        ):
+    def _charge(self, delta: int) -> bool:
+        if self._used + delta > self._budget:
             return False
-        self._used[kind] += delta
+        self._used += delta
         return True
 
     def reserve(self, document: Document) -> Reservation | None:
@@ -443,9 +423,7 @@ class ContentStore:
         reservation: Reservation,
         payload: dict[str, Any],
     ) -> None:
-        self._queues[reservation.document.kind].append(
-            _Write(reservation, payload, monotonic()),
-        )
+        self._queue.append(_Write(reservation, payload, monotonic()))
         self._idle.clear()
         self._ready.set()
 
@@ -456,13 +434,8 @@ class ContentStore:
         while True:
             await self._ready.wait()
             self._ready.clear()
-            while (
-                queue := self._queues["chat_message"]
-                or self._queues["model_io"]
-                or self._queues["tool_io"]
-                or self._queues["approval_context"]
-            ):
-                await self._write(queue.popleft())
+            while self._queue:
+                await self._write(self._queue.popleft())
             self._idle.set()
             if not self._accepting:
                 return
