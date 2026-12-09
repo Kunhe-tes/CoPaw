@@ -14,6 +14,76 @@ from swe.observability.query import router
 from swe.observability.store import ObservabilityStore
 
 
+@pytest.mark.asyncio
+async def test_distribution_counts_requests_and_falls_back_once(
+    api,
+    monkeypatch,
+):
+    from swe.observability import query
+
+    logical, fallback, first, second = (str(uuid4()) for _ in range(4))
+    rows = [
+        {"span_id": logical, "span_type": "LLM", "operation": "chat"},
+        {"span_id": fallback, "span_type": "LLM", "operation": "chat"},
+        {
+            "span_id": first,
+            "parent_span_id": logical,
+            "span_type": "LLM",
+            "operation": "request_attempt",
+        },
+        {
+            "span_id": second,
+            "parent_span_id": logical,
+            "span_type": "LLM",
+            "operation": "request_attempt",
+        },
+    ]
+    api.obs.list_spans = AsyncMock(return_value=rows)
+
+    async def read(_request, _run, span_id, _direction, **_kwargs):
+        return (
+            {
+                "status": "available",
+                "payload": {
+                    "messages": [{"role": "user", "content": span_id}],
+                },
+            },
+            None,
+        )
+
+    monkeypatch.setattr(query, "_read_span_model_io", read)
+    path = f"/agent-observability/runs/{api.span['run_id']}/input-token-distribution"
+    response = await api.client.get(path, headers={"X-User-Role": "manager"})
+    assert response.status_code == 200
+    assert response.json() == {"categories": {"user": 29}}
+    assert response.headers["cache-control"] == "no-store"
+    assert (await api.client.get(path)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_distribution_reads_authorized_model_snapshot(api):
+    api.span["operation"] = "chat"
+    api.obs.list_spans = AsyncMock(return_value=[api.span])
+    api.obs.get_run = AsyncMock(wraps=api.obs.get_run)
+    api.content_store.read_model.return_value = {
+        "boundary": "model.call",
+        "messages": [{"role": "user", "content": "hello world"}],
+    }
+    path = f"/agent-observability/runs/{api.span['run_id']}/input-token-distribution"
+    response = await api.client.get(path, headers={"X-User-Role": "manager"})
+    assert response.status_code == 200
+    assert response.json()["categories"]["user"] > 0
+    assert api.obs.get_run.await_count == 1
+    api.obs.list_span_ancestors.assert_not_awaited()
+    assert "hello world" not in response.text
+    assert (
+        await api.client.get(
+            path,
+            headers={"X-User-Role": "manager", "x-source": "other"},
+        )
+    ).status_code == 404
+
+
 @pytest.fixture
 async def api(monkeypatch):
     from swe.app.runner import api as runner_api

@@ -22,6 +22,7 @@ vi.mock("../../stores/iframeStore", () => ({
   useIframeStore: (select: (s: typeof state) => unknown) => select(state),
 }));
 vi.mock("../../api/request", () => ({ request }));
+vi.mock("./InputTokenDistribution", () => ({ default: () => null }));
 const run = {
   run_id: "abc",
   agent_key: "agent",

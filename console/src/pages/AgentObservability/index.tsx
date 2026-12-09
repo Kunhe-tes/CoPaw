@@ -10,6 +10,7 @@ import ObservabilityNav from "./ObservabilityNav";
 import styles from "./index.module.less";
 import AttemptView from "./AttemptView";
 import RunOverview from "./RunOverview";
+import InputTokenDistribution from "./InputTokenDistribution";
 
 type Run = {
   run_id: string;
@@ -171,6 +172,7 @@ function ObservabilityView({
       : "";
   const [list, setList] = useState<RunList | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [distributionRefresh, setDistributionRefresh] = useState(0);
   const [error, setError] = useState<
     "missing" | "invalid" | "forbidden" | "unavailable" | "range" | null
   >(null);
@@ -534,6 +536,10 @@ function ObservabilityView({
               <strong>{value(detail.run.error_span_count)}</strong>
             </div>
           </section>
+          <InputTokenDistribution
+            runId={detail.run.run_id}
+            refreshKey={distributionRefresh}
+          />
           <div className={styles.summaryActions}>
             <Button danger onClick={() => setExceptionRequest((n) => n + 1)}>
               查看异常列表
@@ -568,11 +574,12 @@ function ObservabilityView({
             sourceKey={scope}
             exceptionRequest={exceptionRequest}
             runStatus={detail.run.status}
-            onRunRefresh={(run, attempts) =>
+            onRunRefresh={(run, attempts) => {
               setDetail((old) =>
                 old ? { ...old, run: run as Run, attempts } : old,
-              )
-            }
+              );
+              setDistributionRefresh((current) => current + 1);
+            }}
           />
         </>
       ) : (

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -2484,6 +2485,106 @@ async def span_model_io(
     return result
 
 
+@router.get("/runs/{run_id}/input-token-distribution")
+async def run_input_token_distribution(
+    run_id: str,
+    request: Request,
+    response: Response,
+):
+    """Aggregate available model inputs across the entire authorized Run."""
+    from .token_distribution import count_bytes, tokens_from_bytes
+
+    response.headers["Cache-Control"] = "no-store"
+    _require_observability_reader(request)
+    try:
+        UUID(run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    store = getattr(request.app.state, "agent_observability_store", None)
+    if not isinstance(store, ObservabilityStore):
+        raise HTTPException(
+            status_code=503,
+            detail="Agent observability storage unavailable",
+        )
+    run = await store.get_run(
+        service_unit_id=service_unit_id(),
+        run_id=run_id,
+        source_ids=_authorized_sources(request, None),
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    spans = []
+    after = None
+    scanned = 0
+    while True:
+        page = await store.list_spans(run_id=run_id, limit=500, after=after)
+        scanned += len(page)
+        if scanned > _MAX_SPAN_SEARCH_CANDIDATES:
+            raise HTTPException(status_code=422, detail="range_too_large")
+        spans.extend(
+            row
+            for row in page
+            if row.get("span_type") == "LLM"
+            and row.get("operation") in ("chat", "request_attempt")
+        )
+        if len(page) < 500:
+            break
+        after = (page[-1]["started_at"], str(page[-1]["span_id"]))
+
+    async def read(span):
+        try:
+            result, _ = await _read_span_model_io(
+                request,
+                run_id,
+                str(span["span_id"]),
+                "input",
+                authorized_context=(run, span),
+            )
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        return (
+            result.get("payload")
+            if result.get("status") == "available"
+            else None
+        )
+
+    requests = [s for s in spans if s.get("operation") == "request_attempt"]
+    counts = {}
+    covered = set()
+
+    async def collect(rows, *, mark_parents=False):
+        for start in range(0, len(rows), 8):
+            batch = rows[start : start + 8]
+            payloads = await asyncio.gather(*(read(span) for span in batch))
+            if mark_parents:
+                covered.update(
+                    str(span.get("parent_span_id"))
+                    for span, payload in zip(batch, payloads)
+                    if payload is not None
+                )
+            estimated = await asyncio.to_thread(
+                count_bytes,
+                [p for p in payloads if p is not None],
+            )
+            for category, count in estimated.items():
+                counts[category] = counts.get(category, 0) + count
+
+    await collect(requests, mark_parents=True)
+    logical = [
+        s
+        for s in spans
+        if s.get("operation") == "chat" and str(s["span_id"]) not in covered
+    ]
+    await collect(logical)
+    return {
+        "categories": {
+            key: tokens_from_bytes(value) for key, value in counts.items()
+        },
+    }
+
+
 async def _read_span_model_io(  # pylint: disable=too-many-statements
     request,
     run_id,
@@ -2491,6 +2592,7 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     direction,
     *,
     reference: str | None = None,
+    authorized_context: tuple[dict, dict] | None = None,
 ):
     from ..content.store import (
         ContentIdentityMismatch,
@@ -2513,23 +2615,30 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
             status_code=503,
             detail="Agent observability storage unavailable",
         )
-    run = await store.get_run(
-        service_unit_id=service_unit_id(),
-        run_id=run_id,
-        source_ids=_authorized_sources(request, None),
-    )
-    if run is None:
+    if authorized_context is None:
+        run = await store.get_run(
+            service_unit_id=service_unit_id(),
+            run_id=run_id,
+            source_ids=_authorized_sources(request, None),
+        )
+        if run is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        ancestors = await store.list_span_ancestors(
+            run_id=run_id,
+            span_id=span_id,
+            limit=1,
+        )
+        spans = ancestors["items"]
+        span = spans[0] if spans else None
+    else:
+        run, span = authorized_context
+        if (
+            str(span.get("run_id")) != run_id
+            or str(span.get("span_id")) != span_id
+        ):
+            raise HTTPException(status_code=404, detail="Not found")
+    if not span or span.get("span_type") != "LLM":
         raise HTTPException(status_code=404, detail="Not found")
-
-    ancestors = await store.list_span_ancestors(
-        run_id=run_id,
-        span_id=span_id,
-        limit=1,
-    )
-    spans = ancestors["items"]
-    if not spans or spans[0].get("span_type") != "LLM":
-        raise HTTPException(status_code=404, detail="Not found")
-    span = spans[0]
     scope = ContentScope(
         _population_identity(run.get("service_unit_key")),
         _population_identity(run.get("source_key")),
