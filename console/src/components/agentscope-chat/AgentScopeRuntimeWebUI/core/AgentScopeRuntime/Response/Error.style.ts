@@ -2,12 +2,10 @@ import { createGlobalStyle } from "antd-style";
 
 export const ModelCallFailedStyle = createGlobalStyle`
 .${(p) => p.theme.prefixCls}-model-call-failed {
-  container-type: inline-size;
-  align-self: stretch;
-  flex: 0 0 auto;
+
   box-sizing: border-box;
   width: 100%;
-  min-width: 0;
+  min-width: 450px;
   overflow: hidden;
   border: 1px solid ${({ theme }) => theme.colorErrorBorder};
   border-radius: 12px;
@@ -201,34 +199,13 @@ export const ModelCallFailedStyle = createGlobalStyle`
       padding: 14px;
     }
 
-    &-header {
-      align-items: flex-start;
-    }
-
-    &-header-copy {
-      flex-wrap: wrap;
-    }
-
-    &-detail-header,
-    &-details {
-      padding-left: 14px;
-      padding-right: 14px;
-    }
-
-    &-detail-row {
-      grid-template-columns: 1fr;
-      gap: 2px;
-    }
-  }
-
-  @container (max-width: 420px) {
-    &-main {
-      padding: 14px;
-    }
-
     &-header,
     &-detail-header {
       flex-wrap: wrap;
+    }
+
+    &-header {
+      align-items: flex-start;
     }
 
     &-header-copy {
