@@ -133,9 +133,9 @@ async def test_workflow_engine_maps_execution_ids_to_body_and_headers():
 
     assert len(requests) == 1
     assert requests[0].headers["traceid"] == "trace-1"
-    assert requests[0].headers.get_list("X-B3-Traceid") == [
-        "8267fd70bacf497704fec30eaa353979",
-    ]
+    # 调用智能工场不再透传 B3，配置中的同类头也不会发出。
+    assert "X-B3-Traceid" not in requests[0].headers
+    assert "ignored-configured-id" not in requests[0].headers.values()
     assert requests[0].headers["b3"] == "configured-single"
     assert requests[0].headers["X-B3-Spanid"] == "configured-span"
     assert requests[0].headers["cron_job_id"] == "job-1"
