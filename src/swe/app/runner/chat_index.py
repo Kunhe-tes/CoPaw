@@ -4,7 +4,13 @@
 from datetime import datetime, timezone
 import logging
 
-from swe.content.store import ChatDocument, ContentScope, get_content_store
+from swe.content.store import (
+    ChatDocument,
+    ContentScope,
+    _document_body,
+    _json_size,
+    get_content_store,
+)
 from .chat_search import chat_search_enabled
 from .hidden_context_injection import HIDDEN_CONTEXT_METADATA_KEY
 
@@ -131,36 +137,56 @@ def index_message(
             and isinstance(marker.get("suffix"), str)
         ):
             content = marker["visible_text"]
-        blocks = (
-            [content]
-            if isinstance(content, str)
-            else (
-                [
-                    block.get("text")
-                    for block in content
-                    if isinstance(block, dict)
-                    and block.get("type", "text") == "text"
-                ]
-                if isinstance(content, list)
-                else []
-            )
-        )
-        parts = []
-        for block in blocks:
-            if not isinstance(block, str) or not block:
-                continue
-            # JSON escaping can expand a character to six ASCII bytes.
-            if not reservation.grow(len(block) * 6 + 6):
-                return
-            parts.append(block)
-        if parts or revision > 1:
-            reservation.submit({"text": "\n".join(parts)})
-        else:
-            reservation.discard()
+        _submit_visible_text(reservation, document, content)
     except Exception:
         if reservation is not None:
             reservation.discard()
         logger.warning("Failed to index committed chat message", exc_info=True)
+
+
+def _submit_visible_text(reservation, document, content):
+    blocks = ()
+    if isinstance(content, str):
+        blocks = (content,)
+    elif isinstance(content, list):
+        blocks = (
+            block.get("text")
+            for block in content
+            if isinstance(block, dict) and block.get("type", "text") == "text"
+        )
+
+    # An empty JSON string contributes the two quotes for all the text.
+    envelope_size = _json_size(_document_body(document, {"text": ""})) - 2
+    text_size = 2
+    parts = []
+    for block in blocks:
+        if not isinstance(block, str) or not block:
+            continue
+        separator_size = 2 if parts else 0  # JSON encodes the newline as \n.
+        remaining = document.body_limit - envelope_size - text_size
+        block_size = len(block) + separator_size
+        # Every character takes at least one byte. Skip sizing a block that
+        # already exceeds the document limit.
+        if block_size <= remaining:
+            block_size = _json_size(block) - 2 + separator_size
+        if block_size > remaining:
+            reservation.discard("oversize")
+            return
+        text_size += block_size
+        if not reservation.replace_size(envelope_size + text_size):
+            return
+        parts.append(block)
+
+    if not parts:
+        if document.revision <= 1:
+            reservation.discard()
+            return
+        if envelope_size + text_size > document.body_limit:
+            reservation.discard("oversize")
+            return
+        if not reservation.replace_size(envelope_size + text_size):
+            return
+    reservation.submit({"text": "\n".join(parts)}, json_size=text_size)
 
 
 def index_admitted(owner, execution, chat):

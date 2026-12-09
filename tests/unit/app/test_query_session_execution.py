@@ -363,9 +363,11 @@ async def test_real_json_session_cleanup_commits_assistant_state(
 
 
 @pytest.mark.asyncio
-async def test_exhausted_content_budget_keeps_session_and_title_available(
+@pytest.mark.parametrize("reason", ["budget", "oversize"])
+async def test_dropped_chat_index_keeps_session_and_title_available(
     tmp_path: Path,
     monkeypatch,
+    reason: str,
 ) -> None:
     monkeypatch.setenv("SWE_CHAT_SEARCH_ENABLED", "true")
     scope = ContentScope("service", "source", "tenant", "agent")
@@ -382,7 +384,10 @@ async def test_exhausted_content_budget_keeps_session_and_title_available(
     )
     await repo.upsert_chat(chat)
     session = SafeJSONSession(save_dir=str(tmp_path / "sessions"))
-    message = {"id": "answer-1", "role": "assistant", "content": "answer text"}
+    content_text = "answer text"
+    if reason == "oversize":
+        content_text = "\0" * (store.ChatDocument.body_limit // 6 + 1)
+    message = {"id": "answer-1", "role": "assistant", "content": content_text}
     state = {"agent": {"memory": {"content": [message]}}}
     dropped = []
     requests = []
@@ -424,11 +429,12 @@ async def test_exhausted_content_budget_keeps_session_and_title_available(
         agent_id=scope.agent_id,
         tenant_id=encode_scope_id(scope.tenant_id, scope.source_id),
     )
+    budget = 2100 if reason == "budget" else 4 * 1024 * 1024
     async with httpx.AsyncClient(
         base_url="http://es",
         transport=httpx.MockTransport(handler),
     ) as client:
-        async with ContentStore(client, budget_bytes=1024) as content:
+        async with ContentStore(client, budget_bytes=budget) as content:
             document = ModelDocument(
                 scope,
                 chat.id,
@@ -463,7 +469,7 @@ async def test_exhausted_content_budget_keeps_session_and_title_available(
                     session_execution=execution,
                 )
             assert runtime.persistence_result.committed
-            assert dropped == [("chat_message", "budget")]
+            assert dropped == [("chat_message", reason)]
             assert content.reserved_bytes == 1024
             held.discard()
             await content.join()
