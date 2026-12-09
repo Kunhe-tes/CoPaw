@@ -651,7 +651,8 @@ class ContentStore:
                 await asyncio.sleep(0.25)
                 if await self._search_document(document, source=False) is None:
                     continue
-                METRICS.record_content_timing(
+                _record_write_metric(
+                    METRICS.record_content_timing,
                     document.kind,
                     "search_visible",
                     (

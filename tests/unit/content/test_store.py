@@ -523,6 +523,27 @@ async def test_encoder_survives_cancellation(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_visibility_probe_survives_metrics_failure(monkeypatch):
+    document = chat()
+
+    async def search_document(*_args, **_kwargs):
+        return {"_id": document.document_id}
+
+    async def no_wait(_seconds):
+        pass
+
+    def fail_metric(*_args):
+        raise ValueError("metric failed")
+
+    monkeypatch.setattr(ContentStore, "_search_document", search_document)
+    monkeypatch.setattr(asyncio, "sleep", no_wait)
+    monkeypatch.setattr(METRICS, "record_content_timing", fail_metric)
+    async with httpx.AsyncClient(base_url="http://es") as client:
+        async with ContentStore(client) as store:
+            await store._measure_visibility(document)
+
+
+@pytest.mark.asyncio
 async def test_shared_budget_covers_capture_queue_and_write(monkeypatch):
     from swe.performance_metrics import METRICS
 

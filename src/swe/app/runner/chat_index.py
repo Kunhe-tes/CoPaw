@@ -152,14 +152,10 @@ def index_message(
 
 
 def _text_character_width(text: str) -> int:
-    if text.isascii():
+    largest_code_point = max(map(ord, text), default=0)
+    if largest_code_point <= 0xFF:
         return 1
-    # CPython compact non-ASCII strings have the same header at every width.
-    # Cached representations can add bytes, so round up to a supported width.
-    data_bytes = str.__sizeof__(text) - _TEXT_HEADER_BYTES
-    if data_bytes <= len(text):
-        return 1
-    if data_bytes <= 2 * len(text):
+    if largest_code_point <= 0xFFFF:
         return 2
     return 4
 
