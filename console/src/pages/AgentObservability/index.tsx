@@ -10,6 +10,7 @@ import ObservabilityNav from "./ObservabilityNav";
 import styles from "./index.module.less";
 import AttemptView from "./AttemptView";
 import RunOverview from "./RunOverview";
+import InputTokenDistribution from "./InputTokenDistribution";
 
 type Run = {
   run_id: string;
@@ -171,6 +172,7 @@ function ObservabilityView({
       : "";
   const [list, setList] = useState<RunList | null>(null);
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [distributionRefresh, setDistributionRefresh] = useState(0);
   const [error, setError] = useState<
     "missing" | "invalid" | "forbidden" | "unavailable" | "range" | null
   >(null);
@@ -315,6 +317,9 @@ function ObservabilityView({
       )}
       <div className={styles.sectionHead}>
         <div>
+          <div className={styles.eyebrow}>
+            {runId ? "RUN DETAIL · EXECUTION TRACE" : "EXECUTION EXPLORER"}
+          </div>
           <h1>{runId ? "Run 执行详情" : "执行记录"}</h1>
           {detail && (
             <p className={styles.subtitle}>
@@ -534,6 +539,10 @@ function ObservabilityView({
               <strong>{value(detail.run.error_span_count)}</strong>
             </div>
           </section>
+          <InputTokenDistribution
+            runId={detail.run.run_id}
+            refreshKey={distributionRefresh}
+          />
           <div className={styles.summaryActions}>
             <Button danger onClick={() => setExceptionRequest((n) => n + 1)}>
               查看异常列表
@@ -568,11 +577,12 @@ function ObservabilityView({
             sourceKey={scope}
             exceptionRequest={exceptionRequest}
             runStatus={detail.run.status}
-            onRunRefresh={(run, attempts) =>
+            onRunRefresh={(run, attempts) => {
               setDetail((old) =>
                 old ? { ...old, run: run as Run, attempts } : old,
-              )
-            }
+              );
+              setDistributionRefresh((current) => current + 1);
+            }}
           />
         </>
       ) : (
@@ -622,31 +632,33 @@ function ObservabilityView({
                 {
                   title: "Run ID",
                   render: (_, r) => (
-                    <Link
-                      className={styles.mono}
-                      id={`run-${r.run_id}`}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        openRun(r.run_id);
-                      }}
-                      to={`/agent-observability/runs/${encodeURIComponent(
-                        r.run_id,
-                      )}${embedded}`}
-                    >
-                      {r.run_id}
-                    </Link>
+                    <div className={styles.runIdentity}>
+                      <Link
+                        className={styles.mono}
+                        id={`run-${r.run_id}`}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          openRun(r.run_id);
+                        }}
+                        to={`/agent-observability/runs/${encodeURIComponent(
+                          r.run_id,
+                        )}${embedded}`}
+                      >
+                        {r.run_id}
+                      </Link>
+                      {r.session_key && (
+                        <span className={styles.mono} title={r.session_key}>
+                          {r.session_key}
+                        </span>
+                      )}
+                    </div>
                   ),
                 },
                 { title: "开始时间", render: (_, r) => date(r.started_at) },
-                { title: "Agent", render: (_, r) => value(r.agent_key) },
                 {
                   title: "状态",
                   render: (_, r) => <RunStatus status={r.status} />,
-                },
-                {
-                  title: "数据质量",
-                  render: (_, r) => <Tag>{value(r.quality)}</Tag>,
                 },
                 { title: "耗时", render: (_, r) => duration(r.duration_us) },
                 { title: "调用", render: (_, r) => calls(r) },

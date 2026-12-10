@@ -22,6 +22,7 @@ vi.mock("../../stores/iframeStore", () => ({
   useIframeStore: (select: (s: typeof state) => unknown) => select(state),
 }));
 vi.mock("../../api/request", () => ({ request }));
+vi.mock("./InputTokenDistribution", () => ({ default: () => null }));
 const run = {
   run_id: "abc",
   agent_key: "agent",
@@ -82,7 +83,7 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
   ).toHaveTextContent("未记录");
 });
 
-it("opens approval events for a waiting Run before any Attempt is available", async () => {
+it("does not expose Run events when no Attempt is available", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
       path.endsWith("/events")
@@ -96,11 +97,19 @@ it("opens approval events for a waiting Run before any Attempt is available", as
     ),
   );
   mount("/agent-observability/runs/abc");
-  fireEvent.click(await screen.findByRole("button", { name: "查看审批事件" }));
-  expect(await screen.findByText("approval.requested")).toBeInTheDocument();
+  expect(await screen.findByText("尚无已观测的执行片段")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: "Run 事件" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "查看审批事件" }),
+  ).not.toBeInTheDocument();
+  expect(request.mock.calls.some(([path]) => path.endsWith("/events"))).toBe(
+    false,
+  );
 });
 
-it("shows the Run data quality independently of its status", async () => {
+it("hides the Run data quality and Agent columns", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
       path.includes("capabilities")
@@ -109,10 +118,15 @@ it("shows the Run data quality independently of its status", async () => {
     ),
   );
   mount();
-  expect(await screen.findByText("partial")).toBeInTheDocument();
   expect(
-    screen.getByRole("columnheader", { name: "数据质量" }),
+    await screen.findByRole("columnheader", { name: "Run ID" }),
   ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("columnheader", { name: "数据质量" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("columnheader", { name: "Agent" }),
+  ).not.toBeInTheDocument();
   expect(screen.getByText("成功")).toBeInTheDocument();
 });
 
@@ -480,11 +494,11 @@ it("loads span evidence only on the detail tab and switches spans", async () => 
   mount("/agent-observability/runs/abc?hideMenu=true");
   fireEvent.click(await screen.findByText("s1"));
   expect(request.mock.calls.some(([p]) => p.includes("/evidence"))).toBe(false);
-  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
+  fireEvent.click(screen.getByRole("tab", { name: "证据" }));
   expect(await screen.findByText('"first"')).toBeInTheDocument();
   fireEvent.click(screen.getByText("s2"));
   expect(screen.queryByText('"first"')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
+  fireEvent.click(screen.getByRole("tab", { name: "证据" }));
   expect(await screen.findByText('"second"')).toBeInTheDocument();
 });
 it("shows history with capture off and opens the embedded detail", async () => {
@@ -1198,7 +1212,7 @@ it("restores locations when navigating within the same Run and through history",
   ).toHaveAttribute("aria-selected", "true");
 });
 
-it("loads span records on demand, follows a link and clears the old source", async () => {
+it("does not show event or asset tabs in span details", async () => {
   const attempt = {
     attempt_id: "a1",
     attempt_index: 1,
@@ -1221,46 +1235,9 @@ it("loads span records on demand, follows a link and clears the old source", asy
     quality: "complete",
     duration_us: null,
   });
-  let resolveOld!: (value: unknown) => void;
   request.mockImplementation((path: string) => {
     if (path.includes("capabilities"))
       return Promise.resolve({ capture_enabled: true });
-    if (path.includes("/events")) {
-      if (state.source === "b")
-        return Promise.resolve({
-          items: [{ event_id: "new", event_name: "new source event" }],
-          next_cursor: null,
-        });
-      if (path.includes("view=links"))
-        return Promise.resolve({
-          items: [
-            {
-              event_id: "link",
-              event_name: "relation",
-              metadata: {
-                links: [
-                  {
-                    relation_type: "retry_of",
-                    obs_attempt_id: "a1",
-                    obs_span_id: "s2",
-                  },
-                ],
-              },
-            },
-          ],
-          next_cursor: null,
-        });
-      return new Promise((resolve) => {
-        resolveOld = resolve;
-      });
-    }
-    if (path.includes("/assets"))
-      return Promise.resolve({
-        items: [
-          { asset_ref: "asset", asset_id: "model", asset_source: "runtime" },
-        ],
-        next_cursor: null,
-      });
     if (path.includes("/ancestors"))
       return Promise.resolve({
         items: [span("s2")],
@@ -1274,51 +1251,20 @@ it("loads span records on demand, follows a link and clears the old source", asy
       });
     return Promise.resolve({ run, attempts: [attempt] });
   });
-  const view = mount("/agent-observability/runs/abc?hideMenu=true");
+  mount("/agent-observability/runs/abc?hideMenu=true");
   fireEvent.click(await screen.findByText("s1"));
+  expect(
+    screen.queryByRole("tab", { name: "事件/关联" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: "Run 事件" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "资产" })).not.toBeInTheDocument();
   expect(
     request.mock.calls.some(
       ([p]) => p.includes("/events") || p.includes("/assets"),
     ),
   ).toBe(false);
-  fireEvent.click(screen.getByRole("tab", { name: "资产" }));
-  expect(await screen.findByText(/来源：runtime/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "事件与关联" }));
-  fireEvent.click(screen.getByRole("button", { name: "关联" }));
-  const link = await screen.findByRole("link", {
-    name: "retry_of · 打开关联 Run",
-  });
-  expect(link).toHaveAttribute(
-    "href",
-    "/agent-observability/runs/abc?attempt=a1&span=s2&hideMenu=true",
-  );
-  fireEvent.click(link);
-  await waitFor(() =>
-    expect(screen.getByRole("treeitem", { name: /s2/ })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    ),
-  );
-  state.source = "b";
-  view.rerender(
-    <MemoryRouter
-      initialEntries={["/agent-observability/runs/abc?hideMenu=true"]}
-    >
-      <Routes>
-        <Route path="/agent-observability/runs/:runId" element={<Page />} />
-      </Routes>
-    </MemoryRouter>,
-  );
-  resolveOld({
-    items: [{ event_id: "old", event_name: "old source event" }],
-    next_cursor: null,
-  });
-  await waitFor(() =>
-    expect(screen.queryByText("old source event")).not.toBeInTheDocument(),
-  );
-  fireEvent.click(await screen.findByText("s1"));
-  fireEvent.click(screen.getByRole("tab", { name: "事件与关联" }));
-  expect(await screen.findByText("new source event")).toBeInTheDocument();
 });
 
 it("does not relocate a shared target or reopen another branch when refresh adds an attempt", async () => {
@@ -1884,7 +1830,7 @@ it("clears evidence and discards a late response when the selected agent changes
   });
   mount("/agent-observability/runs/abc");
   fireEvent.click(await screen.findByText("s1"));
-  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
+  fireEvent.click(screen.getByRole("tab", { name: "证据" }));
   await waitFor(() => expect(resolveOld).toBeDefined());
   act(() => useAgentStore.getState().setSelectedAgent("other"));
   await act(async () =>
@@ -1896,7 +1842,7 @@ it("clears evidence and discards a late response when the selected agent changes
   );
   expect(screen.queryByText('"old evidence"')).not.toBeInTheDocument();
   fireEvent.click(await screen.findByText("s1"));
-  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
+  fireEvent.click(screen.getByRole("tab", { name: "证据" }));
   expect(await screen.findByText('"new evidence"')).toBeInTheDocument();
 });
 

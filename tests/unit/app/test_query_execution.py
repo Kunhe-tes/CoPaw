@@ -225,3 +225,66 @@ async def test_stream_query_settles_failed_when_wrapper_processing_raises(
             pass
 
     assert outcomes == ["failed"]
+
+
+@pytest.mark.asyncio
+async def test_stream_query_preserves_duplicate_question_outcome(
+    tmp_path,
+    caplog,
+):
+    from swe.app.runner.session import SafeJSONSession
+    from swe.app.runner.session_lifecycle import DuplicateQuestionError
+
+    outcomes = []
+
+    class RecordingCoordinator:
+        async def settle(self, outcome):
+            outcomes.append(outcome)
+            await runner.persist_outcome(outcome)
+
+    runner = AgentRunner(
+        agent_id="test-agent",
+        workspace_dir=tmp_path,
+        answer_turn_coordinator=RecordingCoordinator(),
+    )
+    runner._health = True
+    runner.session = SafeJSONSession(str(tmp_path))
+    identity = TurnIdentity.create(chat_id="chat-1", msgid="msg-1")
+    request = AgentRequest(
+        input=[
+            Message(
+                id=identity.msgid,
+                role="user",
+                content=[{"type": "text", "text": "hello"}],
+            ),
+        ],
+    )
+    request.session_id = "session-1"
+    request.user_id = "user-1"
+    request.channel = "console"
+    request.channel_meta = {"answer_turn_identity": identity}
+
+    original_turn = {"status": "completed"}
+    await runner.session.save_merged_state(
+        "session-1",
+        user_id="user-1",
+        state={"turn_states": {"msg-1": original_turn}},
+    )
+    events = [event async for event in runner.stream_query(request)]
+
+    assert events[-1].status == "failed"
+    assert events[-1].error.code == DuplicateQuestionError.code
+    assert events[-1].error.message == "This question was already submitted."
+    assert not [
+        record
+        for record in caplog.records
+        if record.levelname == "ERROR"
+        and record.name == "agentscope_runtime.engine.runner"
+    ]
+    assert len(outcomes) == 1
+    assert isinstance(outcomes[0].error, DuplicateQuestionError)
+    persisted = await runner.session.get_persisted_session_state_dict(
+        "session-1",
+        "user-1",
+    )
+    assert persisted["turn_states"] == {"msg-1": original_turn}

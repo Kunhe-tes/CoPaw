@@ -255,7 +255,6 @@ const chatCardRenderers = {
   }) => <RuntimeRequestCard {...props} />,
   AgentScopeRuntimeResponseCard: (props: {
     data: ChatRuntimeResponseCardData;
-    isLast?: boolean;
   }) => <RuntimeResponseCard {...props} />,
   ResponseFeedback: (props: { data: ChatRuntimeResponseCardData }) => {
     const feedback = useChatFeedbackRenderContext();
@@ -693,7 +692,8 @@ const addPlanModeScopeAlias = (
 };
 
 export default function ChatPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const chatLocale = i18n.resolvedLanguage ?? i18n.language;
   const navigate = useNavigate();
   const location = useLocation();
   const { isDark } = useTheme();
@@ -3095,6 +3095,7 @@ export default function ChatPage() {
       ...i18nConfig,
       theme: {
         ...defaultConfig.theme,
+        locale: chatLocale,
         darkMode: isDark,
         leftHeader: {
           ...defaultConfig.theme.leftHeader,
@@ -3295,7 +3296,6 @@ export default function ChatPage() {
             },
           },
         ],
-        replace: true,
       },
     } as unknown as IAgentScopeRuntimeWebUIOptions;
   }, [
@@ -3354,6 +3354,7 @@ export default function ChatPage() {
     taskProgressEnabled,
     subAgentMonitorResetKey,
     t,
+    chatLocale,
   ]);
 
   // ==================== 首页改版 (Kun He) ====================

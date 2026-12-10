@@ -25,6 +25,11 @@ type SessionItem = {
   source_id: string;
   updated_at: string;
   status: string;
+  duration_us: number | null;
+  llm_calls: number | null;
+  tool_calls: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
 };
 type SessionList = {
   items: SessionItem[];
@@ -32,6 +37,16 @@ type SessionList = {
   history_total: number | null;
 };
 const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
+const duration = (v: number | null) =>
+  v == null ? "—" : `${(v / 1000).toLocaleString()} ms`;
+const calls = (item: SessionItem) =>
+  item.llm_calls == null && item.tool_calls == null
+    ? "—"
+    : `模型 ${item.llm_calls ?? "—"} / 工具 ${item.tool_calls ?? "—"}`;
+const tokens = (item: SessionItem) =>
+  item.input_tokens == null || item.output_tokens == null
+    ? "—"
+    : (item.input_tokens + item.output_tokens).toLocaleString();
 const sessionKey = (item: SessionItem) =>
   JSON.stringify([item.tenant_id, item.agent_id, item.chat_id]);
 
@@ -402,7 +417,7 @@ function SessionListView({
                 rowKey={sessionKey}
                 dataSource={list.items}
                 pagination={false}
-                scroll={{ x: 760 }}
+                scroll={{ x: 1040 }}
                 onRow={(item) => ({
                   tabIndex: 0,
                   "aria-label": `打开会话 ${item.chat_id}`,
@@ -458,10 +473,19 @@ function SessionListView({
                     ellipsis: true,
                   },
                   {
-                    title: "Agent",
-                    dataIndex: "agent_id",
-                    width: 140,
-                    ellipsis: true,
+                    title: "耗时",
+                    width: 110,
+                    render: (_, item) => duration(item.duration_us),
+                  },
+                  {
+                    title: "调用",
+                    width: 160,
+                    render: (_, item) => calls(item),
+                  },
+                  {
+                    title: "Tokens",
+                    width: 100,
+                    render: (_, item) => tokens(item),
                   },
                   {
                     title: "最近更新",

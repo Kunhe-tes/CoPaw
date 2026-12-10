@@ -21,6 +21,7 @@ from agentscope.pipeline import stream_printing_messages
 from agentscope_runtime.engine.runner import Runner
 from agentscope_runtime.engine.schemas.agent_schemas import (
     AgentRequest,
+    Error,
     Event,
     Message,
     RunStatus,
@@ -3255,6 +3256,9 @@ class AgentRunner(Runner):
 
     async def persist_outcome(self, outcome: TurnOutcome) -> None:
         """Persist a terminal answer-turn outcome in the owning session."""
+        if isinstance(outcome.error, session_lifecycle.DuplicateQuestionError):
+            # The rejected execution never owned the persisted question.
+            return
         runtime, session_execution = self._answer_turn_runtimes.get(
             outcome.identity,
             (None, None),
@@ -7059,6 +7063,13 @@ class AgentRunner(Runner):
                     "failed",
                     exc,
                 )
+            response = kwargs.get("response")
+            if response is not None and isinstance(
+                exc,
+                session_lifecycle.DuplicateQuestionError,
+            ):
+                response.error = Error(code=exc.code, message=exc.message)
+                return
             raise
         else:
             completed = True
@@ -7574,6 +7585,7 @@ class AgentRunner(Runner):
         )
         identity = self._answer_turn_identity(request)
         terminal_status: str | None = None
+        terminal_error: Exception | None = None
         channel_meta = getattr(request, "channel_meta", None)
         marker_was_present = (
             isinstance(channel_meta, dict)
@@ -7590,6 +7602,14 @@ class AgentRunner(Runner):
             async for event in normalize_reasoning_boundary_stream(
                 super().stream_query(request, **kwargs),
             ):
+                if (
+                    getattr(event, "object", None) == "response"
+                    and getattr(getattr(event, "error", None), "code", None)
+                    == session_lifecycle.DuplicateQuestionError.code
+                ):
+                    terminal_error = session_lifecycle.DuplicateQuestionError()
+                    # The runtime marks a normally exhausted handler completed.
+                    event.failed(event.error)
                 terminal_status = self._stream_terminal_status(event) or (
                     terminal_status
                 )
@@ -7606,10 +7626,18 @@ class AgentRunner(Runner):
                     enabled=task_progress_enabled,
                 )
         except asyncio.CancelledError:
-            await self._settle_query_handler_outcome(identity, "cancelled")
+            await self._settle_query_handler_outcome(
+                identity,
+                "failed" if terminal_error else "cancelled",
+                terminal_error,
+            )
             raise
         except Exception as exc:
-            await self._settle_query_handler_outcome(identity, "failed", exc)
+            await self._settle_query_handler_outcome(
+                identity,
+                "failed",
+                terminal_error or exc,
+            )
             raise
         finally:
             if isinstance(channel_meta, dict):
@@ -7626,6 +7654,7 @@ class AgentRunner(Runner):
             await self._settle_query_handler_outcome(
                 identity,
                 terminal_status,
+                terminal_error,
             )
 
     async def init_handler(self, *args, **kwargs):

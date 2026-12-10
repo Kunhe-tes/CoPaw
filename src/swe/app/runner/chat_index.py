@@ -3,10 +3,22 @@
 
 from datetime import datetime, timezone
 import logging
+from struct import calcsize
+from sys import getsizeof
 
-from swe.content.store import ChatDocument, ContentScope, get_content_store
+from swe.content.store import (
+    ChatDocument,
+    ContentScope,
+    _document_body,
+    _json_size,
+    get_content_store,
+)
 from .chat_search import chat_search_enabled
 from .hidden_context_injection import HIDDEN_CONTEXT_METADATA_KEY
+
+_LIST_HEADER_BYTES = getsizeof([])
+_LIST_SLOT_BYTES = calcsize("P")
+_TEXT_HEADER_BYTES = str.__sizeof__("é") - 1
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +66,8 @@ def admitted(execution, turn_id, is_new):
             )
     except Exception:
         logger.warning(
-            "Failed to capture admitted chat message", exc_info=True
+            "Failed to capture admitted chat message",
+            exc_info=True,
         )
 
 
@@ -131,36 +144,90 @@ def index_message(
             and isinstance(marker.get("suffix"), str)
         ):
             content = marker["visible_text"]
-        blocks = (
-            [content]
-            if isinstance(content, str)
-            else (
-                [
-                    block.get("text")
-                    for block in content
-                    if isinstance(block, dict)
-                    and block.get("type", "text") == "text"
-                ]
-                if isinstance(content, list)
-                else []
-            )
-        )
-        parts = []
-        for block in blocks:
-            if not isinstance(block, str) or not block:
-                continue
-            # JSON escaping can expand a character to six ASCII bytes.
-            if not reservation.grow(len(block) * 6 + 6):
-                return
-            parts.append(block)
-        if parts or revision > 1:
-            reservation.submit({"text": "\n".join(parts)})
-        else:
-            reservation.discard()
+        _submit_visible_text(reservation, document, content)
     except Exception:
         if reservation is not None:
             reservation.discard()
         logger.warning("Failed to index committed chat message", exc_info=True)
+
+
+def _text_character_width(text: str) -> int:
+    if text.isascii():
+        return 1
+    largest_code_point = max(map(ord, text), default=0)
+    if largest_code_point <= 0xFF:
+        return 1
+    if largest_code_point <= 0xFFFF:
+        return 2
+    return 4
+
+
+def _submit_visible_text(reservation, document, content):
+    blocks = ()
+    if isinstance(content, str):
+        blocks = (content,)
+    elif isinstance(content, list):
+        blocks = (
+            block.get("text")
+            for block in content
+            if isinstance(block, dict) and block.get("type", "text") == "text"
+        )
+
+    # An empty JSON string contributes the two quotes for all the text.
+    envelope_size = _json_size(_document_body(document, {"text": ""})) - 2
+    text_size = 2
+    parts = []
+    characters = 0
+    width = 1
+    for block in blocks:
+        if not isinstance(block, str) or not block:
+            continue
+        separator_size = 2 if parts else 0  # JSON encodes the newline as \n.
+        remaining = document.body_limit - envelope_size - text_size
+        block_size = len(block) + separator_size
+        # Every character takes at least one byte. Skip sizing a block that
+        # already exceeds the document limit.
+        if block_size <= remaining:
+            block_size = _json_size(block) - 2 + separator_size
+        if block_size > remaining:
+            reservation.discard("oversize")
+            return
+        text_size += block_size
+        characters += len(block) + bool(parts)
+        width = max(width, _text_character_width(block))
+        if parts:
+            string_size = _TEXT_HEADER_BYTES + width * characters
+        else:
+            string_size = getsizeof(block)
+        body_size = envelope_size + text_size
+        retained_extra = max(0, string_size - body_size)
+        # Budget for the list header and overallocated reference slots.
+        parts_size = _LIST_HEADER_BYTES + 2 * _LIST_SLOT_BYTES * (
+            len(parts) + 1
+        )
+        if not reservation.replace_size(
+            body_size,
+            extra_bytes=retained_extra + parts_size,
+        ):
+            return
+        parts.append(block)
+
+    if not parts:
+        if document.revision <= 1:
+            reservation.discard()
+            return
+        if envelope_size + text_size > document.body_limit:
+            reservation.discard("oversize")
+            return
+    text = "\n".join(parts)
+    parts.clear()
+    body_size = envelope_size + text_size
+    if not reservation.replace_size(
+        body_size,
+        extra_bytes=max(0, getsizeof(text) - body_size),
+    ):
+        return
+    reservation.submit({"text": text}, json_size=text_size)
 
 
 def index_admitted(owner, execution, chat):
@@ -200,7 +267,8 @@ def index_committed(owner, execution, chat):
                 index_message(owner, chat, message, message_id, now)
     except Exception:
         logger.warning(
-            "Failed to index committed assistant messages", exc_info=True
+            "Failed to index committed assistant messages",
+            exc_info=True,
         )
 
 

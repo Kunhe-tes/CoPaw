@@ -14,6 +14,76 @@ from swe.observability.query import router
 from swe.observability.store import ObservabilityStore
 
 
+@pytest.mark.asyncio
+async def test_distribution_counts_requests_and_falls_back_once(
+    api,
+    monkeypatch,
+):
+    from swe.observability import query
+
+    logical, fallback, first, second = (str(uuid4()) for _ in range(4))
+    rows = [
+        {"span_id": logical, "span_type": "LLM", "operation": "chat"},
+        {"span_id": fallback, "span_type": "LLM", "operation": "chat"},
+        {
+            "span_id": first,
+            "parent_span_id": logical,
+            "span_type": "LLM",
+            "operation": "request_attempt",
+        },
+        {
+            "span_id": second,
+            "parent_span_id": logical,
+            "span_type": "LLM",
+            "operation": "request_attempt",
+        },
+    ]
+    api.obs.list_spans = AsyncMock(return_value=rows)
+
+    async def read(_request, _run, span_id, _direction, **_kwargs):
+        return (
+            {
+                "status": "available",
+                "payload": {
+                    "messages": [{"role": "user", "content": span_id}],
+                },
+            },
+            None,
+        )
+
+    monkeypatch.setattr(query, "_read_span_model_io", read)
+    path = f"/agent-observability/runs/{api.span['run_id']}/input-token-distribution"
+    response = await api.client.get(path, headers={"X-User-Role": "manager"})
+    assert response.status_code == 200
+    assert response.json() == {"categories": {"user": 29}}
+    assert response.headers["cache-control"] == "no-store"
+    assert (await api.client.get(path)).status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_distribution_reads_authorized_model_snapshot(api):
+    api.span["operation"] = "chat"
+    api.obs.list_spans = AsyncMock(return_value=[api.span])
+    api.obs.get_run = AsyncMock(wraps=api.obs.get_run)
+    api.content_store.read_model.return_value = {
+        "boundary": "model.call",
+        "messages": [{"role": "user", "content": "hello world"}],
+    }
+    path = f"/agent-observability/runs/{api.span['run_id']}/input-token-distribution"
+    response = await api.client.get(path, headers={"X-User-Role": "manager"})
+    assert response.status_code == 200
+    assert response.json()["categories"]["user"] > 0
+    assert api.obs.get_run.await_count == 1
+    api.obs.list_span_ancestors.assert_not_awaited()
+    assert "hello world" not in response.text
+    assert (
+        await api.client.get(
+            path,
+            headers={"X-User-Role": "manager", "x-source": "other"},
+        )
+    ).status_code == 404
+
+
 @pytest.fixture
 async def api(monkeypatch):
     from swe.app.runner import api as runner_api
@@ -261,6 +331,49 @@ async def test_tool_io_does_not_read_documents_for_disabled_capture(
 
     assert response.json() == {"status": "not_saved", "reason": reason}
     api.content_store.read_tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_tool_queued_missing_document_is_temporarily_pending(api):
+    from swe.content.store import ContentScope, ToolDocument
+
+    api.span.update(
+        span_type="Tool",
+        tool_key="shell",
+        tool_input_state="queued",
+    )
+    document = ToolDocument(
+        ContentScope("svc", "source", "tenant", "agent"),
+        "chat",
+        api.span["run_id"],
+        api.span["attempt_id"],
+        api.span["span_id"],
+        "input",
+        api.now,
+        "shell",
+    )
+    api.span["tool_input_es_doc_id"] = document.document_id
+    api.content_store.read_tool = AsyncMock(return_value=None)
+    response = await api.client.get(
+        api.path.replace("model-io?", "tool-io?"),
+        headers={"X-User-Role": "manager"},
+    )
+    assert response.json() == {"status": "pending", "reason": "write_pending"}
+
+
+@pytest.mark.asyncio
+async def test_media_search_pending_returns_retryable_response(api):
+    api.span["model_io_input_state"] = "queued"
+    api.content_store.model_contains_media.side_effect = None
+    api.content_store.model_contains_media.return_value = None
+    response = await api.client.get(
+        api.path.replace("model-io?", "model-io/media?"),
+        params={"direction": "input", "reference": "/uploads/example.png"},
+        headers={"X-User-Role": "manager"},
+    )
+    assert response.status_code == 503
+    assert response.json() == {"detail": "write_pending"}
+    assert response.headers["retry-after"] == "2"
 
 
 @pytest.mark.asyncio

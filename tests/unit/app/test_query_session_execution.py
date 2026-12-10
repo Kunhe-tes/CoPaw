@@ -5,14 +5,21 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 from agentscope.message import Msg
 
+from swe.app.runner import chat_index
+from swe.app.runner.api import ChatSearchRequest, search_chats
+from swe.app.runner.manager import ChatManager
+from swe.app.runner.models import ChatSpec
+from swe.app.runner.repo.json_repo import JsonChatRepository
 from swe.app.runner.query_attempt import (
     _save_and_close_session_execution,
     _stream_retry_attempts,
@@ -25,7 +32,11 @@ from swe.app.runner.query_contracts import (
 from swe.app.answer_turn.models import TurnIdentity, TurnStatus
 from swe.app.runner.runner import AgentRunner
 from swe.app.runner.session import SafeJSONSession
+from swe.config.context import encode_scope_id
+from swe.content import store
+from swe.content.store import ContentScope, ContentStore, ModelDocument
 from swe.observability.runner_lifecycle import terminal_turn_status
+from swe.performance_metrics import METRICS
 
 
 @pytest.mark.asyncio
@@ -349,6 +360,141 @@ async def test_real_json_session_cleanup_commits_assistant_state(
     assert (await session.get_session_state_dict("session-1", "user-1"))[
         "agent"
     ]["memory"]["content"] == [{"role": "assistant"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["budget", "oversize"])
+async def test_dropped_chat_index_keeps_session_and_title_available(
+    tmp_path: Path,
+    monkeypatch,
+    reason: str,
+) -> None:
+    monkeypatch.setenv("SWE_CHAT_SEARCH_ENABLED", "true")
+    scope = ContentScope("service", "source", "tenant", "agent")
+    monkeypatch.setenv("CMB_CAAS_SERVICEUNITID", scope.service_unit_id)
+    repo = JsonChatRepository(tmp_path / "chats.json")
+    repo.scope = scope
+    manager = ChatManager(repo=repo)
+    chat = ChatSpec(
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
+        name="Findable title",
+        meta={"source_id": scope.source_id, "agent_id": scope.agent_id},
+    )
+    await repo.upsert_chat(chat)
+    session = SafeJSONSession(save_dir=str(tmp_path / "sessions"))
+    content_text = "answer text"
+    if reason == "oversize":
+        content_text = "\0" * (store.ChatDocument.body_limit // 6 + 1)
+    message = {"id": "answer-1", "role": "assistant", "content": content_text}
+    state = {"agent": {"memory": {"content": [message]}}}
+    dropped = []
+    requests = []
+
+    class Owner:
+        _chat_manager = manager
+
+        async def _save_state_during_cleanup(self, **kwargs: Any) -> bool:
+            await kwargs["runtime"].session_execution.commit_state(state)
+            return True
+
+    def handler(request):
+        requests.append(request.method)
+        return httpx.Response(
+            200,
+            json={
+                "timed_out": False,
+                "_shards": {"failed": 0},
+                "hits": {"hits": []},
+            },
+        )
+
+    monkeypatch.setattr(
+        METRICS,
+        "record_content_drop",
+        lambda *args: dropped.append(args),
+    )
+    request = SimpleNamespace(
+        channel="console",
+        skip_history=False,
+        user_id=chat.user_id,
+        state=SimpleNamespace(
+            user_id=chat.user_id,
+            source_id=scope.source_id,
+            agent_id=scope.agent_id,
+        ),
+    )
+    workspace = SimpleNamespace(
+        agent_id=scope.agent_id,
+        tenant_id=encode_scope_id(scope.tenant_id, scope.source_id),
+    )
+    budget = 2100 if reason == "budget" else 4 * 1024 * 1024
+    async with httpx.AsyncClient(
+        base_url="http://es",
+        transport=httpx.MockTransport(handler),
+    ) as client:
+        async with ContentStore(client, budget_bytes=budget) as content:
+            document = ModelDocument(
+                scope,
+                chat.id,
+                "run",
+                "attempt",
+                "span",
+                "input",
+                datetime.now(timezone.utc),
+            )
+            held = content.reserve(document)
+            assert held is not None
+            monkeypatch.setattr(store, "_content_store", content)
+
+            async with session.execution(
+                chat.session_id,
+                chat.user_id,
+            ) as execution:
+                chat_index.begin_capture(execution, request)
+                runtime = SimpleNamespace(
+                    session_id=chat.session_id,
+                    user_id=chat.user_id,
+                    session_execution=execution,
+                    chat=chat,
+                )
+                await _save_and_close_session_execution(
+                    Owner(),
+                    cleanup_runtime=runtime,
+                    cleanup_state_loaded=True,
+                    retry_state=SimpleNamespace(prev_agent=None),
+                    request=request,
+                    session_id=chat.session_id,
+                    session_execution=execution,
+                )
+            assert runtime.persistence_result.committed
+            assert dropped == [("chat_message", reason)]
+            assert content.reserved_bytes == 1024
+            held.discard()
+            await content.join()
+
+            reopened = await session.get_session_state_dict(
+                chat.session_id,
+                chat.user_id,
+            )
+            assert reopened["agent"]["memory"]["content"] == [message]
+            by_title = await search_chats(
+                request,
+                ChatSearchRequest(query="Findable"),
+                manager,
+                workspace,
+            )
+            assert [item.id for item in by_title.items] == [chat.id]
+            assert not by_title.content_unavailable
+            by_body = await search_chats(
+                request,
+                ChatSearchRequest(query="answer text"),
+                manager,
+                workspace,
+            )
+            assert by_body.items == []
+            assert requests == ["POST", "POST"]
 
 
 @pytest.mark.asyncio

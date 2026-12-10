@@ -40,7 +40,7 @@ from ..tenant_context import bind_tenant_context
 from ...config.llm_workload import LLM_WORKLOAD_CHAT, bind_llm_workload
 from ...config.context import resolve_runtime_identity
 from ...config.utils import load_config
-from ..answer_turn.models import TurnIdentity
+from ..answer_turn.models import DUPLICATE_QUESTION_CODE, TurnIdentity
 
 # Optional callback to enqueue payload (set by manager)
 EnqueueCallback = Optional[Callable[[Any], None]]
@@ -580,12 +580,15 @@ class BaseChannel(ABC):
                 if response is not None:
                     last_response = response
 
-            err_msg = self._get_response_error_message(last_response)
+            err_msg = self._get_response_error_message(
+                last_response,
+                default_prefix="Error: ",
+            )
             if err_msg:
                 await self._on_consume_error(
                     request,
                     to_handle,
-                    f"Error: {err_msg}",
+                    err_msg,
                 )
             else:
                 await self._on_process_completed(
@@ -1008,12 +1011,15 @@ class BaseChannel(ABC):
                 elif obj == "response":
                     last_response = event
                     await self.on_event_response(request, event)
-            err_msg = self._get_response_error_message(last_response)
+            err_msg = self._get_response_error_message(
+                last_response,
+                default_prefix="Error: ",
+            )
             if err_msg:
                 await self._on_consume_error(
                     request,
                     to_handle,
-                    f"Error: {err_msg}",
+                    err_msg,
                 )
             else:
                 await self._on_process_completed(
@@ -1032,7 +1038,12 @@ class BaseChannel(ABC):
                 "An error occurred while processing your request.",
             )
 
-    def _get_response_error_message(self, last_response: Any) -> Optional[str]:
+    def _get_response_error_message(
+        self,
+        last_response: Any,
+        *,
+        default_prefix: str = "",
+    ) -> Optional[str]:
         """
         Extract error message from runtime response event.
         Handles AgentResponse.error or Event wrapper (e.g. .data / .response).
@@ -1047,11 +1058,14 @@ class BaseChannel(ABC):
         err = getattr(resp, "error", None)
         if not err:
             return None
-        if hasattr(err, "message"):
-            return getattr(err, "message", None) or str(err)
         if isinstance(err, dict):
-            return err.get("message") or str(err)
-        return str(err)
+            code, message = err.get("code"), err.get("message")
+        else:
+            code = getattr(err, "code", None)
+            message = getattr(err, "message", None)
+        if code == DUPLICATE_QUESTION_CODE:
+            return "这条消息已提交，请勿重复提交。"
+        return f"{default_prefix}{message or str(err)}"
 
     async def _before_consume_process(self, request: "AgentRequest") -> None:
         """

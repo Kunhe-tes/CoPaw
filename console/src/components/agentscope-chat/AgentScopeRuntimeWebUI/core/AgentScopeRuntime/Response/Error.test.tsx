@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatAnywhereI18nContextProvider } from "../../Context/ChatAnywhereI18nContext";
 import Error from "./Error";
 
 const mocks = vi.hoisted(() => ({
@@ -54,6 +55,35 @@ function renderError() {
     </MemoryRouter>,
   );
 }
+
+describe("duplicate question error", () => {
+  afterEach(cleanup);
+
+  it.each([
+    ["cn", "这条消息已提交，请勿重复提交。"],
+    ["zh-CN", "这条消息已提交，请勿重复提交。"],
+    ["fr", "This message has already been submitted."],
+    ["en", "This message has already been submitted."],
+  ] as const)("shows the localized message in %s", (locale, message) => {
+    render(
+      <ChatAnywhereI18nContextProvider defaultLocale={locale}>
+        <Error
+          data={{ code: "DUPLICATE_QUESTION", message: "DUPLICATE_QUESTION" }}
+        />
+      </ChatAnywhereI18nContextProvider>,
+    );
+
+    expect(screen.getByTestId("interrupted")).toHaveTextContent(message);
+  });
+
+  it("shows the default notice outside the provider", () => {
+    render(<Error data={{ code: "DUPLICATE_QUESTION", message: "Duplicate" }} />);
+
+    expect(screen.getByTestId("interrupted")).toHaveTextContent(
+      "这条消息已提交，请勿重复提交。",
+    );
+  });
+});
 
 describe("model call failed card", () => {
   afterEach(() => {

@@ -2,6 +2,8 @@
 
 SWE 输出 `AGENTOBS ` 前缀的单行 schema version 2 JSON。外部采集器将完整 Run、Attempt、Span 快照直接 UPSERT 到四张 MySQL 目标表，并按 `event_id` 幂等插入 Event。详见[日志与采集契约](../agent-observability-events.md)。
 
+正文读取使用 `POST /<正文索引入口>/_doc/_search` 的 `ids` 查询，入口须覆盖相关物理分区；重复文档或分片失败按存储不可用处理。搜索依赖索引刷新，新入队正文可能短暂显示待写入。
+
 ## MySQL 检查
 
 通过 `/agent-observability/health` 检查 `capture_enabled` 和 `storage_ready`。`storage_ready=false` 表示四张表、必需列或合同索引未满足。Run 列表仅基于已入库的 Runs 行，不从会话状态推导执行结果。Run 详情中的模型调用、Token 与异常节点数由查询时读取的 Span 计算。

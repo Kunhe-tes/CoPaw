@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Model, tool, and approval content contract against disposable Elasticsearch."""
+"""Content contract against disposable Elasticsearch."""
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
+from unittest.mock import patch
 from uuid import uuid4
 
 import httpx
@@ -15,6 +17,7 @@ import pytest
 
 from swe.content.store import (
     ApprovalDocument,
+    ChatDocument,
     ContentIdentityMismatch,
     ContentScope,
     ContentStore,
@@ -22,6 +25,7 @@ from swe.content.store import (
     ModelDocument,
     ToolDocument,
 )
+from swe.performance_metrics import METRICS
 
 _ES_URL = os.getenv("SWE_AGENTOBS_TEST_ES_URL")
 pytestmark = pytest.mark.skipif(
@@ -149,6 +153,75 @@ async def _assert_oversize_is_not_saved(store, document):
         assert await store.read_model(oversized) is None
 
 
+async def _assert_late_chat_writes_preserve_newest(store, client, index_name):
+    first = ChatDocument(
+        _SCOPE,
+        "chat",
+        "user",
+        "contract-chat",
+        "assistant",
+        _NOW,
+    )
+    latest = replace(
+        first,
+        revision=3,
+        occurred_at=_NOW + timedelta(days=1),
+        initial_occurred_at=_NOW,
+    )
+    older = replace(latest, revision=2)
+    first_waiting = asyncio.Event()
+    latest_written = asyncio.Event()
+    puts = []
+    written = []
+    put = client.put
+
+    async def delay_older_writes(path, *, params, content, **kwargs):
+        if params == {"op_type": "create"}:
+            first_waiting.set()
+        if params.get("version") != "3":
+            await latest_written.wait()
+        response = await put(path, params=params, content=content, **kwargs)
+        puts.append((path, params, json.loads(content), response.status_code))
+        if params.get("version") == "3":
+            latest_written.set()
+        return response
+
+    with (
+        patch.object(client, "put", new=delay_older_writes),
+        patch.object(METRICS, "increment", side_effect=written.append),
+    ):
+        assert store.reserve(first).submit({"text": "initial content"})
+        await asyncio.wait_for(first_waiting.wait(), 1)
+        assert store.reserve(latest).submit({"text": "latest content"})
+        assert store.reserve(older).submit({"text": "older content"})
+        await asyncio.wait_for(store.join(), 3)
+
+    assert store.reserved_bytes == 0
+    assert written == ["content_chat_message_written"] * 3
+    assert len(puts) == 3
+    assert puts[0][1] == {"version_type": "external", "version": "3"}
+    assert puts[0][3] == 201
+    assert {tuple(sorted(params.items())) for _, params, _, _ in puts[1:]} == {
+        (("op_type", "create"),),
+        (("version", "2"), ("version_type", "external")),
+    }
+    assert [status for _, _, _, status in puts[1:]] == [409, 409]
+    assert {path for path, _, _, _ in puts} == {
+        f"/{index_name}/_doc/{first.document_id}",
+    }
+    assert {body["partition_at"] for _, _, body, _ in puts} == {
+        first.partition_at_text,
+    }
+    assert puts[0][2]["occurred_at"] != puts[0][2]["partition_at"]
+    response = await client.post(f"/{index_name}/_refresh")
+    response.raise_for_status()
+    hit = await store._search_document(first)
+    assert hit["_source"]["text"] == "latest content"
+    response = await client.get(f"/{index_name}/_doc/{first.document_id}")
+    response.raise_for_status()
+    assert response.json()["_version"] == 3
+
+
 @pytest.mark.asyncio
 async def test_elasticsearch_content_write_read_identity_limits_and_failure_contract():
     index_prefix = os.getenv(
@@ -172,7 +245,10 @@ async def test_elasticsearch_content_write_read_identity_limits_and_failure_cont
         timeout=3,
         trust_env=False,
     ) as client:
-        response = await client.put(f"/{index_name}")
+        response = await client.put(
+            f"/{index_name}",
+            json={"settings": {"refresh_interval": "-1"}},
+        )
         response.raise_for_status()
         try:
             async with ContentStore(
@@ -204,6 +280,9 @@ async def test_elasticsearch_content_write_read_identity_limits_and_failure_cont
                     assert reservation.submit(payload)
                 await asyncio.wait_for(store.join(), 30)
                 assert store.reserved_bytes == 0
+                assert await store.read_model(documents[0]) is None
+                response = await client.post(f"/{index_name}/_refresh")
+                response.raise_for_status()
                 assert await store.read_model(documents[0]) == payloads[0]
                 assert await store.read_model(documents[1]) == payloads[1]
                 assert await store.read_tool(documents[2]) == payloads[2]
@@ -236,6 +315,11 @@ async def test_elasticsearch_content_write_read_identity_limits_and_failure_cont
                     _NOW,
                 )
                 assert await store.read_model(missing) is None
+                await _assert_late_chat_writes_preserve_newest(
+                    store,
+                    client,
+                    index_name,
+                )
 
             unavailable_index = f"{index_prefix}-missing-{uuid4().hex}"
             async with ContentStore(

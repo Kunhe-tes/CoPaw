@@ -32,7 +32,7 @@ class Reservation:
     def grow(self, _size):
         return True
 
-    def submit(self, payload):
+    def submit(self, payload, *, json_size=None):
         self.payload = payload
         return True
 
@@ -40,7 +40,7 @@ class Reservation:
         self.discarded = True
 
     def replace_size(self, _size):
-        return None
+        return True
 
 
 class Store:
@@ -138,7 +138,7 @@ def test_model_capture_marks_dropped_when_reserve_returns_none(monkeypatch):
 
 def test_model_capture_records_input_and_output_states_separately(monkeypatch):
     class RejectingReservation(Reservation):
-        def submit(self, payload):
+        def submit(self, payload, *, json_size=None):
             self.discarded = True
             return False
 

@@ -20,6 +20,13 @@ _Avoid_: conversation run, Goal lifetime, SDK trace, Execution Trace ID
 One continuous execution within an Observability Run. Agent-level re-execution or continuation after approval starts a new Attempt; model-request retries remain within their current Attempt, and reconnecting creates none.
 _Avoid_: model retry, HTTP request, conversation turn, new Run
 
+**Run Distribution (Run 分布)**:
+A breakdown of measurements for one **Observability Run**, covering all of its **Observability Attempts**. Other Runs in the same Chat are outside its scope.
+_Avoid_: whole-session distribution
+
+**Run Input Token Distribution (Run 输入 Token 分布)**:
+A **Run Distribution** of model input Tokens that distinguishes system prompts, developer messages, tool descriptions, user messages, assistant messages, tool calls, and tool results. Input repeated across model requests is counted for each request.
+
 **Observability Approval Wait (可观测审批等待)**:
 The non-terminal state of an Observability Run while its user question awaits an approval decision, even when the business Answer Turn carrying the approval prompt has completed. Approval continuation belongs to a new Observability Attempt in the same Run.
 _Avoid_: successful Run, completed task, model retry

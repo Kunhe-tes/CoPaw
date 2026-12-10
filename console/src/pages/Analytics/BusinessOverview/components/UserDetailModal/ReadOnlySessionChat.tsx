@@ -62,7 +62,6 @@ const READONLY_OPTIONS: IAgentScopeRuntimeWebUIOptions = {
   },
   actions: {
     list: [],
-    replace: false,
   },
   api: {
     replaceMediaURL: (url: string) => url,
@@ -76,7 +75,6 @@ const READONLY_CARDS = {
   }) => <RuntimeRequestCard {...props} />,
   AgentScopeRuntimeResponseCard: (props: {
     data: ChatRuntimeResponseCardData;
-    isLast?: boolean;
   }) => (
     <>
       <RuntimeResponseCard
