@@ -951,7 +951,17 @@ export default function Tasks({
                 客户清单加载中…
               </span>
             )}
-            <div className={styles.customerGroups} aria-busy={loading}>
+            <div
+              key={isBiz ? selectedSceneId : undefined}
+              className={cx(
+                styles.customerGroups,
+                isBiz && styles.customerListScroll,
+              )}
+              role={isBiz ? "region" : undefined}
+              aria-label={isBiz ? "客户清单" : undefined}
+              aria-busy={loading}
+              tabIndex={isBiz ? 0 : undefined}
+            >
               {tableGroups.map((group, index) => {
                 const groupKey = `${selectedSkillId ?? ""}|${group.key}`;
                 const collapsed = collapsedGroups.has(groupKey);
