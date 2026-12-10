@@ -7,30 +7,64 @@ vi.mock("../../api/request", () => ({ request }));
 afterEach(cleanup);
 beforeEach(() => request.mockReset());
 
-it("loads the selected tool direction and renders the raw value", async () => {
+it("shows typed parameters and reuses the loaded snapshot across modes and sizes", async () => {
+  vi.stubGlobal("isSecureContext", true);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal(
+    "navigator",
+    Object.assign(Object.create(navigator), {
+      clipboard: { writeText },
+    }),
+  );
   request
     .mockResolvedValueOnce({
       status: "available",
-      payload: { payload: { command: "pwd" } },
+      payload: { payload: { command: "pwd", enabled: false, limit: 0 } },
     })
     .mockResolvedValueOnce({
       status: "available",
-      payload: { payload: { stdout: "/workspace" } },
+      payload: {
+        payload: Array.from({ length: 11 }, (_, i) => ({
+          name: `file-${i}`,
+          size: i,
+        })),
+      },
     });
-  render(<ToolIO runId="run" spanId="span" sourceKey="source" />);
-  fireEvent.click(await screen.findByText("工具参数"));
-  expect(await screen.findByText(/command/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
-  fireEvent.click(await screen.findByText("工具返回值"));
-  expect(await screen.findByText(/stdout/)).toBeInTheDocument();
-  expect(request.mock.calls.map(([url]) => url)).toEqual([
-    expect.stringContaining("direction=input"),
-    expect.stringContaining("direction=output"),
-  ]);
+  try {
+    render(<ToolIO runId="run" spanId="span" sourceKey="source" />);
+    expect(await screen.findByText("工具参数")).toBeInTheDocument();
+    expect(screen.getByText("boolean")).toBeInTheDocument();
+    expect(screen.getByText("false")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "原始" }));
+    expect(screen.getByText(/"command": "pwd"/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /复\s*制/ }));
+    expect(await screen.findByText("已复制原始正文")).toBeInTheDocument();
+    expect(writeText).toHaveBeenCalledWith(
+      JSON.stringify({ command: "pwd", enabled: false, limit: 0 }, null, 2),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "展开查看" }));
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByText(/"command": "pwd"/)).toBeInTheDocument();
+    expect(request).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
+    fireEvent.click(screen.getByRole("button", { name: "可视化" }));
+    expect(await screen.findByText("工具返回值")).toBeInTheDocument();
+    expect(screen.getByText("已显示 10 / 11 项")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "显示更多" }));
+    expect(screen.getByText("file-10")).toBeInTheDocument();
+    expect(request.mock.calls.map(([url]) => url)).toEqual([
+      expect.stringContaining("direction=input"),
+      expect.stringContaining("direction=output"),
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it("reports oversize content explicitly", async () => {
   request.mockResolvedValueOnce({ status: "not_saved", reason: "oversize" });
   render(<ToolIO runId="run" spanId="span" sourceKey="source" />);
-  expect(await screen.findByText("内容超过单文档上限，未留存")).toBeInTheDocument();
+  expect(
+    await screen.findByText("内容超过单文档上限，未留存"),
+  ).toBeInTheDocument();
 });

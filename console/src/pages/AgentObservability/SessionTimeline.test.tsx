@@ -37,7 +37,7 @@ const turn = {
   turn_status: "completed",
   observation_status: "linked",
   question_preview: "帮我分析",
-  created_at: "2026-12-01T00:00:00Z",
+  created_at: "2026-12-01T00:00:00Z" as string | null,
   runs: [
     {
       obs_run_id: "run-1",
@@ -118,14 +118,16 @@ afterEach(cleanup);
 it("renders a turn with business, observation and anomaly states", async () => {
   mockApi();
   mount();
-  expect(await screen.findByText("第 1 轮")).toBeInTheDocument();
+  expect(
+    await screen.findByRole("heading", { name: "问答轮次" }),
+  ).toBeInTheDocument();
   expect(screen.getByText("成功")).toBeInTheDocument();
   expect(screen.getByText("已关联")).toBeInTheDocument();
   expect(screen.getByText("模型重试")).toBeInTheDocument();
   expect(screen.getByText("run-1")).toBeInTheDocument();
   const timeline = screen.getByRole("list", { name: "会话诊断时间线" });
   expect(within(timeline).getByText("帮我分析")).toBeInTheDocument();
-  const round = screen.getByRole("button", { name: "定位第 1 轮" });
+  const round = screen.getByRole("button", { name: /^定位 帮我分析/ });
   const requestCount = request.mock.calls.length;
   fireEvent.click(round);
   expect(round).toHaveAttribute("aria-current", "location");
@@ -156,7 +158,7 @@ it("separates policy blocks and user stops from technical anomalies", async () =
 it("filters for anomalous turns across the session", async () => {
   mockApi();
   mount();
-  await screen.findByText("第 1 轮");
+  await screen.findByRole("heading", { name: "问答轮次" });
   fireEvent.click(screen.getByRole("checkbox", { name: "只看有异常" }));
   await waitFor(() =>
     expect(request).toHaveBeenCalledWith(
@@ -168,7 +170,7 @@ it("filters for anomalous turns across the session", async () => {
 it("returns to the first page after a focus jump", async () => {
   mockApi();
   mount("/agent-observability/sessions/chat-1?focus=q2&hideMenu=true");
-  await screen.findByText("第 1 轮");
+  await screen.findByRole("heading", { name: "问答轮次" });
   fireEvent.click(screen.getByRole("button", { name: "回到第一页" }));
   await waitFor(() =>
     expect(request).toHaveBeenCalledWith(expect.not.stringContaining("focus=")),
@@ -178,7 +180,7 @@ it("returns to the first page after a focus jump", async () => {
 it("pages the timeline with the returned cursor", async () => {
   mockApi({ next_cursor: "cursor-1" });
   mount();
-  await screen.findByText("第 1 轮");
+  await screen.findByRole("heading", { name: "问答轮次" });
   fireEvent.click(screen.getByRole("button", { name: "下一页" }));
   await waitFor(() =>
     expect(request).toHaveBeenCalledWith(
@@ -187,14 +189,32 @@ it("pages the timeline with the returned cursor", async () => {
   );
 });
 
-it("focuses the previous and next turn", async () => {
-  mockApi();
+it("orders both views by creation time and omits round numbers and controls", async () => {
+  mockApi({
+    items: [
+      { ...turn, created_at: "2026-12-01T01:00:00Z" },
+      { ...turn, order: 1, question_id: "q2", question_preview: "较早的提问" },
+      {
+        ...turn,
+        order: 2,
+        question_id: "q3",
+        created_at: null,
+        question_preview: "缺少时间的提问",
+      },
+    ],
+  });
   mount();
-  await screen.findByText("第 1 轮");
-  fireEvent.click(screen.getByRole("button", { name: "下一轮" }));
-  await waitFor(() =>
-    expect(request).toHaveBeenCalledWith(expect.stringContaining("focus=q2")),
-  );
+  const nav = await screen.findByRole("navigation", { name: "轮次导航" });
+  const timeline = screen.getByRole("list", { name: "会话诊断时间线" });
+  const buttons = within(nav).getAllByRole("button");
+  const turns = within(timeline).getAllByRole("listitem");
+  ["较早的提问", "帮我分析", "缺少时间的提问"].forEach((question, index) => {
+    expect(buttons[index]).toHaveAccessibleName(new RegExp(question));
+    expect(turns[index]).toHaveTextContent(question);
+  });
+  expect(screen.queryByText(/第\s*\d+\s*轮/)).not.toBeInTheDocument();
+  expect(screen.queryByText(chat.agent_id)).not.toBeInTheDocument();
+  expect(within(timeline).queryByRole("button")).not.toBeInTheDocument();
 });
 
 it("shows the timeline without offering or fetching unlinked runs", async () => {

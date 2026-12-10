@@ -59,6 +59,7 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
         : {
             run: {
               ...run,
+              quality: "partial",
               llm_calls: 1,
               request_attempt_count: 2,
               input_tokens_known_requests: 1,
@@ -72,6 +73,10 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
   );
   mount("/agent-observability/runs/abc");
   const summary = await screen.findByRole("region", { name: "Run 摘要" });
+  expect(within(summary).queryByText("partial")).not.toBeInTheDocument();
+  expect(
+    within(summary).getByText("模型逻辑调用").nextSibling,
+  ).toHaveTextContent("1");
   expect(
     within(summary).getByText("模型请求次数").nextSibling,
   ).toHaveTextContent("2");
@@ -514,7 +519,8 @@ it("shows history with capture off and opens the embedded detail", async () => {
   expect(request).not.toHaveBeenCalledWith(
     expect.stringContaining("/capabilities"),
   );
-  expect(await screen.findByText("0 ms")).toBeInTheDocument();
+  expect(await screen.findByText("0 秒")).toBeInTheDocument();
+  expect(screen.getByText("0K Tokens")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("link", { name: "abc" }));
   expect(await screen.findByText("Run 执行详情")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "返回执行记录" })).toHaveAttribute(

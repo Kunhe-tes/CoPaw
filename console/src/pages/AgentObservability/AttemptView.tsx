@@ -281,6 +281,7 @@ export default function AttemptView({
   const locateSpan = (span: Span) => {
     setInvalid(false);
     setDrawerDismissed(false);
+    setTab("details");
     setTarget(span.span_id);
     setLocationRequest((request) => request + 1);
     if (span.attempt_id) setSelectedAttempt(span.attempt_id);
@@ -345,6 +346,7 @@ export default function AttemptView({
     setLocationError(false);
     setTarget(linkedSpan);
     setSelected((old) => (old === linkedSpan ? old : null));
+    setTab("details");
   }, [linkedAttempt, linkedSpan]);
   useEffect(() => {
     if (
@@ -744,13 +746,7 @@ export default function AttemptView({
   const range = end - origin;
   const selectedSpan = spans.find((s) => s.span_id === selected);
   const select = (id: string) => {
-    setTab(
-      spans.find((span) => span.span_id === id)?.span_type === "LLM"
-        ? "model-io"
-        : spans.find((span) => span.span_id === id)?.span_type === "Tool"
-        ? "tool-io"
-        : "details",
-    );
+    setTab("details");
     setDrawerDismissed(false);
     setSelected(id);
     setTarget(null);
@@ -769,6 +765,59 @@ export default function AttemptView({
     : isMemorySpan
     ? memorySpanFields
     : fields;
+  const ioSummary = selectedSpan
+    ? [
+        ...(selectedSpan.span_type === "LLM"
+          ? [
+              ["调用层级", isModelRequest ? "模型请求尝试" : "模型逻辑调用"],
+              [
+                "模型",
+                selectedSpan.model_key ??
+                  selectedSpan.response_model_key ??
+                  selectedSpan.request_model_key,
+              ],
+              ["Provider", selectedSpan.provider_key],
+              ["输入 Tokens", selectedSpan.input_tokens],
+              ["输出 Tokens", selectedSpan.output_tokens],
+              [
+                "总 Tokens",
+                typeof selectedSpan.input_tokens === "number" &&
+                typeof selectedSpan.output_tokens === "number"
+                  ? selectedSpan.input_tokens + selectedSpan.output_tokens
+                  : null,
+              ],
+            ]
+          : [
+              [
+                "工具",
+                selectedSpan.tool_key ??
+                  (selectedSpan.tool as ToolSummary | undefined)?.tool_key,
+              ],
+              [
+                "执行器",
+                (selectedSpan.tool as ToolSummary | undefined)?.executor_kind,
+              ],
+            ]),
+        ["状态", selectedSpan.status],
+        [
+          "耗时",
+          selectedSpan.duration_us == null
+            ? null
+            : ms(selectedSpan.duration_us),
+        ],
+      ].flatMap(([label, value]) =>
+        typeof label === "string" &&
+        (typeof value === "number" || (typeof value === "string" && value))
+          ? [
+              {
+                label,
+                value:
+                  typeof value === "number" ? value.toLocaleString() : value,
+              },
+            ]
+          : [],
+      )
+    : [];
   const inspector = selectedSpan ? (
     <>
       <header className={styles.nodeHeading}>
@@ -951,17 +1000,17 @@ export default function AttemptView({
         </dl>
       ) : tab === "model-io" ? (
         <ModelIO
-          key={JSON.stringify([runId, selectedSpan.span_id, sourceKey])}
           runId={runId}
           spanId={selectedSpan.span_id}
           sourceKey={sourceKey}
+          summary={ioSummary}
         />
       ) : tab === "tool-io" ? (
         <ToolIO
-          key={JSON.stringify([runId, selectedSpan.span_id, sourceKey])}
           runId={runId}
           spanId={selectedSpan.span_id}
           sourceKey={sourceKey}
+          summary={ioSummary}
         />
       ) : tab === "evidence" ? (
         <SpanEvidence

@@ -14,6 +14,7 @@ import { useIframeStore } from "../../stores/iframeStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { DEFAULT_SOURCE_ID } from "../../constants/identity";
 import ObservabilityNav from "./ObservabilityNav";
+import { formatListDuration, formatListTokens } from "./formatListMetrics";
 import styles from "./index.module.less";
 
 type SessionItem = {
@@ -37,16 +38,10 @@ type SessionList = {
   history_total: number | null;
 };
 const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
-const duration = (v: number | null) =>
-  v == null ? "—" : `${(v / 1000).toLocaleString()} ms`;
 const calls = (item: SessionItem) =>
   item.llm_calls == null && item.tool_calls == null
     ? "—"
     : `模型 ${item.llm_calls ?? "—"} / 工具 ${item.tool_calls ?? "—"}`;
-const tokens = (item: SessionItem) =>
-  item.input_tokens == null || item.output_tokens == null
-    ? "—"
-    : (item.input_tokens + item.output_tokens).toLocaleString();
 const sessionKey = (item: SessionItem) =>
   JSON.stringify([item.tenant_id, item.agent_id, item.chat_id]);
 
@@ -417,6 +412,7 @@ function SessionListView({
                 rowKey={sessionKey}
                 dataSource={list.items}
                 pagination={false}
+                tableLayout="fixed"
                 scroll={{ x: 1040 }}
                 onRow={(item) => ({
                   tabIndex: 0,
@@ -455,6 +451,7 @@ function SessionListView({
                         <div>
                           <Link
                             to={timelineUrl(item, embedded, listSearch)}
+                            title={item.title || "未命名会话"}
                             onClick={(event) => event.stopPropagation()}
                           >
                             {item.title || "未命名会话"}
@@ -474,8 +471,9 @@ function SessionListView({
                   },
                   {
                     title: "耗时",
-                    width: 110,
-                    render: (_, item) => duration(item.duration_us),
+                    width: 135,
+                    className: styles.metricColumn,
+                    render: (_, item) => formatListDuration(item.duration_us),
                   },
                   {
                     title: "调用",
@@ -484,8 +482,10 @@ function SessionListView({
                   },
                   {
                     title: "Tokens",
-                    width: 100,
-                    render: (_, item) => tokens(item),
+                    width: 160,
+                    className: styles.metricColumn,
+                    render: (_, item) =>
+                      formatListTokens(item.input_tokens, item.output_tokens),
                   },
                   {
                     title: "最近更新",

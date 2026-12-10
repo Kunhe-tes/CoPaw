@@ -35,7 +35,7 @@ it("loads input first, mounts long content only when expanded, and loads output 
       },
     });
   render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
-  const message = await screen.findByText("1. user");
+  const message = await screen.findByText("1. 用户消息");
   expect(document.querySelector("pre")).toBeNull();
   fireEvent.click(message);
   await waitFor(() =>
@@ -69,7 +69,7 @@ it("ignores a late response after switching direction", async () => {
     payload: { messages: [{ role: "old", content: "stale" }] },
   });
   await waitFor(() =>
-    expect(screen.queryByText("1. old")).not.toBeInTheDocument(),
+    expect(screen.queryByText(/stale|1\. old/)).not.toBeInTheDocument(),
   );
 });
 
@@ -83,7 +83,7 @@ it("shows unsupported provider state and raw request messages", async () => {
     })
     .mockResolvedValueOnce({ status: "not_saved", capture: "unsupported" });
   render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
-  expect(await screen.findByText("1. system")).toBeInTheDocument();
+  expect(await screen.findByText("1. 系统指令")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
   expect(
     await screen.findByText("Provider 正文采集暂不可用"),
@@ -125,7 +125,7 @@ it("shows media positions and reports missing or inaccessible originals", async 
   ).toBeInTheDocument();
   expect(screen.getByText(/音频.*\[0\].content\[1\]/)).toBeInTheDocument();
   expect(screen.getAllByText("原内容不可回读")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: /查\s*看/ }));
+  fireEvent.click(screen.getByRole("button", { name: /^查\s*看$/ }));
   await waitFor(() =>
     expect(screen.getAllByText("原内容不可回读")).toHaveLength(2),
   );
@@ -141,7 +141,7 @@ it("keeps input available when only the output snapshot is missing", async () =>
     })
     .mockResolvedValueOnce({ status: "not_saved", reason: "snapshot_missing" });
   render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
-  expect(await screen.findByText("1. user")).toBeInTheDocument();
+  expect(await screen.findByText("1. 用户消息")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
   expect(
     await screen.findByText("未留存 · 已尝试写入，但未读到快照"),
@@ -150,4 +150,64 @@ it("keeps input available when only the output snapshot is missing", async () =>
     expect.stringContaining("direction=input"),
     expect.stringContaining("direction=output"),
   ]);
+});
+
+it("renders Provider output from choices and retains the complete snapshot in raw mode", async () => {
+  request
+    .mockResolvedValueOnce({ status: "available", payload: { kwargs: {} } })
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: {
+        boundary: "model.request_attempt",
+        result: {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "模型回复",
+                tool_calls: [
+                  { function: { name: "lookup", arguments: '{ "id": 3 }' } },
+                ],
+              },
+              finish_reason: "tool_calls",
+            },
+          ],
+          usage: { prompt_tokens: 7 },
+        },
+      },
+    });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  fireEvent.click(screen.getByRole("button", { name: "输出" }));
+  expect(await screen.findByText("模型回复")).toBeInTheDocument();
+  expect(screen.getByText("lookup")).toBeInTheDocument();
+  expect(screen.getByText("Usage")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "原始" }));
+  expect(
+    screen.getByText(/"boundary": "model.request_attempt"/),
+  ).toBeInTheDocument();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("keeps tool message identifiers visible beside message content", async () => {
+  request.mockResolvedValueOnce({
+    status: "available",
+    payload: {
+      messages: [
+        {
+          role: "tool",
+          name: "lookup",
+          tool_call_id: "call-42",
+          content: "found",
+        },
+      ],
+    },
+  });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  const toolMessage = await screen.findByText("1. 工具结果");
+  expect(toolMessage).toBeInTheDocument();
+  fireEvent.click(toolMessage);
+  expect(await screen.findByText("found")).toBeInTheDocument();
+  expect(screen.getByText("tool_call_id")).toBeInTheDocument();
+  expect(screen.getByText("call-42")).toBeInTheDocument();
+  expect(screen.getByText("lookup")).toBeInTheDocument();
 });

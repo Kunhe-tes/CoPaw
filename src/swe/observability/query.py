@@ -2492,7 +2492,7 @@ async def run_input_token_distribution(
     response: Response,
 ):
     """Aggregate available model inputs across the entire authorized Run."""
-    from .token_distribution import count_bytes, tokens_from_bytes
+    from .token_distribution import tokens_from_bytes
 
     response.headers["Cache-Control"] = "no-store"
     _require_observability_reader(request)
@@ -2539,13 +2539,14 @@ async def run_input_token_distribution(
                 str(span["span_id"]),
                 "input",
                 authorized_context=(run, span),
+                input_bytes_only=True,
             )
         except HTTPException as exc:
             if exc.status_code == 404:
                 return None
             raise
         return (
-            result.get("payload")
+            result.get("input_bytes")
             if result.get("status") == "available"
             else None
         )
@@ -2557,19 +2558,16 @@ async def run_input_token_distribution(
     async def collect(rows, *, mark_parents=False):
         for start in range(0, len(rows), 8):
             batch = rows[start : start + 8]
-            payloads = await asyncio.gather(*(read(span) for span in batch))
+            summaries = await asyncio.gather(*(read(span) for span in batch))
             if mark_parents:
                 covered.update(
                     str(span.get("parent_span_id"))
-                    for span, payload in zip(batch, payloads)
-                    if payload is not None
+                    for span, summary in zip(batch, summaries)
+                    if summary is not None
                 )
-            estimated = await asyncio.to_thread(
-                count_bytes,
-                [p for p in payloads if p is not None],
-            )
-            for category, count in estimated.items():
-                counts[category] = counts.get(category, 0) + count
+            for summary in summaries:
+                for category, count in (summary or {}).items():
+                    counts[category] = counts.get(category, 0) + count
 
     await collect(requests, mark_parents=True)
     logical = [
@@ -2593,6 +2591,7 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     *,
     reference: str | None = None,
     authorized_context: tuple[dict, dict] | None = None,
+    input_bytes_only: bool = False,
 ):
     from ..content.store import (
         ContentIdentityMismatch,
@@ -2712,6 +2711,11 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     if content_store is None:
         return unavailable, None
     try:
+        if input_bytes_only:
+            counts = await content_store.read_model_input_bytes(document)
+            if counts is None:
+                return {"status": "unavailable"}, None
+            return {"status": "available", "input_bytes": counts}, None
         if reference is None:
             payload = await content_store.read_model(document)
         else:

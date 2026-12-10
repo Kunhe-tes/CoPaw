@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Bounded snapshots at the logical model boundary."""
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime
 from sys import getsizeof
@@ -17,6 +18,8 @@ from swe.content.store import (
 
 from .model_media import media_descriptor
 
+logger = logging.getLogger(__name__)
+
 
 class _BudgetExceeded(Exception):
     pass
@@ -29,9 +32,6 @@ class _JsonSize:
 
 def _copy(value, reservation, seen=None, *, size: _JsonSize | None = None):
     """Charge before retaining each value and optionally tally its JSON bytes."""
-    descriptor = media_descriptor(value)
-    if descriptor is not None:
-        value = descriptor
     if seen is None:
         seen = set()
     if value is None or isinstance(value, (bool, int, float)):
@@ -57,6 +57,10 @@ def _copy(value, reservation, seen=None, *, size: _JsonSize | None = None):
         return result
     if isinstance(value, type) and issubclass(value, BaseModel):
         return _copy(value.model_json_schema(), reservation, seen, size=size)
+    if isinstance(value, dict):
+        descriptor = media_descriptor(value)
+        if descriptor is not None:
+            value = descriptor
     identity = id(value)
     if identity in seen:
         if size is not None:
@@ -325,8 +329,13 @@ class ModelCapture:
                 self.states[direction] = state
                 self.document_ids[direction] = reservation.document.document_id
                 return
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "Model snapshot submit failed span_id=%s direction=%s error=%s",
+                self.span.span_id,
+                direction,
+                type(exc).__name__,
+            )
         oversize = reservation.oversize
         reservation.discard()
         self.states[direction] = "oversize" if oversize else "dropped"
@@ -365,7 +374,13 @@ class ModelCapture:
                 size = _JsonSize()
                 try:
                     payload = _copy(value, reservation, size=size)
-                except Exception:
+                except Exception as exc:
+                    if not isinstance(exc, _BudgetExceeded):
+                        logger.debug(
+                            "Model input snapshot copy failed span_id=%s error=%s",
+                            self.span.span_id,
+                            type(exc).__name__,
+                        )
                     reservation.discard()
                     self.states["input"] = (
                         "oversize" if reservation.oversize else "dropped"

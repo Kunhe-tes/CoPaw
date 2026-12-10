@@ -79,9 +79,9 @@ it("lists session metrics without an Agent column", async () => {
   expect(
     screen.queryByRole("columnheader", { name: "Agent" }),
   ).not.toBeInTheDocument();
-  expect(screen.getByText("1,250 ms")).toBeInTheDocument();
+  expect(screen.getByText("1.25 秒")).toBeInTheDocument();
   expect(screen.getByText("模型 3 / 工具 2")).toBeInTheDocument();
-  expect(screen.getByText("1,801")).toBeInTheDocument();
+  expect(screen.getByText("1.801K Tokens")).toBeInTheDocument();
   expect(screen.getByText("最近 24 小时")).toBeInTheDocument();
   const listRequest = request.mock.calls.find(([path]) =>
     path.includes("sessions?"),
