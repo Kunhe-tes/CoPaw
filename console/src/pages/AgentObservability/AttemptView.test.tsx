@@ -254,6 +254,7 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
         input_tokens: 0,
         output_tokens: null,
       },
+      { ...span("tool-execution", null), span_type: "Tool" },
     ],
     spans_next_cursor: null,
   });
@@ -270,7 +271,13 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
   fireEvent.click(
     await screen.findByRole("treeitem", { name: /provider-request/ }),
   );
-  fireEvent.click(screen.getByRole("tab", { name: "详情" }));
+  expect(screen.getByRole("tab", { name: "详情" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(request).not.toHaveBeenCalledWith(
+    expect.stringContaining("/model-io"),
+  );
   expect(screen.getByText("请求序号").nextSibling).toHaveTextContent("2");
   expect(screen.getByText("实际模型").nextSibling).toHaveTextContent(
     "deepseek-v4-flash",
@@ -284,6 +291,20 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
   expect(screen.getByText("Tokens 合计").nextSibling).toHaveTextContent(
     "未获取",
   );
+  fireEvent.click(screen.getByRole("tab", { name: "输入输出" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "/spans/provider-request/model-io?direction=input",
+      ),
+    ),
+  );
+  fireEvent.click(screen.getByRole("treeitem", { name: /tool-execution/ }));
+  expect(screen.getByRole("tab", { name: "详情" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(request).not.toHaveBeenCalledWith(expect.stringContaining("/tool-io"));
 });
 
 it("shows linked hook decisions beside the blocked tool call", async () => {

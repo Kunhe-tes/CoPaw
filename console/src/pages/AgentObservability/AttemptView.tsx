@@ -281,6 +281,7 @@ export default function AttemptView({
   const locateSpan = (span: Span) => {
     setInvalid(false);
     setDrawerDismissed(false);
+    setTab("details");
     setTarget(span.span_id);
     setLocationRequest((request) => request + 1);
     if (span.attempt_id) setSelectedAttempt(span.attempt_id);
@@ -345,6 +346,7 @@ export default function AttemptView({
     setLocationError(false);
     setTarget(linkedSpan);
     setSelected((old) => (old === linkedSpan ? old : null));
+    setTab("details");
   }, [linkedAttempt, linkedSpan]);
   useEffect(() => {
     if (
@@ -744,13 +746,7 @@ export default function AttemptView({
   const range = end - origin;
   const selectedSpan = spans.find((s) => s.span_id === selected);
   const select = (id: string) => {
-    setTab(
-      spans.find((span) => span.span_id === id)?.span_type === "LLM"
-        ? "model-io"
-        : spans.find((span) => span.span_id === id)?.span_type === "Tool"
-        ? "tool-io"
-        : "details",
-    );
+    setTab("details");
     setDrawerDismissed(false);
     setSelected(id);
     setTarget(null);
