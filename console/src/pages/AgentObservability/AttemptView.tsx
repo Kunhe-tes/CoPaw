@@ -13,7 +13,6 @@ import SpanEvidence from "./SpanEvidence";
 import ModelIO from "./ModelIO";
 import ToolIO from "./ToolIO";
 import { useRunRefresh, type PageState } from "./useRunRefresh";
-import SpanRecords from "./SpanRecords";
 import styles from "./attempt.module.less";
 
 type Attempt = {
@@ -215,7 +214,6 @@ export default function AttemptView({
   const [copyStatus, setCopyStatus] = useState("");
   const [copyLink, setCopyLink] = useState("");
   const [zoom, setZoom] = useState(1);
-  const [showRunEvents, setShowRunEvents] = useState(false);
   const [query, setQuery] = useState("");
   const [searchMode, setSearchMode] = useState<"text" | "errors" | null>(null);
   const [results, setResults] = useState<Span[]>([]);
@@ -979,40 +977,28 @@ export default function AttemptView({
       <header className={styles.nodeHeading}>
         <h3>Attempt 概览</h3>
       </header>
-      <Tabs
-        activeKey={showRunEvents ? "events" : "details"}
-        onChange={(key) => setShowRunEvents(key === "events")}
-        items={[
-          { key: "details", label: "概览" },
-          { key: "events", label: "Run 事件" },
-        ]}
-      />
-      {showRunEvents ? (
-        <SpanRecords runId={runId} sourceKey={sourceKey} tab="events" active />
-      ) : (
-        <dl>
-          <div>
-            <dt>状态</dt>
-            <dd>{shown(attempt?.status)}</dd>
-          </div>
-          <div>
-            <dt>开始</dt>
-            <dd>{time(attempt?.started_at || null)}</dd>
-          </div>
-          <div>
-            <dt>结束</dt>
-            <dd>{time(attempt?.ended_at || null)}</dd>
-          </div>
-          <div>
-            <dt>耗时</dt>
-            <dd>{ms(attempt?.duration_us)}</dd>
-          </div>
-          <div>
-            <dt>质量</dt>
-            <dd>{shown(attempt?.quality)}</dd>
-          </div>
-        </dl>
-      )}
+      <dl>
+        <div>
+          <dt>状态</dt>
+          <dd>{shown(attempt?.status)}</dd>
+        </div>
+        <div>
+          <dt>开始</dt>
+          <dd>{time(attempt?.started_at || null)}</dd>
+        </div>
+        <div>
+          <dt>结束</dt>
+          <dd>{time(attempt?.ended_at || null)}</dd>
+        </div>
+        <div>
+          <dt>耗时</dt>
+          <dd>{ms(attempt?.duration_us)}</dd>
+        </div>
+        <div>
+          <dt>质量</dt>
+          <dd>{shown(attempt?.quality)}</dd>
+        </div>
+      </dl>
     </>
   );
   return (
@@ -1091,26 +1077,6 @@ export default function AttemptView({
       {ordered.length === 0 ? (
         <div className={styles.empty}>
           <p>尚无已观测的执行片段</p>
-          {runStatus === "waiting_approval" && (
-            <>
-              <Button
-                aria-expanded={showRunEvents}
-                onClick={() => setShowRunEvents((shown) => !shown)}
-              >
-                {showRunEvents ? "收起审批事件" : "查看审批事件"}
-              </Button>
-              {showRunEvents && (
-                <div className={styles.emptyEvents}>
-                  <SpanRecords
-                    runId={runId}
-                    sourceKey={sourceKey}
-                    tab="events"
-                    active
-                  />
-                </div>
-              )}
-            </>
-          )}
         </div>
       ) : (
         <>
@@ -1126,7 +1092,6 @@ export default function AttemptView({
                   setInvalid(false);
                   setSelectedAttempt(a.attempt_id);
                   setZoom(1);
-                  setShowRunEvents(false);
                   updateLink(a.attempt_id, null);
                 }}
               >
@@ -1477,9 +1442,6 @@ export default function AttemptView({
               {!loading && !spans.length && !error && (
                 <div className={styles.emptyTrace}>
                   <strong>此片段暂无 Span</strong>
-                  <Button onClick={() => setShowRunEvents(true)}>
-                    查看审批事件
-                  </Button>
                 </div>
               )}
               {error && (

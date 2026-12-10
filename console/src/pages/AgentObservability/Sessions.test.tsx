@@ -28,6 +28,11 @@ const session = {
   source_id: "source-a",
   updated_at: "2026-12-01T00:00:00Z",
   status: "idle",
+  duration_us: 1_250_000,
+  llm_calls: 3,
+  tool_calls: 2,
+  input_tokens: 1_234,
+  output_tokens: 567,
 };
 
 function TimelineTarget() {
@@ -61,7 +66,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("lists authorized chats with source and agent", async () => {
+it("lists session metrics without an Agent column", async () => {
   request.mockResolvedValue({
     items: [session],
     next_cursor: null,
@@ -71,7 +76,12 @@ it("lists authorized chats with source and agent", async () => {
   expect(await screen.findByText("会话标题唯一")).toBeInTheDocument();
   expect(screen.getByText("session-1")).toBeInTheDocument();
   expect(screen.getByText("当前 Source：source-a")).toBeInTheDocument();
-  expect(screen.getByText("agent-a")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("columnheader", { name: "Agent" }),
+  ).not.toBeInTheDocument();
+  expect(screen.getByText("1,250 ms")).toBeInTheDocument();
+  expect(screen.getByText("模型 3 / 工具 2")).toBeInTheDocument();
+  expect(screen.getByText("1,801")).toBeInTheDocument();
   expect(screen.getByText("最近 24 小时")).toBeInTheDocument();
   const listRequest = request.mock.calls.find(([path]) =>
     path.includes("sessions?"),

@@ -656,14 +656,9 @@ function ObservabilityView({
                   ),
                 },
                 { title: "开始时间", render: (_, r) => date(r.started_at) },
-                { title: "Agent", render: (_, r) => value(r.agent_key) },
                 {
                   title: "状态",
                   render: (_, r) => <RunStatus status={r.status} />,
-                },
-                {
-                  title: "数据质量",
-                  render: (_, r) => <Tag>{value(r.quality)}</Tag>,
                 },
                 { title: "耗时", render: (_, r) => duration(r.duration_us) },
                 { title: "调用", render: (_, r) => calls(r) },

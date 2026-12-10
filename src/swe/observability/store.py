@@ -570,6 +570,75 @@ class ObservabilityStore:
                 error_span_count=summary.get("error_span_count") or 0,
             )
 
+    async def session_summaries(
+        self,
+        *,
+        service_unit_id: str,
+        source_id: str,
+        sessions: list[tuple[str, str, str]],
+    ) -> list[dict[str, Any]]:
+        if not sessions:
+            return []
+
+        def scope_filter(alias: str) -> tuple[str, list[Any]]:
+            clauses = []
+            params: list[Any] = []
+            for tenant_id, agent_id, chat_key in sessions:
+                tenants = sorted(tenant_scope_aliases(tenant_id, source_id))
+                placeholders = ",".join(["%s"] * len(tenants))
+                clauses.append(
+                    f"({alias}.tenant_key IN ({placeholders}) "
+                    f"AND {alias}.agent_key=%s AND {alias}.chat_key=%s)",
+                )
+                params.extend(
+                    [
+                        *(tenant.encode() for tenant in tenants),
+                        agent_id.encode(),
+                        chat_key.encode(),
+                    ],
+                )
+            return "(" + " OR ".join(clauses) + ")", params
+
+        run_scope, run_params = scope_filter("scoped")
+        result_scope, result_params = scope_filter("r")
+        query = (
+            "SELECT /*+ MAX_EXECUTION_TIME(5000) */ r.tenant_key,r.agent_key,"
+            "r.chat_key,SUM(r.duration_us) AS duration_us,"
+            "SUM(COALESCE(summary.llm_calls,0)) AS llm_calls,"
+            "SUM(COALESCE(summary.tool_calls,0)) AS tool_calls,"
+            "SUM(summary.input_tokens) AS input_tokens,"
+            "SUM(summary.output_tokens) AS output_tokens "
+            "FROM swe_agentobs_runs r LEFT JOIN ("
+            "SELECT spans.run_id,"
+            "COUNT(CASE WHEN spans.span_type='LLM' AND spans.operation='chat' "
+            "THEN 1 END) AS llm_calls,"
+            "COUNT(CASE WHEN spans.span_type='Tool' THEN 1 END) AS tool_calls,"
+            "SUM(CASE WHEN spans.span_type='LLM' "
+            "AND spans.operation='request_attempt' AND spans.ended_at IS NOT NULL "
+            "THEN spans.input_tokens END) AS input_tokens,"
+            "SUM(CASE WHEN spans.span_type='LLM' "
+            "AND spans.operation='request_attempt' AND spans.ended_at IS NOT NULL "
+            "THEN spans.output_tokens END) AS output_tokens "
+            "FROM swe_agentobs_spans spans JOIN swe_agentobs_runs scoped "
+            "ON scoped.run_id=spans.run_id "
+            "WHERE scoped.service_unit_key=%s AND scoped.source_key=%s AND "
+            f"{run_scope} GROUP BY spans.run_id"
+            ") summary ON summary.run_id=r.run_id "
+            "WHERE r.service_unit_key=%s AND r.source_key=%s AND "
+            f"{result_scope} "
+            "GROUP BY r.tenant_key,r.agent_key,r.chat_key"
+        )
+        params = (
+            service_unit_id.encode(),
+            source_id.encode(),
+            *run_params,
+            service_unit_id.encode(),
+            source_id.encode(),
+            *result_params,
+        )
+        async with self.connection.acquire() as session:
+            return await session.fetch_all(query, params)
+
     async def list_attempts(self, *, run_id: str) -> list[dict[str, Any]]:
         async with self.connection.acquire() as session:
             return await session.fetch_all(

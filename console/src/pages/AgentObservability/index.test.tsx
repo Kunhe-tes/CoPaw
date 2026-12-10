@@ -83,7 +83,7 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
   ).toHaveTextContent("未记录");
 });
 
-it("opens approval events for a waiting Run before any Attempt is available", async () => {
+it("does not expose Run events when no Attempt is available", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
       path.endsWith("/events")
@@ -97,11 +97,19 @@ it("opens approval events for a waiting Run before any Attempt is available", as
     ),
   );
   mount("/agent-observability/runs/abc");
-  fireEvent.click(await screen.findByRole("button", { name: "查看审批事件" }));
-  expect(await screen.findByText("approval.requested")).toBeInTheDocument();
+  expect(await screen.findByText("尚无已观测的执行片段")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: "Run 事件" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "查看审批事件" }),
+  ).not.toBeInTheDocument();
+  expect(request.mock.calls.some(([path]) => path.endsWith("/events"))).toBe(
+    false,
+  );
 });
 
-it("shows the Run data quality independently of its status", async () => {
+it("hides the Run data quality and Agent columns", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
       path.includes("capabilities")
@@ -110,10 +118,15 @@ it("shows the Run data quality independently of its status", async () => {
     ),
   );
   mount();
-  expect(await screen.findByText("partial")).toBeInTheDocument();
   expect(
-    screen.getByRole("columnheader", { name: "数据质量" }),
+    await screen.findByRole("columnheader", { name: "Run ID" }),
   ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("columnheader", { name: "数据质量" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("columnheader", { name: "Agent" }),
+  ).not.toBeInTheDocument();
   expect(screen.getByText("成功")).toBeInTheDocument();
 });
 
@@ -1240,8 +1253,12 @@ it("does not show event or asset tabs in span details", async () => {
   });
   mount("/agent-observability/runs/abc?hideMenu=true");
   fireEvent.click(await screen.findByText("s1"));
-  expect(screen.queryByRole("tab", { name: "事件/关联" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("tab", { name: "Run 事件" })).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: "事件/关联" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: "Run 事件" }),
+  ).not.toBeInTheDocument();
   expect(screen.queryByRole("tab", { name: "资产" })).not.toBeInTheDocument();
   expect(
     request.mock.calls.some(
