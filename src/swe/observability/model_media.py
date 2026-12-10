@@ -3,33 +3,51 @@
 
 from urllib.parse import unquote, urlsplit
 
+_MEDIA_TYPES = {
+    "image": "image",
+    "image_url": "image",
+    "input_image": "image",
+    "audio": "audio",
+    "audio_url": "audio",
+    "input_audio": "audio",
+    "output_audio": "audio",
+}
+
 
 def media_descriptor(value):
     """Project recognized image/audio blocks to a small, stable descriptor."""
     if not isinstance(value, dict):
         return None
     kind = value.get("type")
-    media_type = {
-        "image": "image",
-        "image_url": "image",
-        "input_image": "image",
-        "audio": "audio",
-        "audio_url": "audio",
-        "input_audio": "audio",
-        "output_audio": "audio",
-    }.get(kind)
+    if not isinstance(kind, str):
+        return None
+    media_type = _MEDIA_TYPES.get(kind)
     if media_type is None:
         return None
+
     source = value.get("source")
+    source_kind = source.get("type") if isinstance(source, dict) else None
+    media_keys = ("image_url", "url")
+    if media_type == "audio":
+        media_keys = (
+            "audio_url",
+            "url",
+            "input_audio",
+            "output_audio",
+            "data",
+        )
+    if source_kind not in ("url", "base64") and not any(
+        key in value for key in media_keys
+    ):
+        return None
+
     candidate = None
-    if isinstance(source, dict) and source.get("type") == "url":
+    if source_kind == "url":
         candidate = source.get("url")
     if candidate is None:
-        candidate = (
-            value.get("image_url")
-            or value.get("audio_url")
-            or value.get("url")
-            or (value.get("data") if media_type == "audio" else None)
+        candidate = next(
+            (value[key] for key in media_keys if value.get(key)),
+            None,
         )
     if isinstance(candidate, dict):
         candidate = candidate.get("url")
@@ -41,7 +59,10 @@ def media_descriptor(value):
 def _local_reference(value):
     if not isinstance(value, str) or not value or len(value) > 4096:
         return None
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+    except ValueError:
+        return None
     if parsed.scheme == "file" and not parsed.netloc:
         path = unquote(parsed.path)
     elif not parsed.scheme and not parsed.netloc:

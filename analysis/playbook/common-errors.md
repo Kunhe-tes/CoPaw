@@ -2,6 +2,11 @@
 
 > 本文只保留当前代码仍可能出现的报错。已随 bundle 存储协议删除的迁移类条目已移除；现行迁移步骤见 [会话元数据迁移](conversation-metadata-migration.md)。
 
+## 模型输入显示 dropped，只有 capture 计数增长
+
+- 对照同一 Pod、同一时段的 `content_model_io_dropped_oversize`、`content_model_io_dropped_budget` 和 `content_model_io_dropped_capture` 增量。前两项分别对应正文大小上限和共享内存预算。第三项对应采集或提交阶段的通用丢弃，计数包含输入和输出。
+- 旧版媒体识别会用每个字典的 `type` 查表，合法 JSON Schema 中的数组或对象形式会触发 `TypeError`。畸形媒体 URL 也会因解析异常导致整个快照丢弃。当前媒体识别校验类型及媒体字段，无法解析的 URL 保留为空引用。
+- 排查输入快照时，按 `span_id` 查找 `swe.observability.model_io` 的 DEBUG 日志。复制和提交异常分别记录异常类型，日志不包含正文。回归入口见 [模型正文采集测试](../../tests/unit/observability/test_model_io_capture.py) 和 [媒体快照测试](../../tests/unit/observability/test_model_media.py)。
 
 ## SQL 会话已 completed 但 answer_turn 只有问题
 

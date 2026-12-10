@@ -73,6 +73,13 @@ async def test_model_io_capture_preserves_input_and_result(monkeypatch):
     assert ObservabilityContext.from_carrier(
         context.to_carrier(),
     ).model_io_enabled
+    tool = {
+        "name": "tool",
+        "parameters": {
+            "type": "object",
+            "properties": {"value": {"type": ["string", "null"]}},
+        },
+    }
     with bind_context(context):
         await ObservabilityModelWrapper(
             Model(),
@@ -80,11 +87,11 @@ async def test_model_io_capture_preserves_input_and_result(monkeypatch):
             model_key="m",
         )(
             [{"role": "user", "content": "question"}],
-            tools=[{"name": "tool"}],
+            tools=[tool],
             structured_model=Answer,
         )
     assert documents[0]["messages"][0]["content"] == "question"
-    assert documents[0]["kwargs"]["tools"][0]["name"] == "tool"
+    assert documents[0]["kwargs"]["tools"] == [tool]
     assert (
         documents[0]["kwargs"]["structured_model"]["properties"]["value"][
             "type"
