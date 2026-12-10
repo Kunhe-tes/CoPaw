@@ -412,6 +412,9 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 今日任务经营视角以场景 ID 作为唯一选中依据，高亮、名单查询、客户筛选和分类折叠状态均关联该 ID，名称仅用于展示。同分类同名但 ID 不同的场景可独立选择；场景改名或调整分类保留选择，选中 ID 失效后回退首个场景。入口为 `Tasks/index.tsx`，回归入口为 `Tasks/groupTables.test.tsx`。
 
 - 侧栏“今日任务”红色数字角标与客户视角口径一致：`fetchTodayCustomers(..., "customer")` 查询 `/api/agent/workspace/name-list`，传当前用户 sapId、当天工作任务树全部去重技能 ID 数组与 touched=2，统计该范围内聚合名单总人数（包含已接触客户），为 0 时隐藏。store 独立保存 `todayCustomerCount`，避免经营视角按技能查询影响总数；侧栏首次加载及今日名单刷新时更新。待触达和已完成角标分别来自对应客户名单长度。入口为 `components/Sidebar.tsx` 和 `store.ts`，回归入口为 `components/Sidebar.test.tsx` 和 `store.test.ts`。
+- 财富工作台移除客户成功后重查今日、待触达和已完成三个角标。从今日任务操作时刷新当前名单与今日汇总；从待触达操作时独立查询今日汇总。旧的在途响应不会覆盖移除后的结果。独立 `/customerListView` 无工作台侧栏，仅刷新当前视角的名单。回归入口为 `store.test.ts`。
+- 今日任务和待触达共用 `Tasks/RemoveCustomerForm.tsx` 展示移除弹窗。客户姓名带「客户姓名：」前缀，原因列表末尾依次为「近期联系过」「其他」。回归入口为 `Tasks/groupTables.test.tsx`。
+- 智拓独立 `/customerListView` 默认进入经营视角，按选中场景查名单，切换到客户视角后汇总当天所有场景。两个视角均使用独立入口的 iframe 或 URL 来源参数。回归入口为 `CustomerListView/index.test.tsx`。
 
 - 今日任务在 `Tasks/index.tsx` 分组后对每个分类的名单稳定排序：`touched === 1` 的已接触客户排后，其余待处理（未接触及未知状态）排前。同类状态保持接口顺序，分类顺序和 store 原始名单不变；客户视角同样适用，待触达/已完成不参与此排序。回归入口为 `Tasks/groupTables.test.tsx`。
 - 今日任务、待触达和已完成页均展示“目标客户 / 今日已触达 / 七日内已触达 / 待处理”，使用各自名单响应的后端统计，搜索和筛选不重算汇总；已完成页不展示“累计已完成 / 今日已完成”，也不读取今日任务缓存统计。触达日期与人数由外部接口计算。
@@ -509,7 +512,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 
 ## 保险技能清单加入跟踪
 
-- `Customer.traced` 原样接收名单接口的数值状态，在经营视角的保险分类技能中显示加入入口；0 可加入，1 显示禁用的“已加入跟踪”，缺失或未知状态不按 0 处理。其他产品、客户视角和完成清单不增加该操作。
+- 经营视角的保险分类技能中，仅当登录 SAP 用户 ID 精确命中 `console/public/env-grey-control.js` 的 `wealthInsuranceJoinTrackingUsers`，才显示加入跟踪按钮。配置填写字符串 ID 并保留前导零。名单为空、缺失或格式错误时隐藏按钮，不支持通配符，修改部署配置后重新加载页面生效。`Customer.traced` 原样接收名单接口状态，0 可加入，1 显示禁用的“已加入跟踪”，缺失或未知状态不能提交。其他产品、客户视角和完成清单不增加该操作。
 - `InsuranceTracking/JoinTracking.tsx` 按客户姓名展示加入弹窗，资产从客户指标的资产／AUM 字段读取，缺失显示占位；客户姓名与资产各自标签和值同一行，超长省略并提供完整 title；各表单标题加粗，保险计划隐藏重复的“最多可输入1000字”默认提示但保留计数及超限校验，接触计划无“可按需添加”说明；弹窗挂载到工作台根节点，避免执行列的紧凑按钮样式穿透。
 - `ContactPlansEditor.tsx` 独立维护多条接触计划，使用 Form.List 稳定 key 支持新增、删除与单条校验；每条按序号／删除、日期／触达方式、安排／文本框三层排列，各标签与控件横排，窄屏再换行；安排输入区随内容增高，保持 1000 字校验与计数；“触达方式”统一为 0 企微、1 招乎、2 电访、3 面访。保险计划必填，接触计划可按需添加；已添加的计划日期、方式和安排完整校验，所有文本域最多 1000 字。
 - 加入使用 POST `/agent/workspace/cust-trace/batch-create`，`items` 单条携带 sapId、请求二级 bbkId、custUid、客户归属一级 custBbkOrgId（从原名单 bbkOrgId 直传）、custName、原始 aum、skillId、skillName、原清单经营方案 filename、bxPlan、数值 custIntention、原清单 touched（缺失默认 0），以及 type=0 的 extList（touchPlan/touchType/touchDate）。code=200 后检查 successCount/skipCount；已存在时提示已在跟踪中，不伪造新条目。

@@ -617,6 +617,7 @@ export async function fetchTodayCustomers(
   const uniqueTasks = [...new Map(tasks.map((t) => [t.skillId, t])).values()];
   if (view === "customer") {
     return fetchCustomerViewCustomers(uniqueTasks, sapId, {
+      ...options,
       touched: TOUCHED_ALL,
     });
   }
@@ -701,10 +702,10 @@ export async function fetchDoneCustomers(
 async function fetchCustomerViewCustomers(
   tasks: TodayTaskRef[],
   sapId?: string,
-  opts: { touched?: number; done?: boolean } = {},
+  opts: NameListRequestOptions & { touched?: number; done?: boolean } = {},
 ): Promise<CustomerListResult> {
   const sceneBySkill = new Map(tasks.map((t) => [t.skillId, t]));
-  const response = await fetchNameList(tasks, sapId, opts.touched);
+  const response = await fetchNameList(tasks, sapId, opts.touched, opts);
   const customers = response.items.map((item) => {
     const skillList = item.skillList ?? [];
     const skillIds = [...new Set(skillList.map((s) => s.skillId))];
