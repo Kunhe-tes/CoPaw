@@ -359,12 +359,12 @@ async def test_swe_callback_client_keeps_http_rejection_retryable(
         )
 
 
-def test_scheduler_app_lifespan_wires_scheduler_loop() -> None:
+def test_scheduler_app_lifespan_wires_capacity_loop() -> None:
     source = inspect.getsource(scheduler_app.lifespan)
 
-    assert "cron-scheduler-service" in source
+    assert "cron-capacity-service" in source
     assert "run_loop" in source
-    assert "cron_scheduling_runtime_enabled" in source
+    assert "managed_cron_worker" in source
 
 
 def test_scheduler_runtime_config_ignores_non_scheduler_stale_env(
@@ -1874,7 +1874,8 @@ async def test_worker_strategy_adjusts_by_terminal_error_rate() -> None:
     ],
 )
 def test_worker_error_rate_intervals_are_left_closed_and_right_open(
-    rate, expected
+    rate,
+    expected,
 ):
     from scheduler.app.services.cron.scheduling_service import (
         _match_error_rate_rule,

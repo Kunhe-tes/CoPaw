@@ -106,6 +106,19 @@ def complete_test_schema():
     db.conn.executescript("""
         ALTER TABLE swe_cron_dispatch_scope_leases ADD COLUMN locked_at TEXT;
         ALTER TABLE swe_cron_dispatch_scope_leases ADD COLUMN heartbeat_at TEXT;
+        ALTER TABLE swe_cron_dependencies ADD COLUMN last_trial_at TEXT;
+        ALTER TABLE swe_cron_dependencies ADD COLUMN last_trial_ok INTEGER;
+        ALTER TABLE swe_cron_dependencies ADD COLUMN last_trial_text TEXT;
+        ALTER TABLE swe_cron_dependencies ADD COLUMN created_by TEXT;
+        ALTER TABLE swe_cron_dependencies ADD COLUMN created_at TEXT;
+        ALTER TABLE swe_cron_dependencies ADD COLUMN updated_by TEXT;
+        ALTER TABLE swe_cron_dependencies ADD COLUMN updated_at TEXT;
+        CREATE TABLE swe_cron_dependency_checks (
+            check_id TEXT, source_id TEXT, tenant_id TEXT, agent_id TEXT, job_id TEXT,
+            batch_id TEXT, execution_id TEXT, receipt_id TEXT, dependency_id TEXT,
+            dependency_version INTEGER, source TEXT, checked_at TEXT, ready INTEGER,
+            http_status INTEGER, latency_ms INTEGER, reason TEXT, response_digest TEXT
+        );
         CREATE TABLE swe_cron_dispatch_model_worker_policy (
             source_id TEXT, provider_id TEXT, model_id TEXT, default_strategy_id TEXT,
             strategy_schedule TEXT, enabled INTEGER
@@ -146,6 +159,7 @@ def complete_test_schema():
     ("table", "column"),
     [
         ("swe_cron_execution_runs", "provider_id"),
+        ("swe_cron_execution_runs", "dispatch_sort_complete"),
         ("swe_cron_job_states", "batch_follow_level"),
         ("swe_cron_job_states", "batch_follow_updated_at"),
         ("swe_cron_job_states", "batch_follow_updated_by"),
@@ -164,6 +178,7 @@ async def test_schema_check_is_read_only_and_validates_columns_not_just_tables(
     try:
         await assert_managed_schema_ready(db)
         assert db.writes == 0
+        db.conn.execute("DROP INDEX idx_managed_execution_candidate_sort")
         db.conn.execute(
             f"ALTER TABLE {table} DROP COLUMN {column}",
         )
@@ -215,7 +230,6 @@ async def test_existing_database_lifecycle_closes_even_when_app_body_raises(
     monkeypatch.setattr(_app, "DB_HOST", "test-db")
     monkeypatch.setattr(_app, "init_db_connection", AsyncMock())
     monkeypatch.setattr(_app, "close_db_connection", close)
-    monkeypatch.setattr(_app, "cron_scheduling_runtime_enabled", lambda: False)
     monkeypatch.setattr(_app, "prepare_managed_runtime", AsyncMock())
     with pytest.raises(RuntimeError, match="request body failed"):
         async with _app.lifespan(FastAPI()):
@@ -224,43 +238,45 @@ async def test_existing_database_lifecycle_closes_even_when_app_body_raises(
 
 
 @pytest.mark.asyncio
-async def test_accounting_is_ready_before_old_loop_can_claim(monkeypatch):
+async def test_managed_feedback_is_ready_before_capacity_loop(monkeypatch):
     from unittest.mock import AsyncMock
     from scheduler.app import _app
     from scheduler.app.services.cron import capacity_claim
     from scheduler.app.services.cron.managed import runtime
 
     db = complete_test_schema()
-    old_started = asyncio.Event()
+    db.conn.execute("DROP TABLE swe_cron_dispatch_intents")
+    capacity_started = asyncio.Event()
 
-    class Legacy:
+    class CapacityService:
         def bind_managed_feedback(self, feedback):
             self.feedback = feedback
 
         async def run_loop(self, *, stop_event, interval_seconds=2):
             assert capacity_claim.MANAGED_CAPACITY_ACCOUNTING
             assert self.feedback is not None
-            old_started.set()
+            capacity_started.set()
             await stop_event.wait()
 
-    legacy = Legacy()
+    capacity = CapacityService()
     monkeypatch.setattr(capacity_claim, "MANAGED_CAPACITY_ACCOUNTING", False)
     monkeypatch.setattr(_app, "DB_HOST", "test-db")
     monkeypatch.setattr(_app, "init_db_connection", AsyncMock(return_value=db))
     monkeypatch.setattr(_app, "close_db_connection", AsyncMock())
-    monkeypatch.setattr(_app, "cron_scheduling_runtime_enabled", lambda: True)
-    monkeypatch.setattr(_app, "assert_run_state_schema_ready", AsyncMock())
-    monkeypatch.setattr(_app, "initialize_missing_controls", AsyncMock())
-    monkeypatch.setattr(_app, "get_cron_scheduling_service", lambda: legacy)
+    monkeypatch.setattr(_app, "get_cron_scheduling_service", lambda: capacity)
     monkeypatch.setattr(runtime, "get_db_connection", lambda: db)
-    monkeypatch.setattr(runtime, "get_cron_scheduling_service", lambda: legacy)
+    monkeypatch.setattr(
+        runtime,
+        "get_cron_scheduling_service",
+        lambda: capacity,
+    )
     monkeypatch.setenv("SCHEDULER_SWE_API_BASE_URL", "http://swe")
     monkeypatch.setenv("SWE_CRON_SCHEDULER_BASE_URL", "http://platform")
     monkeypatch.setenv("SWE_SERVER_DOMAIN", "http://gateway")
     app = FastAPI()
     try:
         async with _app.application_lifespan(app):
-            await asyncio.wait_for(old_started.wait(), 2)
+            await asyncio.wait_for(capacity_started.wait(), 2)
             assert app.state.managed_cron_runtime_ready
             assert (
                 app.state.managed_cron_worker.dispatcher.capacity is not None

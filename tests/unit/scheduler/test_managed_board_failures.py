@@ -46,8 +46,14 @@ def duplicate_batch(
     error_type=None,
 ):
     def copy(table):
+        columns = ",".join(
+            row["name"]
+            for row in db.conn.execute(f"PRAGMA table_info({table})")
+        )
         return dict(
-            db.conn.execute(f"SELECT * FROM {table} LIMIT 1").fetchone(),
+            db.conn.execute(
+                f"SELECT {columns} FROM {table} LIMIT 1",
+            ).fetchone(),
         )
 
     def insert(table, row):

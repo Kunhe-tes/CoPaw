@@ -23,14 +23,7 @@ from ..config.constant import (
     get_scheduler_database_config,
 )
 from .routers import api_router
-from .services.cron.scheduling_service import (
-    cron_scheduling_runtime_enabled,
-    get_cron_scheduling_service,
-)
-from .services.cron.batch_run_state import (
-    assert_run_state_schema_ready,
-    initialize_missing_controls,
-)
+from .services.cron.scheduling_service import get_cron_scheduling_service
 from .services.cron.managed.runtime import (
     managed_lifespan,
     prepare_managed_runtime,
@@ -53,10 +46,7 @@ async def lifespan(fastapi_app: FastAPI):
     db_initialized = False
     if DB_HOST:
         try:
-            db = await init_db_connection(get_scheduler_database_config())
-            if cron_scheduling_runtime_enabled():
-                await assert_run_state_schema_ready(db)
-                await initialize_missing_controls(db)
+            await init_db_connection(get_scheduler_database_config())
             db_initialized = True
             logger.info("Scheduler database initialized successfully")
         except Exception as exc:  # pylint: disable=broad-except
@@ -66,28 +56,32 @@ async def lifespan(fastapi_app: FastAPI):
             "Database not configured " "(SCHEDULER_DB_HOST not set)",
         )
 
-    # 新占位合并统计先于旧循环启动，避免重启时旧领取忽略已有新执行。
+    # 容量循环启动前必须已绑定新版执行反馈。
     await prepare_managed_runtime(fastapi_app)
 
     scheduler_stop_event: asyncio.Event | None = None
     scheduler_task: asyncio.Task | None = None
-    if db_initialized and cron_scheduling_runtime_enabled():
+    if (
+        db_initialized
+        and getattr(
+            fastapi_app.state,
+            "managed_cron_worker",
+            None,
+        )
+        is not None
+    ):
         scheduler_stop_event = asyncio.Event()
         scheduler_task = asyncio.create_task(
             get_cron_scheduling_service().run_loop(
                 stop_event=scheduler_stop_event,
             ),
-            name="cron-scheduler-service",
+            name="cron-capacity-service",
         )
         fastapi_app.state.scheduler_task = scheduler_task
         fastapi_app.state.scheduler_stop_event = scheduler_stop_event
-        logger.info("Cron Scheduler loop started")
-    elif DB_HOST and not db_initialized and cron_scheduling_runtime_enabled():
-        logger.warning(
-            "Cron Scheduler loop disabled because database initialization failed",
-        )
+        logger.info("新版模型池容量调整循环已启动")
     else:
-        logger.info("Cron Scheduler loop disabled")
+        logger.info("新版模型池容量调整循环未启动")
 
     try:
         yield
@@ -97,15 +91,18 @@ async def lifespan(fastapi_app: FastAPI):
                 if scheduler_stop_event is not None:
                     scheduler_stop_event.set()
                 await asyncio.wait_for(scheduler_task, timeout=10)
-                logger.info("Cron Scheduler loop stopped")
+                logger.info("模型池容量调整循环已停止")
             except asyncio.TimeoutError:
                 scheduler_task.cancel()
                 await asyncio.gather(scheduler_task, return_exceptions=True)
-                logger.warning("Cron Scheduler loop cancelled")
+                logger.warning("模型池容量调整循环已取消")
             except asyncio.CancelledError:
-                logger.info("旧调度循环此前已取消，继续关闭共库连接")
+                logger.info("容量调整循环此前已取消，继续关闭共库连接")
             except Exception as exc:  # pylint: disable=broad-except
-                logger.warning("Failed to stop Cron Scheduler loop: %s", exc)
+                logger.warning(
+                    "容量调整循环停止未确认 error_type=%s",
+                    type(exc).__name__,
+                )
 
         await _close_database()
 
@@ -126,7 +123,7 @@ async def _close_database():
 
 @asynccontextmanager
 async def application_lifespan(fastapi_app: FastAPI):
-    """共用已有数据库生命周期，新后台先停止，随后关闭旧循环和连接池。"""
+    """共用数据库生命周期，先停止派发和容量调整，再关闭连接池。"""
     async with lifespan(fastapi_app):
         async with managed_lifespan(fastapi_app):
             async with system_lifespan(fastapi_app):

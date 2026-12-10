@@ -4,9 +4,11 @@
 import asyncio
 import json
 import logging
+from collections import Counter
 from contextlib import asynccontextmanager
 from functools import partial
 from time import monotonic
+from uuid import uuid4
 
 from .dispatcher import ExecutionDispatcher
 from .temp_queue import recover_pushes, sweep_cleared
@@ -21,7 +23,7 @@ from .operations import IDENTITY_FIELDS, JOURNAL, utc_now
 from .work_query import ManagedWorkQuery
 from .auto_pause import AutoPauseController
 from .settlement import ExecutionSettlement
-from .run_accounting import occupied_run_sql
+from .run_accounting import ModelWork, occupied_run_sql
 from .async_batch_delete import AsyncBatchDelete
 from .daily_retry_service import DailyFailureRetry
 from .auto_retry import AutoBatchRetry
@@ -33,6 +35,24 @@ from .dependency_worker import DependencyWorker
 logger = logging.getLogger(__name__)
 MANAGED_RECOVERY_LIMIT_MAX = 200
 MANAGED_DISPATCH_BUDGET_DEFAULT = 5
+INVALIDATION_INTERVAL_SECONDS = 10
+INVALIDATION_PAGE_LIMIT = 16
+
+
+def _scan_log(scan_id, phase, *, scope=None, level=logging.INFO, **fields):
+    if logger.isEnabledFor(level):
+        values = {**(scope or {}), **fields}
+        logger.log(
+            level,
+            "managed_dispatch_scan scan_id=%s phase=%s %s",
+            scan_id,
+            phase,
+            " ".join(f"{key}={value}" for key, value in values.items()),
+        )
+
+
+def _elapsed_ms(started):
+    return int((monotonic() - started) * 1000)
 
 
 @asynccontextmanager
@@ -113,6 +133,10 @@ class ManagedRecoveryWorker:
 
     async def tick(self):
         """执行一次恢复巡检，分开报告各类已有工作的处理数量。"""
+        async with _model_deliveries() as deliveries:
+            return await self._tick(deliveries)
+
+    async def _tick(self, deliveries):
         rechecks = (
             (self._isolated("rechecks", self.rechecks.tick),)
             if self.rechecks
@@ -137,11 +161,14 @@ class ManagedRecoveryWorker:
                     self.dependencies.expire_due,
                 ),
                 self._isolated("dependencies", self.dependencies.tick),
-                self._isolated("dispatched", self._dispatch),
                 self._isolated("direct_dispatched", self._dispatch_direct),
                 self._isolated("recovered", self._recover),
                 self._isolated("daily_failure_retry", self.daily_retry.tick),
                 self._isolated("temp_queue", self._temp_queue),
+                *(
+                    self._isolated(name, lane)
+                    for name, lane, _ in self._model_lanes(deliveries)
+                ),
                 *rechecks,
             ),
         )
@@ -240,100 +267,309 @@ class ManagedRecoveryWorker:
             return await self._scan_model_pools(deliveries)
 
     async def _scan_model_pools(self, deliveries):
+        scan_id = uuid4().hex
+        started = monotonic()
+        totals = Counter()
         checked = 0
-        for scope in await self.work.scopes():
-            try:
-                checked += await self._dispatch_scope(scope, deliveries)
-            except Exception as exc:
-                logger.warning(
-                    "模型池本轮未完成，其他池继续 source_id=%s provider_id=%s model_id=%s error_type=%s",
-                    scope["source_id"],
-                    scope["provider_id"],
-                    scope["model_id"],
-                    type(exc).__name__,
-                )
-        return checked
+        result = "error"
+        _scan_log(scan_id, "sweep_start")
+        try:
+            scopes = await self.work.scopes()
+            _scan_log(
+                scan_id,
+                "find_pools",
+                pools=len(scopes),
+                elapsed_ms=_elapsed_ms(started),
+            )
+            for scope in scopes:
+                totals["pools"] += 1
+                try:
+                    checked += await self._dispatch_scope(
+                        scope,
+                        deliveries,
+                        scan_id=scan_id,
+                        totals=totals,
+                    )
+                except Exception as exc:
+                    totals["failed_pools"] += 1
+                    if self.dispatcher.capacity is None:
+                        _scan_log(
+                            scan_id,
+                            "pool_failure",
+                            scope=scope,
+                            level=logging.WARNING,
+                            error_type=type(exc).__name__,
+                        )
+            result = "partial_error" if totals["failed_pools"] else "complete"
+            return checked
+        except asyncio.CancelledError:
+            result = "cancelled"
+            raise
+        finally:
+            _scan_log(
+                scan_id,
+                "sweep_end",
+                result=result,
+                pools=totals["pools"],
+                failed_pools=totals["failed_pools"],
+                pages=totals["pages"],
+                checked=totals["checked"],
+                claimed=totals["claimed"],
+                budget_reached_pools=totals["budget_reached"],
+                elapsed_ms=_elapsed_ms(started),
+            )
 
     def _submit_delivery(self, deliveries, execution_id, deliver):
         task = asyncio.create_task(self._isolated("model_delivery", deliver))
         deliveries[execution_id] = task
         task.add_done_callback(lambda _: deliveries.pop(execution_id, None))
 
-    async def _dispatch_scope(self, scope, deliveries):
+    async def _dispatch_scope(
+        self,
+        scope,
+        deliveries,
+        *,
+        scan_id=None,
+        totals=None,
+    ):
         capacity = self.dispatcher.capacity
         if capacity is None:
             rows = await self._execution_rows(running=False, scope=scope)
             for row in rows:
-                await self.dispatcher.dispatch_registered(row["execution_id"])
+                await self.dispatcher.dispatch_registered(
+                    row["execution_id"],
+                    model_work=ModelWork.REFILL,
+                )
+            if totals is not None:
+                totals["checked"] += len(rows)
             return len(rows)
-        permit = await capacity.prepare(scope)
-        if permit is None:
-            return 0
-        quota_slots = await capacity.quota_slots(self.db, permit)
-        full_parents = {
-            parent for parent, slots in quota_slots.items() if slots <= 0
-        }
-        with_parent = bool(quota_slots)
-        pool_full = False
-        attempted = set()
-        checked = 0
-        deadline = monotonic() + self.dispatch_budget_seconds
-        while monotonic() < deadline:
-            # 配额路径保留较大的候选页，减少满额父任务积压导致的回查。
-            page_size = (
-                MANAGED_RECOVERY_LIMIT_MAX if with_parent else self.limit
-            )
-            rows = await self.work.rows(
-                running=False,
+
+        scan_id = scan_id or uuid4().hex
+        counts = Counter()
+        started = monotonic()
+        scan_started = deadline = None
+        stage, stage_started = "capacity", started
+        result = "error"
+        _scan_log(
+            scan_id,
+            "pool_start",
+            scope=scope,
+            budget_ms=self.dispatch_budget_seconds * 1000,
+        )
+
+        def submit(execution_id, deliver):
+            self._submit_delivery(deliveries, execution_id, deliver)
+            counts["claimed"] += 1
+
+        try:
+            permit = await capacity.prepare(scope)
+            _scan_log(
+                scan_id,
+                stage,
                 scope=scope,
-                full_parents=full_parents,
-                attempted=attempted,
-                limit=page_size,
-                with_parent=with_parent and not pool_full,
-                pool_full=pool_full,
+                result="ready" if permit is not None else "lease_unavailable",
+                elapsed_ms=_elapsed_ms(stage_started),
             )
-            for row in rows:
-                if monotonic() >= deadline:
-                    return checked
-                execution_id = row["execution_id"]
-                attempted.add(execution_id)
-                if execution_id in deliveries or _parent_quota_reached(
-                    row,
-                    full_parents,
-                ):
-                    continue
-                try:
-                    await self.dispatcher.dispatch_registered(
-                        execution_id,
-                        capacity_permit=permit,
-                        report_capacity=True,
-                        submit_delivery=partial(
-                            self._submit_delivery,
-                            deliveries,
-                            execution_id,
-                        ),
-                    )
-                except ModelPoolFull:
-                    # 满池时仍需投递已有占位并清理失效工作。
-                    pool_full = True
-                    break
-                except BatchWorkerQuotaReached as exc:
-                    full_parents.add(exc.parent)
-                    if not with_parent:
-                        with_parent = True
+            if permit is None:
+                result = "lease_unavailable"
+                return 0
+
+            stage, stage_started = "parent_quota", monotonic()
+            quota_slots = await capacity.quota_slots(self.db, permit)
+            full_parents = {
+                parent for parent, slots in quota_slots.items() if slots <= 0
+            }
+            _scan_log(
+                scan_id,
+                stage,
+                scope=scope,
+                parents=len(quota_slots),
+                full_parents=len(full_parents),
+                elapsed_ms=_elapsed_ms(stage_started),
+            )
+            with_parent = bool(quota_slots)
+            pool_full = False
+            attempted = set()
+            scan_started = monotonic()
+            deadline = scan_started + self.dispatch_budget_seconds
+            while monotonic() < deadline:
+                # 配额路径保留较大的候选页，减少满额父任务积压导致的回查。
+                page_size = (
+                    MANAGED_RECOVERY_LIMIT_MAX if with_parent else self.limit
+                )
+                counts["pages"] += 1
+                stage, stage_started = "candidate_page", monotonic()
+                rows = await self.work.rows(
+                    running=False,
+                    scope=scope,
+                    full_parents=full_parents,
+                    attempted=attempted,
+                    limit=page_size,
+                    with_parent=with_parent,
+                )
+                query_ms = _elapsed_ms(stage_started)
+                stage, stage_started = "page_claims", monotonic()
+                before = counts.copy()
+                page_result = "next_page"
+                for row in rows:
+                    if monotonic() >= deadline:
+                        page_result = "budget_reached"
                         break
+                    execution_id = row["execution_id"]
+                    attempted.add(execution_id)
+                    if execution_id in deliveries:
+                        counts["inflight_skipped"] += 1
+                        continue
+                    if _parent_quota_reached(row, full_parents):
+                        counts["quota_blocked"] += 1
+                        continue
+                    try:
+                        claim = await self.dispatcher.dispatch_registered(
+                            execution_id,
+                            capacity_permit=permit,
+                            report_capacity=True,
+                            submit_delivery=partial(submit, execution_id),
+                            model_work=ModelWork.REFILL,
+                        )
+                    except ModelPoolFull:
+                        pool_full = True
+                        page_result = "pool_full"
+                        break
+                    except BatchWorkerQuotaReached as exc:
+                        full_parents.add(exc.parent)
+                        counts["quota_blocked"] += 1
+                        if not with_parent:
+                            with_parent = True
+                            page_result = "quota_filter_enabled"
+                            break
+                    else:
+                        counts["checked"] += 1
+                        if claim and claim.get("model_pool_filled"):
+                            pool_full = True
+                            page_result = "pool_full"
+                            break
                 else:
-                    checked += 1
-            else:
-                if len(rows) < page_size:
+                    if len(rows) < page_size:
+                        page_result = "candidates_exhausted"
+                _scan_log(
+                    scan_id,
+                    "candidate_page",
+                    scope=scope,
+                    page=counts["pages"],
+                    result=page_result,
+                    page_size=page_size,
+                    candidates=len(rows),
+                    query_ms=query_ms,
+                    claim_ms=_elapsed_ms(stage_started),
+                    claimed=counts["claimed"] - before["claimed"],
+                    checked=counts["checked"] - before["checked"],
+                    inflight_skipped=counts["inflight_skipped"]
+                    - before["inflight_skipped"],
+                    quota_blocked=counts["quota_blocked"]
+                    - before["quota_blocked"],
+                )
+                if page_result in {
+                    "pool_full",
+                    "candidates_exhausted",
+                    "budget_reached",
+                }:
                     break
-        return checked
+            result = "pool_full" if pool_full else "candidates_exhausted"
+            return counts["checked"]
+        except asyncio.CancelledError:
+            result = "cancelled"
+            raise
+        except Exception as exc:
+            _scan_log(
+                scan_id,
+                "pool_failure",
+                scope=scope,
+                level=logging.WARNING,
+                stage=stage,
+                page=counts["pages"],
+                error_type=type(exc).__name__,
+                elapsed_ms=_elapsed_ms(stage_started),
+            )
+            raise
+        finally:
+            finished = monotonic()
+            budget_reached = deadline is not None and finished >= deadline
+            if budget_reached and result in {
+                "pool_full",
+                "candidates_exhausted",
+            }:
+                result = "budget_reached"
+            counts["budget_reached"] = int(budget_reached)
+            if totals is not None:
+                totals.update(counts)
+            _scan_log(
+                scan_id,
+                "pool_end",
+                scope=scope,
+                result=result,
+                pages=counts["pages"],
+                checked=counts["checked"],
+                claimed=counts["claimed"],
+                quota_blocked=counts["quota_blocked"],
+                inflight_skipped=counts["inflight_skipped"],
+                elapsed_ms=int((finished - started) * 1000),
+                scan_ms=(
+                    int((finished - scan_started) * 1000)
+                    if scan_started is not None
+                    else 0
+                ),
+                budget_ms=self.dispatch_budget_seconds * 1000,
+                budget_reached=budget_reached,
+                over_budget_ms=(
+                    int(max(0, finished - deadline) * 1000)
+                    if deadline is not None
+                    else 0
+                ),
+            )
 
     async def _recover(self):
         rows = await self._execution_rows(running=True)
         for row in rows:
             await self.dispatcher.recover_registered(row["execution_id"])
         return len(rows)
+
+    async def _maintain_model_runs(self, deliveries, model_work):
+        started = monotonic()
+        limit = (
+            min(self.limit, INVALIDATION_PAGE_LIMIT)
+            if model_work is ModelWork.INVALIDATED
+            else self.limit
+        )
+        rows = await self.work.rows(
+            running=False,
+            model_work=model_work,
+            limit=limit,
+            attempted=tuple(deliveries),
+        )
+        claimed = 0
+
+        def submit(execution_id, deliver):
+            nonlocal claimed
+            self._submit_delivery(deliveries, execution_id, deliver)
+            claimed += 1
+
+        for row in rows:
+            execution_id = row["execution_id"]
+            if execution_id not in deliveries:
+                await self.dispatcher.dispatch_registered(
+                    execution_id,
+                    submit_delivery=partial(submit, execution_id),
+                    model_work=model_work,
+                )
+        if rows:
+            logger.info(
+                "managed_dispatch_maintenance work=%s candidates=%s claimed=%s elapsed_ms=%s",
+                model_work.value,
+                len(rows),
+                claimed,
+                _elapsed_ms(started),
+            )
+        return claimed
 
     async def _dispatch_direct(self):
         rows = await self.work.rows(running=False, direct=True)
@@ -392,17 +628,49 @@ class ManagedRecoveryWorker:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    def _model_lanes(self, deliveries):
+        return (
+            ("dispatched", partial(self._scan_model_pools, deliveries), 0),
+            (
+                "model_redelivery",
+                partial(
+                    self._maintain_model_runs,
+                    deliveries,
+                    ModelWork.REDELIVERY,
+                ),
+                0,
+            ),
+            (
+                "model_invalidation",
+                partial(
+                    self._maintain_model_runs,
+                    deliveries,
+                    ModelWork.INVALIDATED,
+                ),
+                INVALIDATION_INTERVAL_SECONDS,
+            ),
+        )
+
     async def _run_model_dispatch(self, stop_event, interval):
         async with _model_deliveries() as deliveries:
+            await asyncio.gather(
+                *(
+                    self._run_lane(
+                        lane,
+                        stop_event,
+                        max(interval, minimum_interval),
+                        name=name,
+                    )
+                    for name, lane, minimum_interval in self._model_lanes(
+                        deliveries,
+                    )
+                ),
+            )
 
-            async def scan_model_pools():
-                return await self._scan_model_pools(deliveries)
-
-            await self._run_lane(scan_model_pools, stop_event, interval)
-
-    async def _run_lane(self, lane, stop_event, interval):
+    async def _run_lane(self, lane, stop_event, interval, *, name=None):
+        name = name or lane.__name__
         while not stop_event.is_set():
-            await self._isolated(lane.__name__, lane)
+            await self._isolated(name, lane)
             try:
                 await asyncio.wait_for(stop_event.wait(), timeout=interval)
             except asyncio.TimeoutError:

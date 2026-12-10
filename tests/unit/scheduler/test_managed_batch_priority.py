@@ -84,13 +84,57 @@ async def batch(setup, name, second):
 @pytest.mark.asyncio
 async def test_earlier_batch_members_precede_later_batch_first_member(
     callback_setup,
+    monkeypatch,
 ):
     db = callback_setup[0]
     first = await batch(callback_setup, "A", 0)
     second = await batch(callback_setup, "B", 1)
-    rows = await ManagedWorkQuery(db, 200).rows(running=False, scope=SCOPE)
     assert len(first) > 1
-    assert [row["execution_id"] for row in rows] == first + second
+    assert (
+        db.conn.execute(
+            "SELECT dispatch_sort_complete FROM swe_cron_execution_runs WHERE execution_id=?",
+            (first[0],),
+        ).fetchone()[0]
+        == 1
+    )
+    original_fetch = db.fetch_all
+    queries = []
+
+    async def tracked(sql, params=None):
+        queries.append(sql)
+        return await original_fetch(sql, params)
+
+    monkeypatch.setattr(db, "fetch_all", tracked)
+    work = ManagedWorkQuery(db, 2)
+    rows = await work.rows(running=False, scope=SCOPE)
+    assert [row["execution_id"] for row in rows] == first[:2]
+    assert (
+        "JOIN_PREFIX(r) INDEX(r idx_managed_execution_candidate_sort)"
+        in queries[0]
+    )
+    assert "r.dispatch_sort_complete=1" in queries[0]
+    assert "r.dispatch_sort_complete=0" not in queries[0]
+    assert "fallback_page" not in queries[0]
+    rows = await work.rows(running=False, scope=SCOPE, attempted=first[:2])
+    assert [row["execution_id"] for row in rows] == (first + second)[2:4]
+
+
+@pytest.mark.asyncio
+async def test_pool_scan_ignores_runs_missing_sort_keys(callback_setup):
+    db = callback_setup[0]
+    executions = await batch(callback_setup, "missing-sort", 0)
+    work = ManagedWorkQuery(db, 2)
+    assert await work.scopes() == [SCOPE]
+    assert [row["execution_id"] for row in await work.rows(running=False)][
+        :1
+    ] == executions[:1]
+
+    db.conn.execute(
+        "UPDATE swe_cron_execution_runs SET dispatch_meta_json="
+        "JSON_REMOVE(dispatch_meta_json,'$.batch_queue_order')",
+    )
+    assert await work.scopes() == []
+    assert await work.rows(running=False, scope=SCOPE) == []
 
 
 @pytest.mark.asyncio
