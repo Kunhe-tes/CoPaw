@@ -93,13 +93,17 @@ it("移除客户按约定提交客户经理、客户和原因对象", async () =
   );
   expect(options?.method).toBe("POST");
   expect(JSON.parse(String(options?.body))).toEqual({
-    sapId: "0001",
-    sapName: "张经理",
-    bbkId: "100",
-    custUid: "CUST-001",
-    custName: "赵雅琴",
-    reasonType: "recently_contacted",
-    reasonName: "近期联系过",
+    list: [
+      {
+        sapId: "0001",
+        sapName: "张经理",
+        bbkId: "100",
+        custUid: "CUST-001",
+        custName: "赵雅琴",
+        reasonType: "recently_contacted",
+        reasonName: "近期联系过",
+      },
+    ],
   });
 });
 

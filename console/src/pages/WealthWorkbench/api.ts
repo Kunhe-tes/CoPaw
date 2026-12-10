@@ -375,18 +375,22 @@ export async function removeCustomer(
     {
       method: "POST",
       body: JSON.stringify({
-        sapId: getUserId(),
-        sapName: context.userName ?? "",
-        bbkId: context.bbk ?? DEFAULT_BBK_ID,
-        custUid: input.custUid,
-        custName: input.custName,
-        reasonType: input.reasonType,
-        reasonName: input.reasonName,
+        list: [
+          {
+            sapId: getUserId(),
+            sapName: context.userName ?? "",
+            bbkId: context.bbk ?? DEFAULT_BBK_ID,
+            custUid: input.custUid,
+            custName: input.custName,
+            reasonType: input.reasonType,
+            reasonName: input.reasonName,
+          },
+        ],
       }),
     },
   );
   if (String(payload.code) !== "200" || payload.data !== true) {
-    throw new Error(`客户移除接口返回失败：${payload.code}`);
+    throw new Error(`客户移除失败，请稍后再试`);
   }
   return true;
 }

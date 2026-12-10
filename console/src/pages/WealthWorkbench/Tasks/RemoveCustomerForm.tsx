@@ -85,9 +85,6 @@ export function RemoveCustomerForm({
           <small>{customReason.length}/100</small>
         </label>
       )}
-      <p className={styles.removeCustomerHint}>
-        移除后，系统会自动从后续名单补一位客户进来。
-      </p>
     </div>
   );
 }
