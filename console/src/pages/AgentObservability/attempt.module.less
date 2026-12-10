@@ -22,9 +22,10 @@
   display: flex;
   gap: 0;
   align-items: stretch;
+  min-height: 510px;
   background: #fff;
   border: 1px solid #e1e7ef;
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
 }
 .timeline {
@@ -62,7 +63,7 @@
   border-radius: 4px;
 }
 .row {
-  min-height: 36px;
+  min-height: 48px;
   align-items: center;
   border-bottom: 1px solid #edf0f4;
   cursor: pointer;
@@ -154,10 +155,19 @@
   border-radius: 4px;
 }
 .inspector {
-  flex: 0 0 324px;
+  flex: 0 0 min(34%, 420px);
   border-left: 1px solid #e1e7ef;
   max-height: calc(min(600px, 62vh) + 72px);
   overflow: auto;
+  :global(.ant-tabs-nav) {
+    margin-bottom: 12px;
+  }
+  :global(.ant-tabs-tab) {
+    padding: 9px 5px;
+  }
+  :global(.ant-tabs-tab-btn) {
+    font-size: 12px;
+  }
 }
 .inlineOverview {
   border-top: 1px solid #e1e7ef;

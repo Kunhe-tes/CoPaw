@@ -476,6 +476,14 @@ export default function AttemptView({
     return () => observer.disconnect();
   }, []);
   useEffect(() => {
+    if (initialLoading || target || linkedSpan || selected || !spans.length)
+      return;
+    const initialSpan = spans.find((span) => span.span_type === "LLM");
+    if (!initialSpan) return;
+    setSelected(initialSpan.span_id);
+    setTab("details");
+  }, [initialLoading, linkedSpan, selected, spans, target]);
+  useEffect(() => {
     const version = ++generation.current;
     pageRequest.current = null;
     setPageState({ spans: [], cursor: null, boundaryId: null });
@@ -778,15 +786,22 @@ export default function AttemptView({
         items={[
           { key: "details", label: "详情" },
           ...(selectedSpan.span_type === "LLM"
-            ? [{ key: "model-io", label: "模型输入输出" }]
+            ? [
+                {
+                  key: "model-io",
+                  label: <span title="模型输入输出">输入输出</span>,
+                },
+              ]
             : []),
           ...(selectedSpan.span_type === "Tool"
-            ? [{ key: "tool-io", label: "工具输入输出" }]
+            ? [
+                {
+                  key: "tool-io",
+                  label: <span title="工具输入输出">输入输出</span>,
+                },
+              ]
             : []),
-          { key: "evidence", label: "正文证据" },
-          { key: "events", label: "事件与关联" },
-          { key: "run-events", label: "Run 事件" },
-          { key: "assets", label: "资产" },
+          { key: "evidence", label: <span title="正文证据">证据</span> },
         ]}
       />
       {tab === "details" ? (
@@ -950,14 +965,6 @@ export default function AttemptView({
           spanId={selectedSpan.span_id}
           sourceKey={sourceKey}
         />
-      ) : tab === "run-events" ? (
-        <SpanRecords
-          runId={runId}
-          spanId={undefined}
-          sourceKey={sourceKey}
-          tab="events"
-          active
-        />
       ) : tab === "evidence" ? (
         <SpanEvidence
           runId={runId}
@@ -965,15 +972,7 @@ export default function AttemptView({
           sourceKey={sourceKey}
           active
         />
-      ) : (
-        <SpanRecords
-          runId={runId}
-          spanId={selectedSpan.span_id}
-          sourceKey={sourceKey}
-          tab={tab === "assets" ? "assets" : "events"}
-          active
-        />
-      )}
+      ) : null}
     </>
   ) : (
     <>

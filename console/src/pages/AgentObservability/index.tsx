@@ -317,6 +317,9 @@ function ObservabilityView({
       )}
       <div className={styles.sectionHead}>
         <div>
+          <div className={styles.eyebrow}>
+            {runId ? "RUN DETAIL · EXECUTION TRACE" : "EXECUTION EXPLORER"}
+          </div>
           <h1>{runId ? "Run 执行详情" : "执行记录"}</h1>
           {detail && (
             <p className={styles.subtitle}>
@@ -629,20 +632,27 @@ function ObservabilityView({
                 {
                   title: "Run ID",
                   render: (_, r) => (
-                    <Link
-                      className={styles.mono}
-                      id={`run-${r.run_id}`}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        openRun(r.run_id);
-                      }}
-                      to={`/agent-observability/runs/${encodeURIComponent(
-                        r.run_id,
-                      )}${embedded}`}
-                    >
-                      {r.run_id}
-                    </Link>
+                    <div className={styles.runIdentity}>
+                      <Link
+                        className={styles.mono}
+                        id={`run-${r.run_id}`}
+                        onClick={(event) => {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          openRun(r.run_id);
+                        }}
+                        to={`/agent-observability/runs/${encodeURIComponent(
+                          r.run_id,
+                        )}${embedded}`}
+                      >
+                        {r.run_id}
+                      </Link>
+                      {r.session_key && (
+                        <span className={styles.mono} title={r.session_key}>
+                          {r.session_key}
+                        </span>
+                      )}
+                    </div>
                   ),
                 },
                 { title: "开始时间", render: (_, r) => date(r.started_at) },
