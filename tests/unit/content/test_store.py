@@ -209,6 +209,8 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
     payload = {
         "messages": [
             {"type": "image", "media_reference": "/uploads/example.png"},
+            {"role": "system", "content": "规则"},
+            {"role": "user", "content": "hello"},
         ],
     }
 
@@ -224,8 +226,11 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
         body = json.loads(request.content)
         reads.append(body)
         if body["_source"] is False:
-            manifest = stored.get("model_media_manifest")
-            fields = {"model_media_manifest": [manifest]} if manifest else {}
+            fields = {
+                field: [stored[field]]
+                for field in body["stored_fields"]
+                if field in stored
+            }
             return httpx.Response(
                 200,
                 json=search_response(document.document_id, fields=fields),
@@ -263,6 +268,16 @@ async def test_model_media_manifest_avoids_body_and_falls_back_for_old_documents
                 "stored_fields": ["model_media_manifest"],
             }
             assert reads == [restricted, restricted]
+
+            read_stats = {**restricted, "stored_fields": ["model_input_bytes"]}
+            assert await store.read_model_input_bytes(document) == {
+                "system": 6,
+                "user": 5,
+            }
+            assert reads[-1] == read_stats
+            stored.pop("model_input_bytes")
+            assert await store.read_model_input_bytes(document) is None
+            assert reads[-2:] == [read_stats, read_stats]
 
             manifest = json.loads(stored["model_media_manifest"])
             manifest["identity"] = "different"

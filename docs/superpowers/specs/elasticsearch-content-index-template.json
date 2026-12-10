@@ -62,6 +62,12 @@
           "doc_values": false,
           "store": true
         },
+        "model_input_bytes": {
+          "type": "keyword",
+          "index": false,
+          "doc_values": false,
+          "store": true
+        },
         "payload": {
           "type": "object",
           "enabled": false

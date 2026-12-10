@@ -100,7 +100,10 @@ def classify(payload):
         for message in messages:
             if not isinstance(message, dict):
                 continue
-            category = roles.get(message.get("role"), "other")
+            role = message.get("role")
+            category = (
+                roles.get(role, "other") if isinstance(role, str) else "other"
+            )
             _content(parts, category, message.get("content"))
             if category == "assistant":
                 _content(parts, category, message.get("reasoning_content"))

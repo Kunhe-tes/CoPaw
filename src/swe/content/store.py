@@ -299,6 +299,7 @@ _JSON = json.JSONEncoder(
     separators=(",", ":"),
 )
 _MANIFEST_JSON = json.JSONEncoder(ensure_ascii=False, allow_nan=False)
+_MODEL_INPUT_BYTES = "model_input_bytes"
 
 
 def _json_parts(
@@ -371,8 +372,20 @@ class _Write:
         if isinstance(document, ApprovalDocument):
             return self._encode_fields({"payload": self.payload}, check)
         from ..observability.model_media import iter_media_references
+        from ..observability.token_distribution import count_bytes
 
         fields = {"payload": self.payload}
+        if (
+            document.kind == ModelDocument.kind
+            and document.direction == "input"
+        ):
+            fields[_MODEL_INPUT_BYTES] = _JSON.encode(
+                {
+                    "identity": _model_identity_digest(document),
+                    "categories": count_bytes([self.payload]),
+                },
+            )
+            check()
         references = set(iter_media_references(self.payload, check=check))
         check()
         manifest_fields = {
@@ -391,8 +404,13 @@ class _Write:
                 check,
             )
         except _BodyTooLarge:
-            # Preserve snapshots near the existing byte limit.
-            return self._encode_fields(fields, check)
+            try:
+                return self._encode_fields(fields, check)
+            except _BodyTooLarge:
+                if _MODEL_INPUT_BYTES not in fields:
+                    raise
+                # Preserve snapshots that fit only without derived fields.
+                return self._encode_fields({"payload": self.payload}, check)
 
     def _encode_fields(self, fields, check: Callable[[], None]) -> bytes:
         document = self.reservation.document
@@ -719,6 +737,40 @@ class ContentStore:
 
     async def read_model(self, document: ModelDocument) -> dict | None:
         return await self._read_payload(document)
+
+    async def read_model_input_bytes(
+        self,
+        document: ModelDocument,
+    ) -> dict[str, int] | None:
+        try:
+            hit = await self._search_document(
+                document,
+                source=False,
+                stored_fields=[_MODEL_INPUT_BYTES],
+            )
+            if hit is None:
+                return None
+            values = hit.get("fields", {}).get(_MODEL_INPUT_BYTES)
+            if values is None:
+                return None
+            summary = json.loads(values[0])
+            if summary["identity"] != _model_identity_digest(document):
+                raise ContentIdentityMismatch
+            counts = summary["categories"]
+            if not isinstance(counts, dict) or any(
+                type(value) is not int or value < 0
+                for value in counts.values()
+            ):
+                raise ContentUnavailable
+            return counts
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            IndexError,
+            AttributeError,
+        ) as exc:
+            raise ContentUnavailable from exc
 
     async def read_tool(self, document: ToolDocument) -> dict | None:
         return await self._read_payload(document)

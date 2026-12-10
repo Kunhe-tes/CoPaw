@@ -41,12 +41,11 @@ async def test_distribution_counts_requests_and_falls_back_once(
     api.obs.list_spans = AsyncMock(return_value=rows)
 
     async def read(_request, _run, span_id, _direction, **_kwargs):
+        assert _kwargs["input_bytes_only"]
         return (
             {
                 "status": "available",
-                "payload": {
-                    "messages": [{"role": "user", "content": span_id}],
-                },
+                "input_bytes": {"user": len(span_id)},
             },
             None,
         )
@@ -65,17 +64,19 @@ async def test_distribution_reads_authorized_model_snapshot(api):
     api.span["operation"] = "chat"
     api.obs.list_spans = AsyncMock(return_value=[api.span])
     api.obs.get_run = AsyncMock(wraps=api.obs.get_run)
-    api.content_store.read_model.return_value = {
-        "boundary": "model.call",
-        "messages": [{"role": "user", "content": "hello world"}],
-    }
+    api.content_store.read_model_input_bytes.return_value = {"user": 11}
     path = f"/agent-observability/runs/{api.span['run_id']}/input-token-distribution"
     response = await api.client.get(path, headers={"X-User-Role": "manager"})
     assert response.status_code == 200
-    assert response.json()["categories"]["user"] > 0
+    assert response.json() == {"categories": {"user": 3}}
     assert api.obs.get_run.await_count == 1
     api.obs.list_span_ancestors.assert_not_awaited()
-    assert "hello world" not in response.text
+    api.content_store.read_model.assert_not_awaited()
+    api.content_store.read_model_input_bytes.assert_awaited_once()
+    api.content_store.read_model_input_bytes.return_value = None
+    response = await api.client.get(path, headers={"X-User-Role": "manager"})
+    assert response.json() == {"categories": {}}
+    api.content_store.read_model.assert_not_awaited()
     assert (
         await api.client.get(
             path,
@@ -162,6 +163,7 @@ async def api(monkeypatch):
     monkeypatch.setattr(query, "service_unit_id", lambda: "svc")
     content_store = SimpleNamespace(
         read_model=AsyncMock(return_value={"messages": ["secret"]}),
+        read_model_input_bytes=AsyncMock(return_value=None),
     )
     from swe.observability.model_media import contains_media_reference
 
