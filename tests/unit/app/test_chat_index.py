@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 from datetime import datetime, timezone
+from sys import getsizeof
 from types import SimpleNamespace
 
 import httpx
@@ -285,16 +286,7 @@ async def test_chat_index_uses_joined_string_width_for_budget(suffix):
     body = chat_index._document_body(document, {"text": joined})
     body_size = chat_index._json_size(body)
     list_headroom = 256
-    budget = (
-        1024
-        + 3 * body_size
-        + max(
-            0,
-            chat_index._TEXT_HEADER_BYTES
-            + chat_index._text_character_width(joined) * len(joined)
-            - body_size,
-        )
-    )
+    budget = 1024 + 3 * body_size + max(0, getsizeof(joined) - body_size)
     written = []
 
     def handler(request):

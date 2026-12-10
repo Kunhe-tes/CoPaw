@@ -152,6 +152,8 @@ def index_message(
 
 
 def _text_character_width(text: str) -> int:
+    if text.isascii():
+        return 1
     largest_code_point = max(map(ord, text), default=0)
     if largest_code_point <= 0xFF:
         return 1
