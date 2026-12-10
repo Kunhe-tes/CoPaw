@@ -26,6 +26,7 @@ import { CustomerListSkeleton } from "./CustomerListSkeleton";
 import skeletonStyles from "./CustomerListSkeleton.module.less";
 import { ContactStatusFilter } from "./ContactStatusFilter";
 import { SceneFilter } from "./SceneFilter";
+import { RemoveCustomerForm, type RemoveReason } from "./RemoveCustomerForm";
 import { InsuranceTracking } from "./InsuranceTracking";
 import { JoinTracking } from "./InsuranceTracking/JoinTracking";
 import joinStyles from "./InsuranceTracking/JoinTracking.module.less";
@@ -271,7 +272,14 @@ export function CustomerLabel({ label }: { label: string }) {
   );
 }
 
-export default function Tasks({ page }: { page: TaskPageKind }) {
+export default function Tasks({
+  page,
+  businessOnly = false,
+}: {
+  page: TaskPageKind;
+  /** 独立路由固定经营视角，不展示客户视角切换。 */
+  businessOnly?: boolean;
+}) {
   const canViewTasks = useCanAccess("tasks");
   const customers = useWealthStore((s) => s.customers);
   const counts = useWealthStore((s) =>
@@ -294,6 +302,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
   const loadPendingCustomers = useWealthStore((s) => s.loadPendingCustomers);
   const loadDoneCustomers = useWealthStore((s) => s.loadDoneCustomers);
   const openDialog = useWealthStore((s) => s.openDialog);
+  const removeCustomer = useWealthStore((s) => s.removeCustomer);
   const markInsuranceCustomerTraced = useWealthStore(
     (s) => s.markInsuranceCustomerTraced,
   );
@@ -596,7 +605,9 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
       u.searchParams.set("pzEnable", String(true));
       previewUrl = u.toString();
     } catch {
-      previewUrl = `${c.link}${c.link.includes("?") ? "&" : "?"}_t=${seq}&headBbk=true`;
+      previewUrl = `${c.link}${
+        c.link.includes("?") ? "&" : "?"
+      }_t=${seq}&headBbk=true`;
     }
     // 经营方案以 iframe 铺满整个弹窗：不渲染标题头部、正文无内边距、
     // iframe 无边框。plain 弹窗通过弹窗类专用宽度铺满可用区域。
@@ -611,6 +622,54 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
       ),
       plain: true,
       buttons: [{ label: "关闭" }],
+    });
+  };
+
+  /** 移除客户：每次选择只更新当前弹窗，确认后由 store 防重复提交并刷新名单。 */
+  const showRemoveCustomer = (
+    c: Customer,
+    selected: RemoveReason | null = null,
+    customReason = "",
+  ) => {
+    const reasonName =
+      selected?.reasonType === "other"
+        ? customReason.trim()
+        : selected?.reasonName;
+    openDialog({
+      title: page === "pending" ? "移出待触达名单" : "移出客户清单",
+      body: (
+        <RemoveCustomerForm
+          customerName={c.name}
+          selected={selected}
+          customReason={customReason}
+          onChange={(reason) => showRemoveCustomer(c, reason, customReason)}
+          onCustomReasonChange={(value) =>
+            showRemoveCustomer(c, selected, value)
+          }
+        />
+      ),
+      buttons: [
+        { label: "取消" },
+        {
+          label: "确认移除",
+          primary: true,
+          disabled: !selected || !reasonName,
+          onClick: () => {
+            if (!selected || !reasonName) return;
+            void removeCustomer(
+              {
+                custUid: c.custUid,
+                custName: c.name,
+                reasonType: selected.reasonType,
+                reasonName,
+              },
+              page === "pending" ? "pending" : "today",
+              view,
+              selectedSkillId,
+            );
+          },
+        },
+      ],
     });
   };
 
@@ -762,7 +821,8 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
         <div className={styles.sectionHead}>
           <h2>{title}</h2>
           {page === "today" ? (
-            !isInsurance && (
+            !isInsurance &&
+            !businessOnly && (
               <div className={styles.switch} aria-label="任务视角">
                 <button
                   disabled={customersLoading}
@@ -1166,6 +1226,15 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                       >
                                         <Icon name="user" />
                                         客户洞察
+                                      </button>
+                                      <button
+                                        className={cx(
+                                          styles.btn,
+                                          styles.removeCustomerButton,
+                                        )}
+                                        onClick={() => showRemoveCustomer(c)}
+                                      >
+                                        移除
                                       </button>
                                       {showJoinTracking && (
                                         <JoinTracking

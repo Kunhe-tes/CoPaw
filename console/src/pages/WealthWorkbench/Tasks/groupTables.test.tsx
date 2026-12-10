@@ -64,6 +64,7 @@ const state = vi.hoisted(() => ({
   loadPendingCustomers: vi.fn().mockResolvedValue(undefined),
   loadDoneCustomers: vi.fn().mockResolvedValue(undefined),
   openDialog: vi.fn(),
+  removeCustomer: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../store", () => ({
@@ -802,6 +803,91 @@ describe("经营分类独立表格", () => {
       screen.getByRole("columnheader", { name: "客户姓名" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/暂无客户名单/)).toBeInTheDocument();
+  });
+});
+
+describe("移除客户", () => {
+  it.each(["today", "pending"] as const)(
+    "%s 选择原因后提交英文类型和中文文案",
+    (page) => {
+      state.pendingCustomers = state.customers;
+      render(
+        <MemoryRouter>
+          <Tasks page={page} />
+        </MemoryRouter>,
+      );
+      fireEvent.click(screen.getAllByRole("button", { name: "移除" })[0]);
+      const initial = state.openDialog.mock.calls[0][0];
+      expect(initial.title).toBe(
+        page === "pending" ? "移出待触达名单" : "移出客户清单",
+      );
+      expect(initial.buttons[1].disabled).toBe(true);
+
+      const { unmount } = render(initial.body);
+      expect(screen.getAllByRole("radio")).toHaveLength(8);
+      fireEvent.click(screen.getByLabelText("AI经营建议不准"));
+      unmount();
+      const selected = state.openDialog.mock.calls[1][0];
+      expect(selected.buttons[1].disabled).toBe(false);
+      selected.buttons[1].onClick();
+      expect(state.removeCustomer).toHaveBeenCalledWith(
+        {
+          custUid: "c0",
+          custName: "客户0",
+          reasonType: "inaccurate_ai_advice",
+          reasonName: "AI经营建议不准",
+        },
+        page,
+        "business",
+        "skill",
+      );
+    },
+  );
+
+  it("选择其他时要求填写自定义原因，并提交去除首尾空格的内容", () => {
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "移除" })[0]);
+    const initial = state.openDialog.mock.calls[0][0];
+    const { unmount } = render(initial.body);
+    fireEvent.click(screen.getByLabelText("其他"));
+    unmount();
+
+    const other = state.openDialog.mock.calls[1][0];
+    expect(other.buttons[1].disabled).toBe(true);
+    const otherForm = render(other.body);
+    const input = otherForm.getByLabelText("请输入不联系这位客户的原因");
+    expect(input).toHaveAttribute("maxlength", "100");
+    fireEvent.change(input, { target: { value: "  客户要求月底再联系  " } });
+    otherForm.unmount();
+
+    const custom = state.openDialog.mock.calls[2][0];
+    expect(custom.buttons[1].disabled).toBe(false);
+    custom.buttons[1].onClick();
+    expect(state.removeCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reasonType: "other",
+        reasonName: "客户要求月底再联系",
+      }),
+      "today",
+      "business",
+      "skill",
+    );
+  });
+
+  it("已完成名单不展示移除入口", () => {
+    state.doneCustomers = state.customers;
+    render(
+      <MemoryRouter>
+        <Tasks page="done" />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.queryByRole("button", { name: "移除" }),
+    ).not.toBeInTheDocument();
   });
 });
 

@@ -1,6 +1,75 @@
 import { request } from "../request";
 import type { CronDispatchWorkersResponse } from "./monitor";
 
+export interface WorkerPolicyWindow {
+  start_time: string;
+  end_time: string;
+  strategy_id: string;
+}
+
+export interface WorkerPolicyUpdate {
+  default_strategy_id: string;
+  strategy_schedule: WorkerPolicyWindow[];
+  revision: string;
+}
+
+export interface WorkerPolicySettings extends WorkerPolicyUpdate {
+  enabled: boolean;
+  editable: boolean;
+  checked_at: string;
+  strategies: WorkerStrategyOption[];
+  active_strategy: WorkerStrategyDetails;
+}
+
+export interface WorkerStrategyDetails {
+  strategy_id: string;
+  min_workers: number;
+  baseline_workers: number;
+  max_workers: number;
+  adjust_interval_seconds: number;
+  feedback_window_seconds: number;
+  stale_execution_seconds: number;
+  error_rate_rules: {
+    min_error_rate?: number | string;
+    max_error_rate?: number | string | null;
+    operation?: string;
+    value?: number | string;
+    reason?: string;
+  }[];
+}
+
+export interface WorkerStrategyOption {
+  strategy_id: string;
+  description: string | null;
+}
+
+export interface WorkerStrategyRecord
+  extends WorkerStrategyDetails,
+    WorkerStrategyOption {
+  enabled: boolean;
+  revision: string;
+}
+
+export type WorkerStrategyOperation =
+  | "hold"
+  | "add"
+  | "subtract"
+  | "multiply"
+  | "divide"
+  | "set";
+
+export interface WorkerStrategyCreate
+  extends Omit<WorkerStrategyDetails, "error_rate_rules"> {
+  description: string;
+  error_rate_rules: {
+    min_error_rate: number;
+    max_error_rate: number | null;
+    operation: WorkerStrategyOperation;
+    value: number;
+    reason: string;
+  }[];
+}
+
 export interface ManagedBatch {
   batch_id: string;
   origin?: "cron" | "temp_queue";
@@ -156,11 +225,45 @@ export interface ManagedMemberAttempt {
   current: boolean;
   status: string;
   settled_status: string | null;
+  settled_error_code?: string | null;
   started_at: string | null;
   finished_at: string | null;
   error_type: string | null;
   error_message: string;
 }
+
+export interface ManagedSubtask {
+  task_id: string;
+  status: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  error_type: string | null;
+  error_reason: string | null;
+}
+
+export interface ManagedSubtaskDetail {
+  task_id: string;
+  cust_nm: string | null;
+  custuid: string | null;
+  bbk_org_id: string | null;
+  factory_trace_id: string | null;
+  skill_ids: string[];
+}
+
+export interface ManagedAttemptTarget {
+  source: string;
+  batchId: string;
+  memberId: string;
+  executionId: string;
+}
+
+export type ManagedSubtaskTarget =
+  | ManagedAttemptTarget
+  | {
+      source: string;
+      occupantId: string;
+      attemptId: string;
+    };
 export interface RetryCandidate {
   member_id: string;
   execution_id: string;
@@ -180,6 +283,7 @@ export interface FailureMember extends RetryCandidate {
   status: string;
   transport_only: boolean;
   retryable?: boolean;
+  requires_stopped_confirmation?: boolean;
   execution_definition_version: number;
 }
 export interface ManagedFailurePreview {
@@ -224,6 +328,7 @@ export interface ManagedWorkerOccupant extends ManagedWorkerPool {
   started_at: string | null;
   status: string;
   execution_type: string;
+  subtask_attempt_id?: string | null;
 }
 
 export interface ManagedWorkerOccupancy {
@@ -253,7 +358,16 @@ const MONITOR = "/monitor/cron/managed-dispatch";
 const SCHEDULER = "/scheduler/cron/managed-dispatch/batches";
 const TEMP_QUEUE = "/scheduler/cron/temp-queue";
 const WORKER_CLEANUP = "/scheduler/cron/managed-dispatch/workers/cleanup";
+const WORKER_POLICY = "/scheduler/cron/managed-dispatch/workers/policy";
+const WORKER_STRATEGIES = "/scheduler/cron/managed-dispatch/workers/strategies";
+type WorkerPolicyPool = { provider_id: string; model_id: string };
 const idPath = (id: string) => encodeURIComponent(id);
+const subtaskPath = (target: ManagedSubtaskTarget) =>
+  "occupantId" in target
+    ? `${MONITOR}/workers/occupants/${idPath(target.occupantId)}/subtasks`
+    : `${MONITOR}/batches/${idPath(target.batchId)}/members/${idPath(
+        target.memberId,
+      )}/attempts/${idPath(target.executionId)}/subtasks`;
 function call<T>(
   source: string,
   path: string,
@@ -270,6 +384,108 @@ function call<T>(
 }
 /** 所有权限 Header 仍由统一认证层实时产生；不从批次记录推导角色。 */
 export const managedBatchBoard = {
+  attemptSubtasks: (
+    target: ManagedSubtaskTarget,
+    page: number,
+    pageSize: number,
+    signal?: AbortSignal,
+  ) =>
+    call<{ items: ManagedSubtask[]; total: number }>(
+      target.source,
+      subtaskPath(target),
+      {
+        page,
+        page_size: pageSize,
+        attempt_id: "attemptId" in target ? target.attemptId : undefined,
+      },
+      signal,
+    ),
+  attemptSubtaskDetail: (
+    target: ManagedSubtaskTarget,
+    taskId: string,
+    signal?: AbortSignal,
+  ) =>
+    call<ManagedSubtaskDetail>(
+      target.source,
+      "occupantId" in target
+        ? subtaskPath(target)
+        : `${subtaskPath(target)}/detail`,
+      {
+        task_id: taskId,
+        attempt_id: "attemptId" in target ? target.attemptId : undefined,
+      },
+      signal,
+    ),
+  workerStrategies: (source: string, signal?: AbortSignal) =>
+    call<{ items: WorkerStrategyRecord[]; editable: boolean }>(
+      source,
+      WORKER_STRATEGIES,
+      {},
+      signal,
+    ),
+  updateWorkerStrategy: (
+    source: string,
+    values: WorkerStrategyCreate,
+    revision: string,
+  ) =>
+    request<WorkerStrategyRecord>(
+      `${WORKER_STRATEGIES}?${new URLSearchParams({
+        strategy_id: values.strategy_id,
+      })}`,
+      {
+        method: "PUT",
+        headers: { "X-Source-Id": source },
+        body: JSON.stringify({ ...values, revision }),
+      },
+    ),
+  deleteWorkerStrategy: (
+    source: string,
+    { strategy_id, revision }: WorkerStrategyRecord,
+  ) =>
+    request<void>(
+      `${WORKER_STRATEGIES}?${new URLSearchParams({ strategy_id, revision })}`,
+      {
+        method: "DELETE",
+        headers: { "X-Source-Id": source },
+      },
+    ),
+  workerStrategy: (source: string, strategy_id: string, signal?: AbortSignal) =>
+    call<WorkerStrategyDetails>(
+      source,
+      `${WORKER_STRATEGIES}/detail`,
+      { strategy_id },
+      signal,
+    ),
+  createWorkerStrategy: (source: string, values: WorkerStrategyCreate) =>
+    request<WorkerStrategyOption>(WORKER_STRATEGIES, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+      body: JSON.stringify(values),
+    }),
+  workerPolicy: (
+    source: string,
+    { provider_id, model_id }: WorkerPolicyPool,
+    signal?: AbortSignal,
+  ) =>
+    call<WorkerPolicySettings>(
+      source,
+      WORKER_POLICY,
+      { provider_id, model_id },
+      signal,
+    ),
+  saveWorkerPolicy: (
+    source: string,
+    { provider_id, model_id }: WorkerPolicyPool,
+    values: WorkerPolicyUpdate,
+  ) =>
+    request<void>(
+      `${WORKER_POLICY}?${new URLSearchParams({ provider_id, model_id })}`,
+      {
+        method: "PUT",
+        headers: { "X-Source-Id": source },
+        body: JSON.stringify(values),
+      },
+    ),
   dependencies: (
     source: string,
     batch: string,

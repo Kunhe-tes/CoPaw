@@ -1,0 +1,274 @@
+/* 不同执行频率、重点标签筛选与多条经营机会 */
+.root {
+  .planFrequency {
+    font-size: 11px;
+    line-height: 1.5;
+    padding: 1px 6px;
+    background: #e9f3ff;
+    color: #3874bb;
+    border-radius: 4px;
+    white-space: nowrap;
+  }
+  .planDate {
+    flex-wrap: wrap;
+    row-gap: 3px;
+  }
+  .calendarEventTitle {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .calendarEventTitle strong {
+    flex: 1;
+    min-width: 0;
+  }
+  .calendarPlanIdentity {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex: 1;
+    min-width: 0;
+  }
+  .calendarPlanIdentity strong {
+    flex: 0 1 auto;
+  }
+  .calendarSkillCount {
+    flex-shrink: 0;
+    font-size: 12px;
+    line-height: 1.5;
+  }
+  .calendarFrequency {
+    font-size: 10px;
+    line-height: 1.5;
+    flex-shrink: 0;
+    border-radius: 3px;
+    background: #fff9;
+    padding: 1px 3px;
+  }
+  .taskLabelFilter {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 13px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: #f8fbff;
+    flex-wrap: wrap;
+  }
+  .taskLabelFilter strong {
+    font-size: 13px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .taskLabelOptions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .taskLabelOption {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 11px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--text);
+    font-size: 13px;
+  }
+  .taskLabelOption span {
+    font-size: 11px;
+    color: #7e95b6;
+    background: #eaf1fa;
+    border-radius: 9px;
+    min-width: 20px;
+    padding: 0 5px;
+    text-align: center;
+  }
+  .taskLabelOption.active {
+    background: #e8f2ff;
+    border-color: #cce0ff;
+    color: var(--blue);
+  }
+  .taskLabelOption.active span {
+    background: #d4e7ff;
+    color: var(--blue);
+  }
+  .opportunityList {
+    list-style: disc;
+    margin: 4px 0;
+    padding-left: 18px;
+    white-space: normal;
+    line-height: 1.65;
+  }
+  .opportunityList li {
+    padding-left: 2px;
+    margin: 3px 0;
+  }
+  .opportunityList li::marker {
+    color: #7895bb;
+  }
+  .opportunityHtml {
+    white-space: normal;
+    line-height: 1.65;
+  }
+  .opportunityHtml h1,
+  .opportunityHtml h2,
+  .opportunityHtml h3,
+  .opportunityHtml h4,
+  .opportunityHtml h5,
+  .opportunityHtml h6 {
+    margin: 4px 0;
+    font-size: inherit;
+    line-height: inherit;
+    font-weight: 600;
+  }
+  .opportunityHtml p,
+  .opportunityHtml div {
+    margin: 3px 0;
+  }
+  .opportunityHtml ul,
+  .opportunityHtml ol {
+    margin: 4px 0;
+    padding-left: 18px;
+  }
+  .customerTable .reason .opportunityList {
+    min-width: 0;
+  }
+  .opportunityPreview {
+    display: -webkit-box;
+    overflow: hidden;
+    line-height: 1.65;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .opportunityPreview:focus {
+    outline: 2px solid var(--blue);
+    outline-offset: 2px;
+  }
+  .removeCustomerName {
+    display: block;
+    margin-bottom: 20px;
+    color: var(--ink);
+    font-size: 18px;
+  }
+  .removeCustomerPrompt {
+    margin-bottom: 14px !important;
+    color: var(--ink) !important;
+    font-weight: 600;
+  }
+  .removeReasonList {
+    display: grid;
+    gap: 8px;
+  }
+  .removeReasonOption {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 42px;
+    padding: 9px 12px;
+    border: 1px solid #e2e9f2;
+    border-radius: 6px;
+    color: var(--text);
+    background: #fff;
+    cursor: pointer;
+    transition:
+      border-color 0.15s,
+      background-color 0.15s;
+  }
+  .removeReasonOption:hover {
+    border-color: #a9c9f4;
+    background: #f8fbff;
+  }
+  .removeReasonOption.selected {
+    border-color: var(--blue);
+    color: var(--ink);
+    background: #f0f7ff;
+  }
+  .removeReasonOption input[type="radio"] {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--blue);
+    cursor: pointer;
+  }
+  .removeReasonOption span {
+    line-height: 1.5;
+  }
+  .customReasonField {
+    position: relative;
+    display: block;
+    margin-top: 14px;
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .customReasonField textarea {
+    margin-top: 8px;
+    padding: 10px 12px 24px;
+    border: 1px solid #d8e2ef;
+    border-radius: 6px;
+    color: var(--ink);
+    background: #fff;
+    line-height: 1.6;
+    resize: vertical;
+  }
+  .customReasonField textarea:focus {
+    border-color: var(--blue);
+    outline: 2px solid #1489ff1a;
+  }
+  .customReasonField small {
+    position: absolute;
+    right: 12px;
+    bottom: 8px;
+    color: #8291a7;
+    font-size: 11px;
+    font-weight: 400;
+    pointer-events: none;
+  }
+  .removeCustomerHint {
+    margin: 16px 0 0 !important;
+    color: #8291a7 !important;
+    font-size: 12px;
+  }
+  @media (max-width: 650px) {
+    .taskLabelFilter {
+      gap: 8px;
+      padding: 9px;
+    }
+    .taskLabelOptions {
+      gap: 4px;
+    }
+    .taskLabelOption {
+      font-size: 12px;
+      padding: 5px 7px;
+    }
+    .calendarFrequency {
+      font-size: 10px;
+    }
+  }
+}
+
+.opportunityTooltipContent {
+  max-width: 360px;
+  max-height: 320px;
+  overflow: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.65;
+}
+
+.opportunityTooltipContent ul,
+.opportunityTooltipContent ol {
+  margin: 4px 0;
+  padding-left: 18px;
+}
+
+.opportunityTooltipContent p,
+.opportunityTooltipContent div {
+  margin: 3px 0;
+}

@@ -81,3 +81,42 @@ def add_board_tables(connection):
             details_json TEXT NOT NULL
         );
     """)
+
+
+def add_candidate_sort_columns(connection):
+    connection.executescript("""
+        ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_sort_lane INTEGER GENERATED ALWAYS AS (
+            CASE WHEN dispatch_lane='urgent' THEN 0 ELSE 1 END
+        );
+        ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_sort_follow INTEGER GENERATED ALWAYS AS (
+            CASE WHEN json_valid(dispatch_meta_json) THEN
+            CASE WHEN json_type(dispatch_meta_json,'$.batch_follow_level')='integer'
+            THEN json_extract(dispatch_meta_json,'$.batch_follow_level') ELSE 0 END
+            ELSE 0 END
+        );
+        ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_sort_batch_at TEXT GENERATED ALWAYS AS (
+            CASE WHEN json_valid(dispatch_meta_json) THEN
+            CASE WHEN json_type(dispatch_meta_json,'$.batch_created_at')='text'
+            AND length(json_extract(dispatch_meta_json,'$.batch_created_at'))<=64
+            THEN json_extract(dispatch_meta_json,'$.batch_created_at') END
+            END
+        );
+        ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_sort_batch_order INTEGER GENERATED ALWAYS AS (
+            CASE WHEN json_valid(dispatch_meta_json) THEN
+            CASE WHEN json_type(dispatch_meta_json,'$.batch_queue_order')='integer'
+            THEN json_extract(dispatch_meta_json,'$.batch_queue_order') END
+            END
+        );
+        ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_sort_complete INTEGER GENERATED ALWAYS AS (
+            CASE WHEN dispatch_sort_batch_at IS NULL OR dispatch_sort_batch_order IS NULL THEN 0
+            WHEN json_type(dispatch_meta_json,'$.batch_follow_level') IS NULL
+            OR json_type(dispatch_meta_json,'$.batch_follow_level')='integer' THEN 1
+            ELSE 0 END
+        );
+        CREATE INDEX idx_managed_execution_candidate_sort
+        ON swe_cron_execution_runs (
+            source_id,provider_id,model_id,dispatch_sort_complete,dispatch_sort_lane,
+            dispatch_sort_follow DESC,dispatch_sort_batch_at,dispatch_sort_batch_order,
+            dispatch_order,queue_order
+        );
+    """)

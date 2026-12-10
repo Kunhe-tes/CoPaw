@@ -232,7 +232,11 @@ function workerTrendOption(
       },
     },
     dataZoom: AXIS_GROUPS.flatMap((axes) => [
-      { type: "inside" as const, xAxisIndex: axes, filterMode: "none" as const },
+      {
+        type: "inside" as const,
+        xAxisIndex: axes,
+        filterMode: "none" as const,
+      },
       {
         type: "slider" as const,
         xAxisIndex: axes,

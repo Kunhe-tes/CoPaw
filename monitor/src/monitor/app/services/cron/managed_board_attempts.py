@@ -8,22 +8,9 @@ from .managed_board import ManagedBoardUnavailable, member_error_message
 
 
 async def member_attempts(db, source, batch_id, member_id):
-    member = await db.fetch_one(
-        f"SELECT m.*,c.logical_fire_at,c.members_json FROM {sql.MEMBERS} m "
-        f"JOIN {sql.RECEIPTS} c ON c.batch_id=m.batch_id AND c.source_id COLLATE utf8mb4_bin=m.source_id "
-        "WHERE m.batch_id=%s AND m.member_id=%s AND m.source_id=%s "
-        "AND m.source_id COLLATE utf8mb4_bin=%s",
-        (batch_id, member_id, source, source),
-    )
-    if member is None:
-        raise LookupError("cron_batch_member_not_found")
-    identity = tuple(member[key] for key in sql.KEYS)
-    _validate_manifest(member, identity)
-    current = member["current_execution_id"]
+    member = await _read_member(db, source, batch_id, member_id)
     attempts = []
-    for number in range(member["business_attempt"], 0, -1):
-        run = await _read_attempt(db, current, identity)
-        current = _previous_attempt(member, run, number)
+    async for number, run in _attempt_runs(db, member):
         attempts.append(
             {
                 "execution_id": run["execution_id"],
@@ -31,15 +18,47 @@ async def member_attempts(db, source, batch_id, member_id):
                 "current": not attempts,
                 "status": run["status"],
                 "settled_status": run["settled_status"],
+                "settled_error_code": run["settled_error_code"],
                 "started_at": sql.time_text(run["started_at"]),
                 "finished_at": sql.time_text(
-                    run["settled_at"] or run["finished_at"],
+                    run["settled_at"] or run["finished_at"]
                 ),
                 "error_type": run["history_error_type"],
                 "error_message": member_error_message(run),
             },
         )
     return {"items": list(reversed(attempts))}
+
+
+async def read_member_attempt(db, source, batch_id, member_id, execution_id):
+    member = await _read_member(db, source, batch_id, member_id)
+    async for _, run in _attempt_runs(db, member):
+        if run["execution_id"] == execution_id:
+            return run
+    raise LookupError("cron_batch_attempt_not_found")
+
+
+async def _read_member(db, source, batch_id, member_id):
+    member = await db.fetch_one(
+        f"SELECT m.*,c.logical_fire_at,c.members_json FROM {sql.MEMBERS} m "
+        f"JOIN {sql.RECEIPTS} c ON c.batch_id=m.batch_id AND c.source_id COLLATE utf8mb4_bin=m.source_id "
+        "WHERE m.batch_id=%s AND m.member_id=%s AND m.source_id=%s "
+        "AND m.source_id COLLATE utf8mb4_bin=%s AND c.kind='batch' AND c.status='accepted'",
+        (batch_id, member_id, source, source),
+    )
+    if member is None:
+        raise LookupError("cron_batch_member_not_found")
+    _validate_manifest(member, tuple(member[key] for key in sql.KEYS))
+    return member
+
+
+async def _attempt_runs(db, member):
+    identity = tuple(member[key] for key in sql.KEYS)
+    current = member["current_execution_id"]
+    for number in range(member["business_attempt"], 0, -1):
+        run = await _read_attempt(db, current, identity)
+        current = _previous_attempt(member, run, number)
+        yield number, run
 
 
 def _validate_manifest(member, identity):

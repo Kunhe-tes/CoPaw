@@ -37,11 +37,24 @@ class RuntimePolicy:
         return 2
 
 
-async def run_for(setup, index):
-    from scheduler.app.services.cron.managed.executions import (
-        ExecutionRequest,
-        ExecutionStore,
+def ranked_batch_request(trigger_key, scheduled_at):
+    from scheduler.app.services.cron.managed.executions import ExecutionRequest
+
+    return ExecutionRequest(
+        "batch",
+        trigger_key,
+        scheduled_at,
+        dispatch_meta={
+            "batch_created_at": scheduled_at.replace(tzinfo=None).isoformat(
+                " ",
+            ),
+            "batch_queue_order": 1,
+        },
     )
+
+
+async def run_for(setup, index):
+    from scheduler.app.services.cron.managed.executions import ExecutionStore
 
     db, caller, management = setup
     created = await management.create(
@@ -51,11 +64,7 @@ async def run_for(setup, index):
     row, _ = await ExecutionStore(db).enqueue(
         caller,
         created["job_id"],
-        ExecutionRequest(
-            "batch",
-            f"claim-{index}",
-            datetime.now(timezone.utc),
-        ),
+        ranked_batch_request(f"claim-{index}", datetime.now(timezone.utc)),
     )
     return row
 
@@ -76,8 +85,44 @@ def dispatcher(db, now, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_managed_claim_works_without_legacy_intent_table(
+    execution_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed.operations import utc_now
+
+    db = execution_setup[0]
+    row = await run_for(execution_setup, 1)
+    service = dispatcher(db, [utc_now()], monkeypatch)
+    db.conn.execute("DROP TABLE swe_cron_dispatch_intents")
+    claimed = await service._claim(row, True)
+    assert claimed["status"] == "dispatching"
+
+
+@pytest.mark.asyncio
+async def test_model_maintenance_rechecks_candidate_after_selection(
+    execution_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed.operations import utc_now
+    from scheduler.app.services.cron.managed.run_accounting import ModelWork
+
+    db = execution_setup[0]
+    row = await run_for(execution_setup, 1)
+    service = dispatcher(db, [utc_now()], monkeypatch)
+    for work in (ModelWork.REDELIVERY, ModelWork.INVALIDATED):
+        assert await service._claim(row, True, model_work=work) is None
+    assert (
+        await db.fetch_one(
+            "SELECT status FROM swe_cron_execution_runs WHERE execution_id=%s",
+            (row["execution_id"],),
+        )
+    )["status"] == "queued"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["ordinary", "manual"])
-@pytest.mark.parametrize("pool_state", ["full", "leased"])
+@pytest.mark.parametrize("pool_state", ["legacy_full", "leased"])
 async def test_standalone_claim_bypasses_batch_capacity(
     execution_setup,
     monkeypatch,
@@ -91,7 +136,7 @@ async def test_standalone_claim_bypasses_batch_capacity(
     standalone, _ = await enqueue(execution_setup, kind=kind)
     other = await run_for(execution_setup, 2)
     service = dispatcher(db, [utc_now()], monkeypatch)
-    if pool_state == "full":
+    if pool_state == "legacy_full":
         db.conn.execute(
             "INSERT INTO swe_cron_dispatch_intents VALUES "
             "(1,'bank','tenant-provider','tenant-model','dispatched'), "
@@ -106,10 +151,15 @@ async def test_standalone_claim_bypasses_batch_capacity(
         {"execution_id": standalone["execution_id"]},
     ]
     assert (await service._claim(standalone, True))["status"] == "dispatching"
-    assert await service._claim(other, True) is None
-    assert await work.rows(running=False) == [
-        {"execution_id": other["execution_id"]},
-    ]
+    model_claim = await service._claim(other, True)
+    if pool_state == "legacy_full":
+        assert model_claim["status"] == "dispatching"
+        assert await work.rows(running=False) == []
+    else:
+        assert model_claim is None
+        assert await work.rows(running=False) == [
+            {"execution_id": other["execution_id"]},
+        ]
 
 
 @pytest.mark.asyncio
@@ -185,7 +235,7 @@ async def test_two_claimers_cannot_overbook_shared_model_capacity(
     rows = [await run_for(execution_setup, index) for index in range(3)]
     service = dispatcher(db, [utc_now()], monkeypatch)
     db.conn.execute(
-        "INSERT INTO swe_cron_dispatch_intents VALUES (1,'bank','tenant-provider','tenant-model','dispatched')",
+        "UPDATE swe_cron_dispatch_worker_capacity SET effective_workers=1",
     )
     result = await asyncio.gather(*(service._claim(row, True) for row in rows))
     assert sum(row is not None for row in result) == 1

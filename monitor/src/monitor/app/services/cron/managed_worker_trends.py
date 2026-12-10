@@ -42,12 +42,17 @@ pool AS (
         THEN 1 ELSE 0 END
     FROM pool r JOIN {sql.EVENTS} e ON r.execution_id=e.execution_id AND {sql.identity_join('r', 'e')}
     WHERE e.event_type IN ('dispatching','transport_redelivery')
+), buckets AS (
+    SELECT FLOOR(TIMESTAMPDIFF(SECOND,b.since,f.at_time)/b.seconds) AS bucket,
+           SUM(total) AS total,SUM(success) AS success,SUM(failed) AS failed,
+           SUM(requests) AS requests,SUM(retries) AS retries
+    FROM flow f CROSS JOIN bounds b
+    WHERE f.at_time>=b.since AND f.at_time<b.until_time
+    GROUP BY bucket
 )
-SELECT FLOOR(TIMESTAMPDIFF(SECOND,b.since,f.at_time)/b.seconds) AS bucket,
-       SUM(total) AS total,SUM(success) AS success,SUM(failed) AS failed,
+SELECT bucket,SUM(total) AS total,SUM(success) AS success,SUM(failed) AS failed,
        SUM(requests) AS requests,SUM(retries) AS retries
-FROM flow f CROSS JOIN bounds b
-WHERE f.at_time>=b.since AND f.at_time<b.until_time
+FROM buckets
 GROUP BY bucket ORDER BY bucket
 """
 

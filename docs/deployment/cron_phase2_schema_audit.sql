@@ -201,6 +201,16 @@ FROM (
   UNION ALL
   SELECT 'swe_cron_registration_journal' AS table_name, 'updated_at' AS column_name
   UNION ALL
+  SELECT 'swe_cron_execution_runs' AS table_name, 'dispatch_sort_lane' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_execution_runs' AS table_name, 'dispatch_sort_follow' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_execution_runs' AS table_name, 'dispatch_sort_batch_at' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_execution_runs' AS table_name, 'dispatch_sort_batch_order' AS column_name
+  UNION ALL
+  SELECT 'swe_cron_execution_runs' AS table_name, 'dispatch_sort_complete' AS column_name
+  UNION ALL
   SELECT 'swe_cron_execution_runs' AS table_name, 'execution_id' AS column_name
   UNION ALL
   SELECT 'swe_cron_execution_runs' AS table_name, 'execution_key' AS column_name

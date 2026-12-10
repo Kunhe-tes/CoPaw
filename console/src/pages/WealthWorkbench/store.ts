@@ -81,6 +81,8 @@ export interface DialogState {
 
 interface WealthState {
   initialized: boolean;
+  /** 独立今日任务入口：固定经营视角并使用独立名单参数。 */
+  standaloneTasks: boolean;
   /** 模式/分行切换代次，隔离页面、缓存和迟到请求。 */
   contextVersion: number;
   setOperationsMode: (
@@ -136,7 +138,10 @@ interface WealthState {
   toastText: string;
   toastSeq: number;
 
-  init: () => Promise<void>;
+  init: (options?: {
+    role?: WealthRole;
+    standaloneTasks?: boolean;
+  }) => Promise<void>;
   /** 看板轮询：有规划处于发布中时刷新列表 */
   refreshPlans: (throwOnError?: boolean, signal?: AbortSignal) => Promise<void>;
   /**
@@ -177,6 +182,7 @@ interface WealthState {
   setItemMonitoring: (id: string, patch: Partial<SceneMonitoring>) => void;
   setItemDirection: (id: string, direction: string) => void;
   setItemCustNum: (id: string, custNum: number | undefined) => void;
+  setItemShowInWorkbench: (id: string, showInWorkbench: boolean) => void;
   normalizeDraft: () => void;
   saveDraft: () => Promise<void>;
 
@@ -190,6 +196,12 @@ interface WealthState {
     userId: string | null;
   }) => Promise<boolean>;
   removePlan: (id: string) => Promise<void>;
+  removeCustomer: (
+    input: api.RemoveCustomerInput,
+    page: "today" | "pending",
+    view: "business" | "customer",
+    skillId?: string,
+  ) => Promise<void>;
 
   // —— 全局 UI ——
   markInsuranceCustomerTraced: (custUid: string) => void;
@@ -254,6 +266,7 @@ function normalizeItems(draft: Draft): Draft {
     const range = cycleRange(cycle) ?? cycleRange("本月");
     return {
       ...x,
+      showInWorkbench: x.showInWorkbench ?? true,
       cycle,
       start: x.start ?? range?.[0],
       end: x.end ?? range?.[1],
@@ -313,6 +326,7 @@ let todayCustomersRequestSeq = 0;
 
 export const useWealthStore = create<WealthState>()((set, get) => ({
   initialized: false,
+  standaloneTasks: false,
   contextVersion: 0,
   setOperationsMode: async (enabled, branchId = null, resetOnExit = false) => {
     if (get().acting && !(resetOnExit && !enabled)) return false;
@@ -399,17 +413,28 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
   toastText: "",
   toastSeq: 0,
 
-  init: async () => {
-    if (get().initialized) return;
-    const contextVersion = get().contextVersion;
-    // 生效角色由父系统 positionId 解析；未识别身份（unknown）整页拦截，不加载业务数据
-    const accountId = resolveRole(useIframeStore.getState().positionId);
+  init: async (options) => {
+    const standaloneTasks = options?.standaloneTasks ?? false;
+    if (get().initialized && get().standaloneTasks === standaloneTasks) return;
+    const contextVersion = get().initialized
+      ? get().contextVersion + 1
+      : get().contextVersion;
+    if (get().initialized) {
+      set({
+        ...useWealthStore.getInitialState(),
+        contextVersion,
+        standaloneTasks,
+      });
+    }
+    // 独立入口显式指定客户经理；原入口仍由 positionId 解析角色。
+    const accountId =
+      options?.role ?? resolveRole(useIframeStore.getState().positionId);
     if (accountId === FALLBACK_ROLE) {
-      set({ initialized: true, accountId, plansLoaded: true });
+      set({ initialized: true, accountId, standaloneTasks, plansLoaded: true });
       return;
     }
     // 身份已经解析完成即可渲染工作台框架；规划数据在后台加载并随后填充。
-    set({ initialized: true, accountId, plansLoaded: false });
+    set({ initialized: true, accountId, standaloneTasks, plansLoaded: false });
     const data = await api.fetchBootstrap(accountId);
     if (get().contextVersion !== contextVersion) return;
     set({ ...data, plansLoaded: true });
@@ -417,7 +442,11 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
 
   refreshPlans: async (throwOnError = false, signal) => {
     const contextVersion = get().contextVersion;
-    const plans = await api.fetchPlanList(throwOnError, signal);
+    const plans = await api.fetchPlanList(
+      throwOnError,
+      signal,
+      get().standaloneTasks ? "rm" : undefined,
+    );
     throwIfRequestAborted(signal);
     if (get().contextVersion !== contextVersion) return;
     set({ plans });
@@ -482,7 +511,7 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
   },
 
   loadTodayCustomers: async (view, skillId) => {
-    const { accountId, plans } = get();
+    const { accountId, plans, standaloneTasks } = get();
     // 仅客户经理有任务页；行长/中台不发名单查询
     if (!canAccessPage(accountId, "tasks")) return;
     const sapId = useIframeStore.getState().userId || undefined;
@@ -500,8 +529,10 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
     });
     try {
       const [result, customerViewResult] = await Promise.all([
-        api.fetchTodayCustomers(queryTasks, sapId, view),
-        view === "business"
+        api.fetchTodayCustomers(queryTasks, sapId, view, {
+          standalone: standaloneTasks,
+        }),
+        view === "business" && !standaloneTasks
           ? api.fetchTodayCustomers(tasks, sapId, "customer")
           : Promise.resolve(null),
       ]);
@@ -639,6 +670,7 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
               cronExample: scene.cronExample,
               mcpRelations: scene.mcpRelations,
               direction: scene.desc,
+              showInWorkbench: true,
               cycle: "本月",
               start: range?.[0],
               end: range?.[1],
@@ -753,6 +785,17 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
         ...state.draft,
         items: state.draft.items.map((item) =>
           item.id === id ? { ...item, custNum } : item,
+        ),
+      },
+    }));
+  },
+
+  setItemShowInWorkbench: (id, showInWorkbench) => {
+    set((state) => ({
+      draft: {
+        ...state.draft,
+        items: state.draft.items.map((item) =>
+          item.id === id ? { ...item, showInWorkbench } : item,
         ),
       },
     }));
@@ -917,6 +960,30 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
       if (get().contextVersion !== contextVersion) return;
       set({ plans, dialog: null });
       get().toast("规划已移除");
+    } catch (error) {
+      if (get().contextVersion !== contextVersion) return;
+      get().toast(
+        error instanceof Error ? `移除失败：${error.message}` : "移除失败",
+      );
+    } finally {
+      if (get().contextVersion === contextVersion) set({ acting: false });
+    }
+  },
+
+  removeCustomer: async (input, page, view, skillId) => {
+    if (get().acting) return;
+    const contextVersion = get().contextVersion;
+    set({ acting: true });
+    try {
+      await api.removeCustomer(input);
+      if (get().contextVersion !== contextVersion) return;
+      set({ dialog: null });
+      get().toast("客户已移除");
+      if (page === "pending") {
+        await get().loadPendingCustomers();
+      } else {
+        await get().refreshTodayCustomers(view, skillId);
+      }
     } catch (error) {
       if (get().contextVersion !== contextVersion) return;
       get().toast(

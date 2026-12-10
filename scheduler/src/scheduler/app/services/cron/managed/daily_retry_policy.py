@@ -5,15 +5,10 @@ import json
 from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from .failure_policy import is_model_failure
+from .failure_policy import is_model_failure, is_terminal_auth_error
 
 MARKER = "daily_failure_retry"
 PROTOCOL = "scheduler_managed_v1"
-STOP_ERRORS = (
-    "cron auth user_info is expired",
-    "workflow sapid does not match target user",
-    "技能任务结果不可用",
-)
 UNKNOWN_ERRORS = frozenset(
     {"cron_execution_lease_expired", "cron_dispatch_unconfirmed"},
 )
@@ -63,18 +58,18 @@ def failure_time(row):
 def excluded_failure(row, history):
     """复用批自动重试排除文本；结果未知另按资格门槛处理。"""
     meta = json_object(row.get("result_json"))
-    if meta.get("failure_type") == "auth_expired":
+    text = " ".join(
+        str(value or "")
+        for value in (history.get("error_message"), meta.get("error_detail"))
+    ).casefold()
+    if is_terminal_auth_error(text, meta.get("failure_type")):
         return "cron_daily_retry_auth_expired"
     if (
         row.get("error_code") in UNKNOWN_ERRORS
         or meta.get("failure_type") == "outcome_unknown"
     ):
         return "cron_daily_retry_outcome_unknown"
-    text = " ".join(
-        str(value or "")
-        for value in (history.get("error_message"), meta.get("error_detail"))
-    ).casefold()
-    if any(pattern in text for pattern in STOP_ERRORS):
+    if "技能任务结果不可用" in text:
         return "cron_daily_retry_excluded_failure"
     if not is_model_failure(row, history):
         return "cron_daily_retry_non_model_failure"

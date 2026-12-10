@@ -8,8 +8,15 @@ from tests.unit.scheduler.test_cron_execution_reconciliation import _SqliteDb
 @pytest.mark.parametrize(
     "repair_error,category,label",
     [
-        ("cron auth user_info is expired", "auth_expired", "鉴权过期"),
+        ("cron auth user_info is expired", "auth_expired", "认证失效"),
+        (
+            "workflow sapId does not match target user",
+            "auth_expired",
+            "认证失效",
+        ),
+        ("获取token失败: 系统限流", "auth_expired", "认证失效"),
         ("channel not found", "configuration", "配置或请求校验错误"),
+        ("worker清理", "other", "其他错误"),
     ],
 )
 async def test_manual_retry_keeps_attempt_and_only_adds_one_chance(
@@ -91,10 +98,15 @@ async def test_manual_retry_keeps_attempt_and_only_adds_one_chance(
     with pytest.raises(LookupError):
         await ops.retry_failed("source-b", "batch-1", "admin", current)
     assert current.confirm_resolved is False
+    if repair_error == "worker清理":
+        with pytest.raises(ValueError, match="旧执行已停止"):
+            await ops.retry_failed("source-a", "batch-1", "admin", current)
+        current.confirm_stopped = True
     assert (await ops.retry_failed("source-a", "batch-1", "admin", current))[
         "queued"
     ] == 1
     assert db.intent()["max_attempts"] == 5
+    current.confirm_stopped = False
     db.connection.execute(
         "UPDATE swe_cron_dispatch_intents SET status='failed', "
         "attempt_count=5, error_message='execution timeout'",

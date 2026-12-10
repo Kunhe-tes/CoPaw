@@ -2,6 +2,7 @@
 """派发已持久登记的执行请求；HTTP 应答不代表实际执行结果。"""
 
 from datetime import datetime, timedelta
+from time import monotonic
 from uuid import uuid4
 import logging
 import json
@@ -26,6 +27,9 @@ from .repository import IDENTITY_FIELDS, ManagedCronRepository
 from .storage import transaction, update
 from .run_accounting import (
     DIRECT_DISPATCH_KINDS,
+    ModelWork,
+    REDELIVERY_STATUSES,
+    WAITING_STATUSES,
     is_text_run,
     occupied_run_sql,
 )
@@ -173,6 +177,7 @@ class ExecutionDispatcher:
         capacity_permit=None,
         report_capacity=False,
         submit_delivery=None,
+        model_work=None,
     ):
         registered = await self._registered(execution_id)
         if registered is None:
@@ -186,6 +191,7 @@ class ExecutionDispatcher:
                 capacity_permit=capacity_permit,
                 report_capacity=report_capacity,
                 submit_delivery=submit_delivery,
+                model_work=model_work,
             )
         except BatchWorkerQuotaReached:
             if report_capacity:
@@ -220,13 +226,22 @@ class ExecutionDispatcher:
         capacity_permit=None,
         report_capacity=False,
         submit_delivery=None,
+        model_work=None,
     ):
         execution_id, job_id = row["execution_id"], row["job_id"]
+        started = monotonic()
         claimed = await self._claim(
             row,
             retry,
             capacity_permit=capacity_permit,
             report_capacity=report_capacity,
+            model_work=model_work,
+        )
+        logger.debug(
+            "领取事务结束 execution_id=%s result=%s elapsed_ms=%s",
+            execution_id,
+            claimed["status"] if claimed is not None else "not_claimed",
+            int((monotonic() - started) * 1000),
         )
         if claimed is None:
             logger.debug(
@@ -257,21 +272,46 @@ class ExecutionDispatcher:
             job_id,
             claimed["dispatch_attempt"],
         )
+        http_started = monotonic()
+        http_error = None
         try:
             await self.client.execute(claimed, caller)
         except Exception as exc:
+            http_error = type(exc).__name__
+        http_ms = int((monotonic() - http_started) * 1000)
+        if http_error is not None:
             # 请求可能已被 SWE 受理，必须核对共库记录。
             # 不能因响应丢失新建执行，也不能只凭 HTTP 结果判定受理。
             logger.warning(
-                "SWE 派发响应未确认，转为核对共库 execution_id=%s error_type=%s",
+                "SWE 派发响应未确认，转为核对共库 execution_id=%s "
+                "error_type=%s http_ms=%s",
                 execution_id,
-                type(exc).__name__,
+                http_error,
+                http_ms,
             )
-        result = await self._settle(claimed)
+        settle_started = monotonic()
+        try:
+            result = await self._settle(claimed)
+        except Exception as exc:
+            logger.warning(
+                "执行派发核对共库失败 execution_id=%s attempt=%s "
+                "error_type=%s http_ms=%s reconcile_ms=%s",
+                execution_id,
+                claimed["dispatch_attempt"],
+                type(exc).__name__,
+                http_ms,
+                int((monotonic() - settle_started) * 1000),
+            )
+            raise
         logger.info(
-            "执行派发已核对共库 execution_id=%s status=%s",
+            "执行派发已核对共库 execution_id=%s status=%s attempt=%s "
+            "http_confirmed=%s http_ms=%s reconcile_ms=%s",
             execution_id,
             result["status"],
+            claimed["dispatch_attempt"],
+            http_error is None,
+            http_ms,
+            int((monotonic() - settle_started) * 1000),
         )
         return result
 
@@ -283,12 +323,15 @@ class ExecutionDispatcher:
         recovery=False,
         capacity_permit=None,
         report_capacity=False,
+        model_work=None,
     ):
         direct = row["kind"] in DIRECT_DISPATCH_KINDS and not recovery
         receipt = await batch_for_execution(self.db, row) if direct else None
         permit = None
         batch_dispatch = not direct or receipt is not None
         batch_text = not recovery and batch_dispatch and is_text_run(row)
+        if model_work is not None and (not batch_dispatch or batch_text):
+            return None
         if batch_dispatch and not batch_text:
             permit = await self._capacity_permit(
                 row,
@@ -309,6 +352,7 @@ class ExecutionDispatcher:
                 permit,
                 receipt,
                 check_job_limit=batch_text,
+                model_work=model_work,
             )
         except ModelPoolFull:
             if report_capacity:
@@ -350,6 +394,7 @@ class ExecutionDispatcher:
         receipt=None,
         *,
         check_job_limit=False,
+        model_work=None,
     ):
         async with transaction(self.db) as tx:
             current_batch = None
@@ -379,6 +424,12 @@ class ExecutionDispatcher:
             )
             if not self._claimable(current, retry, recovery, control=control):
                 return None
+            if model_work is not None and not self._matches_model_work(
+                current,
+                definition,
+                model_work,
+            ):
+                return None
             if not recovery and not await self._ready_to_dispatch(
                 tx,
                 current,
@@ -396,15 +447,31 @@ class ExecutionDispatcher:
             ):
                 return None
             check_limits = permit is not None or check_job_limit
-            if check_limits and not await self._can_reserve(
-                tx,
-                permit,
-                current,
-                definition,
-                current_batch,
-            ):
-                return None
-            return await self._record_claim(tx, current, recovery)
+            slots = None
+            if check_limits:
+                allowed, slots = await self._can_reserve(
+                    tx,
+                    permit,
+                    current,
+                    definition,
+                    current_batch,
+                )
+                if not allowed:
+                    return None
+            claim = await self._record_claim(tx, current, recovery)
+            if model_work is ModelWork.REFILL and slots == 1:
+                claim["model_pool_filled"] = True
+            return claim
+
+    def _matches_model_work(self, current, definition, work):
+        if work is ModelWork.REDELIVERY:
+            return current["status"] in REDELIVERY_STATUSES
+        if current["status"] not in WAITING_STATUSES:
+            return False
+        invalidated = self._invalidated(current, definition)
+        if work is ModelWork.INVALIDATED:
+            return invalidated
+        return bool(current["dispatch_sort_complete"]) and not invalidated
 
     async def _ready_to_dispatch(self, tx, current, definition):
         if not self._due(current, definition):
@@ -553,7 +620,8 @@ class ExecutionDispatcher:
             or (permit is not None and current["status"] == "dispatching")
             or self._invalidated(current, definition)
         ):
-            return True
+            return True, None
+        slots = None
         if permit is not None:
             parent, ratio = None, 100
             if (
@@ -569,16 +637,14 @@ class ExecutionDispatcher:
                 ratio = (await read_ratio_state(tx, parent))[
                     "batch_worker_ratio"
                 ]
-            if (
-                await self.capacity.available(
-                    tx,
-                    permit,
-                    current,
-                    parent=parent,
-                    ratio=ratio,
-                )
-                <= 0
-            ):
+            slots = await self.capacity.available(
+                tx,
+                permit,
+                current,
+                parent=parent,
+                ratio=ratio,
+            )
+            if slots <= 0:
                 raise ModelPoolFull
         # 尚未开始的同任务周期不提前占满模型池，让其他任务仍有机会运行。
         key = tuple(current[name] for name in IDENTITY_FIELDS)
@@ -591,7 +657,7 @@ class ExecutionDispatcher:
         maximum = json.loads(current["spec_json"])["runtime"][
             "max_concurrency"
         ]
-        return active["count"] < maximum
+        return active["count"] < maximum, slots
 
     async def _settle(self, claimed, *, recovery=False):
         receipt = (

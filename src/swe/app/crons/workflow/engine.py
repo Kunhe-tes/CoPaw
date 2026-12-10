@@ -13,7 +13,7 @@ from urllib.parse import quote, urlsplit, urlunsplit
 import httpx
 
 from .models import WorkflowConfig, WorkflowValueMapping
-from ...b3_headers import B3_TRACE_ID_HEADER, is_b3_trace_id_header
+from ...b3_headers import is_b3_trace_id_header
 
 Renderer = Callable[[dict[str, Any]], str]
 ClientFactory = Callable[[float], httpx.AsyncClient]
@@ -260,19 +260,15 @@ class WorkflowEngine:
 
         runtime_values = runtime or {}
         secret_values = secrets or {}
-        # 新版运行参数中的空值表示上游未提供 B3。
-        b3_trace_id = runtime_values.get("b3_trace_id")
+        # 智能工场不接收 B3 追踪头；配置中保留的同类头也一律跳过，
+        # B3 仅用于本地 tracing 记录。
         headers = {
             name: str(
                 _resolve_value(value, env, runtime_values, secret_values),
             )
             for name, value in config.headers.items()
-            if not (
-                "b3_trace_id" in runtime_values and is_b3_trace_id_header(name)
-            )
+            if not is_b3_trace_id_header(name)
         }
-        if b3_trace_id:
-            headers[B3_TRACE_ID_HEADER] = str(b3_trace_id)
         query = {
             name: _resolve_value(value, env, runtime_values, secret_values)
             for name, value in config.query.items()

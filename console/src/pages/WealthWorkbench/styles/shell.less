@@ -1,0 +1,458 @@
+@import "../../../styles/scrollbar.less";
+
+@keyframes wealth-scroll {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes wealth-task-refresh {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.root {
+  --blue: #0867ff;
+  --blue2: #2190ff;
+  --ink: #111c54;
+  --text: #50658f;
+  --muted: #8595b2;
+  --line: #e0ecfa;
+  --wash: #f0f7ff;
+  --bg: #f7fbff;
+  --green: #03966c;
+  --red: #f34e52;
+  --radius: 8px;
+  --sidebar: 208px;
+  // 今日任务桌面端可用高度：扣除主区域 94px 顶部与 24px 底部间距。
+  --tasks-viewport-offset: 118px;
+
+  // 原 body 基础样式
+  margin: 0;
+  color: var(--ink);
+  font:
+    14px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    "Microsoft YaHei",
+    "PingFang SC",
+    sans-serif;
+  background: var(--bg);
+  // CoPaw 全局 html/body 是 height:100% + overflow:hidden（文档不可滚动），
+  // 原型依赖文档滚动，这里让 .root 成为滚动容器；fixed 的顶栏/侧栏/跑马灯不受影响。
+  height: 100vh;
+  overflow: auto;
+
+  &,
+  * {
+    .thin-scrollbar();
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+  }
+  button {
+    cursor: pointer;
+  }
+  button,
+  input,
+  select,
+  textarea {
+    outline: none;
+  }
+  // button:focus,
+  // input:focus,
+  // select:focus,
+  // textarea:focus,
+  // a:focus {
+  //   outline: 3px solid #8bbaff;
+  //   outline-offset: 2px;
+  // }
+  button {
+    transition:
+      background 0.15s,
+      border-color 0.15s,
+      box-shadow 0.15s;
+  }
+  button:disabled {
+    cursor: not-allowed;
+    opacity: 0.5;
+  }
+  button:hover:not(:disabled) {
+    filter: brightness(0.98);
+  }
+  a {
+    color: var(--blue);
+  }
+  h1,
+  h2,
+  h3,
+  p {
+    margin: 0;
+  }
+  h1 {
+    font-size: 25px;
+    line-height: 1.4;
+  }
+  h2 {
+    font-size: 21px;
+    line-height: 1.4;
+  }
+  h3 {
+    font-size: 16px;
+  }
+  button[aria-pressed="true"] {
+    font-weight: 600;
+  }
+
+  .icon {
+    width: 20px;
+    height: 20px;
+    display: inline-block;
+    vertical-align: middle;
+    flex-shrink: 0;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .topbar {
+    height: 74px;
+    position: fixed;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 20;
+    background: linear-gradient(105deg, #f8fcff, #edf7ff 65%, #f8fcff);
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    align-items: center;
+    padding: 0 28px;
+    gap: 28px;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 153px;
+    flex-shrink: 0;
+  }
+  .brandmark {
+    width: 40px;
+    height: 40px;
+    color: #0954bf;
+  }
+  .brand strong {
+    font-size: 25px;
+    letter-spacing: 1px;
+    line-height: 1;
+  }
+  .brand small {
+    display: block;
+    font-size: 10px;
+    letter-spacing: 2px;
+    color: #7289b2;
+    margin-top: 3px;
+  }
+  .brandtitle {
+    font-size: 27px;
+    font-weight: 650;
+    border-left: 1px solid #c8daf2;
+    padding-left: 28px;
+    white-space: nowrap;
+  }
+  .prototype {
+    font-size: 12px;
+    color: #7a8eac;
+    border: 1px solid #dbe8f6;
+    border-radius: 4px;
+    padding: 2px 7px;
+  }
+  .account {
+    margin-left: auto;
+    display: flex;
+    gap: 20px;
+    align-items: center;
+    white-space: nowrap;
+  }
+  .sep {
+    height: 22px;
+    width: 1px;
+    background: #cbdbef;
+  }
+  .bell {
+    position: relative;
+    color: #6c87b1;
+  }
+  .bell:after {
+    content: "";
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--red);
+    right: 8px;
+    top: 6px;
+    border: 2px solid white;
+  }
+  .avatar {
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    color: white;
+    background: #6589c4;
+  }
+  .account .user {
+    display: flex;
+    gap: 9px;
+    align-items: center;
+  }
+  .subtle {
+    color: var(--text);
+  }
+  .muted {
+    color: var(--muted);
+  }
+  .sidebar {
+    position: fixed;
+    top: 74px;
+    left: 0;
+    bottom: 0;
+    width: var(--sidebar);
+    background: linear-gradient(105deg, #fbfdff, #f2faff);
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    padding: 20px 0 15px;
+    z-index: 15;
+  }
+  .nav {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    width: 100%;
+    border: 0;
+    border-left: 4px solid transparent;
+    text-align: left;
+    background: none;
+    padding: 16px 20px;
+    color: #506694;
+    font-size: 16px;
+    font-weight: 550;
+    white-space: nowrap;
+  }
+  .nav .icon {
+    color: #7894bd;
+    width: 21px;
+    height: 21px;
+  }
+  .nav.active {
+    background: linear-gradient(90deg, #e2f1ff, #eef7ff);
+    border-left-color: var(--blue);
+    color: var(--blue);
+  }
+  .nav.active .icon {
+    color: var(--blue);
+  }
+  .nav:hover {
+    background: #edf6ff;
+  }
+  .navGroup {
+    margin-top: 13px;
+  }
+  .navGroup .nav {
+    padding-bottom: 12px;
+  }
+  .navGroup .chev {
+    margin-left: auto;
+    width: 16px;
+  }
+  .nav.sub {
+    padding: 12px 19px 12px 45px;
+    font-size: 15px;
+    font-weight: 450;
+    gap: 10px;
+  }
+  .nav.sub .icon {
+    width: 17px;
+    height: 17px;
+  }
+  .badge {
+    margin-left: auto;
+    border-radius: 20px;
+    min-width: 23px;
+    font-size: 12px;
+    line-height: 22px;
+    text-align: center;
+    padding: 0 6px;
+    color: #fff;
+    background: #ff565b;
+  }
+  .navDivider {
+    height: 1px;
+    background: var(--line);
+    margin: 14px 22px;
+  }
+  .sidebarBottom {
+    margin-top: auto;
+    padding: 22px 16px 0;
+  }
+  .collapse {
+    background: transparent;
+    border: 0;
+    color: #607dab;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 18px 12px 0;
+  }
+  .main {
+    margin-left: var(--sidebar);
+    padding: 94px 24px 24px;
+    min-height: 100vh;
+  }
+  .page {
+    max-width: 1760px;
+    margin: auto;
+  }
+  .panel {
+    background: white;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+  }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 36px;
+    padding: 7px 18px;
+    border: 1px solid #c8dfff;
+    border-radius: 5px;
+    background: #fff;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .btn.primary {
+    color: white;
+    background: linear-gradient(110deg, #0878ff, #0060ff);
+    border-color: var(--blue);
+    box-shadow: 0 2px 4px #0667ff12;
+  }
+  .btn.soft {
+    background: #f2f8ff;
+    color: var(--blue);
+    border-color: #c4ddff;
+  }
+  .btn.sm {
+    min-height: 32px;
+    padding: 5px 12px;
+    font-size: 13px;
+  }
+  .btn.danger {
+    color: #e4434b;
+  }
+  .btn .icon {
+    width: 17px;
+    height: 17px;
+  }
+  .btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .iconbtn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border: 0;
+    background: transparent;
+    color: #6482b1;
+    border-radius: 5px;
+    padding: 6px;
+    flex-shrink: 0;
+  }
+  .iconbtn:hover {
+    background: #eaf3ff;
+  }
+  .iconbtn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+  .link {
+    border: 0;
+    background: none;
+    color: var(--blue);
+    padding: 4px 0;
+    white-space: nowrap;
+    font-size: 14px;
+  }
+  .filters {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 13px 16px;
+    background: linear-gradient(100deg, #eff7ff, #edf8ff);
+    border-radius: 8px;
+    margin-bottom: 18px;
+  }
+  .filters .label {
+    font-weight: 600;
+    margin-right: 4px;
+  }
+  .pills {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    border: 1px solid #cfe0fb;
+    min-width: 69px;
+    min-height: 34px;
+    padding: 5px 16px;
+    background: #f9fcff;
+    color: #344e80;
+    border-radius: 5px;
+    white-space: nowrap;
+  }
+  .pill.active {
+    background: var(--blue);
+    color: #fff;
+    border-color: var(--blue);
+  }
+  .datebox {
+    border: 1px solid #c8dfff;
+    border-radius: 5px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    color: #607bb0;
+    padding: 7px 13px;
+    background: #f7fbff;
+    margin-left: 16px;
+    font-size: 13px;
+  }
+  .role {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+}

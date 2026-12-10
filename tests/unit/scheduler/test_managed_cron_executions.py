@@ -17,7 +17,10 @@ from tests.unit.scheduler.test_managed_cron_management import (
 
 class ExecutionDatabase(ManagementDatabase):
     def __init__(self):
-        from tests.fakes.managed_board_schema import add_board_tables
+        from tests.fakes.managed_board_schema import (
+            add_board_tables,
+            add_candidate_sort_columns,
+        )
 
         super().__init__()
         self.conn.create_function("JSON_UNQUOTE", 1, lambda value: value)
@@ -60,11 +63,12 @@ class ExecutionDatabase(ManagementDatabase):
                 is_final INTEGER NOT NULL DEFAULT 1
             );
             CREATE TABLE swe_cron_subtasks (
-                trace_id TEXT, task_id TEXT, status TEXT, error_type TEXT,
+                trace_id TEXT, task_id TEXT, status TEXT, error_type TEXT, created_at TEXT,
                 PRIMARY KEY (trace_id, task_id)
             );
         """)
         add_board_tables(self.conn)
+        add_candidate_sort_columns(self.conn)
 
     async def fetch_one(self, query, params=None):
         if query == "SELECT LAST_INSERT_ID() AS id":

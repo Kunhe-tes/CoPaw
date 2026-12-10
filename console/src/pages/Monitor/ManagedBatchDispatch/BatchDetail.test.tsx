@@ -14,6 +14,7 @@ const api = vi.hoisted(() => ({
   detail: vi.fn(),
   pause: vi.fn(),
   dependencies: vi.fn(),
+  attemptSubtasks: vi.fn(),
 }));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
@@ -281,6 +282,67 @@ it("详情不展示任务数说明行，成员保留子任务状态文案", asyn
   expect(screen.queryByText(/；收敛/)).toBeNull();
   expect(screen.getByText(/子任务完成/)).toBeInTheDocument();
 });
+
+it("已确认与等待子任务完成的成员可以打开列表，未确认状态保留标签", async () => {
+  const batch = {
+    batch_id: "batch",
+    job_id: "parent",
+    status: "running",
+    member_count: 3,
+  } as ManagedBatch;
+  const statuses = [
+    { tenant_id: "ok", status: "success", settled_status: "success" },
+    { tenant_id: "waiting", status: "success", settled_status: null },
+    { tenant_id: "unknown", status: "running", settled_status: null },
+  ];
+  api.detail.mockResolvedValue({
+    batch,
+    member_total: 3,
+    events: [],
+    event_total: 0,
+    members: statuses.map((item) => ({
+      ...item,
+      job_id: "parent",
+      member_role: "child",
+      business_attempt: 1,
+      member_id: `member-${item.tenant_id}`,
+      execution_id: `exec-${item.tenant_id}`,
+    })),
+  });
+  api.attemptSubtasks.mockResolvedValue({ items: [], total: 0 });
+  render(
+    <BatchDetail
+      source="bank"
+      actor="manager"
+      batch={batch}
+      refresh={0}
+      onQueued={() => {}}
+    />,
+  );
+  expect(await screen.findByText("子任务状态未确认")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "查看成员 unknown 的子任务列表" }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("button", { name: "查看成员 waiting 的子任务列表" }),
+  ).toBeInTheDocument();
+  expect(api.attemptSubtasks).not.toHaveBeenCalled();
+  fireEvent.click(
+    screen.getByRole("button", { name: "查看成员 ok 的子任务列表" }),
+  );
+  expect(await screen.findByText("暂无子任务记录")).toBeInTheDocument();
+  expect(api.attemptSubtasks).toHaveBeenCalledWith(
+    {
+      source: "bank",
+      batchId: "batch",
+      memberId: "member-ok",
+      executionId: "exec-ok",
+    },
+    1,
+    20,
+    expect.any(AbortSignal),
+  );
+}, 20000);
 
 it("异步子任务失败单独显示红色标签，不把主执行成功当作整轮成功", async () => {
   const batch = {

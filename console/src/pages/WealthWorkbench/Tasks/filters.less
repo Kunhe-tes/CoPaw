@@ -1,0 +1,176 @@
+/* 表头筛选：轻量触发器与独立浮层 */
+.sceneFilterName {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.root {
+  .sceneFilterApplied {
+    min-width: 0;
+    max-width: 180px;
+    span {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    button {
+      flex-shrink: 0;
+    }
+  }
+  .tagFilterTrigger {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 9px;
+    padding: 6px 7px;
+    min-height: 31px;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .tagFilterTrigger:hover,
+  .tagFilterTrigger[aria-expanded="true"] {
+    background: #e5f0ff;
+    border-color: #d2e3fb;
+  }
+  .tagFilterTrigger.filtered {
+    color: var(--blue);
+  }
+  .tagFilterIcon {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    width: 17px;
+    height: 17px;
+    color: #7c93b5;
+  }
+  .tagFilterIcon svg {
+    width: 17px;
+    height: 17px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .filtered .tagFilterIcon {
+    color: var(--blue);
+  }
+  .tagFilterIcon i {
+    position: absolute;
+    right: -2px;
+    top: -1px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--blue);
+    box-shadow: 0 0 0 2px #edf6ff;
+  }
+  .tagFilterApplied {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    margin: 2px 6px 1px;
+    padding: 1px 5px 1px 7px;
+    border-radius: 4px;
+    background: #dfeeff;
+    color: #3976be;
+    font-size: 11px;
+    font-weight: 400;
+    white-space: nowrap;
+  }
+  .tagFilterApplied button {
+    border: 0;
+    border-radius: 3px;
+    line-height: 16px;
+    padding: 0 2px;
+    font-size: 15px;
+    color: #628ab9;
+    background: transparent;
+  }
+  .tagFilterApplied button:hover {
+    background: #cce1fb;
+    color: var(--blue);
+  }
+  .tagFilterPopover {
+    position: fixed;
+    z-index: 60;
+    width: 230px;
+    max-width: calc(100vw - 20px);
+    padding: 7px;
+    border: 1px solid #dce7f5;
+    border-radius: 9px;
+    background: white;
+    color: var(--ink);
+    box-shadow:
+      0 10px 32px #17396720,
+      0 2px 7px #17396709;
+  }
+  .tagFilterPopover[hidden] {
+    display: none !important;
+  }
+  .tagFilterPopoverTitle {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 12px;
+    color: #58708f;
+    padding: 9px 10px 11px;
+    border-bottom: 1px solid #edf2f9;
+    margin-bottom: 5px;
+  }
+  .tagFilterPopoverTitle > span {
+    font-size: 11px;
+    color: #9caabd;
+  }
+  .tagFilterChoice {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    border: 1px solid transparent;
+    border-radius: 5px;
+    padding: 9px 10px;
+    background: white;
+    text-align: left;
+    color: var(--text);
+    margin: 2px 0;
+    font-size: 13px;
+  }
+  .tagFilterChoice:hover {
+    background: #f3f8ff;
+  }
+  .tagFilterChoice.selected {
+    background: #edf5ff;
+    border-color: #dceaff;
+  }
+  .tagFilterChoice .tag {
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 2px 8px;
+  }
+  .allTagText {
+    padding: 2px 8px;
+  }
+  .tagFilterChoiceCount {
+    margin-left: auto;
+    font-size: 12px;
+    color: #90a1ba;
+    font-variant-numeric: tabular-nums;
+  }
+  .tagFilterChoiceCheck {
+    width: 14px;
+    color: var(--blue);
+    font-size: 15px;
+  }
+  .tagFilterChoice.selected .allTagText {
+    color: var(--blue);
+  }
+}

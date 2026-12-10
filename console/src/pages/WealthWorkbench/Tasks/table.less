@@ -1,0 +1,291 @@
+.root {
+  .customerTable th.tagFilterHeading {
+    padding: 7px 10px;
+    vertical-align: middle;
+  }
+  .customerTable.metricsTable {
+    --execution-width: 210px;
+    --scheme-width: 120px;
+    table-layout: auto;
+    min-width: 1000px;
+    th,
+    td {
+      width: auto;
+    }
+    .name {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .metricsCol {
+      width: auto;
+      min-width: 286px;
+      white-space: normal;
+    }
+    .contactStatusCol {
+      width: 110px;
+      white-space: nowrap;
+    }
+    .schemeCol {
+      width: 1%;
+      white-space: nowrap;
+    }
+    .sceneCol {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    td:nth-child(2) .tag {
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .opportunityCol,
+    .reason {
+      width: auto;
+      min-width: 0;
+      white-space: normal;
+    }
+    .tagFilterTrigger {
+      gap: 4px;
+      padding-left: 0;
+      padding-right: 0;
+    }
+    .opportunityPreview {
+      -webkit-line-clamp: 3;
+      line-clamp: 3;
+    }
+    &.completedTable .channelCol {
+      white-space: normal;
+    }
+  }
+  .customerTable.metricsTable.todayCustomerTable,
+  .customerTable.metricsTable.todayTaskTable {
+    min-width: 1100px;
+  }
+  .customerTable.metricsTable.opportunityTable .executionCol {
+    position: sticky;
+    right: 0;
+    width: var(--execution-width);
+    min-width: var(--execution-width);
+    background: var(--console-management-surface, #fff);
+    border-left: 1px solid var(--console-management-border, #e5e7eb);
+    z-index: 1;
+  }
+  .customerTable.metricsTable.opportunityTable .recentContactCol {
+    position: sticky;
+    right: calc(var(--execution-width) + var(--scheme-width));
+    background: var(--console-management-surface, #fff);
+    z-index: 1;
+  }
+  .customerTable.metricsTable.opportunityTable .schemeCol {
+    position: sticky;
+    right: var(--execution-width);
+    width: var(--scheme-width);
+    min-width: var(--scheme-width);
+    background: var(--console-management-surface, #fff);
+    z-index: 1;
+  }
+  .customerTable.metricsTable.opportunityTable th.executionCol,
+  .customerTable.metricsTable.opportunityTable th.schemeCol,
+  .customerTable.metricsTable.opportunityTable th.recentContactCol {
+    background: linear-gradient(100deg, #f0f8ff, #edf6ff);
+  }
+  @media (min-width: 1600px) {
+    .customerTable.metricsTable {
+      --execution-width: 240px;
+    }
+  }
+  .customerTable.metricsTable .reason {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .customerTable.metricsTable th.recentContactCol,
+  .customerTable.metricsTable td.recentContactCol,
+  .customerTable.metricsTable.sceneTable th.recentContactCol,
+  .customerTable.metricsTable.sceneTable td.recentContactCol {
+    width: 128px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-variant-numeric: tabular-nums;
+  }
+  .customerTable td.recentContactCol {
+    font-size: 12px;
+  }
+  .recentContactValue {
+    display: block;
+    max-width: 100px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .customerMetrics {
+    // 指标块参与列宽计算，长文本仍在块内省略。
+    min-width: 260px;
+    max-width: 395px;
+  }
+  .customerLabels {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: flex-start;
+  }
+  .customerScenes {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    width: 140px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    li {
+      min-width: 0;
+      max-width: 100%;
+    }
+    .metricItem {
+      width: 140px;
+    }
+    .metricItem:focus {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }
+  }
+  .metricGrid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    margin: 0;
+    .metricItem {
+      flex: 0 0 125px;
+      width: 125px;
+    }
+  }
+  .metricItem {
+    display: block;
+    width: max-content;
+    max-width: min(240px, 100%);
+    min-width: 0;
+    padding: 3px 7px;
+    border-radius: 6px;
+    background: var(--console-management-primary-soft, #eef4ff);
+    font-size: 13px;
+    line-height: 22px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    dt {
+      display: inline;
+      color: var(--console-management-text-secondary, #4b5563);
+    }
+    dd {
+      display: inline;
+      margin: 0;
+      color: var(--console-management-text, #111827);
+      font-weight: 500;
+    }
+  }
+  .metricsToggle {
+    display: block;
+    margin-top: 6px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--console-management-primary, #3769fc);
+    font-size: 13px;
+    line-height: 24px;
+  }
+  .metricEmpty {
+    color: var(--console-management-text-secondary, #4b5563);
+    font-size: 13px;
+  }
+  .customerGroups {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
+  .customerGroupHeading {
+    margin: 0 0 8px;
+    background: var(--console-management-surface-subtle, #f7f9fc);
+    border-radius: 6px;
+    font-size: 14px;
+  }
+  .customerGroupToggle {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 12px 14px;
+    border: 0;
+    background: transparent;
+    color: var(--console-management-text, #111827);
+    text-align: left;
+    font-weight: 600;
+    white-space: normal;
+  }
+  .customerGroupTitle {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--console-management-primary-hover, #2957dc);
+    font-size: 15px;
+    line-height: 24px;
+  }
+  .customerGroupChevron {
+    flex-shrink: 0;
+    color: var(--console-management-primary-hover, #2957dc);
+    transition: transform 160ms ease;
+  }
+  .customerGroupChevronCollapsed {
+    transform: rotate(-90deg);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .customerGroupChevron {
+      transition: none;
+    }
+  }
+  .customerGroupCount {
+    flex-shrink: 0;
+    margin-left: auto;
+    color: var(--console-management-primary-hover, #2957dc);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .tasksLayout.business .customerTable.metricsTable.opportunityTable {
+    min-width: 800px;
+  }
+  @media (max-width: 1250px) {
+    .accountSwitcher .switcherTrigger {
+      min-width: 155px;
+      padding: 6px 8px;
+    }
+    .switcherIdentity strong {
+      font-size: 13px;
+    }
+  }
+  @media (max-width: 650px) {
+    .accountSwitcher .switcherTrigger {
+      min-width: 94px;
+      padding: 5px 6px;
+      gap: 5px;
+    }
+    .accountSwitcher .switcherTrigger > .switcherAvatar {
+      display: none;
+    }
+    .switcherIdentity strong {
+      font-size: 12px;
+    }
+    .switcherIdentity > span {
+      font-size: 10px;
+    }
+    .accountPopover {
+      width: 284px;
+      max-width: calc(100vw - 20px);
+    }
+    .accountOption .switcherAvatar {
+      display: grid;
+    }
+    .switcherChevron {
+      width: 12px;
+      height: 12px;
+    }
+  }
+}

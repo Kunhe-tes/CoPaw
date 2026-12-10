@@ -164,6 +164,15 @@ async def test_batch_exclusion_rules_also_apply_to_ordinary(
 
 
 @pytest.mark.asyncio
+async def test_daily_retry_keeps_token_fetch_rate_limit_eligible(scenario):
+    await scenario.run(
+        detail="获取token失败: 系统限流", category="auth_expired"
+    )
+    result = await scan(scenario)
+    assert result["call"]["queued_count"] == 1
+
+
+@pytest.mark.asyncio
 async def test_repeat_and_concurrent_calls_do_not_enqueue_original_twice(
     scenario,
 ):

@@ -60,6 +60,8 @@ export interface PlanItem {
   direction: string;
   /** 选填的推送客户数；缺省不限制。 */
   custNum?: number;
+  /** 是否在工作台展示；缺省按展示处理。 */
+  showInWorkbench?: boolean;
   /** 任务周期（有效期）：本月 / 本季 / 今日 / T+1日 / 自定义 */
   cycle: string;
   start?: string;

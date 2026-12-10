@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   detail: vi.fn(),
   workers: vi.fn(),
   workerOccupants: vi.fn(),
+  attemptSubtasks: vi.fn(),
   previewWorkerCleanup: vi.fn(),
   cleanupWorkers: vi.fn(),
   workerTrends: vi.fn(),
@@ -31,6 +32,8 @@ const context = vi.hoisted(() => ({
   isSuperManager: false,
 }));
 const chartOptions = vi.hoisted(() => vi.fn());
+const request = vi.hoisted(() => vi.fn());
+vi.mock("../../../api/request", () => ({ request }));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
 }));
@@ -101,6 +104,7 @@ it("累计执行数等于成功与失败之和，曲线和联动时间轴截断�
           failed: 1,
           requests: 3,
           retries: 1,
+          subtasks: 8,
         },
         {
           at: new Date(Date.parse(end_time) + 3_600_000).toISOString(),
@@ -154,6 +158,7 @@ it("累计执行数等于成功与失败之和，曲线和联动时间轴截断�
   expect(right).toContain("累计执行数 2");
   expect(right).toContain("累计成功 1");
   expect(right).toContain("累计失败 1");
+  expect(right).toContain("累计已触发子任务 8");
   expect(right).toContain("发起请求总数 3");
   expect(right).not.toContain("有效 Worker");
   expect(right).not.toContain("待运行任务");
@@ -291,11 +296,13 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
         job_id: "worker-job",
         job_name: "日报定时任务",
         started_at: null,
-        status: "accepted",
+        status: "waiting_subtasks",
         execution_type: "daily_failure_retry",
+        subtask_attempt_id: "one",
       },
     ],
   });
+  api.attemptSubtasks.mockResolvedValue({ total: 0, items: [] });
   render(<ManagedBatchDispatchPage />);
   expect(
     await screen.findByRole("heading", { name: "当前 Worker 占用（1）" }),
@@ -306,6 +313,18 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
   expect(screen.getByText("worker-job")).toBeInTheDocument();
   expect(screen.getByText("尚未开始")).toBeInTheDocument();
   expect(screen.getByText("整点补跑")).toBeInTheDocument();
+  const subtasks = screen.getByRole("button", {
+    name: "查看 测试人员 的占用子任务",
+  });
+  expect(subtasks).toHaveTextContent("等待子任务");
+  fireEvent.click(subtasks);
+  expect(await screen.findByText("暂无子任务记录")).toBeInTheDocument();
+  expect(api.attemptSubtasks).toHaveBeenCalledWith(
+    { source: "bank", occupantId: "managed:one", attemptId: "one" },
+    1,
+    20,
+    expect.any(AbortSignal),
+  );
   expect(api.workerOccupants).toHaveBeenCalledWith(
     "bank",
     { page: 1, page_size: 10 },
@@ -383,7 +402,10 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
     provider_id: "provider",
     model_id: "model",
   };
-  api.batches.mockResolvedValue({ items: [batch], total: 1, stats: {} });
+  api.batches.mockResolvedValue({
+    items: [batch],
+    total: 1,
+  });
   api.detail.mockResolvedValue({
     batch,
     members: [],
@@ -646,6 +668,114 @@ it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async ()
     expect(api.setWorkerRatio).toHaveBeenCalledWith("bank", "batch-ctx", 37),
   );
   await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(3));
+}, 20000);
+
+it.each([false, true])(
+  "从任务菜单重新调度整批（已有活跃批次 %s）",
+  async (active) => {
+    const batch = {
+      batch_id: "historical-batch",
+      tenant_id: "parent-tenant",
+      source_id: "bank",
+      agent_id: "parent-agent",
+      job_id: "parent-job",
+      job_name: "测试整批重新调度",
+      member_count: 1,
+      done_count: 1,
+      failed_count: 0,
+      active_count: 0,
+      waiting_count: 0,
+      status: "completed",
+    };
+    api.batches.mockResolvedValue({ items: [batch], total: 1 });
+    api.detail.mockResolvedValue({
+      batch,
+      members: [],
+      member_total: 0,
+      events: [],
+      event_total: 0,
+    });
+    if (active) {
+      request.mockRejectedValueOnce({
+        data: {
+          detail: {
+            code: "cron_batch_already_active",
+            batch_id: "active-batch",
+          },
+        },
+      });
+    } else {
+      request.mockResolvedValueOnce({
+        batch_id: "new-batch",
+        enqueued_intents: 3,
+      });
+    }
+    render(<ManagedBatchDispatchPage />);
+    fireEvent.contextMenu(
+      await screen.findByRole("button", {
+        name: /测试整批重新调度.*parent-job/,
+      }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重新调度" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "重新调度" }));
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledWith("/scheduler/external/cron/batch/run", {
+      method: "POST",
+      headers: {
+        "X-User-Id": "manager",
+        "X-Tenant-Id": "parent-tenant",
+        "X-Source-Id": "bank",
+        "X-Agent-Id": "parent-agent",
+        "X-Scope-Id": "parent-tenant-bank",
+      },
+      body: JSON.stringify({ jobId: "parent-job" }),
+    });
+    if (active) {
+      expect(
+        await screen.findByText(/已有未结束批次.*active-batch/),
+      ).toBeInTheDocument();
+      expect(api.batches).toHaveBeenCalledOnce();
+    } else {
+      expect(
+        await screen.findByText("整批运行已受理，已登记 3 条执行"),
+      ).toBeInTheDocument();
+      await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(2));
+    }
+  },
+);
+
+it("旧版抢占状态不改变批次右键菜单", async () => {
+  const batch = {
+    batch_id: "priority-batch",
+    job_id: "parent",
+    job_name: "优先任务",
+    member_count: 4,
+    done_count: 1,
+    failed_count: 0,
+    batch_follow_level: 3,
+    status: "running",
+    completion_rate: 0.25,
+    worker_preempted: true,
+  };
+  api.batches.mockResolvedValue({ items: [batch], total: 1 });
+  api.detail.mockResolvedValue({
+    batch,
+    members: [],
+    member_total: 0,
+    events: [],
+    event_total: 0,
+  });
+  render(<ManagedBatchDispatchPage />);
+  fireEvent.contextMenu(
+    await screen.findByRole("button", { name: /优先任务.*parent/ }),
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "设置优先级" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "抢占所有资源" })).toBeNull();
+  expect(screen.queryByText("抢占已开启", { exact: true })).toBeNull();
 }, 20000);
 
 it("有关注等级时在任务名下方展示星星图标", async () => {

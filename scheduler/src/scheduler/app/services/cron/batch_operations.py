@@ -11,11 +11,11 @@ from pydantic import BaseModel, ConfigDict, Field
 from scheduler.app.database import get_db_connection
 from .dispatch_gate import lock_batch_control, read_batch_identity
 from .batch_run_state import RunStateNotReady
-from .managed.dispatch_events import WORKER_CLEARED_MESSAGE
+from .managed.dispatch_events import AUTH_ERRORS, WORKER_CLEARED_MESSAGE
 
 # Ordered, narrow signatures shared by Python classification and SQL counts.
 FAILURE_RULES = (
-    ("auth_expired", "鉴权过期", ("cron auth user_info is expired",)),
+    ("auth_expired", "认证失效", AUTH_ERRORS),
     ("subtask_timeout", "子任务状态超时", ("获取子任务状态超时",)),
     ("subtask_failed", "子任务执行失败", ("子任务执行失败",)),
     (
@@ -225,10 +225,10 @@ async def _retry_candidate(cur, source, batch, actor, candidate, body, now):
         if isinstance(rows[0], Mapping)
         else rows[0][0]
     ) or ""
-    if error == WORKER_CLEARED_MESSAGE:
-        return 0
     category = classify_failure(error)
-    if category in STOP_TYPES and not body.confirm_stopped:
+    if (
+        error == WORKER_CLEARED_MESSAGE or category in STOP_TYPES
+    ) and not body.confirm_stopped:
         raise ValueError("请核对旧执行，并确认旧执行已停止")
     await cur.execute(
         "INSERT INTO swe_cron_dispatch_events "

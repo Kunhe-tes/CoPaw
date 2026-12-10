@@ -46,8 +46,14 @@ def duplicate_batch(
     error_type=None,
 ):
     def copy(table):
+        columns = ",".join(
+            row["name"]
+            for row in db.conn.execute(f"PRAGMA table_info({table})")
+        )
         return dict(
-            db.conn.execute(f"SELECT * FROM {table} LIMIT 1").fetchone(),
+            db.conn.execute(
+                f"SELECT {columns} FROM {table} LIMIT 1",
+            ).fetchone(),
         )
 
     def insert(table, row):
@@ -93,6 +99,26 @@ def duplicate_batch(
         current_execution_id=run["execution_id"],
     )
     insert("swe_cron_managed_batch_members", member)
+
+
+@pytest.mark.asyncio
+async def test_existing_auth_failures_share_board_category(callback_setup):
+    db = callback_setup[0]
+    await failed_batch(callback_setup, category="configuration")
+    messages = (
+        "workflow sapId does not match target user",
+        "获取token失败: 系统限流",
+        "cron auth user_info is expired; please refresh cron auth configuration",
+    )
+    for number, message in enumerate(messages, start=2):
+        duplicate_batch(db, number, message=message, category="other")
+    summary = await ManagedBoardQuery(db).failure_summary("bank")
+    group = next(
+        g for g in summary["groups"] if g["failure_type"] == "auth_expired"
+    )
+    assert group["label"] == "认证失效"
+    assert group["count"] == 3
+    assert {item["message"] for item in group["details"]} == set(messages)
 
 
 @pytest.mark.asyncio

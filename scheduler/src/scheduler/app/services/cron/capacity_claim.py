@@ -69,6 +69,7 @@ async def capacity_snapshot(
     policy,
     *,
     exclude_execution_id=None,
+    managed_only=False,
 ):
     await cur.execute(
         "SELECT lock_owner, lease_expires_at "
@@ -104,19 +105,21 @@ async def capacity_snapshot(
     # First non-locking reads occur after the scope lock. Competing claimers
     # cannot add occupants until this transaction commits. Do not lock intents
     # before batches: manual retry holds batch -> intent in that order.
-    await cur.execute(
-        "SELECT id FROM swe_cron_dispatch_intents "
-        "WHERE COALESCE(source_id,'')=%s "
-        "AND COALESCE(NULLIF(provider_id,''),'default')=%s "
-        "AND COALESCE(NULLIF(model_id,''),'default')=%s "
-        "AND status IN ('claimed','acknowledged','dispatched')",
-        scope,
-    )
-    legacy = len(await cur.fetchall())
+    legacy = 0
+    if not managed_only:
+        await cur.execute(
+            "SELECT id FROM swe_cron_dispatch_intents "
+            "WHERE COALESCE(source_id,'')=%s "
+            "AND COALESCE(NULLIF(provider_id,''),'default')=%s "
+            "AND COALESCE(NULLIF(model_id,''),'default')=%s "
+            "AND status IN ('claimed','acknowledged','dispatched')",
+            scope,
+        )
+        legacy = len(await cur.fetchall())
     # 与旧领取事务共用同一 scope 行锁；统计失败必须阻止领取，不能当作零占用。
     managed = (
         await _managed_occupants(cur, scope, exclude_execution_id)
-        if MANAGED_CAPACITY_ACCOUNTING
+        if managed_only or MANAGED_CAPACITY_ACCOUNTING
         else 0
     )
     return max(0, capacity - legacy - managed), capacity

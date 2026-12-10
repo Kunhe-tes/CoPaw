@@ -1,0 +1,180 @@
+/* 品牌分割线紧随标识，不再按侧栏宽度留白 */
+.root {
+  .topbar .brand {
+    width: auto;
+  }
+  &.collapsed .topbar .brand {
+    width: auto;
+  }
+  .topbar {
+    column-gap: 18px;
+  }
+  .topbar .brandtitle {
+    padding-left: 18px;
+  }
+  @media (max-width: 650px) {
+    .topbar {
+      column-gap: 8px;
+    }
+    .topbar .brandtitle {
+      padding-left: 9px;
+    }
+  }
+}
+
+/* 未识别身份（unknown）整页拦截提示 */
+.root {
+  .denied {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-height: 100vh;
+    gap: 12px;
+    text-align: center;
+    padding: 24px;
+  }
+  .deniedIcon {
+    width: 56px;
+    height: 56px;
+    color: var(--muted);
+  }
+  .deniedTitle {
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .deniedDesc {
+    font-size: 14px;
+    color: var(--muted);
+    max-width: 360px;
+  }
+}
+
+/* DatePicker 弹层挂载在 body 下，使用中央管理台 Token 保持嵌入页主题一致。 */
+.taskDatePopup {
+  :global(.ant-picker-panel-container) {
+    overflow: hidden;
+    border: 1px solid var(--console-management-border, #e5e7eb);
+    border-radius: 8px;
+    box-shadow: var(
+      --console-management-shadow-raised,
+      0 14px 36px rgba(29, 36, 51, 0.14)
+    );
+  }
+
+  :global(.ant-picker-header) {
+    min-height: 38px;
+    padding: 0 8px;
+    color: var(--console-management-text, #111827);
+    border-bottom-color: var(--console-management-border, #e5e7eb);
+  }
+
+  :global(.ant-picker-header button) {
+    width: 26px;
+    min-width: 26px;
+    height: 26px;
+    padding: 0;
+    color: var(--console-management-text-secondary, #4b5563);
+    border-radius: 6px;
+  }
+
+  :global(.ant-picker-header button:hover) {
+    color: var(--console-management-primary, #3769fc);
+    background: var(--console-management-primary-soft, #eef4ff);
+  }
+
+  :global(.ant-picker-header-view button) {
+    width: auto;
+    padding: 0 4px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  :global(.ant-picker-body) {
+    padding: 8px 12px 10px;
+  }
+
+  :global(.ant-picker-content) {
+    width: 224px;
+  }
+
+  :global(.ant-picker-content th) {
+    height: 28px;
+    color: var(--console-management-text-muted, #8a94a6);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
+  :global(.ant-picker-cell) {
+    padding: 2px 0;
+    font-size: 12px;
+  }
+
+  :global(.ant-picker-cell .ant-picker-cell-inner) {
+    min-width: 26px;
+    height: 26px;
+    line-height: 26px;
+    border-radius: 6px;
+  }
+
+  :global(.ant-picker-cell:hover .ant-picker-cell-inner) {
+    background: var(--console-management-primary-soft, #eef4ff);
+  }
+
+  :global(.ant-picker-cell-selected .ant-picker-cell-inner) {
+    color: #fff;
+    background: var(--console-management-primary, #3769fc);
+  }
+
+  :global(.ant-picker-cell-today .ant-picker-cell-inner::before) {
+    border-color: var(--console-management-primary, #3769fc);
+    border-radius: 6px;
+  }
+
+  :global(.ant-picker-footer) {
+    border-top-color: var(--console-management-border, #e5e7eb);
+  }
+
+  :global(.ant-picker-today-btn) {
+    color: var(--console-management-primary, #3769fc);
+    font-size: 12px;
+  }
+}
+
+.calendarEventTooltip {
+  max-width: 320px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+// 嵌入入口 hideLogo=true：移除品牌头部、信息播报及其占位。
+.root.withoutHeader {
+  --sidebar: 0px;
+  --tasks-viewport-offset: 44px;
+
+  .sidebar {
+    top: 0;
+  }
+  .main {
+    padding-top: 20px;
+  }
+  .formSection {
+    scroll-margin-top: 18px;
+  }
+  @media (max-width: 950px) {
+    --tasks-viewport-offset: 41px;
+
+    .main {
+      padding-top: 17px;
+    }
+  }
+}
+
+// 固定业务入口与技能场景并列，保持键盘焦点可见。
+.root .insuranceTreeItem {
+  &:focus-visible {
+    outline: 2px solid var(--blue);
+    outline-offset: -2px;
+  }
+}

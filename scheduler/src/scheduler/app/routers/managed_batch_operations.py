@@ -2,6 +2,7 @@
 """新版批次失败预览和人工重试，与旧 Intent 操作完全隔离。"""
 
 import logging
+from datetime import datetime, timezone
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -12,6 +13,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
 )
 
 from .managed_cron import caller_identity
@@ -35,6 +37,23 @@ from ..services.cron.managed.worker_cleanup import (
     cleanup_workers,
     worker_cleanup_targets,
 )
+from ..services.cron.managed.worker_policies import (
+    PolicyConflict,
+    WorkerPolicyUpdate,
+    WorkerStrategyCreate,
+    WorkerStrategyUpdate,
+    create_worker_strategy,
+    delete_worker_strategy,
+    list_worker_strategies,
+    read_worker_policy,
+    read_worker_strategy,
+    save_worker_policy,
+    update_worker_strategy,
+)
+from ..services.cron.scheduling_service import (
+    WorkerScope,
+    get_cron_scheduling_service,
+)
 
 router = APIRouter(
     prefix="/scheduler/cron/managed-dispatch/batches",
@@ -45,6 +64,169 @@ worker_router = APIRouter(
     prefix="/scheduler/cron/managed-dispatch/workers",
     tags=["managed-batch-operations"],
 )
+
+
+def worker_policy_scope(
+    provider_id: str = Query(min_length=1, max_length=128),
+    model_id: str = Query(min_length=1, max_length=128),
+    caller: CallerIdentity = Depends(caller_identity),
+) -> WorkerScope:
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
+    if provider_id != provider_id.strip() or model_id != model_id.strip():
+        raise HTTPException(422, "worker_policy_invalid_scope")
+    return WorkerScope(
+        source_id=caller.source_id,
+        provider_id=provider_id,
+        model_id=model_id,
+    )
+
+
+def _is_worker_admin(request: Request) -> bool:
+    return request.headers.get("x-user-role", "").strip().lower() == "admin"
+
+
+def _can_edit_worker_policy(request: Request, scope: WorkerScope) -> bool:
+    return scope.source_id != "default" or _is_worker_admin(request)
+
+
+@worker_router.get("/policy", summary="查看模型策略与当前生效参数")
+async def worker_policy_details(
+    request: Request,
+    scope: WorkerScope = Depends(worker_policy_scope),
+    db=Depends(management_database),
+    runtime=Depends(get_cron_scheduling_service),
+):
+    try:
+        settings = await read_worker_policy(db, scope)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    now = datetime.now(timezone.utc)
+    strategy = await runtime._resolve_worker_strategy(scope, now)
+    return {
+        **settings,
+        "active_strategy": strategy.model_dump(),
+        "checked_at": now,
+        "editable": _can_edit_worker_policy(request, scope),
+    }
+
+
+@worker_router.post(
+    "/strategies",
+    status_code=201,
+    summary="添加全局 Worker 策略",
+)
+async def add_worker_strategy(
+    body: WorkerStrategyCreate,
+    request: Request,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    # 全局策略的维护权限已从超级管理员下放到任务管理者（经理）。
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
+    try:
+        return await create_worker_strategy(db, body)
+    except PolicyConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+
+
+@worker_router.get("/strategies", summary="查看全局 Worker 策略")
+async def worker_strategy_catalog(
+    request: Request,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
+    # 该接口本身已要求 manager 身份，因此调用方均具备维护权限。
+    return {
+        "editable": True,
+        "items": await list_worker_strategies(db),
+    }
+
+
+@worker_router.put("/strategies", summary="修改全局 Worker 策略")
+async def edit_worker_strategy(
+    body: WorkerStrategyUpdate,
+    request: Request,
+    strategy_id: str = Query(min_length=1, max_length=64),
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    # 全局策略的维护权限已从超级管理员下放到任务管理者（经理）。
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
+    if strategy_id != body.strategy_id:
+        raise HTTPException(422, "worker_strategy_id_mismatch")
+    try:
+        return await update_worker_strategy(db, body)
+    except PolicyConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@worker_router.delete(
+    "/strategies",
+    status_code=204,
+    summary="删除未被引用的 Worker 策略",
+)
+async def remove_worker_strategy(
+    request: Request,
+    strategy_id: str = Query(min_length=1, max_length=64),
+    revision: str = Query(pattern=r"^[0-9a-f]{64}$"),
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    # 全局策略的维护权限已从超级管理员下放到任务管理者（经理）。
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
+    try:
+        await delete_worker_strategy(db, strategy_id, revision)
+    except PolicyConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return Response(status_code=204)
+
+
+@worker_router.get("/strategies/detail", summary="查看可选 Worker 策略详情")
+async def worker_strategy_details(
+    strategy_id: str = Query(min_length=1, max_length=64),
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
+    try:
+        return await read_worker_strategy(db, strategy_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@worker_router.put(
+    "/policy",
+    status_code=204,
+    summary="保存模型策略的每日应用时段",
+)
+async def update_worker_policy(
+    request: Request,
+    body: WorkerPolicyUpdate,
+    scope: WorkerScope = Depends(worker_policy_scope),
+    db=Depends(management_database),
+):
+    if not _can_edit_worker_policy(request, scope):
+        raise HTTPException(403, "worker_policy_global_admin_required")
+    try:
+        await save_worker_policy(db, scope, body)
+    except PolicyConflict as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(status_code=204)
 
 
 def batch_service(request: Request, db=Depends(management_database)):

@@ -81,6 +81,18 @@ beforeEach(() => {
 });
 
 describe("今日任务加载", () => {
+  it("独立经营任务模式隐藏经营视角和客户视角切换", () => {
+    render(
+      <MemoryRouter>
+        <Tasks page="today" businessOnly />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("客户经营清单")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "经营视角" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "客户视角" })).toBeNull();
+  });
+
   it.each([
     { page: "today", customerView: false, columns: 7 },
     { page: "today", customerView: true, columns: 9 },

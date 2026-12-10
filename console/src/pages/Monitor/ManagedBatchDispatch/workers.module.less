@@ -7,20 +7,144 @@
 }
 
 .leftColumn {
-  display: grid;
-  grid-template-rows: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  display: flex;
+  flex-direction: column;
   height: var(--worker-panels-height);
   min-width: 0;
 }
 
-.policy,
-.rightPanel {
-  overflow: auto;
+.leftColumn > * {
+  flex: 1;
 }
 
 .rightPanel {
+  --fit-worker-history: 1;
   height: var(--worker-panels-height);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.workerPanelBody,
+.workerHistory {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.capacityViewport {
+  flex: none;
+  max-height: 40%;
+  overflow: auto;
+}
+
+.workerHistoryViewport {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.workerHistoryPagination {
+  flex: none;
+  margin-top: 10px;
+}
+
+.policyPanel {
+  margin-top: 12px;
+}
+
+.policyToolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.policyPicker {
+  width: 320px;
+  max-width: 100%;
+}
+
+.policyIdentity,
+.policyNotice {
+  margin-bottom: 12px;
+  overflow-wrap: anywhere;
+}
+
+.policyTableTitle {
+  margin: 16px 0 8px;
+}
+
+.policyScheduleRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 8px;
+  align-items: start;
+}
+
+.policyScheduleActions {
+  padding-top: 30px;
+}
+
+.policyStrategyChoice {
+  flex: 1;
+  min-width: 0;
+}
+
+.policyPreviewChoice {
+  position: relative;
+  margin-bottom: 12px;
+}
+
+.policySave {
+  margin-top: 16px;
+  text-align: right;
+}
+
+.policyLoading {
+  padding: 24px;
+  text-align: center;
+}
+
+.strategyMetadata,
+.strategyFields,
+.strategyRule {
+  display: grid;
+  gap: 0 8px;
+}
+
+.strategyMetadata {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+.strategyFields {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.strategyRule {
+  grid-template-columns:
+    repeat(2, minmax(0, 1fr)) minmax(0, 1.2fr) minmax(0, 1fr)
+    minmax(0, 1.7fr) auto;
+  align-items: start;
+}
+
+.strategyNumber {
+  width: 100%;
+}
+
+.strategyRuleDelete {
+  margin-top: 32px;
+}
+
+@media (max-width: 550px) {
+  .policyScheduleRow,
+  .strategyFields,
+  .strategyRule {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .occupants {
@@ -31,32 +155,92 @@
   overflow: hidden;
 }
 
+.occupants > .occupantsHeader {
+  margin-bottom: 0;
+}
+
+.subtaskSummary.subtaskSummary {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 1px;
+  overflow: hidden;
+  background-color: var(--console-management-border, #eaecf0);
+
+  > div:nth-child(n) {
+    border: 0;
+    background: #fff;
+  }
+}
+
+// 模型池筛选与刷新/清理按钮同排，腾出的整行高度留给表格。
+.occupantsActions {
+  display: flex;
+  flex: 0 1 370px;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+
+.occupantsActions > :last-child {
+  flex: none;
+}
+
 .poolFilter {
-  width: 100%;
-  max-width: 320px;
+  flex: 1 1 100px;
+  min-width: 0;
+  max-width: 220px;
 }
 
 .occupantsBody {
+  flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
 }
 
 @media (max-width: 1080px) {
+  .subtaskSummary.subtaskSummary {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
   .workerGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .leftColumn {
     height: auto;
-    grid-template-rows: auto auto;
   }
 
   .rightPanel {
+    --fit-worker-history: 0;
     min-height: 0;
     height: auto;
   }
 
+  .workerPanelBody,
+  .workerHistory,
+  .workerHistoryViewport {
+    flex: initial;
+  }
+
+  .capacityViewport {
+    max-height: none;
+  }
+
   .occupantsBody {
     max-height: 340px;
+  }
+}
+
+@media (max-width: 640px) {
+  .subtaskSummary.subtaskSummary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .occupants > .occupantsHeader {
+    flex-wrap: wrap;
+  }
+
+  .occupantsActions {
+    justify-content: flex-start;
+    max-width: 100%;
   }
 }

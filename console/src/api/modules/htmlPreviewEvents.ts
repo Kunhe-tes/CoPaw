@@ -90,7 +90,7 @@ export const htmlPreviewEventsApi = {
    */
   generateHtml: async (payload: {
     resultId: string;
-  }): Promise<{ needsGeneration: boolean } | null> => {
+  }, hideLoading: (show: boolean) => void): Promise<{ needsGeneration: boolean } | null> => {
     try {
       const response = await fetch(
         getApiUrl("/cust-business/cust/generate-html"),
@@ -103,6 +103,7 @@ export const htmlPreviewEventsApi = {
           body: JSON.stringify({ resultId: payload.resultId }),
         },
       );
+      hideLoading(false);
       if (!response.ok) {
         return null;
       }
@@ -113,6 +114,7 @@ export const htmlPreviewEventsApi = {
         needsGeneration: Boolean(result?.data?.templateId),
       };
     } catch (error) {
+      hideLoading(false);
       console.warn("Failed to trigger HTML generation:", error);
       return null;
     }

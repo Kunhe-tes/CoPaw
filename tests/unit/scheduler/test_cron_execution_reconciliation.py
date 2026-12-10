@@ -411,7 +411,7 @@ async def test_auth_expired_fails_without_retry_or_worker_penalty(
     assert row["status"] == "failed"
     assert row["completed_at"] == NOW.isoformat(" ")
     assert row["due_at"] == NOW.isoformat(" ")
-    assert row["error_message"].startswith("鉴权过期:")
+    assert row["error_message"].startswith("认证失效:")
     assert (
         store._record_event_best_effort.await_args.kwargs["details"]["retry"]
         is False

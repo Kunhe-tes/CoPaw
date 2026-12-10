@@ -86,8 +86,10 @@ Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](
 
   来源命中后，迁移、执行等原先走网关的请求用 `api_base_url`，简报取数和发送用 `internal_api_base_url`。两项地址都需要填写，可与全局默认地址相同。来源 ID 区分大小写且只能出现一次。未命中时，使用同类型的全局默认地址。旧版回调始终优先使用任务记录里的 SWE 地址，记录缺少地址时才按来源选择网关地址。跨来源的批重试配置查询始终使用全局内网地址。来源路由默认配置为空数组。
 - `SCHEDULER_MANAGED_RECOVERY_LIMIT` 可选，默认 `32`，取值 `1`–`200`。控制模型池候选页和直派队列单轮检查上限。存在父任务比例限制的模型池仍可每页预读 200 条候选。广播、删除、暂停也使用该配置作为分页上限。当日失败补跑的每页上限取该值与 `100` 中的较小值。配置缺失时使用 32，非法值回退 32 并记录告警。
-- `SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS` 可选，默认 `5`，取值 `1`–`60`。这是每个模型池在单轮内继续取页和领取任务的时间预算。Scheduler 按候选顺序领取，领取事务检查有效容量、父任务配额及任务级并发。每条领取提交后并发投递 SWE。池满后仍可处理已占位重派和失效记录。模型池扫描完成后进入巡检间隔，SWE 回执独立核对。同一 Scheduler 实例会跳过仍在等待回执的执行 ID，跨实例按现有租约协调。非法值回退 5 并记录告警。调整后重启 Scheduler。
+- `SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS` 可选，默认 `5`，取值 `1`–`60`。这是每个模型池在单轮内查询和领取新增占位候选的时间预算。Scheduler 按候选顺序领取，领取事务检查有效容量、父任务配额及任务级并发。候选取尽、领到最后一个空槽或用完预算时结束本池。每条领取提交后并发投递 SWE，SWE 回执独立核对。非法值回退 5 并记录告警。调整后重启 Scheduler。
 - `SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS` 可选，默认 `2`，取值 `1`–`60`。恢复巡检每轮结束后等待的秒数，模型派发周期为本轮扫描耗时加该值。调小让派发更快跟上 Worker 释放，调大降低数据库轮询频率；缺失或非法值回退 2 并打一条告警。
+- 模型池占位重派和失效队列清理各自独立巡检，满池也可推进。重派沿用恢复巡检间隔，每轮最多处理 `SCHEDULER_MANAGED_RECOVERY_LIMIT` 条。失效清理至少间隔 10 秒，每轮最多处理 16 条且受恢复巡检上限约束。三条路径共享实例内在途请求去重，跨实例按现有派发租约协调。
+- 排查模型池单轮领取时，在 Scheduler 的 INFO 日志中筛选 `managed_dispatch_scan`，再按 `scan_id` 串联整轮、单池和候选页。单池的 `claimed` 统计新增占位后安排 SWE 投递的条数。候选页提供 `query_ms` 和 `claim_ms`，单池的 `scan_ms`、`budget_reached`、`over_budget_ms` 用于判断是否碰到扫描预算。`elapsed_ms` 是包含容量和配额准备的实际耗时。重派和失效清理单独看 `managed_dispatch_maintenance`。单条领取事务结果见 DEBUG，SWE HTTP 与共库核对耗时见 INFO 的「执行派发已核对共库」日志。
 - `SCHEDULER_MANAGED_SWE_READ_TIMEOUT_SECONDS` 可选，默认 `20`，接受正整数秒，超过 30 秒时按 30 秒计。Scheduler 发往 SWE 的 `/api/internal/cron/managed/execute`、`/recover`、`/rechecks/execute` 和 `/rechecks/recover` 共用此读取超时。缺失或非法值使用 20 秒。连接、写入和连接池等待各为 10 秒。调整后重启 Scheduler。调大时需核对网关超时，并为 30 秒的派发租约留出余量，否则可能出现跨实例重复发起请求。
 - `SCHEDULER_CRON_DISPATCHED_STALE_SECONDS` 同时用于旧版派发回收的默认阈值和新版批成员等待子任务的超时。单位为秒，默认 `7200`，有效最小值为 `60`。旧版有模型池策略时优先使用策略中的 `stale_execution_seconds`。新版从主任务开始时间计时，达到阈值后将符合条件的在途记录结算为 `cron_async_subtasks_timeout` 并释放 Worker 占用。调整后重启 Scheduler。
 - `SCHEDULER_CRON_ACCEPTED_MAX_RETRIES` 控制新版任务在 `accepted` 后可以使用同一个 `execution_id` 重派的次数。默认 `20`，最小值为 `1`，调整后重启 Scheduler。已有的 `transport_redelivery` 事件计入上限，首次受理及之前的派发不计入。最后一次重派的租约到期后，仍是 `accepted` 的记录会收敛为 `error`，错误码为 `cron_accepted_dispatch_retry_exhausted`，无需改表。该错误不允许批成员自动重试、人工重试或当日失败补跑。批调度看板显示「派发失败，请检查技能配置」。
@@ -96,9 +98,16 @@ Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](
 - 外部平台已确认只传注册参数解码后的固定 Body、不传 Header。新版回调也保留 jobParam 编码封装兼容。平台注册引用、完整任务身份及 scope 须匹配共库记录；平台入口沿用可信内网边界，数据库引用核验本身不是来源认证。平台未确认时区字段，注册 payload 沿用既有协议；本轮至少验证 Asia/Shanghai，不能据此承诺任意时区的平台触发正确。
 - 2026-10-17用户确认平台没有注册查询接口：无已保存平台ID按注册失败处理，错误码platform_registration_failed，原操作人工retry再次新增；已有ID只续办后续步骤。可能留下重复/孤立定时器，删除只能关闭已知ID，验收时须知晓此风险，不再等待平台查回协议。
 
-新版 Scheduler 从触发请求的 `X-B3-Traceid` 请求头取上游追踪 ID，并保存到执行元数据。同批成员共用触发请求的值，系统自动重试沿用当前执行的值。人工批重试和当日补跑使用各自请求的 `X-B3-Traceid`，请求缺失时留空。当日补跑随调用事件持久化该值，供后台扫描使用。SWE 启用追踪时，Agent、Text 和 Workflow 都把该值写入 `swe_tracing_traces.b3_trace_id`，各次执行仍使用独立的 `trace_id`。Scheduler 派发给 SWE、Agent 请求 HTTP/SSE MCP 以及 Workflow 请求配置的业务接口时，都用 `X-B3-Traceid` 透传已保存的值。
+新版 Scheduler 从触发请求的 `X-B3-Traceid` 请求头取上游追踪 ID，并保存到执行元数据。同批成员共用触发请求的值，系统自动重试沿用当前执行的值。人工批重试和当日补跑使用各自请求的 `X-B3-Traceid`，请求缺失时留空。当日补跑随调用事件持久化该值，供后台扫描使用。SWE 启用追踪时，Agent、Text 和 Workflow 都把该值写入 `swe_tracing_traces.b3_trace_id`，各次执行仍使用独立的 `trace_id`。Scheduler 派发给 SWE、Agent 请求 HTTP/SSE MCP 时，都用 `X-B3-Traceid` 透传已保存的值；Workflow 调用智能工场不再透传该头，B3 只用于本地 tracing 记录。
 
-新版执行的 `X-B3-Traceid` 以执行记录中的上游值为准，缺失时省略该头。`b3`、`X-B3-Spanid` 等其他请求头沿用各链路原有的转发规则。
+新版执行的 `X-B3-Traceid` 以执行记录中的上游值为准，缺失时省略该头；Workflow 调用不再发送该头。`b3`、`X-B3-Spanid` 等其他请求头沿用各链路原有的转发规则。
+
+## 切换新版领取并增加候选索引
+
+1. 切换前暂停旧批次入口，停止提交旧批次重跑，处理旧意图队列中仍为 `pending`、`claimed`、`acknowledged` 或 `dispatched` 的记录。新版模型池将只统计 `swe_cron_execution_runs` 的在途占用，所有 Scheduler 副本应一起切换。
+2. 部署前对存量库执行 [候选排序索引增量 SQL](cron_candidate_sort_manual_upgrade.sql)，再核对 `SHOW CREATE TABLE swe_cron_execution_runs` 和 `SHOW INDEX FROM swe_cron_execution_runs`。完整建表脚本已包含新增结构。待执行存量已清空且历史批次不再重试时，结构升级即可。模型池扫描只会领取排序键完整的执行。有需要继续派发的存量记录时，先核对这些记录的排序键，可按来源执行 [排序键回填 SQL](cron_candidate_sort_manual_backfill.sql)。
+3. 部署 Scheduler 后确认新版后台和容量调整循环都启动。旧批触发与旧批重试写入口返回 HTTP 410，错误码为 `cron_legacy_dispatch_retired`。容量循环随新版运行时就绪启动。历史接口仍可查看旧批次记录。
+4. 取相同模型池和页大小对比 `query_ms`、`claim_ms` 和单轮成功领取数。单池候选查询使用 MySQL 8.0.20+ 的优化器提示，先从执行表按 `dispatch_sort_complete=1` 和 `idx_managed_execution_candidate_sort` 取候选，再检查关联条件。上线核对执行计划中执行表为首个查询表且命中该索引。新执行在受理提交前写齐排序键，修改父任务关注等级时，仍待派发的普通批成员会随元数据更新重新排序。回退代码时可保留增量列与索引。
 
 ## Postman 准备
 
