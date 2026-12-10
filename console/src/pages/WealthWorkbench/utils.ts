@@ -231,6 +231,7 @@ export function buildTaskTree(plans: Plan[], day: string): TaskTreeGroup[] {
   for (const p of plans) {
     if (p.publishStatus !== "published") continue;
     for (const item of p.items ?? []) {
+      if (item.showInWorkbench === false) continue;
       if (seen.has(item.id) || !planItemScheduledOn(p, item, day)) continue;
       seen.add(item.id);
       const category = item.categoryLabel || "其他";

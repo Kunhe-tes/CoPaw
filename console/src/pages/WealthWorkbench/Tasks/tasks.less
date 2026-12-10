@@ -6,10 +6,18 @@
   }
   .tasksLayout.business {
     grid-template-columns: 250px minmax(0, 1fr);
+    align-items: start;
   }
   .taskTree {
     padding: 16px 10px;
-    align-self: stretch;
+    align-self: start;
+    // 左栏高度不随右侧客户数增长，任务超出后在栏内滚动。
+    height: calc(100vh - var(--tasks-viewport-offset));
+    overflow-y: auto;
+  }
+  .tasksLayout.business .taskPanel {
+    // 空数据时撑满可视高度；客户较多时仍由内容自然撑高。
+    min-height: calc(100vh - var(--tasks-viewport-offset));
   }
   .taskTree h2 {
     margin: 0;
@@ -241,7 +249,16 @@
   }
   .contactActions {
     display: flex;
+    flex-wrap: wrap;
     gap: 7px;
+  }
+  .contactActions .removeCustomerButton {
+    color: var(--red);
+    background: #fff5f5;
+    border-color: #edc7c9;
+  }
+  .contactActions .removeCustomerButton:hover {
+    background: #ffeded;
   }
   .contactActions .btn {
     min-height: 31px;
