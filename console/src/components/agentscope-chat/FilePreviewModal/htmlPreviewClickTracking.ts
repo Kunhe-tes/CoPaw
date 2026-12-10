@@ -425,6 +425,7 @@ export function attachHtmlPreviewClickTracker(params: {
    * 返回 needsGeneration=true 表示报告需后台重新生成，应提示用户且不打开嵌套预览 */
   triggerHtmlGeneration?: (
     payload: HtmlPreviewGenerateHtmlParams,
+    hideLoading: (show: boolean) => void
   ) => Promise<{ needsGeneration: boolean } | null>;
 }): () => void {
   const doc = params.iframe.contentDocument;
@@ -619,7 +620,7 @@ export function attachHtmlPreviewClickTracker(params: {
     // 展示外层全局 loading（antd message），接口返回后关闭
     const hideLoading = message.loading("正在为您生成报告，请稍候…", 0);
     void params
-      .triggerHtmlGeneration({ resultId: target.resultId })
+      .triggerHtmlGeneration({ resultId: target.resultId }, hideLoading)
       .then((result) => {
         if (result?.needsGeneration) {
           message.info("正在为您生成报告，预计3-5分钟完成。请稍后返回查看！");
@@ -632,7 +633,6 @@ export function attachHtmlPreviewClickTracker(params: {
         openNestedPreview(target, payload);
       })
       .finally(() => {
-        hideLoading();
         setLoadingState(clickedElement, false);
       });
   };
@@ -729,7 +729,7 @@ export function buildHtmlPreviewExposurePayload(
     event_target_name: metadata.sectionName || null,
     template_type: metadata.templateType || template_type,
     page_source: metadata.pageSource || 'default',
-    platform_source: metadata.platformSource || 'default',
+    platform_source: metadata.platformSource || 'default'
   };
 }
 
@@ -849,7 +849,7 @@ export function buildHtmlPreviewLoadPayload(
     result_id: metadata.resultId || null,
     template_type: metadata.templateType || template_type,
     page_source: metadata.pageSource || 'default',
-    platform_source: metadata.platformSource || 'default',
+    platform_source: metadata.platformSource || 'default'
   };
 }
 
