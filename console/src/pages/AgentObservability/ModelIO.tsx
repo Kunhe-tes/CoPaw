@@ -1,121 +1,224 @@
-import { useEffect, useRef, useState } from "react";
-import { Button, Spin } from "antd";
-import { request } from "../../api/request";
-import styles from "./evidence.module.less";
 import ModelMedia from "./ModelMedia";
+import SnapshotValue, { SnapshotSection } from "./SnapshotValue";
+import { asRecord } from "./snapshotValueTypes";
+import SnapshotViewer from "./SnapshotViewer";
+import styles from "./snapshotViewer.module.less";
 
-type Result = {
-  status: string;
-  capture?: string;
-  reason?: string;
-  model_io_state?: string | null;
-  payload?: Record<string, unknown>;
-};
+const roles = new Map([
+  ["system", "系统指令"],
+  ["developer", "开发者指令"],
+  ["user", "用户消息"],
+  ["assistant", "助手消息"],
+  ["tool", "工具结果"],
+]);
 
-function ContentBlock({ label, value }: { label: string; value: unknown }) {
-  const [open, setOpen] = useState(false);
+function ModelContent({ value }: { value: unknown }) {
+  if (!Array.isArray(value)) return <SnapshotValue value={value} />;
+  if (!value.length) return <p className={styles.state}>空内容</p>;
   return (
-    <details onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary>{label}</summary>
-      {open && <pre>{JSON.stringify(value, null, 2)}</pre>}
-    </details>
+    <div className={styles.stack}>
+      {value.map((item, index) => {
+        const block = asRecord(item);
+        if (
+          (block?.type === "text" ||
+            block?.type === "output_text" ||
+            block?.type === "input_text") &&
+          typeof block.text === "string"
+        ) {
+          return <SnapshotValue key={index} value={block.text} />;
+        }
+        if (
+          (block?.type === "image" || block?.type === "audio") &&
+          "media_reference" in block
+        ) {
+          return (
+            <p key={index} className={styles.state}>
+              {block.type === "image" ? "图片" : "音频"}
+            </p>
+          );
+        }
+        return <SnapshotValue key={index} value={item} />;
+      })}
+    </div>
   );
 }
 
-function Payload({
+function Message({ value }: { value: unknown }) {
+  const message = asRecord(value);
+  if (!message) return <SnapshotValue value={value} />;
+  const { content, tool_calls: toolCalls, ...metadata } = message;
+  const identifiers = Object.entries(metadata).filter(
+    ([key, value]) =>
+      ["name", "tool_call_id", "id", "type"].includes(key) && value != null,
+  );
+  return (
+    <div className={styles.stack}>
+      {identifiers.length > 0 && (
+        <div className={styles.messageMetadata}>
+          {identifiers.map(([key, value]) => (
+            <span key={key}>
+              <span>{key}</span> <code>{String(value)}</code>
+            </span>
+          ))}
+        </div>
+      )}
+      {content != null && <ModelContent value={content} />}
+      {Array.isArray(toolCalls) && toolCalls.length > 0 && (
+        <>
+          <h4>工具调用</h4>
+          {toolCalls.map((call, index) => {
+            const tool = asRecord(call);
+            const fn = asRecord(tool?.function);
+            const name = fn?.name ?? tool?.name;
+            const parameters = fn?.arguments ?? tool?.input;
+            return (
+              <SnapshotSection
+                key={index}
+                label={
+                  typeof name === "string" ? name : `工具调用 ${index + 1}`
+                }
+              >
+                <SnapshotValue
+                  value={parameters === undefined ? call : parameters}
+                  parameters
+                />
+              </SnapshotSection>
+            );
+          })}
+        </>
+      )}
+      {content == null &&
+        !Array.isArray(toolCalls) &&
+        identifiers.length === 0 && <SnapshotValue value={metadata} />}
+    </div>
+  );
+}
+
+function ModelInput({
   payload,
-  direction,
-  mediaEndpoint,
+  endpoint,
 }: {
   payload: Record<string, unknown>;
-  direction: "input" | "output";
-  mediaEndpoint: string;
+  endpoint: string;
 }) {
-  if (direction === "input") {
-    const kwargs = payload.kwargs;
-    const requestMessages =
-      typeof kwargs === "object" && kwargs !== null && "messages" in kwargs
-        ? kwargs.messages
-        : undefined;
-    const messages = Array.isArray(payload.messages)
-      ? payload.messages
-      : Array.isArray(requestMessages)
-      ? requestMessages
-      : [];
-    return (
-      <>
-        <ModelMedia value={messages} endpoint={mediaEndpoint} />
-        {messages.map((message, index) => {
-          const role =
-            typeof message === "object" && message !== null && "role" in message
-              ? String(message.role)
-              : "消息";
-          return (
-            <ContentBlock
-              key={index}
-              label={`${index + 1}. ${role}`}
-              value={message}
-            />
-          );
-        })}
-        {payload.args != null && (
-          <ContentBlock label="位置参数" value={payload.args} />
+  const { messages: requestMessages, ...parameters } =
+    asRecord(payload.kwargs) ?? {};
+  const messages = Array.isArray(payload.messages)
+    ? payload.messages
+    : Array.isArray(requestMessages)
+    ? requestMessages
+    : [];
+  return (
+    <div className={styles.stack}>
+      <ModelMedia value={messages} endpoint={endpoint} />
+      {messages.map((message, index) => {
+        const role = asRecord(message)?.role;
+        const name =
+          typeof role === "string" ? roles.get(role) ?? role : "消息";
+        return (
+          <SnapshotSection key={index} label={`${index + 1}. ${name}`}>
+            <Message value={message} />
+          </SnapshotSection>
+        );
+      })}
+      {payload.args != null && (
+        <SnapshotSection label="位置参数">
+          <SnapshotValue value={payload.args} />
+        </SnapshotSection>
+      )}
+      {Object.keys(parameters).length > 0 && (
+        <SnapshotSection label="请求参数">
+          <SnapshotValue value={parameters} parameters />
+        </SnapshotSection>
+      )}
+      {!messages.length &&
+        payload.args == null &&
+        Object.keys(parameters).length === 0 && (
+          <SnapshotValue value={payload} />
         )}
-        {payload.kwargs != null && (
-          <ContentBlock label="工具与生成参数" value={payload.kwargs} />
-        )}
-      </>
-    );
-  }
+    </div>
+  );
+}
+
+function Choice({ value }: { value: unknown }) {
+  const choice = asRecord(value);
+  if (!choice || choice.message == null) return <SnapshotValue value={value} />;
+  return (
+    <div className={styles.stack}>
+      <Message value={choice.message} />
+      {typeof choice.finish_reason === "string" && (
+        <p className={styles.state}>
+          结束原因 <code>{choice.finish_reason}</code>
+        </p>
+      )}
+    </div>
+  );
+}
+
+function ModelOutput({
+  payload,
+  endpoint,
+}: {
+  payload: Record<string, unknown>;
+  endpoint: string;
+}) {
   const output = payload.result;
-  if (output == null)
+  const record = asRecord(output);
+  const choices = record?.choices;
+  const content = record?.content;
+  if (output == null) {
     return (
-      <p>
+      <p className={styles.state}>
         {payload.completeness === "partial"
           ? "未收到模型输出"
           : "模型返回空内容"}
       </p>
     );
-  const choices =
-    typeof output === "object" && "choices" in output
-      ? output.choices
-      : undefined;
-  if (Array.isArray(choices)) {
-    if (choices.length === 0) return <p>模型返回空内容</p>;
-    return (
-      <>
-        <ModelMedia value={output} endpoint={mediaEndpoint} />
-        {choices.map((choice, index) => (
-          <ContentBlock
-            key={index}
-            label={`结果 ${index + 1}`}
-            value={choice}
-          />
-        ))}
-      </>
-    );
   }
-  const content =
-    typeof output === "object" && output !== null && "content" in output
-      ? output.content
-      : undefined;
-  if (Array.isArray(content)) {
-    if (content.length === 0) return <p>模型返回空内容</p>;
+  if (
+    (Array.isArray(choices) && !choices.length) ||
+    (Array.isArray(content) && !content.length)
+  ) {
     return (
-      <>
-        <ModelMedia value={output} endpoint={mediaEndpoint} />
-        {content.map((block, index) => (
-          <ContentBlock key={index} label={`内容 ${index + 1}`} value={block} />
-        ))}
-        <ContentBlock label="完整结果" value={output} />
-      </>
+      <div className={styles.stack}>
+        <p className={styles.state}>模型返回空内容</p>
+        {record?.usage != null && (
+          <SnapshotSection label="Usage">
+            <SnapshotValue value={record.usage} />
+          </SnapshotSection>
+        )}
+      </div>
     );
   }
   return (
-    <>
-      <ModelMedia value={output} endpoint={mediaEndpoint} />
-      <ContentBlock label="结果" value={output} />
-    </>
+    <div className={styles.stack}>
+      <ModelMedia value={output} endpoint={endpoint} />
+      {Array.isArray(choices) ? (
+        choices.length === 1 ? (
+          <Choice value={choices[0]} />
+        ) : (
+          choices.map((choice, index) => (
+            <SnapshotSection key={index} label={`结果 ${index + 1}`}>
+              <Choice value={choice} />
+            </SnapshotSection>
+          ))
+        )
+      ) : content != null ? (
+        <ModelContent value={content} />
+      ) : (
+        <SnapshotValue value={output} />
+      )}
+      {typeof record?.finish_reason === "string" && (
+        <p className={styles.state}>
+          结束原因 <code>{record.finish_reason}</code>
+        </p>
+      )}
+      {record?.usage != null && (
+        <SnapshotSection label="Usage">
+          <SnapshotValue value={record.usage} />
+        </SnapshotSection>
+      )}
+    </div>
   );
 }
 
@@ -123,117 +226,33 @@ export default function ModelIO({
   runId,
   spanId,
   sourceKey,
+  summary,
 }: {
   runId: string;
   spanId: string;
   sourceKey: string;
+  summary?: React.ComponentProps<typeof SnapshotViewer>["summary"];
 }) {
-  const [direction, setDirection] = useState<"input" | "output">("input");
-  const [result, setResult] = useState<Result | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [retry, setRetry] = useState(0);
-  const generation = useRef(0);
-  const identity = JSON.stringify([runId, spanId, sourceKey]);
-
-  useEffect(() => {
-    setDirection("input");
-  }, [identity]);
-
-  useEffect(() => {
-    const currentGeneration = generation;
-    const version = ++currentGeneration.current;
-    setResult(null);
-    setLoading(true);
-    const base = `/agent-observability/runs/${encodeURIComponent(
-      runId,
-    )}/spans/${encodeURIComponent(spanId)}/model-io`;
-    request<Result>(`${base}?direction=${direction}`)
-      .then((value) => {
-        if (generation.current === version) setResult(value);
-      })
-      .catch(() => {
-        if (generation.current === version)
-          setResult({ status: "unavailable" });
-      })
-      .finally(() => {
-        if (generation.current === version) setLoading(false);
-      });
-    return () => {
-      currentGeneration.current++;
-    };
-  }, [identity, runId, spanId, direction, retry]);
-
-  const labels: Record<string, string> = {
-    pending: "待写入",
-    not_saved: "未留存",
-    unavailable: "暂不可用",
-  };
-  const reasons: Record<string, string> = {
-    write_pending: "正文仍在等待写入",
-    adapter_unsupported: "Provider 正文采集暂不可用",
-    capture_disabled: "采集已关闭，未保存正文",
-    capture_dropped: "正文采集已丢弃（队列或写入失败）",
-    capture_context_missing: "缺少正文采集上下文",
-    storage_unavailable: "正文存储暂不可用",
-    snapshot_missing: "已尝试写入，但未读到快照",
-    unknown: "缺失原因未知",
-  };
+  const endpoint = `/agent-observability/runs/${encodeURIComponent(
+    runId,
+  )}/spans/${encodeURIComponent(spanId)}/model-io`;
   return (
-    <section aria-label="模型输入输出" className={styles.evidence}>
-      <div>
-        <Button
-          size="small"
-          type={direction === "input" ? "primary" : "default"}
-          onClick={() => setDirection("input")}
-        >
-          输入
-        </Button>{" "}
-        <Button
-          size="small"
-          type={direction === "output" ? "primary" : "default"}
-          onClick={() => setDirection("output")}
-        >
-          输出
-        </Button>
-      </div>
-      {loading && (
-        <div role="status">
-          <Spin size="small" /> 正在加载模型
-          {direction === "input" ? "输入" : "输出"}
-        </div>
-      )}
-      {!loading && result && result.status !== "available" && (
-        <p role="status">
-          {result.reason
-            ? `${labels[result.status] || "状态未知"} · ${
-                reasons[result.reason] || result.reason
-              }`
-            : result.capture === "unsupported"
-            ? "Provider 正文采集暂不可用"
-            : labels[result.status] || "状态未知"}{" "}
-          {result.status === "unavailable" && (
-            <Button size="small" onClick={() => setRetry((value) => value + 1)}>
-              重试
-            </Button>
-          )}
-        </p>
-      )}
-      {!loading && result?.status === "available" && (
-        <>
-          {result.payload?.completeness === "partial" && <p>部分输出</p>}
-          {result.payload && (
-            <Payload
-              payload={result.payload}
-              direction={direction}
-              mediaEndpoint={`/agent-observability/runs/${encodeURIComponent(
-                runId,
-              )}/spans/${encodeURIComponent(
-                spanId,
-              )}/model-io/media?direction=${direction}`}
-            />
-          )}
-        </>
-      )}
-    </section>
+    <SnapshotViewer
+      key={JSON.stringify([runId, spanId, sourceKey])}
+      endpoint={endpoint}
+      kind="模型"
+      summary={summary}
+    >
+      {(value, direction) => {
+        const payload = asRecord(value);
+        if (!payload) return <SnapshotValue value={value} />;
+        const media = `${endpoint}/media?direction=${direction}`;
+        return direction === "input" ? (
+          <ModelInput payload={payload} endpoint={media} />
+        ) : (
+          <ModelOutput payload={payload} endpoint={media} />
+        );
+      }}
+    </SnapshotViewer>
   );
 }
