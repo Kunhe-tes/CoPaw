@@ -7,6 +7,7 @@ import { useIframeStore } from "../../stores/iframeStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { DEFAULT_SOURCE_ID } from "../../constants/identity";
 import ObservabilityNav from "./ObservabilityNav";
+import { formatListDuration, formatListTokens } from "./formatListMetrics";
 import styles from "./index.module.less";
 import AttemptView from "./AttemptView";
 import RunOverview from "./RunOverview";
@@ -21,7 +22,6 @@ type Run = {
   root_question_key?: string | null;
   started_at: string | null;
   status: string | null;
-  quality: string | null;
   duration_us: number | null;
   llm_calls: number | null;
   request_attempt_count?: number | null;
@@ -45,10 +45,6 @@ type Detail = {
 const value = (v: string | number | null | undefined) => v ?? "—";
 const duration = (v: number | null | undefined) =>
   v == null ? "—" : `${(v / 1000).toLocaleString()} ms`;
-const tokens = (run: Run) =>
-  run.input_tokens == null || run.output_tokens == null
-    ? "—"
-    : (run.input_tokens + run.output_tokens).toLocaleString();
 const calls = (run: Run) =>
   `模型 ${value(run.llm_calls)} / 工具 ${value(run.tool_calls)}`;
 const observedTokens = (count: number | null) =>
@@ -501,23 +497,22 @@ function ObservabilityView({
         <>
           <section className={styles.summary} aria-label="Run 摘要">
             <div>
-              <span>状态与数据质量</span>
-              <div className={styles.statusGroup}>
-                <RunStatus status={detail.run.status} />
-                <Tag>{value(detail.run.quality)}</Tag>
-              </div>
+              <span>状态</span>
+              <RunStatus status={detail.run.status} />
             </div>
             <div>
               <span>已知耗时</span>
               <strong>{duration(detail.run.duration_us)}</strong>
             </div>
-            <div>
-              <span>模型逻辑调用</span>
-              <strong>{value(detail.run.llm_calls)}</strong>
-              <small>
+            <div className={styles.modelCounts}>
+              <div>
+                <span>模型逻辑调用</span>
+                <strong>{value(detail.run.llm_calls)}</strong>
+              </div>
+              <div>
                 <span>模型请求次数</span>
-                <b>{value(detail.run.request_attempt_count)}</b>
-              </small>
+                <strong>{value(detail.run.request_attempt_count)}</strong>
+              </div>
             </div>
             <div>
               <span>工具调用</span>
@@ -660,9 +655,18 @@ function ObservabilityView({
                   title: "状态",
                   render: (_, r) => <RunStatus status={r.status} />,
                 },
-                { title: "耗时", render: (_, r) => duration(r.duration_us) },
+                {
+                  title: "耗时",
+                  className: styles.metricColumn,
+                  render: (_, r) => formatListDuration(r.duration_us),
+                },
                 { title: "调用", render: (_, r) => calls(r) },
-                { title: "Tokens", render: (_, r) => tokens(r) },
+                {
+                  title: "Tokens",
+                  className: styles.metricColumn,
+                  render: (_, r) =>
+                    formatListTokens(r.input_tokens, r.output_tokens),
+                },
               ]}
             />
             <div className={styles.pagination}>

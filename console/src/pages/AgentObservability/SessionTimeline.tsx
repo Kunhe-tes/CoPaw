@@ -30,7 +30,6 @@ type TurnRun = {
 };
 type TurnItem = {
   question_id: string;
-  order: number;
   business_status: string;
   turn_status: string;
   observation_status: string;
@@ -49,8 +48,6 @@ type TurnItem = {
   policy_blocked: boolean;
   user_stopped: boolean;
   has_anomaly: boolean;
-  previous_question_id: string | null;
-  next_question_id: string | null;
 };
 type TurnPage = {
   chat: SessionItem;
@@ -97,6 +94,10 @@ const ANOMALY_LABEL: Record<string, string> = {
   subagent_failure: "子代理失败",
 };
 const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
+const turnTime = (turn: TurnItem) => {
+  const time = Date.parse(turn.created_at ?? "");
+  return Number.isNaN(time) ? Number.POSITIVE_INFINITY : time;
+};
 
 export default function SessionTimeline() {
   const source = useIframeStore((s) => s.source);
@@ -181,7 +182,10 @@ function TimelineView({
             status: value.coverage_status ?? value.diagnostics_status,
           };
         }
-        setPage(value);
+        setPage({
+          ...value,
+          items: [...value.items].sort((a, b) => turnTime(a) - turnTime(b)),
+        });
       })
       .catch((e: Error & { status?: number }) => {
         if (!active) return;
@@ -218,13 +222,6 @@ function TimelineView({
       pathname: `/agent-observability/sessions/${encodeURIComponent(chatId)}`,
       search: next.toString(),
     });
-  };
-  const goToTurn = (questionId: string) => {
-    const next = new URLSearchParams();
-    if (embedded) next.set("hideMenu", "true");
-    if (anomaly) next.set("anomaly", "true");
-    next.set("focus", questionId);
-    updateQuery(next);
   };
   const timelineReturn = (id: string) => {
     const backQuery = new URLSearchParams(location.search);
@@ -316,10 +313,6 @@ function TimelineView({
               <strong>{page.chat.tenant_id}</strong>
             </div>
             <div>
-              <small>Agent</small>
-              <strong>{page.chat.agent_id}</strong>
-            </div>
-            <div>
               <small>最近更新</small>
               <strong>{date(page.chat.updated_at)}</strong>
             </div>
@@ -364,7 +357,9 @@ function TimelineView({
                   <button
                     key={turn.question_id}
                     type="button"
-                    aria-label={`定位第 ${turn.order + 1} 轮`}
+                    aria-label={`定位 ${
+                      turn.question_preview || "无提问内容"
+                    } · ${date(turn.created_at)}`}
                     aria-current={
                       highlightedTurn === turn.question_id
                         ? "location"
@@ -383,14 +378,8 @@ function TimelineView({
                       data-anomaly={turn.has_anomaly}
                     />
                     <span>
-                      <strong>
-                        第 <span>{turn.order + 1}</span> 轮
-                      </strong>
-                      {turn.question_preview && (
-                        <small title={turn.question_preview}>
-                          {turn.question_preview}
-                        </small>
-                      )}
+                      <strong>{turn.question_preview || "无提问内容"}</strong>
+                      <small>{date(turn.created_at)}</small>
                     </span>
                   </button>
                 ))}
@@ -452,8 +441,7 @@ function TimelineView({
                       }
                     >
                       <div className={styles.turnHead}>
-                        <strong>第 {turn.order + 1} 轮</strong>
-                        <span>{date(turn.created_at)}</span>
+                        <strong>{date(turn.created_at)}</strong>
                         <div className={styles.turnTags}>
                           <Tag
                             title="业务结果"
@@ -557,28 +545,6 @@ function TimelineView({
                             </Link>
                           ))
                         )}
-                      </div>
-                      <div className={styles.turnNav}>
-                        <Button
-                          size="small"
-                          disabled={!turn.previous_question_id}
-                          onClick={() =>
-                            turn.previous_question_id &&
-                            goToTurn(turn.previous_question_id)
-                          }
-                        >
-                          上一轮
-                        </Button>
-                        <Button
-                          size="small"
-                          disabled={!turn.next_question_id}
-                          onClick={() =>
-                            turn.next_question_id &&
-                            goToTurn(turn.next_question_id)
-                          }
-                        >
-                          下一轮
-                        </Button>
                       </div>
                     </li>
                   ))}
