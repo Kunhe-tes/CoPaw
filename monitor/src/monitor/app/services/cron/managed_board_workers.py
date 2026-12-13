@@ -32,7 +32,7 @@ async def shared_workers(db, source, start=None, end=None, cursor=None):
 
     mapped_policies = []
     for row in policies:
-        if row["source_id"] != source:
+        if row["source_id"] != source or row["provider_id"] == "report_pool":
             continue
         item = reader._map_dispatch_policy(row).model_dump()
         for field in ("created_at", "updated_at"):
@@ -43,10 +43,16 @@ async def shared_workers(db, source, start=None, end=None, cursor=None):
         "shared_pool": True,
         "policies": mapped_policies,
         "current_capacity": [
-            capacity(row) for row in current if row["source_id"] == source
+            capacity(row)
+            for row in current
+            if row["source_id"] == source
+            and row["provider_id"] != "report_pool"
         ],
         "capacity_events": [
-            capacity(row) for row in events if row["source_id"] == source
+            capacity(row)
+            for row in events
+            if row["source_id"] == source
+            and row["provider_id"] != "report_pool"
         ],
         "capacity_events_next_cursor": next_cursor,
     }

@@ -22,6 +22,7 @@ from .external_cron import router as external_cron_router
 from .system_cron import router as system_cron_router
 from .system_cron_execution import router as system_cron_execution_router
 from .system_cron_workspace import router as system_cron_workspace_router
+from .report_pool import router as report_pool_router
 
 from .managed_cron_management import router as managed_cron_management_router
 from .selected_cron_migration import router as selected_cron_migration_router
@@ -56,6 +57,7 @@ api_router.include_router(external_cron_router)
 api_router.include_router(system_cron_router)
 api_router.include_router(system_cron_execution_router)
 api_router.include_router(system_cron_workspace_router)
+api_router.include_router(report_pool_router)
 
 
 __all__ = ["api_router"]

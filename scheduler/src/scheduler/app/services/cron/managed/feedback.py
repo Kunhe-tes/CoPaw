@@ -42,8 +42,9 @@ def _scope_filter(scope):
 
 
 class ManagedCapacityFeedback:
-    def __init__(self, db):
+    def __init__(self, db, *, report_pool_enabled=False):
         self.db = db
+        self.report_pool_enabled = report_pool_enabled
         self.settlement = ExecutionSettlement(db, worker_only=True)
 
     async def tick(self):
@@ -62,7 +63,7 @@ class ManagedCapacityFeedback:
                 + ")"
             )
             params.extend(source_ids)
-        return await self.db.fetch_all(
+        model_scopes = await self.db.fetch_all(
             "SELECT DISTINCT r.source_id,r.provider_id,r.model_id "
             f"FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {joins} "
             f"WHERE d.management_owner='scheduler' AND {WORKER_RUN} "
@@ -71,6 +72,32 @@ class ManagedCapacityFeedback:
             + " ORDER BY r.source_id,r.provider_id,r.model_id",
             params,
         )
+        if not self.report_pool_enabled:
+            return model_scopes
+        source_clause, source_params = "", ()
+        if source_ids:
+            source_clause = (
+                " AND source_id IN ("
+                + ",".join("%s" for _ in source_ids)
+                + ")"
+            )
+            source_params = tuple(source_ids)
+        report_scopes = await self.db.fetch_all(
+            "SELECT DISTINCT source_id,'report_pool' AS provider_id,"
+            "'default' AS model_id FROM swe_cron_report_pool_tasks "
+            "WHERE (status IN ('queued','dispatching','running') OR "
+            "(status IN ('success','failed') "
+            "AND COALESCE(error_type,'')<>'report_dispatch_outcome_unknown' "
+            "AND finished_at IS NOT NULL "
+            "AND finished_at >= DATE_SUB(%s, INTERVAL 1 DAY) "
+            "AND worker_feedback_used=0))" + source_clause,
+            (_utc_text(now_utc), *source_params),
+        )
+        unique = {
+            (row["source_id"], row["provider_id"], row["model_id"]): row
+            for row in (*model_scopes, *report_scopes)
+        }
+        return [unique[key] for key in sorted(unique)]
 
     async def summarize(
         self,
@@ -80,6 +107,13 @@ class ManagedCapacityFeedback:
         scope=None,
         unused_only=False,
     ):
+        if scope and scope.get("provider_id") == "report_pool":
+            return await self._summarize_report_pool(
+                since=since,
+                now_utc=now_utc,
+                scope=scope,
+                unused_only=unused_only,
+            )
         clause, params = _scope_filter(scope)
         start, now = _utc_text(since), _utc_text(now_utc)
         state = await self.db.fetch_one(
@@ -142,4 +176,56 @@ class ManagedCapacityFeedback:
             **counts,
             "latency_p95_ms": 0,
             "feedback_samples": {"managed_runs": samples},
+        }
+
+    async def _summarize_report_pool(
+        self,
+        *,
+        since,
+        now_utc,
+        scope,
+        unused_only,
+    ):
+        start, now = _utc_text(since), _utc_text(now_utc)
+        source_id = scope["source_id"]
+        state = await self.db.fetch_one(
+            "SELECT "
+            "SUM(CASE WHEN status='queued' AND "
+            "(not_before_at IS NULL OR not_before_at<=%s) THEN 1 ELSE 0 END) AS pending_count, "
+            "SUM(CASE WHEN status='dispatching' THEN 1 ELSE 0 END) AS claimed_count, "
+            "SUM(CASE WHEN status='running' THEN 1 ELSE 0 END) AS running_count "
+            "FROM swe_cron_report_pool_tasks WHERE source_id=%s "
+            "AND (status IN ('queued','dispatching','running') OR finished_at>=%s)",
+            (now, source_id, start),
+        )
+        rows = await self.db.fetch_all(
+            "SELECT id, "
+            "CASE WHEN status='success' THEN 1 ELSE 0 END AS success_count, "
+            "CASE WHEN status='failed' THEN 1 ELSE 0 END AS failure_count "
+            "FROM swe_cron_report_pool_tasks WHERE source_id=%s "
+            "AND status IN ('success','failed') "
+            "AND COALESCE(error_type,'')<>'report_dispatch_outcome_unknown' "
+            "AND finished_at BETWEEN %s AND %s "
+            + ("AND worker_feedback_used=0 " if unused_only else ""),
+            (source_id, start, now),
+        )
+        successes = sum(int(row["success_count"] or 0) for row in rows)
+        failures = sum(int(row["failure_count"] or 0) for row in rows)
+        counts = {name: int((state or {}).get(name) or 0) for name in METRICS}
+        counts["success_count"] = successes
+        counts["failure_count"] = failures
+        return {
+            **counts,
+            "latency_p95_ms": 0,
+            "feedback_samples": {
+                "report_pool_tasks": (
+                    [
+                        row["id"]
+                        for row in rows
+                        if row["success_count"] or row["failure_count"]
+                    ]
+                    if unused_only
+                    else []
+                ),
+            },
         }

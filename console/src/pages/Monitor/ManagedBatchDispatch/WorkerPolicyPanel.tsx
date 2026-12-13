@@ -324,12 +324,14 @@ function ModelConfiguration({
   source,
   loading,
   catalogRevision,
+  targetLabel,
   onSaved,
 }: {
   policies: CronDispatchPolicyItem[];
   source: string;
   loading: boolean;
   catalogRevision: number;
+  targetLabel: string;
   onSaved?: () => void;
 }) {
   const [selected, setSelected] = useState("");
@@ -397,7 +399,7 @@ function ModelConfiguration({
         <Alert
           type="error"
           showIcon
-          message="模型配置加载失败"
+          message={`${targetLabel}配置加载失败`}
           action={
             <Button size="small" onClick={reload}>
               重试
@@ -405,12 +407,12 @@ function ModelConfiguration({
           }
         />
       )}
-      {!policy && !loading && <Empty description="暂无模型配置" />}
+      {!policy && !loading && <Empty description={`暂无${targetLabel}配置`} />}
       {policy && (
         <div className={workerStyles.policyToolbar}>
           <Space wrap>
             <Select
-              aria-label="选择模型"
+              aria-label={`选择${targetLabel}`}
               className={workerStyles.policyPicker}
               value={keyOf(policy)}
               options={policies.map((item) => ({
@@ -432,7 +434,7 @@ function ModelConfiguration({
                 setEditing(settings);
               }}
             >
-              编辑模型配置
+              编辑{targetLabel}配置
             </Button>
           )}
         </div>
@@ -500,11 +502,13 @@ export default function WorkerPolicyPanel({
   policies,
   loading,
   source,
+  targetLabel = "模型",
   onSaved,
 }: {
   policies: CronDispatchPolicyItem[];
   loading: boolean;
   source: string;
+  targetLabel?: string;
   onSaved?: () => void;
 }) {
   const [catalogRevision, setCatalogRevision] = useState(0);
@@ -512,7 +516,7 @@ export default function WorkerPolicyPanel({
   return (
     <article className={`${styles.panel} ${workerStyles.policyPanel}`}>
       <div className={styles.panelHeader}>
-        <h2>Worker 模型策略</h2>
+        <h2>{targetLabel}策略</h2>
         {tab !== "strategies" && (
           <Button size="small" onClick={() => setTab("strategies")}>
             新增 / 修改策略
@@ -525,13 +529,14 @@ export default function WorkerPolicyPanel({
         items={[
           {
             key: "models",
-            label: "模型配置",
+            label: `${targetLabel}配置`,
             children: (
               <ModelConfiguration
                 policies={policies}
                 loading={loading}
                 source={source}
                 catalogRevision={catalogRevision}
+                targetLabel={targetLabel}
                 onSaved={onSaved}
               />
             ),

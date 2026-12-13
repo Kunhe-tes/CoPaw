@@ -20,6 +20,7 @@ from ..services.cron.managed_board_subtasks import (
 )
 from ..services.cron.managed_board_sql import db_time
 from ..services.cron.managed_board_workers import shared_workers
+from ..services.cron.report_pool_workers import ReportPoolWorkerQuery
 from ..services.cron.managed_board_occupancy import (
     occupant_subtask_run,
     worker_occupants,
@@ -124,6 +125,33 @@ async def workers(
             start.replace(tzinfo=timezone.utc) if start else None,
             end.replace(tzinfo=timezone.utc) if end else None,
             capacity_cursor,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get("/report-pool/workers", summary="查询个人报告池占用、容量和策略")
+async def report_pool_workers(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    capacity_page: int = Query(default=1, ge=1),
+    capacity_page_size: int = Query(default=20, ge=1, le=100),
+    skill_id: str | None = Query(
+        default=None,
+        alias="skillId",
+        max_length=128,
+    ),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    try:
+        return await ReportPoolWorkerQuery(service.db).read(
+            source,
+            page=page,
+            page_size=page_size,
+            capacity_page=capacity_page,
+            capacity_page_size=capacity_page_size,
+            skill_id=skill_id,
         )
     except Exception as exc:
         raise board_error(exc) from exc
@@ -244,7 +272,11 @@ async def member_subtasks(
 ):
     try:
         run = await read_member_attempt(
-            service.db, source, batch_id, member_id, execution_id
+            service.db,
+            source,
+            batch_id,
+            member_id,
+            execution_id,
         )
         return await attempt_subtasks(service.db, run, page, page_size)
     except Exception as exc:
@@ -265,7 +297,11 @@ async def member_subtask_detail(
 ):
     try:
         run = await read_member_attempt(
-            service.db, source, batch_id, member_id, execution_id
+            service.db,
+            source,
+            batch_id,
+            member_id,
+            execution_id,
         )
         return await attempt_subtask_detail(service.db, run, task_id)
     except Exception as exc:

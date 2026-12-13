@@ -797,6 +797,7 @@ class QueryService:
               AND NOT EXISTS (
                   SELECT 1 FROM swe_cron_subtasks s
                   WHERE s.trace_id = e.trace_id
+                  AND s.task_type = 'list'
                   AND (s.status IS NULL OR s.status = '')
               )
         """
@@ -836,7 +837,7 @@ class QueryService:
             FROM swe_cron_subtasks
             WHERE trace_id = %s
               AND status = 'SUC'
-              AND task_type IN ('list', 'plan')
+              AND task_type = 'list'
               AND template_id IS NOT NULL
               AND template_id > 0
               AND result_id IS NOT NULL
@@ -880,7 +881,7 @@ class QueryService:
         self,
         trace_ids: list[str],
     ) -> dict[str, list[dict]]:
-        """Get successful plans and lists backed by a successful plan per trace."""
+        """Get successful list subtasks for completed batch executions."""
         if not trace_ids:
             return {}
 
@@ -899,12 +900,11 @@ class QueryService:
                 template_id,
                 result_id,
                 status,
-                created_at,
-                has_plan_task
+                created_at
             FROM swe_cron_subtasks
             WHERE trace_id IN ({placeholders})
               AND status = 'SUC'
-              AND task_type IN ('list', 'plan')
+              AND task_type = 'list'
               AND template_id IS NOT NULL
               AND template_id > 0
               AND result_id IS NOT NULL
@@ -916,23 +916,10 @@ class QueryService:
         for row in rows:
             trace_id = row.get("trace_id") or ""
             grouped.setdefault(trace_id, []).append(row)
-        eligible_by_trace: dict[str, list[dict]] = {}
-        for trace_id, subtasks in grouped.items():
-            has_successful_plan = any(
-                subtask.get("task_type") == "plan" for subtask in subtasks
-            )
-            eligible_subtasks = [
-                subtask
-                for subtask in subtasks
-                if subtask.get("task_type") == "plan"
-                or subtask.get("has_plan_task", 1) == 0
-                or has_successful_plan
-            ]
-            if eligible_subtasks:
-                eligible_by_trace[trace_id] = self._dedupe_success_subtasks(
-                    eligible_subtasks,
-                )
-        return eligible_by_trace
+        return {
+            trace_id: self._dedupe_success_subtasks(subtasks)
+            for trace_id, subtasks in grouped.items()
+        }
 
     async def _mark_previous_result_index_stale(
         self,
@@ -1577,6 +1564,7 @@ class QueryService:
             AND NOT EXISTS (
                 SELECT 1 FROM swe_cron_subtasks s
                 WHERE s.trace_id = e.trace_id
+                AND s.task_type = 'list'
                 AND (s.status IS NULL OR s.status = '' OR s.status IN ('FAIL', 'PART_SUC', 'TIMEOUT'))
             )
         """
@@ -1600,10 +1588,12 @@ class QueryService:
                 JOIN swe_cron_subtasks s ON s.trace_id = e.trace_id
                 WHERE e.id IN ({execution_placeholders})
                 AND (e.async_status IS NULL OR e.async_status = '')
+                AND s.task_type = 'list'
                 AND s.status IN ('FAIL', 'PART_SUC', 'TIMEOUT')
                 AND NOT EXISTS (
                     SELECT 1 FROM swe_cron_subtasks pending
                     WHERE pending.trace_id = e.trace_id
+                    AND pending.task_type = 'list'
                     AND (pending.status IS NULL OR pending.status = '')
                 )
             """,
@@ -1628,6 +1618,7 @@ class QueryService:
                     factory_trace_id = (
                         SELECT s.factory_trace_id FROM swe_cron_subtasks s
                         WHERE s.trace_id = swe_cron_executions.trace_id
+                        AND s.task_type = 'list'
                         ORDER BY s.id LIMIT 1
                     ),
                     need_notification = %s
@@ -1657,6 +1648,228 @@ class QueryService:
             indexed_count,
         )
         return success_count, error_count, indexed_count, indexed_users
+
+    async def index_report_pool_plan(
+        self,
+        *,
+        report_task_id: int,
+        trace_id: str,
+        task_id: str,
+        sap_id: str,
+        source_id: str,
+    ) -> bool:
+        """Index one successful report-pool plan exactly once."""
+        if not self.db:
+            raise RuntimeError("monitor_database_unavailable")
+
+        report_task = await self.db.fetch_one(
+            """
+            SELECT id, trace_id, task_id, source_id, sap_id, job_id, skill_id,
+                   bbk, custuid, cust_name
+            FROM swe_cron_report_pool_tasks
+            WHERE id=%s
+            """,
+            (report_task_id,),
+        )
+        if report_task is None:
+            raise LookupError("report_pool_task_not_found")
+        expected = {
+            "trace_id": trace_id,
+            "task_id": task_id,
+            "sap_id": sap_id,
+            "source_id": source_id,
+        }
+        if any(
+            report_task.get(key) != value for key, value in expected.items()
+        ):
+            raise ValueError("report_pool_task_identity_mismatch")
+
+        plans = await self.db.fetch_all(
+            """
+            SELECT id AS subtask_id, trace_id, task_id, task_type, skill_id,
+                   custuid, cust_nm, bbk_org_id, template_id, result_id,
+                   filename, status
+            FROM swe_cron_subtasks
+            WHERE trace_id=%s AND task_id=%s AND task_type='plan'
+              AND status='SUC'
+              AND custuid=%s AND (skill_id=%s OR skill_id IS NULL)
+              AND template_id IS NOT NULL AND template_id > 0
+              AND result_id IS NOT NULL AND result_id <> ''
+            ORDER BY id DESC LIMIT 1
+            """,
+            (
+                trace_id,
+                task_id,
+                report_task["custuid"],
+                report_task["skill_id"],
+            ),
+        )
+        if not plans:
+            raise LookupError("report_pool_plan_not_ready")
+        plan = plans[0]
+
+        execution = await self.db.fetch_one(
+            """
+            SELECT e.id AS execution_id, e.job_id, e.tenant_id, j.bbk_id,
+                   j.source_id, e.trace_id, e.actual_time, e.created_at
+            FROM swe_cron_executions e
+            JOIN swe_cron_jobs j ON j.id=e.job_id AND j.tenant_id=e.tenant_id
+            WHERE e.job_id=%s AND e.tenant_id=%s AND j.source_id=%s AND e.trace_id=%s
+            ORDER BY e.id DESC LIMIT 1
+            """,
+            (report_task["job_id"], sap_id, source_id, trace_id),
+        )
+        if execution is None:
+            raise LookupError("report_pool_execution_not_found")
+
+        execution["tenant_id"] = sap_id
+        plan["cust_nm"] = plan.get("cust_nm") or report_task.get("cust_name")
+        skill_id = plan.get("skill_id") or report_task["skill_id"]
+        row = self._build_result_index_row(
+            execution,
+            plan,
+            skill_id,
+            execution.get("actual_time")
+            or execution.get("created_at")
+            or datetime.now(),
+            (
+                execution.get("actual_time")
+                or execution.get("created_at")
+                or datetime.now()
+            )
+            + timedelta(days=7),
+            {},
+        )
+        if not self._is_valid_result_index_row(row):
+            raise ValueError("report_pool_result_index_row_invalid")
+        await self._write_result_index_row(row)
+        return True
+
+    async def settle_report_pool_task(
+        self,
+        *,
+        trace_id: str,
+        task_id: str,
+        subtask_status: str,
+    ) -> int:
+        """Reconcile a report-pool row from the status just read by Monitor."""
+        mapped = {
+            "SUC": "success",
+            "FAIL": "failed",
+            "PART_SUC": "failed",
+            "TIMEOUT": "failed",
+        }.get(subtask_status)
+        if mapped is None:
+            return 0
+        subtask = await self.db.fetch_one(
+            "SELECT error_type,error_reason FROM swe_cron_subtasks "
+            "WHERE trace_id=%s AND task_id=%s ORDER BY id DESC LIMIT 1",
+            (trace_id, task_id),
+        )
+        rows = await self.db.fetch_all(
+            "SELECT id, sap_id, source_id, trace_id, task_id "
+            "FROM swe_cron_report_pool_tasks "
+            "WHERE trace_id=%s AND task_id=%s AND status='running'",
+            (trace_id, task_id),
+        )
+        settled = 0
+        for row in rows:
+            changed = await self.db.execute(
+                "UPDATE swe_cron_report_pool_tasks SET status=%s, "
+                "finished_at=NOW(), error_type=%s, error_reason=%s, "
+                "updated_at=NOW() "
+                "WHERE id=%s AND status='running'",
+                (
+                    mapped,
+                    (subtask or {}).get("error_type"),
+                    ((subtask or {}).get("error_reason") or "")[:2048] or None,
+                    row["id"],
+                ),
+            )
+            if not changed:
+                continue
+            settled += changed
+            if mapped == "success":
+                try:
+                    await self.index_report_pool_plan(
+                        report_task_id=row["id"],
+                        trace_id=row["trace_id"],
+                        task_id=row["task_id"],
+                        sap_id=row["sap_id"],
+                        source_id=row["source_id"],
+                    )
+                    await self.db.execute(
+                        "UPDATE swe_cron_report_pool_tasks SET index_synced=1, "
+                        "updated_at=NOW() WHERE id=%s AND status='success'",
+                        (row["id"],),
+                    )
+                except LookupError:
+                    # The external status may arrive before the plan row is visible.
+                    # Keep the task successful and let the Monitor compensation scan retry indexing.
+                    logger.info(
+                        "Report pool plan index not ready: report_task_id=%s",
+                        row["id"],
+                    )
+                except Exception:
+                    logger.exception(
+                        "Report pool plan index failed: report_task_id=%s",
+                        row["id"],
+                    )
+        return settled
+
+    async def compensate_report_pool_indexes(self, *, limit: int = 100) -> int:
+        rows = await self.db.fetch_all(
+            "SELECT id, trace_id, task_id, sap_id, source_id "
+            "FROM swe_cron_report_pool_tasks "
+            "WHERE status='success' AND index_synced=0 "
+            "ORDER BY id LIMIT %s",
+            (limit,),
+        )
+        synced = 0
+        for row in rows:
+            try:
+                await self.index_report_pool_plan(
+                    report_task_id=row["id"],
+                    trace_id=row["trace_id"],
+                    task_id=row["task_id"],
+                    sap_id=row["sap_id"],
+                    source_id=row["source_id"],
+                )
+            except LookupError:
+                continue
+            except Exception:
+                logger.exception(
+                    "Report pool plan index compensation failed: report_task_id=%s",
+                    row["id"],
+                )
+                continue
+            await self.db.execute(
+                "UPDATE swe_cron_report_pool_tasks SET index_synced=1, "
+                "updated_at=NOW() WHERE id=%s AND status='success'",
+                (row["id"],),
+            )
+            synced += 1
+        return synced
+
+    async def reconcile_report_pool_tasks(self, *, limit: int = 100) -> int:
+        rows = await self.db.fetch_all(
+            "SELECT DISTINCT r.trace_id, r.task_id, s.status "
+            "FROM swe_cron_report_pool_tasks r "
+            "JOIN swe_cron_subtasks s ON s.trace_id=r.trace_id "
+            "AND s.task_id=r.task_id AND s.task_type='plan' "
+            "WHERE r.status='running' AND s.status IN "
+            "('SUC','FAIL','PART_SUC','TIMEOUT') "
+            "ORDER BY r.trace_id,r.task_id LIMIT %s",
+            (limit,),
+        )
+        settled = 0
+        for row in rows:
+            settled += await self.settle_report_pool_task(
+                trace_id=row["trace_id"],
+                task_id=row["task_id"],
+                subtask_status=row["status"],
+            )
+        return settled
 
 
 # Global service instance

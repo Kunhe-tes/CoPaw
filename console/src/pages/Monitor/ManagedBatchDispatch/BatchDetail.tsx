@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { validate as isUuid } from "uuid";
 import {
   Alert,
@@ -6,11 +6,13 @@ import {
   Space,
   message,
   Input,
+  Modal,
   Pagination,
   Popconfirm,
   Select,
   Spin,
   Table,
+  Tag,
   Tabs,
   Tooltip,
 } from "antd";
@@ -22,6 +24,7 @@ import {
   type ManagedBatchMember,
   type ManagedRetryResult,
   type ManagedSkippedMember,
+  type ReportPoolMemberStatus,
 } from "../../../api/modules/managedBatchBoard";
 import styles from "../CronBatchDispatch/index.module.less";
 import {
@@ -39,6 +42,75 @@ import PriorityOrder from "./PriorityOrder";
 import MemberAttempts from "./MemberAttempts";
 import MemberSubtasks from "./MemberSubtasks";
 import { getBbkDisplayName } from "../../../constants/bbk";
+import ReportPoolDetails from "./ReportPoolDetails";
+
+function ReportPoolCell({
+  source,
+  member,
+  status,
+  loading,
+  error,
+}: {
+  source: string;
+  member: ManagedBatchMember;
+  status?: ReportPoolMemberStatus;
+  loading: boolean;
+  error: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!member.trace_id) return <Tag>无报告</Tag>;
+  const statusLabel: Record<ReportPoolMemberStatus, string> = {
+    no_report: "无报告",
+    running: "进行中",
+    failed: "有失败",
+    success: "已完成",
+  };
+  return (
+    <>
+      <Space size={4}>
+        <Tag
+          color={
+            status === "failed"
+              ? "error"
+              : status === "success"
+              ? "success"
+              : status === "running"
+              ? "processing"
+              : undefined
+          }
+        >
+          {loading
+            ? "查询中"
+            : error
+            ? "查询失败"
+            : status
+            ? statusLabel[status]
+            : "—"}
+        </Tag>
+        <Button type="link" size="small" onClick={() => setOpen(true)}>
+          详情
+        </Button>
+      </Space>
+      <Modal
+        title={`个人报告 · ${member.tenant_id}`}
+        open={open}
+        footer={null}
+        width={980}
+        destroyOnHidden
+        onCancel={() => setOpen(false)}
+      >
+        {open && (
+          <ReportPoolDetails
+            source={source}
+            sapId={member.tenant_id}
+            traceId={member.trace_id}
+            jobId={member.job_id}
+          />
+        )}
+      </Modal>
+    </>
+  );
+}
 
 const skipReasonLabels: Record<string, string> = {
   auto_unread_threshold: "未读过多自动暂停",
@@ -53,6 +125,7 @@ const skipReasonLabels: Record<string, string> = {
   date_expired: "已超过任务结束日期",
   date_configuration_invalid: "任务执行日期配置不完整",
 };
+const EMPTY_MEMBERS: ManagedBatchMember[] = [];
 
 const skippedColumns: ColumnsType<ManagedSkippedMember> = [
   {
@@ -94,6 +167,9 @@ function eventLabel(event: ManagedBatchEvent) {
 const memberColumns = (
   source: string,
   batchId: string,
+  reportStatuses: Map<string, ReportPoolMemberStatus>,
+  reportStatusesLoading: boolean,
+  reportStatusesError: boolean,
 ): ColumnsType<ManagedBatchMember> => [
   {
     title: "顺位",
@@ -227,6 +303,25 @@ const memberColumns = (
       <Tooltip title={value ?? "-"}>{value ?? "-"}</Tooltip>
     ),
   },
+  {
+    title: "个人报告",
+    width: 150,
+    render: (_, item) => (
+      <ReportPoolCell
+        source={source}
+        member={item}
+        status={
+          item.trace_id
+            ? reportStatuses.get(
+                JSON.stringify([item.tenant_id, item.trace_id, item.job_id]),
+              )
+            : "no_report"
+        }
+        loading={reportStatusesLoading}
+        error={reportStatusesError}
+      />
+    ),
+  },
 ];
 
 export default function BatchDetail({
@@ -273,6 +368,29 @@ export default function BatchDetail({
     [source, batch.batch_id, filters, refresh],
   );
   const [pausing, setPausing] = useState(false);
+  const [retryingReports, setRetryingReports] = useState(false);
+  const retryBatchReports = async () => {
+    setRetryingReports(true);
+    try {
+      const result = await managedBatchBoard.retryReportPoolBatch(source, {
+        sourceId: source,
+        sapId: batch.tenant_id,
+        batchId: batch.batch_id,
+      });
+      const needsConfirmation =
+        result.reasons.dispatch_outcome_confirmation_required || 0;
+      message.info(
+        `已排队 ${result.queued} 条，跳过 ${result.skipped} 条${
+          needsConfirmation ? `，其中 ${needsConfirmation} 条需单独核实` : ""
+        }`,
+      );
+      setFilters((value) => ({ ...value }));
+    } catch {
+      message.error("整批报告重试提交失败，请重试");
+    } finally {
+      setRetryingReports(false);
+    }
+  };
   const changePause = async (paused: boolean) => {
     setPausing(true);
     try {
@@ -287,6 +405,33 @@ export default function BatchDetail({
   };
   const detail = useBoardResource(load);
   const data = detail.value;
+  const memberTargets = data?.members ?? EMPTY_MEMBERS;
+  const loadReportStatuses = useCallback(
+    (signal: AbortSignal) => {
+      const items = memberTargets
+        .filter((item) => item.trace_id)
+        .map((item) => ({
+          sapId: item.tenant_id,
+          traceId: item.trace_id!,
+          jobId: item.job_id,
+        }));
+      return items.length
+        ? managedBatchBoard.reportPoolStatuses(source, items, signal)
+        : Promise.resolve({ items: [] });
+    },
+    [source, memberTargets],
+  );
+  const reportStatusResource = useBoardResource(loadReportStatuses);
+  const reportStatuses = useMemo(
+    () =>
+      new Map(
+        (reportStatusResource.value?.items || []).map((item) => [
+          JSON.stringify([item.sapId, item.traceId, item.jobId]),
+          item.status,
+        ]),
+      ),
+    [reportStatusResource.value],
+  );
   const skipped = data?.skipped_members;
   const current = data?.batch || batch;
   const emptyBatchDetail = data && current.member_count === 0 && (
@@ -339,6 +484,17 @@ export default function BatchDetail({
         </div>
         <Space wrap>
           {batchStatusTag(current)}
+          {current.member_count > 0 && (
+            <Popconfirm
+              title="重试整批失败报告？"
+              description="仅重新排队最新失败的报告。正在执行、已完成或受理结果未知的报告会跳过。"
+              okText="确认重试"
+              cancelText="取消"
+              onConfirm={() => void retryBatchReports()}
+            >
+              <Button loading={retryingReports}>重试整批失败报告</Button>
+            </Popconfirm>
+          )}
           {current.origin === "temp_queue" ? (
             current.cancelable && (
               <Popconfirm
@@ -513,7 +669,13 @@ export default function BatchDetail({
                   loading={detail.loading}
                   size="small"
                   rowKey="member_id"
-                  columns={memberColumns(source, batch.batch_id)}
+                  columns={memberColumns(
+                    source,
+                    batch.batch_id,
+                    reportStatuses,
+                    reportStatusResource.loading,
+                    Boolean(reportStatusResource.error),
+                  )}
                   dataSource={data?.members || []}
                   pagination={false}
                   scroll={{ x: 1172, y: 332 }}

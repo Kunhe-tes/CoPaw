@@ -6,7 +6,10 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-from .....config.constant import SWE_INTERNAL_API_BASE_URL_ENV
+from .....config.constant import (
+    REPORT_POOL_EXTERNAL_BASE_URL_ENV,
+    SWE_INTERNAL_API_BASE_URL_ENV,
+)
 from ....database.connection import get_db_connection
 from ..capacity_claim import (
     enable_managed_capacity_accounting,
@@ -102,7 +105,22 @@ async def create_managed_worker(db):
     # 容量调整循环启动前先完成新版共库检查并绑定反馈。
     enable_managed_capacity_accounting()
     scheduling = get_cron_scheduling_service()
-    scheduling.bind_managed_feedback(ManagedCapacityFeedback(db))
+    report_pool_enabled = False
+    if os.environ.get(REPORT_POOL_EXTERNAL_BASE_URL_ENV, "").strip():
+        from ..report_pool.worker import ReportPoolWorker
+
+        try:
+            await ReportPoolWorker.assert_storage_ready(db)
+        except Exception as exc:
+            logger.warning(
+                "报告池容量反馈未启用 error_type=%s",
+                type(exc).__name__,
+            )
+        else:
+            report_pool_enabled = True
+    scheduling.bind_managed_feedback(
+        ManagedCapacityFeedback(db, report_pool_enabled=report_pool_enabled),
+    )
     rechecks_enabled = await prepare_recheck_storage(db)
     base = os.environ.get("SCHEDULER_SWE_API_BASE_URL", "")
     resources = ManagedSweClient(base)

@@ -10,6 +10,66 @@ from .batch_run_state_schema import CREATE_CONTROL_TABLE, RUN_STATE_ALTERS
 
 logger = logging.getLogger(__name__)
 
+CREATE_REPORT_POOL_ENQUEUES_TABLE = """
+CREATE TABLE IF NOT EXISTS swe_cron_report_pool_enqueues (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    request_id VARCHAR(64) DEFAULT NULL,
+    source_id VARCHAR(64) NOT NULL,
+    trace_id VARCHAR(64) NOT NULL,
+    job_id VARCHAR(64) NOT NULL,
+    skill_id VARCHAR(64) NOT NULL,
+    sap_id VARCHAR(64) NOT NULL,
+    bbk VARCHAR(64) NOT NULL,
+    job_level TINYINT NOT NULL DEFAULT 0,
+    custs JSON NOT NULL,
+    accepted_count INT NOT NULL DEFAULT 0,
+    duplicated_count INT NOT NULL DEFAULT 0,
+    skipped_count INT NOT NULL DEFAULT 0,
+    enqueue_time DATETIME NOT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_report_pool_enqueue_request (sap_id, source_id, request_id),
+    KEY idx_report_pool_enqueue_time (sap_id, source_id, enqueue_time)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+"""
+
+CREATE_REPORT_POOL_TASKS_TABLE = """
+CREATE TABLE IF NOT EXISTS swe_cron_report_pool_tasks (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    enqueue_id BIGINT NOT NULL,
+    source_id VARCHAR(64) NOT NULL,
+    trace_id VARCHAR(64) NOT NULL,
+    job_id VARCHAR(64) NOT NULL,
+    skill_id VARCHAR(64) NOT NULL,
+    sap_id VARCHAR(64) NOT NULL,
+    bbk VARCHAR(64) NOT NULL,
+    custuid VARCHAR(64) NOT NULL,
+    cust_name VARCHAR(255) DEFAULT NULL,
+    job_level TINYINT NOT NULL DEFAULT 0,
+    enqueue_time DATETIME NOT NULL,
+    status VARCHAR(16) NOT NULL DEFAULT 'queued',
+    retry_kind VARCHAR(16) NOT NULL DEFAULT 'auto',
+    attempt INT NOT NULL DEFAULT 1,
+    task_id VARCHAR(128) DEFAULT NULL,
+    dispatch_token CHAR(32) DEFAULT NULL,
+    template_id VARCHAR(128) DEFAULT NULL,
+    template_result_id VARCHAR(128) DEFAULT NULL,
+    result_id VARCHAR(128) DEFAULT NULL,
+    index_synced TINYINT(1) NOT NULL DEFAULT 0 COMMENT 'plan result index written',
+    worker_feedback_used TINYINT(1) NOT NULL DEFAULT 0,
+    not_before_at DATETIME DEFAULT NULL,
+    started_at DATETIME DEFAULT NULL,
+    finished_at DATETIME DEFAULT NULL,
+    error_type VARCHAR(128) DEFAULT NULL,
+    error_reason VARCHAR(2048) DEFAULT NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME DEFAULT NULL,
+    UNIQUE KEY uk_report_pool_attempt (enqueue_id, custuid, attempt),
+    KEY idx_report_pool_dispatch (sap_id, source_id, status, job_level, enqueue_time),
+    KEY idx_report_pool_trace (sap_id, source_id, trace_id, job_id, custuid, skill_id, id),
+    KEY idx_report_pool_index (sap_id, index_synced, status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+"""
+
 CREATE_CRON_EXECUTIONS_TABLE = """
 CREATE TABLE IF NOT EXISTS swe_cron_executions (
     id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT 'execution record id',
@@ -367,6 +427,8 @@ ALTER_STATEMENTS = [
 ]
 
 CREATE_TABLE_STATEMENTS = [
+    CREATE_REPORT_POOL_ENQUEUES_TABLE,
+    CREATE_REPORT_POOL_TASKS_TABLE,
     CREATE_CONTROL_TABLE,
     CREATE_CRON_EXECUTIONS_TABLE,
     CREATE_CRON_DISPATCH_BATCHES_TABLE,
@@ -392,6 +454,40 @@ ALTER_STATEMENTS.extend(
     f"ADD COLUMN {column} INT DEFAULT NULL"
     for column in ("subtask_success_count", "subtask_failure_count")
 )
+
+
+async def apply_report_pool_schema(db) -> None:
+    """Create report-pool tables and add feedback accounting to existing tables."""
+    await db.execute(CREATE_REPORT_POOL_ENQUEUES_TABLE)
+    await db.execute(CREATE_REPORT_POOL_TASKS_TABLE)
+    for column in (
+        "worker_feedback_used TINYINT(1) NOT NULL DEFAULT 0",
+        "dispatch_token CHAR(32) DEFAULT NULL",
+    ):
+        try:
+            await db.execute(
+                f"ALTER TABLE swe_cron_report_pool_tasks ADD COLUMN {column}",
+            )
+        except Exception as exc:
+            if not exc.args or exc.args[0] != 1060:
+                raise
+    await db.execute(
+        "INSERT IGNORE INTO swe_cron_dispatch_model_worker_policy "
+        "(source_id,provider_id,model_id,default_strategy_id,strategy_schedule,enabled) "
+        "SELECT source_id,'report_pool','default',default_strategy_id,"
+        "strategy_schedule,enabled FROM swe_cron_dispatch_model_worker_policy "
+        "WHERE provider_id='default' AND model_id='default'",
+    )
+    await db.execute(
+        "INSERT IGNORE INTO swe_cron_dispatch_model_worker_policy "
+        "(source_id,provider_id,model_id,default_strategy_id,strategy_schedule,enabled) "
+        "SELECT sources.source_id,'report_pool','default',fallback.default_strategy_id,"
+        "fallback.strategy_schedule,fallback.enabled FROM ("
+        "SELECT DISTINCT source_id FROM swe_cron_report_pool_enqueues"
+        ") sources JOIN swe_cron_dispatch_model_worker_policy fallback "
+        "ON fallback.source_id='default' AND fallback.provider_id='default' "
+        "AND fallback.model_id='default'",
+    )
 
 
 async def init_database_tables() -> None:
