@@ -67,11 +67,9 @@ class ReportPoolBatchRetryRequest(BaseModel):
 
     @model_validator(mode="after")
     def validate_target(self):
-        if self.batch_id:
-            if self.trace_id or self.job_id:
-                raise ValueError("report_pool_retry_batch_target_conflict")
-            return self
-        if not self.trace_id or not self.job_id:
+        if self.batch_id and (self.trace_id or self.job_id):
+            raise ValueError("report_pool_retry_batch_target_conflict")
+        if not self.batch_id and not (self.trace_id and self.job_id):
             raise ValueError("report_pool_retry_batch_target_required")
         return self
 
@@ -96,7 +94,6 @@ class ReportPoolCustomerResult(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     cust_uid: str = Field(alias="custUid", min_length=1, max_length=128)
-    task_id: str | None = Field(default=None, alias="taskId")
     result_id: str | None = Field(default=None, alias="resultId")
 
 
@@ -109,6 +106,7 @@ class ReportPoolResponseData(BaseModel):
         alias="templateResultId",
     )
     template_name: str | None = Field(default=None, alias="templateName")
+    task_id: str | None = Field(default=None, alias="taskId")
     message: str | None = None
     cust_result_list: list[ReportPoolCustomerResult] = Field(
         default_factory=list,

@@ -1656,9 +1656,8 @@ class QueryService:
                 factory_trace_id = (
                     SELECT s.factory_trace_id FROM swe_cron_subtasks s
                     WHERE s.trace_id = e.trace_id
-                    AND s.task_type = 'list'
                     AND s.factory_trace_id IS NOT NULL AND s.factory_trace_id <> ''
-                    ORDER BY s.id LIMIT 1
+                    LIMIT 1
                 ),
                 need_notification = COALESCE(
                     (
@@ -1730,9 +1729,8 @@ class QueryService:
                     factory_trace_id = (
                         SELECT s.factory_trace_id FROM swe_cron_subtasks s
                         WHERE s.trace_id = swe_cron_executions.trace_id
-                        AND s.task_type = 'list'
                         AND s.factory_trace_id IS NOT NULL AND s.factory_trace_id <> ''
-                        ORDER BY s.id LIMIT 1
+                        LIMIT 1
                     ),
                     need_notification = %s
                 WHERE id = %s AND (async_status IS NULL OR async_status = '')

@@ -325,25 +325,15 @@ class ExecutionDispatcher:
         report_capacity=False,
         model_work=None,
     ):
-        direct = row["kind"] in DIRECT_DISPATCH_KINDS and not recovery
-        receipt = await batch_for_execution(self.db, row) if direct else None
-        permit = None
-        batch_dispatch = not direct or receipt is not None
-        batch_text = not recovery and batch_dispatch and is_text_run(row)
-        if model_work is not None and (not batch_dispatch or batch_text):
+        context = await self._claim_context(
+            row,
+            recovery,
+            capacity_permit,
+            model_work,
+        )
+        if context is None:
             return None
-        if batch_dispatch and not batch_text:
-            permit = await self._capacity_permit(
-                row,
-                recovery,
-                capacity_permit,
-            )
-            if self.capacity is not None and not recovery and permit is None:
-                return None
-        if not direct and not recovery:
-            receipt = await batch_for_execution(self.db, row)
-        if self._missing_batch_receipt(row, receipt, recovery):
-            return None
+        permit, receipt, batch_text = context
         try:
             return await self._claim_transaction(
                 row,
@@ -358,6 +348,39 @@ class ExecutionDispatcher:
             if report_capacity:
                 raise
             return None
+
+    async def _claim_context(self, row, recovery, capacity_permit, model_work):
+        direct = row["kind"] in DIRECT_DISPATCH_KINDS and not recovery
+        receipt = await batch_for_execution(self.db, row) if direct else None
+        permit = None
+        batch_dispatch, batch_text = self._batch_dispatch_kind(
+            row,
+            direct,
+            receipt,
+            recovery,
+        )
+        if model_work is not None and (not batch_dispatch or batch_text):
+            return None
+        if batch_dispatch and not batch_text:
+            permit = await self._capacity_permit(
+                row,
+                recovery,
+                capacity_permit,
+            )
+            if self.capacity is not None and not recovery and permit is None:
+                return None
+        if not direct and not recovery:
+            receipt = await batch_for_execution(self.db, row)
+        if self._missing_batch_receipt(row, receipt, recovery):
+            return None
+        return permit, receipt, batch_text
+
+    @staticmethod
+    def _batch_dispatch_kind(row, direct, receipt, recovery):
+        batch_dispatch = not direct or receipt is not None
+        return batch_dispatch, not recovery and batch_dispatch and is_text_run(
+            row,
+        )
 
     @staticmethod
     def _missing_batch_receipt(row, receipt, recovery):
@@ -397,31 +420,10 @@ class ExecutionDispatcher:
         model_work=None,
     ):
         async with transaction(self.db) as tx:
-            current_batch = None
-            if permit is not None and not await self.capacity.lock(tx, permit):
+            locked = await self._lock_claim_rows(tx, row, permit, receipt)
+            if locked is None:
                 return None
-            control = await control_for_run(tx, row)
-            if receipt is not None:
-                current_batch = await lock_batch(tx, receipt)
-                if (
-                    current_batch is None or current_batch["batch_paused"]
-                ) and row["status"] not in {"accepted", "running"}:
-                    return None
-            # 与 SWE 启动及单任务启停遵守同样的定义→执行锁顺序。
-            key = tuple(row[name] for name in IDENTITY_FIELDS)
-            where = " AND ".join(f"{name}=%s" for name in IDENTITY_FIELDS)
-            await tx.fetch_one(
-                f"SELECT job_id FROM swe_cron_jobs_v2 WHERE {where} FOR UPDATE",
-                key,
-            )
-            definition = await ManagedCronRepository(tx)._get_row(
-                key,
-                include_deleted=True,
-            )
-            current = await tx.fetch_one(
-                f"SELECT * FROM {RUN_TABLE} WHERE execution_id=%s FOR UPDATE",
-                (row["execution_id"],),
-            )
+            control, current_batch, definition, current = locked
             if not self._claimable(current, retry, recovery, control=control):
                 return None
             if model_work is not None and not self._matches_model_work(
@@ -462,6 +464,34 @@ class ExecutionDispatcher:
             if model_work is ModelWork.REFILL and slots == 1:
                 claim["model_pool_filled"] = True
             return claim
+
+    async def _lock_claim_rows(self, tx, row, permit, receipt):
+        current_batch = None
+        if permit is not None and not await self.capacity.lock(tx, permit):
+            return None
+        control = await control_for_run(tx, row)
+        if receipt is not None:
+            current_batch = await lock_batch(tx, receipt)
+            if (
+                current_batch is None or current_batch["batch_paused"]
+            ) and row["status"] not in {"accepted", "running"}:
+                return None
+        # 与 SWE 启动及单任务启停遵守同样的定义→执行锁顺序。
+        key = tuple(row[name] for name in IDENTITY_FIELDS)
+        where = " AND ".join(f"{name}=%s" for name in IDENTITY_FIELDS)
+        await tx.fetch_one(
+            f"SELECT job_id FROM swe_cron_jobs_v2 WHERE {where} FOR UPDATE",
+            key,
+        )
+        definition = await ManagedCronRepository(tx)._get_row(
+            key,
+            include_deleted=True,
+        )
+        current = await tx.fetch_one(
+            f"SELECT * FROM {RUN_TABLE} WHERE execution_id=%s FOR UPDATE",
+            (row["execution_id"],),
+        )
+        return control, current_batch, definition, current
 
     def _matches_model_work(self, current, definition, work):
         if work is ModelWork.REDELIVERY:

@@ -45,7 +45,11 @@ const columns = (
     dataIndex: "cust_nm",
     render: (value, item) => value || item.custuid,
   },
-  { title: "技能", dataIndex: "skill_id", ellipsis: true },
+  {
+    title: "技能",
+    ellipsis: true,
+    render: (_, item) => item.skill_name || item.skill_id,
+  },
   {
     title: "状态",
     dataIndex: "status",

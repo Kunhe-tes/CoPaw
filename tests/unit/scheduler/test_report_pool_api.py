@@ -10,6 +10,7 @@ def make_request(customers):
             "requestId": "req-1",
             "sourceId": "source-1",
             "traceId": "trace-1",
+            "factory_trace_id": "factory-trace-1",
             "jobId": "job-1",
             "skillId": "skill-1",
             "sapId": "sap-1",

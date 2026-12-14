@@ -4,6 +4,9 @@ import pytest
 
 class FakeDb:
     async def fetch_all(self, query, params):
+        if "swe_marketplace_skills" in query:
+            assert params == ("SRC", "SK1")
+            return [{"skill_id": "SK1", "skill_name": "经营方案"}]
         assert "swe_cron_report_pool_tasks" in query
         return [
             {

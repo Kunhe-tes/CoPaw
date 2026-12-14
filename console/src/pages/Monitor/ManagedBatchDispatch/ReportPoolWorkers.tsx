@@ -13,6 +13,7 @@ import {
 import type { ColumnsType } from "antd/es/table";
 import {
   managedBatchBoard,
+  type ReportPoolSkillStats,
   type ReportPoolWorkerOccupant,
   type ReportPoolWorkersResponse,
 } from "../../../api/modules/managedBatchBoard";
@@ -155,31 +156,95 @@ export default function ReportPoolWorkers({
   );
   const resource = useBoardResource(load);
   const value = resource.value as ReportPoolWorkersResponse | undefined;
+  const selectSkill = (id: string) => {
+    setSkillId(id);
+    setPage(1);
+  };
+  const skillName = (id: string) => value?.skill_names?.[id] || id;
   return (
     <>
+      <section className={`${styles.panel} ${workerStyles.reportSkillSummary}`}>
+        <div className={styles.panelHeader}>
+          <h2>按技能统计</h2>
+          <span className={workerStyles.reportSkillScope}>
+            当前渠道 · 累计执行次数，含重试
+          </span>
+        </div>
+        {resource.error ? (
+          <Alert type="error" showIcon message="技能统计加载失败" />
+        ) : (
+          <Table<ReportPoolSkillStats>
+            size="small"
+            rowKey="skill_id"
+            loading={resource.loading}
+            pagination={false}
+            scroll={{ x: 540, y: 224 }}
+            dataSource={value?.skill_stats || []}
+            locale={{ emptyText: "暂无报告任务记录" }}
+            columns={[
+              {
+                title: "技能",
+                render: (_, item) => (
+                  <Button
+                    type="link"
+                    onClick={() => selectSkill(item.skill_id)}
+                  >
+                    {skillName(item.skill_id)}
+                  </Button>
+                ),
+              },
+              { title: "排队积压", dataIndex: "queued", align: "right" },
+              {
+                title: "派发 / 执行中",
+                dataIndex: "in_progress",
+                align: "right",
+              },
+              {
+                title: "已结束",
+                align: "right",
+                render: (_, item) => Number(item.success) + Number(item.failed),
+              },
+              { title: "成功", dataIndex: "success", align: "right" },
+              { title: "失败", dataIndex: "failed", align: "right" },
+            ]}
+          />
+        )}
+      </section>
       <section className={workerStyles.workerGrid}>
-        <article className={`${styles.panel} ${workerStyles.leftColumn}`}>
-          <div className={styles.panelHeader}>
-            <div>
-              <h2>当前报告池占用{value ? `（${value.total}）` : ""}</h2>
+        <article className={`${styles.panel} ${workerStyles.reportOccupants}`}>
+          <div
+            className={`${styles.panelHeader} ${workerStyles.reportOccupantsHeader}`}
+          >
+            <h2>当前报告池占用{value ? `（${value.total}）` : ""}</h2>
+            <div className={workerStyles.reportOccupantsActions}>
+              <span id="report-pool-skill-label">技能</span>
+              <Select
+                aria-labelledby="report-pool-skill-label"
+                showSearch
+                optionFilterProp="label"
+                value={skillId}
+                disabled={resource.loading}
+                options={[
+                  { label: "全部技能", value: "" },
+                  ...Array.from(
+                    new Set([
+                      ...(value?.skills || []),
+                      ...(skillId ? [skillId] : []),
+                    ]),
+                  ).map((skill) => ({ label: skillName(skill), value: skill })),
+                ]}
+                onChange={selectSkill}
+              />
+              <Button
+                disabled={resource.loading}
+                onClick={() => {
+                  setPage(1);
+                  setRevision((value) => value + 1);
+                }}
+              >
+                刷新占用
+              </Button>
             </div>
-            <Select
-              aria-label="按技能筛选报告池"
-              allowClear
-              placeholder="全部技能"
-              value={skillId || undefined}
-              options={(value?.skills || []).map((skill) => ({
-                label: skill,
-                value: skill,
-              }))}
-              onChange={(next) => {
-                setSkillId(next || "");
-                setPage(1);
-              }}
-            />
-            <Button onClick={() => setRevision((value) => value + 1)}>
-              刷新占用
-            </Button>
           </div>
           {resource.error ? (
             <Alert
@@ -188,20 +253,41 @@ export default function ReportPoolWorkers({
               message="报告池占用查询失败，请刷新重试"
             />
           ) : resource.loading ? (
-            <div className={workerStyles.policyLoading}>
-              <Spin />
+            <div className={workerStyles.reportOccupantsLoading} role="status">
+              <Spin size="small" />
+              正在加载报告池占用
             </div>
           ) : (
             <>
-              <Table<ReportPoolWorkerOccupant>
-                size="small"
-                rowKey="id"
-                columns={occupantColumns}
-                dataSource={value?.occupants || []}
-                pagination={false}
-                locale={{ emptyText: "暂无排队或执行中的报告" }}
-              />
+              <div className={workerStyles.reportOccupantsTable}>
+                <Table<ReportPoolWorkerOccupant>
+                  size="small"
+                  rowKey="id"
+                  columns={occupantColumns}
+                  dataSource={value?.occupants || []}
+                  pagination={false}
+                  locale={{
+                    emptyText: (
+                      <Empty
+                        image={Empty.PRESENTED_IMAGE_SIMPLE}
+                        description={
+                          skillId
+                            ? "该技能暂无排队或执行中的报告"
+                            : "暂无排队或执行中的报告"
+                        }
+                      >
+                        {skillId && (
+                          <Button onClick={() => selectSkill("")}>
+                            查看全部技能
+                          </Button>
+                        )}
+                      </Empty>
+                    ),
+                  }}
+                />
+              </div>
               <Pagination
+                hideOnSinglePage
                 aria-label="个人报告池占用分页"
                 current={page}
                 pageSize={PAGE_SIZE}

@@ -5,6 +5,8 @@ import os
 from collections import defaultdict
 from urllib.parse import urlencode
 
+from .skill_names import get_skill_names
+
 
 def _report_url(row: dict) -> str | None:
     if (
@@ -68,6 +70,11 @@ class ReportPoolQueryService:
         grouped = defaultdict(list)
         for row in rows:
             grouped[(row["custuid"], row["skill_id"])].append(row)
+        skill_names = await get_skill_names(
+            self.db,
+            source_id,
+            (row["skill_id"] for row in rows),
+        )
         items = []
         for history in grouped.values():
             latest = history[0]
@@ -77,6 +84,7 @@ class ReportPoolQueryService:
                     "custuid": latest["custuid"],
                     "cust_nm": latest.get("cust_name"),
                     "skill_id": latest["skill_id"],
+                    "skill_name": skill_names.get(latest["skill_id"]),
                     "status": latest["status"],
                     "attempt": latest["attempt"],
                     "retry_count": max(0, len(history) - 1),

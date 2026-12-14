@@ -18,6 +18,7 @@ class ReportPoolItem(BaseModel):
     custuid: str
     cust_nm: str | None = None
     skill_id: str
+    skill_name: str | None = None
     status: str
     attempt: int
     retry_count: int

@@ -1,4 +1,10 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import ReportPoolWorkers from "./ReportPoolWorkers";
 
@@ -70,6 +76,10 @@ it("展示报告池占用、容量调整和策略入口", async () => {
       model_id: "default",
     },
     skills: ["SK1"],
+    skill_names: { SK1: "经营方案" },
+    skill_stats: [
+      { skill_id: "SK1", queued: 1, in_progress: 2, success: 3, failed: 4 },
+    ],
   });
 
   render(<ReportPoolWorkers source="SRC" refresh={0} />);
@@ -79,4 +89,23 @@ it("展示报告池占用、容量调整和策略入口", async () => {
   expect(screen.getByText("排队中")).toBeVisible();
   expect(screen.getByText("2 / 4")).toBeVisible();
   expect(screen.getByText("报告池策略")).toBeVisible();
+  expect(screen.getAllByText("经营方案").length).toBeGreaterThan(0);
+  expect(screen.getByRole("columnheader", { name: "已结束" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "7" })).toBeVisible();
+});
+
+it("空结果隐藏分页，刷新后重新加载占用", async () => {
+  api.reportPoolWorkers.mockResolvedValue({
+    occupants: [],
+    total: 0,
+    skills: [],
+  });
+  render(<ReportPoolWorkers source="SRC" refresh={0} />);
+
+  expect(await screen.findByText("暂无排队或执行中的报告")).toBeVisible();
+  expect(screen.queryByLabelText("个人报告池占用分页")).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "刷新占用" }));
+  await waitFor(() => expect(api.reportPoolWorkers).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText("暂无排队或执行中的报告")).toBeVisible();
 });

@@ -39,8 +39,20 @@ class FakeDb:
 
     async def fetch_all(self, query, params):
         self.fetch_all_calls.append((query, params))
-        if "DISTINCT skill_id" in query:
-            return [{"skill_id": "SK1"}]
+        if "GROUP BY skill_id" in query and "report_pool_tasks" in query:
+            assert params == ("SRC",)
+            return [
+                {
+                    "skill_id": "SK1",
+                    "queued": 1,
+                    "in_progress": 2,
+                    "success": 3,
+                    "failed": 1,
+                },
+            ]
+        if "swe_marketplace_skills" in query:
+            assert params == ("SRC", "SK1")
+            return [{"skill_id": "SK1", "skill_name": "经营方案"}]
         if "dispatch_worker_capacity" in query:
             return []
         if "report_pool_tasks" in query:
@@ -66,6 +78,8 @@ async def test_report_pool_worker_read_returns_occupants_capacity_and_policy():
     assert result["current_capacity"]["provider_id"] == "report_pool"
     assert result["policy"]["strategy"]["baseline_workers"] == 2
     assert result["skills"] == ["SK1"]
+    assert result["skill_names"] == {"SK1": "经营方案"}
+    assert result["skill_stats"][0]["success"] == 3
     occupant_query = next(
         query
         for query, _ in db.fetch_all_calls

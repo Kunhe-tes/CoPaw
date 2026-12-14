@@ -22,8 +22,9 @@ async def test_report_client_posts_contract_and_returns_customer_task():
                 "msg": "成功",
                 "data": {
                     "templateResultId": "TR1",
+                    "taskId": "T1",
                     "custResultList": [
-                        {"custUid": "C1", "taskId": "T1", "resultId": "R1"},
+                        {"custUid": "C1", "resultId": "R1"},
                     ],
                 },
             },
@@ -38,6 +39,7 @@ async def test_report_client_posts_contract_and_returns_customer_task():
             skill_id="SK1",
             sap_id="SAP1",
             trace_id="TRACE1",
+            factory_trace_id="FACTORY1",
         )
 
     assert result.task_id == "T1"
@@ -46,6 +48,7 @@ async def test_report_client_posts_contract_and_returns_customer_task():
         "/cust-business/cust/generate-html/retry-by-cust-skill"
     )
     assert requests[0].headers["content-type"] == "application/json"
+    assert requests[0].headers["x-b3-traceid"] == "FACTORY1"
     assert requests[0].headers.get("x-tenant-id") is None
     assert json.loads(requests[0].content) == {
         "custUid": "C1",
@@ -66,7 +69,9 @@ async def test_report_client_posts_contract_and_returns_customer_task():
         {
             "code": 200,
             "msg": "成功",
-            "data": {"custResultList": [{"custUid": "C1"}]},
+            "data": {
+                "custResultList": [{"custUid": "C1", "resultId": "R1"}],
+            },
         },
     ],
 )
@@ -89,4 +94,5 @@ async def test_report_client_rejects_failed_or_missing_task(payload):
                 skill_id="SK1",
                 sap_id="SAP1",
                 trace_id="TRACE1",
+                factory_trace_id="FACTORY1",
             )

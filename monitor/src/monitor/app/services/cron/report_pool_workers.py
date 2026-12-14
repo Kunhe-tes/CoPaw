@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+from .skill_names import get_skill_names
+
 
 def _json_value(value):
     if not isinstance(value, str):
@@ -123,10 +125,20 @@ class ReportPoolWorkerQuery:
             event["matched_rule"] = _json_value(event.get("matched_rule"))
         if current:
             current["matched_rule"] = _json_value(current.get("matched_rule"))
-        skills = await self.db.fetch_all(
-            "SELECT DISTINCT skill_id FROM swe_cron_report_pool_tasks "
-            "WHERE source_id=%s ORDER BY skill_id",
+        skill_stats = await self.db.fetch_all(
+            "SELECT skill_id, "
+            "SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END) AS queued, "
+            "SUM(CASE WHEN status IN ('dispatching','running') THEN 1 ELSE 0 END) AS in_progress, "
+            "SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) AS success, "
+            "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed "
+            "FROM swe_cron_report_pool_tasks WHERE source_id=%s GROUP BY skill_id "
+            "ORDER BY queued DESC, in_progress DESC, skill_id",
             (source_id,),
+        )
+        skill_names = await get_skill_names(
+            self.db,
+            source_id,
+            (row["skill_id"] for row in skill_stats),
         )
         return {
             "occupants": occupants,
@@ -142,6 +154,8 @@ class ReportPoolWorkerQuery:
             "capacity_page_size": capacity_page_size,
             "policy": policy,
             "skills": [
-                row["skill_id"] for row in skills if row.get("skill_id")
+                row["skill_id"] for row in skill_stats if row.get("skill_id")
             ],
+            "skill_names": skill_names,
+            "skill_stats": skill_stats,
         }

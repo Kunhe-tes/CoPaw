@@ -196,9 +196,9 @@ Scheduler 调用：
 1. HTTP 状态为 2xx。
 2. JSON 顶层存在 `code`、`msg`、`data`。
 3. 业务 `code` 等于数字 `200` 或字符串 `"200"`。
-4. `data.custResultList` 中存在 `custUid` 相同且 `taskId` 非空的项。
+4. `data.taskId` 非空，且 `data.custResultList` 中存在 `custUid` 与当前客户相同的结果项。
 
-成功时保存 `taskId`、`templateId`、`templateResultId`、当前客户 `resultId`，执行行置 `running`。其他业务码、非 2xx、JSON 格式错误或缺少当前客户 `taskId` 都置 `failed`，并保存稳定的 `error_type`。
+成功时保存 `data.taskId`、`templateId`、`templateResultId`、当前客户 `resultId`，执行行置 `running`。其他业务码、非 2xx、JSON 格式错误、缺少 `data.taskId` 或缺少当前客户结果项都置 `failed`，并保存稳定的 `error_type`。
 
 ## 5. 调度和事务边界
 

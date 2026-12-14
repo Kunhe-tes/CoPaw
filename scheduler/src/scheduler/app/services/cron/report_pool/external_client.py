@@ -70,12 +70,12 @@ class ReportPoolExternalClient:
             ),
             None,
         )
-        if match is None or not match.task_id:
+        if match is None or not response.data.task_id:
             raise ReportPoolExternalError(
                 "report_pool_external_task_id_missing",
             )
         return ReportPoolDispatchResult(
-            task_id=match.task_id,
+            task_id=response.data.task_id,
             cust_uid=match.cust_uid,
             result_id=match.result_id,
             template_id=response.data.template_id,
@@ -94,7 +94,7 @@ class ReportPoolExternalClient:
                     url,
                     headers={
                         "Content-Type": "application/json",
-                        "x-b3-traceid": factory_trace_id,
+                        "X-B3-Traceid": factory_trace_id,
                     },
                     json=request.model_dump(by_alias=True),
                     timeout=self.timeout,
@@ -108,7 +108,7 @@ class ReportPoolExternalClient:
                         url,
                         headers={
                             "Content-Type": "application/json",
-                            "x-b3-traceid": factory_trace_id,
+                            "X-B3-Traceid": factory_trace_id,
                         },
                         json=request.model_dump(by_alias=True),
                     )

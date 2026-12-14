@@ -150,6 +150,7 @@ export interface ReportPoolReport {
   custuid: string;
   cust_nm: string | null;
   skill_id: string;
+  skill_name?: string | null;
   status: "queued" | "dispatching" | "running" | "success" | "failed";
   attempt: number;
   retry_count: number;
@@ -210,6 +211,14 @@ export interface ReportPoolWorkerOccupant {
   not_before_at: string | null;
   started_at: string | null;
 }
+export interface ReportPoolSkillStats {
+  skill_id: string;
+  queued: number;
+  in_progress: number;
+  success: number;
+  failed: number;
+}
+
 export interface ReportPoolWorkersResponse {
   occupants: ReportPoolWorkerOccupant[];
   total: number;
@@ -222,6 +231,8 @@ export interface ReportPoolWorkersResponse {
   capacity_page_size: number;
   policy: CronDispatchPolicyItem | null;
   skills: string[];
+  skill_names?: Record<string, string>;
+  skill_stats?: ReportPoolSkillStats[];
 }
 export interface ManagedBatchEvent {
   event_id: string;
@@ -332,6 +343,7 @@ export interface ManagedSubtaskDetail {
   bbk_org_id: string | null;
   factory_trace_id: string | null;
   skill_ids: string[];
+  skill_names?: string[];
 }
 
 export interface ManagedAttemptTarget {
