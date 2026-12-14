@@ -108,8 +108,8 @@ class ReportPoolResponseData(BaseModel):
     template_name: str | None = Field(default=None, alias="templateName")
     task_id: str | None = Field(default=None, alias="taskId")
     message: str | None = None
-    cust_result_list: list[ReportPoolCustomerResult] = Field(
-        default_factory=list,
+    cust_result_list: list[ReportPoolCustomerResult] | None = Field(
+        default=None,
         alias="custResultList",
     )
 

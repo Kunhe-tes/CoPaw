@@ -6,7 +6,19 @@ import pytest
 
 
 @pytest.mark.asyncio
-async def test_report_client_posts_contract_and_returns_customer_task():
+@pytest.mark.parametrize(
+    ("customers", "result_id"),
+    [
+        ([{"custUid": "C1", "resultId": "R1"}], "R1"),
+        ([{"custUid": "C2", "resultId": "R2"}], None),
+        ([], None),
+        (None, None),
+    ],
+)
+async def test_report_client_posts_contract_and_returns_customer_task(
+    customers,
+    result_id,
+):
     from scheduler.app.services.cron.report_pool.external_client import (
         ReportPoolExternalClient,
     )
@@ -18,14 +30,13 @@ async def test_report_client_posts_contract_and_returns_customer_task():
         return httpx.Response(
             200,
             json={
-                "code": 200,
-                "msg": "成功",
+                "code": "200",
+                "message": "ok",
                 "data": {
-                    "templateResultId": "TR1",
+                    "templateId": "337",
+                    "templateResultId": None,
                     "taskId": "T1",
-                    "custResultList": [
-                        {"custUid": "C1", "resultId": "R1"},
-                    ],
+                    "custResultList": customers,
                 },
             },
         )
@@ -43,7 +54,8 @@ async def test_report_client_posts_contract_and_returns_customer_task():
         )
 
     assert result.task_id == "T1"
-    assert result.result_id == "R1"
+    assert result.cust_uid == "C1"
+    assert result.result_id == result_id
     assert requests[0].url.path == (
         "/cust-business/cust/generate-html/retry-by-cust-skill"
     )
@@ -61,21 +73,28 @@ async def test_report_client_posts_contract_and_returns_customer_task():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "payload",
+    ("payload", "error"),
     [
-        {"code": 400, "msg": "参数错误", "data": {}},
-        {"code": 500, "msg": "业务错误", "data": {}},
-        {"code": 500, "msg": "系统错误", "data": {}},
-        {
-            "code": 200,
-            "msg": "成功",
-            "data": {
-                "custResultList": [{"custUid": "C1", "resultId": "R1"}],
+        (
+            {"code": 400, "msg": "参数错误", "data": {}},
+            "report_pool_external_400",
+        ),
+        (
+            {"code": 500, "msg": "业务错误", "data": {}},
+            "report_pool_external_500",
+        ),
+        (
+            {
+                "code": 200,
+                "data": {
+                    "custResultList": [{"custUid": "C1", "resultId": "R1"}],
+                },
             },
-        },
+            "report_pool_external_task_id_missing",
+        ),
     ],
 )
-async def test_report_client_rejects_failed_or_missing_task(payload):
+async def test_report_client_rejects_failed_or_missing_task(payload, error):
     from scheduler.app.services.cron.report_pool.external_client import (
         ReportPoolExternalClient,
         ReportPoolExternalError,
@@ -88,7 +107,7 @@ async def test_report_client_rejects_failed_or_missing_task(payload):
         transport=httpx.MockTransport(respond),
     ) as http:
         client = ReportPoolExternalClient("http://agentframework", http=http)
-        with pytest.raises(ReportPoolExternalError):
+        with pytest.raises(ReportPoolExternalError, match=error):
             await client.dispatch(
                 cust_uid="C1",
                 skill_id="SK1",

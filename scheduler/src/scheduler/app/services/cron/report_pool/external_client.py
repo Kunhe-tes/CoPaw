@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 import httpx
@@ -11,6 +12,7 @@ from ....models.report_pool import (
 )
 
 REPORT_GENERATE_PATH = "/cust-business/cust/generate-html/retry-by-cust-skill"
+logger = logging.getLogger(__name__)
 
 
 class ReportPoolExternalError(RuntimeError):
@@ -62,22 +64,23 @@ class ReportPoolExternalClient:
             raise ReportPoolExternalError(
                 f"report_pool_external_{str(response.code).lower()}",
             )
+        task_id = response.data.task_id
+        if not task_id or not task_id.strip():
+            raise ReportPoolExternalError(
+                "report_pool_external_task_id_missing",
+            )
         match = next(
             (
                 item
-                for item in response.data.cust_result_list
+                for item in response.data.cust_result_list or ()
                 if item.cust_uid == cust_uid
             ),
             None,
         )
-        if match is None or not response.data.task_id:
-            raise ReportPoolExternalError(
-                "report_pool_external_task_id_missing",
-            )
         return ReportPoolDispatchResult(
-            task_id=response.data.task_id,
-            cust_uid=match.cust_uid,
-            result_id=match.result_id,
+            task_id=task_id,
+            cust_uid=cust_uid,
+            result_id=match.result_id if match is not None else None,
             template_id=response.data.template_id,
             template_result_id=response.data.template_result_id,
         )
@@ -112,6 +115,12 @@ class ReportPoolExternalClient:
                         },
                         json=request.model_dump(by_alias=True),
                     )
+            if logger.isEnabledFor(logging.INFO):
+                logger.info(
+                    "Report generation response: status=%s body=%r",
+                    response.status_code,
+                    response.text,
+                )
             response.raise_for_status()
             payload = response.json()
             return ReportPoolResponse.model_validate(payload)

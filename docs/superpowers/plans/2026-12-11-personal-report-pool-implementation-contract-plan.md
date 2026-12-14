@@ -19,7 +19,7 @@ origin: docs/superpowers/specs/2026-12-11-personal-report-pool-design.md
 - 外部接口基址通过 Scheduler 配置注入：ST `http://agentframework.paasst.cmbchina.cn`，生产 `http://agentframework.paas.cmbchina.cn`。
 - 外部路径为 `/cust-business/cust/generate-html/retry-by-cust-skill`，请求使用 `POST application/json`。
 - 请求字段映射为 `custUid`、`skillId`、`sapId`、`traceId`、`forceRerun=true`；入队接口额外接收必填 `factory_trace_id`，逐客户复制到报告任务行，并在派发时通过 `x-b3-traceid` Header 发送给外部生成接口。
-- 外部成功必须返回统一响应 `code=200`，在 `data.taskId` 提供子任务 ID，并在 `data.custResultList` 中返回当前客户的结果。缺少 `taskId` 或当前客户结果项视为协议失败；HTTP 状态码和业务码分别校验。
+- 外部成功必须返回统一响应 `code=200`，在 `data.taskId` 提供子任务 ID。若 `data.custResultList` 有当前客户的结果项，则保存其结果 ID。缺少 `taskId` 视为协议失败；HTTP 状态码和业务码分别校验。
 - 手动重试创建 `queued` 执行行，进入统一报告池调度；自动尝试最多 3 次，手动重试可继续追加，没有固定次数上限。
 - `report_task_id` 唯一定位报告池执行行；`trace_id`、`task_id`、`sap_id`、`source_id` 做一致性校验。报告池外部入口不要求身份 Header，`source_id`、`sap_id` 等上下文从请求体读取，`sap_id` 直接作为基础设施层 `tenant_id` 参与查询边界。
 - 当前 Monitor 继续轮询 plan，批任务收敛只看 list，Monitor 在同一同步链路中回填报告池并写 plan 索引。
