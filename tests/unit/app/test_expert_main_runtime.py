@@ -25,7 +25,7 @@ def prepared(tmp_path):
         binding_revision=3,
         instruction="Act as the expert.",
         permission=PermissionPolicy.readonly(),
-        budget=BudgetConfig(max_turns=2, max_tool_calls=1, timeout_ms=1000),
+        budget=BudgetConfig(max_turns=2, timeout_ms=1000),
         skill_snapshot_dirs=(),
         mcp_configs={},
         model_slot=None,
@@ -297,13 +297,10 @@ def test_expert_main_replaces_profile_role_and_keeps_source_rules(
 
 
 @pytest.mark.asyncio
-async def test_expert_main_tool_budget_and_policy_apply_to_main_identity(
+async def test_expert_main_has_no_tool_call_limit_and_preserves_policy(
     prepared,
 ):
-    from swe.agents.tool_guard_mixin import (
-        ToolGuardMixin,
-        PreToolUseTerminalStop,
-    )
+    from swe.agents.tool_guard_mixin import ToolGuardMixin
 
     agent = object.__new__(SWEAgent)
     agent._request_context = {
@@ -333,13 +330,12 @@ async def test_expert_main_tool_budget_and_policy_apply_to_main_identity(
         )
         is False
     )
-    with pytest.raises(PreToolUseTerminalStop, match="budget"):
-        await agent._acting_policy_denial(
-            {"id": "b"},
-            "read_file",
-            {"file_path": "b"},
-            include_budget=True,
-        )
+    assert not await agent._acting_policy_denial(
+        {"id": "b"},
+        "read_file",
+        {"file_path": "b"},
+        include_budget=True,
+    )
 
 
 def test_expert_main_agent_assembly_has_no_forced_subagent_or_profile_memory(

@@ -278,14 +278,12 @@ def _message_budget(
     profile: AgentProfileConfig,
     main_budget: BudgetConfig | None,
 ) -> BudgetConfig:
-    values = expert.model_dump()
-    values["max_turns"] = min(values["max_turns"], profile.running.max_iters)
     if main_budget is not None:
-        values = {
-            name: min(value, getattr(main_budget, name))
-            for name, value in values.items()
-        }
-    return BudgetConfig(**values)
+        return main_budget.model_copy(deep=True)
+    return BudgetConfig(
+        max_turns=min(expert.max_turns, profile.running.max_iters),
+        timeout_ms=expert.timeout_ms,
+    )
 
 
 def _message_skill_snapshot(

@@ -43,11 +43,7 @@ _MANAGED_TOP_LEVEL_KEYS = frozenset(
         "enabled",
     },
 )
-_MAX_BUDGETS = {
-    "max_turns": BudgetConfig().max_turns,
-    "max_tool_calls": BudgetConfig().max_tool_calls,
-    "timeout_ms": BudgetConfig().timeout_ms,
-}
+_BUDGET_FIELDS = ("max_turns", "timeout_ms")
 _ROOT_LOCKS: dict[Path, threading.RLock] = {}
 _ROOT_LOCKS_GUARD = threading.Lock()
 _BARE_KEY_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -400,6 +396,8 @@ def _normalize_payload(
             ),
         },
     )
+    normalized_budget = normalized["budget"]
+    normalized_budget.pop("max_tool_calls", None)
     if definition.agent_owned.declared_mcps is None:
         normalized.pop("mcps", None)
     else:
@@ -481,16 +479,14 @@ def _parse_budget(value: Any) -> BudgetConfig:
     if not isinstance(value, dict):
         raise ValueError("budget must be a table")
     parsed: dict[str, int] = {}
-    for field, maximum in _MAX_BUDGETS.items():
+    for field in _BUDGET_FIELDS:
         if field not in value:
             continue
         item = value[field]
         if isinstance(item, bool) or not isinstance(item, int):
             raise ValueError(f"budget.{field} must be an integer")
-        if item <= 0 or item > maximum:
-            raise ValueError(
-                f"budget.{field} must be between 1 and {maximum}",
-            )
+        if item <= 0:
+            raise ValueError(f"budget.{field} must be a positive integer")
         parsed[field] = item
     return BudgetConfig(**parsed)
 

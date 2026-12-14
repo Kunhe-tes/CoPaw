@@ -32,6 +32,7 @@ async def _source_enabled(workspace, source_id: str) -> bool:
 def _prepare(workspace, chat, binding, definition):
     from pathlib import Path
     from swe.constant import QUERY_TIMEOUT_SECONDS
+    from ..subagents.models import BudgetConfig
     from ...agents.tools.subagent_background import _parent_policy_from_config
     from ...providers import ProviderManager
     from .expert_main import (
@@ -56,8 +57,9 @@ def _prepare(workspace, chat, binding, definition):
         parent_policy=parent,
         workspace_policy=parent,
         chat_model_slot=model,
-        main_budget=definition.budget.model_copy(
-            update={"timeout_ms": int(QUERY_TIMEOUT_SECONDS * 1000)},
+        main_budget=BudgetConfig(
+            max_turns=config.running.max_iters,
+            timeout_ms=int(QUERY_TIMEOUT_SECONDS * 1000),
         ),
     )
 

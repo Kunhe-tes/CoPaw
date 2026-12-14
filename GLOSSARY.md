@@ -236,6 +236,10 @@ _Avoid_: lazy template creation, tenant self-service initialization, request-tim
 A named, versioned worker profile that describes what kind of delegated work a SubAgent can perform. One **SubAgent Definition** can be used by many **SubAgent Runs**.
 _Avoid_: custom subagent, subagent template, agent config
 
+**运行预算（Execution Budget）**:
+SubAgent 运行预算由最大轮数和最长运行时间组成，不配置工具调用次数上限。专家定义保存的运行预算用于该专家作为 SubAgent 运行时；专家被明确选为聊天主 Agent 时，使用主 Agent 的最大轮数和单次请求超时。
+_Avoid_: 开发预算、模型 token 上下文预算
+
 **Run-scoped SubAgent Definition**:
 A temporary **SubAgent Definition** supplied by the Main Agent for one **SubAgent Run**. It is validated like other SubAgent Definitions but is not stored for reuse, versioned as a reusable profile, or visible as a long-lived registry entry.
 _Avoid_: persistent custom subagent, saved worker profile

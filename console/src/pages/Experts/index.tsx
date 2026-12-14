@@ -6,6 +6,7 @@ import {
   Empty,
   Form,
   Input,
+  InputNumber,
   Modal,
   Popconfirm,
   Select,
@@ -37,13 +38,15 @@ const emptyPayload: ExpertPayload = {
   mcps: null,
   tools: {},
   model: null,
-  budget: {},
+  budget: { max_turns: 50, timeout_ms: 600000 },
 };
 
 type ExpertFormValues = Omit<Partial<ExpertPayload>, "model"> & {
   keywordsText?: string;
   skillsText?: string[];
   mcpsText?: string[];
+  maxTurns?: number;
+  timeoutSeconds?: number;
   model?: ExpertPayload["model"] | string;
 };
 
@@ -80,7 +83,10 @@ export const payloadFromValues = (values: ExpertFormValues): ExpertPayload => {
     mcps: values.mcpsText?.length ? values.mcpsText : null,
     tools: {},
     model,
-    budget: {},
+    budget: {
+      max_turns: values.maxTurns ?? 50,
+      timeout_ms: (values.timeoutSeconds ?? 600) * 1000,
+    },
   };
 };
 
@@ -237,13 +243,15 @@ export default function ExpertsPage() {
             name: definition.name,
             description: definition.description,
             instruction: definition.instruction,
+            maxTurns: definition.budget?.max_turns ?? 50,
+            timeoutSeconds: (definition.budget?.timeout_ms ?? 600000) / 1000,
             trigger_keywords: definition.trigger_keywords,
             keywordsText: definition.trigger_keywords.join(", "),
             skillsText: definition.agent_owned?.declared_skills || [],
             mcpsText: definition.agent_owned?.declared_mcps || [],
             model: model ? `${model.provider}::${model.id}` : "",
           }
-        : emptyPayload,
+        : { ...emptyPayload, maxTurns: 50, timeoutSeconds: 600 },
     );
   };
   const payloadFromForm = async (): Promise<ExpertPayload> =>
@@ -453,6 +461,39 @@ export default function ExpertsPage() {
               options={modelOptions}
               placeholder="继承当前聊天模型"
             />
+          </Form.Item>
+          <Typography.Title level={5}>运行预算</Typography.Title>
+          <Form.Item
+            name="maxTurns"
+            label="最大轮数"
+            rules={[
+              { required: true, message: "请输入最大轮数" },
+              { type: "number", min: 1, message: "必须为正整数" },
+              {
+                validator: (_, value) =>
+                  Number.isInteger(value)
+                    ? Promise.resolve()
+                    : Promise.reject(new Error("必须为正整数")),
+              },
+            ]}
+          >
+            <InputNumber min={1} precision={0} style={{ width: "100%" }} />
+          </Form.Item>
+          <Form.Item
+            name="timeoutSeconds"
+            label="超时时间（秒）"
+            rules={[
+              { required: true, message: "请输入超时时间" },
+              { type: "number", min: 1, message: "必须为正整数" },
+              {
+                validator: (_, value) =>
+                  Number.isInteger(value)
+                    ? Promise.resolve()
+                    : Promise.reject(new Error("必须为正整数")),
+              },
+            ]}
+          >
+            <InputNumber min={1} precision={0} style={{ width: "100%" }} />
           </Form.Item>
         </Form>
         {selected && !selected.valid ? (

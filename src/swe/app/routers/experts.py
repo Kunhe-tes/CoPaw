@@ -33,7 +33,7 @@ class ExpertPayload(BaseModel):
     mcps: list[str] | None = None
     tools: dict[str, Any] = Field(default_factory=dict)
     model: dict[str, str] | None = None
-    budget: dict[str, int] = Field(default_factory=dict)
+    budget: dict[str, Any] = Field(default_factory=dict)
 
 
 class ExpertResponse(BaseModel):

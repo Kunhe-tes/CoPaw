@@ -478,11 +478,11 @@ async def test_runtime_uses_effective_policy_for_visible_tools(
 
 
 @pytest.mark.asyncio
-async def test_runtime_applies_non_timeout_budgets_to_agent_context(
+async def test_runtime_applies_turn_and_timeout_budgets_to_agent_context(
     monkeypatch,
     tmp_path: Path,
 ) -> None:
-    """Turns and tool-call budgets affect the worker run."""
+    """Turn and timeout budgets affect the worker run."""
     from swe.app.subagents import runtime as runtime_module
 
     _FakeSWEAgent.instances = []
@@ -537,7 +537,6 @@ async def test_runtime_applies_non_timeout_budgets_to_agent_context(
     assert created.kwargs["agent_config"].running.max_iters == 1
     assert created.kwargs["request_context"]["subagent_budget"] == {
         "max_turns": 2,
-        "max_tool_calls": 3,
         "timeout_ms": 1000,
     }
 
