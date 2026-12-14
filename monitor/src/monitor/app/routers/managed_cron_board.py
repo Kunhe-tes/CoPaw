@@ -13,12 +13,13 @@ from ..models.managed_board import (
     BoardWorkerTrendQuery,
 )
 from ..services.cron.managed_board import ManagedBoardQuery
+from ..services.cron.capacity_history import read_capacity_page
 from ..services.cron.managed_board_attempts import read_member_attempt
 from ..services.cron.managed_board_subtasks import (
     attempt_subtask_detail,
     attempt_subtasks,
 )
-from ..services.cron.managed_board_sql import db_time
+from ..services.cron.managed_board_sql import db_time, time_text
 from ..services.cron.managed_board_workers import shared_workers
 from ..services.cron.report_pool_workers import ReportPoolWorkerQuery
 from ..services.cron.managed_board_occupancy import (
@@ -126,6 +127,35 @@ async def workers(
             end.replace(tzinfo=timezone.utc) if end else None,
             capacity_cursor,
         )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get("/report-pool/workers/history", summary="查询个人报告池容量趋势")
+async def report_pool_worker_history(
+    start_time: datetime,
+    end_time: datetime,
+    capacity_cursor: str | None = Query(default=None, max_length=2048),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    check_range(start_time, end_time)
+    try:
+        rows, next_cursor = await read_capacity_page(
+            service.db,
+            source,
+            start_time,
+            end_time,
+            capacity_cursor,
+            report_pool=True,
+        )
+        for row in rows:
+            row["created_at"] = time_text(row["created_at"], local=True)
+        return {
+            "source_id": source,
+            "capacity_events": rows,
+            "capacity_events_next_cursor": next_cursor,
+        }
     except Exception as exc:
         raise board_error(exc) from exc
 

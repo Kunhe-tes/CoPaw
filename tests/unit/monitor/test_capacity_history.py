@@ -92,6 +92,8 @@ async def test_pages_return_every_record_once_with_fixed_snapshot():
         await read_capacity_page(db, "other", None, None, cursor)
     with pytest.raises(ValueError):
         await read_capacity_page(db, "s", datetime(2026, 9, 9), None, cursor)
+    with pytest.raises(ValueError):
+        await read_capacity_page(db, "s", None, None, cursor, report_pool=True)
     db.conn.execute(
         "INSERT INTO swe_cron_dispatch_worker_capacity "
         "(id,source_id,created_at) VALUES (1000,'s','2026-09-09T08:00:00')",
@@ -101,6 +103,32 @@ async def test_pages_return_every_record_once_with_fixed_snapshot():
         page, cursor = await read_capacity_page(db, "s", None, None, cursor)
         all_ids.extend(r["id"] for r in page)
     assert all_ids == list(range(205, 0, -1))
+    db.conn.close()
+
+
+@pytest.mark.asyncio
+async def test_report_pool_history_only_returns_report_pool_snapshots():
+    from monitor.app.services.cron.capacity_history import read_capacity_page
+
+    db = HistoryDb()
+    db.conn.executescript("""
+        INSERT INTO swe_cron_dispatch_worker_capacity
+            (id,source_id,provider_id,model_id,created_at)
+        VALUES
+            (1,'s','report_pool','default','2026-09-09T08:00:00'),
+            (2,'s','provider','default','2026-09-09T08:00:00'),
+            (3,'other','report_pool','default','2026-09-09T08:00:00'),
+            (4,'s','report_pool','default','2026-09-08T08:00:00');
+    """)
+    rows, cursor = await read_capacity_page(
+        db,
+        "s",
+        datetime(2026, 9, 9),
+        datetime(2026, 9, 10),
+        report_pool=True,
+    )
+    assert [row["id"] for row in rows] == [1]
+    assert cursor is None
     db.conn.close()
 
 

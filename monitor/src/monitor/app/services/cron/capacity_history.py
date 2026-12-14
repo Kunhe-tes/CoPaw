@@ -61,6 +61,8 @@ async def read_capacity_page(
     start: datetime | None = None,
     end: datetime | None = None,
     cursor: str | None = None,
+    *,
+    report_pool: bool = False,
 ) -> tuple[list[dict], str | None]:
     start, end = _db_time(start), _db_time(end)
     if start and end and start > end:
@@ -72,6 +74,11 @@ async def read_capacity_page(
     ]
     conditions = ["source_id = %s", "created_at IS NOT NULL"]
     params: list[Any] = [source]
+    if report_pool:
+        scope.append("report_pool")
+        conditions.extend(
+            ["provider_id = 'report_pool'", "model_id = 'default'"],
+        )
     if start:
         conditions.append("created_at >= %s")
         params.append(start)

@@ -1,15 +1,10 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { Alert, Empty, Grid, Modal, Spin } from "antd";
 import dayjs from "dayjs";
 import ReactECharts from "echarts-for-react";
 import type { EChartsOption, LineSeriesOption } from "echarts";
-import {
-  managedBatchBoard,
-  type ManagedWorkerTrendPoint,
-} from "@/api/modules/managedBatchBoard";
 import type { CronDispatchCapacityItem } from "@/api/modules/monitor";
 import { sampledOccupancy } from "../CronBatchDispatch/workerHistory";
-import { useBoardResource } from "./useBoardResource";
 
 type Point = [time: number, value: number | null];
 type TrendLine = {
@@ -20,10 +15,7 @@ type TrendLine = {
   dash?: boolean;
 };
 
-const AXIS_GROUPS = [
-  [0, 1],
-  [2, 3],
-];
+const AXIS_GROUPS = [[0, 1]];
 const AXES = AXIS_GROUPS.flat();
 
 function valueAt(data: Point[], time: number) {
@@ -37,7 +29,6 @@ function valueAt(data: Point[], time: number) {
 
 function workerTrendOption(
   capacity: CronDispatchCapacityItem[],
-  points: ManagedWorkerTrendPoint[],
   from: number,
   to: number,
   compact: boolean,
@@ -49,14 +40,7 @@ function workerTrendOption(
   const sampled = (
     read: (row: CronDispatchCapacityItem) => number | null,
   ): Point[] => samples.map(({ row, time }) => [time, read(row)]);
-  const trend = (read: (point: ManagedWorkerTrendPoint) => number): Point[] => {
-    if (!points.length) return [];
-    const values: Point[] = points.map((point) => [
-      Date.parse(point.at),
-      read(point),
-    ]);
-    return [[from, 0], ...values];
-  };
+  // 累计执行结果和累计派发请求暂不加载，等待聚合查询优化。
   const panels: {
     title: string;
     unit: string;
@@ -93,60 +77,14 @@ function workerTrendOption(
         },
       ],
     },
-    {
-      title: "累计执行结果",
-      unit: "条",
-      lines: [
-        {
-          name: "累计执行数",
-          data: trend(({ success, failed }) => success + failed),
-          color: "#68758B",
-          dash: true,
-        },
-        {
-          name: "累计成功",
-          data: trend((point) => point.success),
-          color: "#238757",
-        },
-        {
-          name: "累计失败",
-          data: trend((point) => point.failed),
-          color: "#C63C56",
-        },
-      ],
-    },
-    {
-      title: "累计派发请求",
-      unit: "次",
-      lines: [
-        {
-          name: "发起请求总数",
-          data: trend((point) => point.requests),
-          color: "#3769FC",
-        },
-        {
-          name: "其中重试",
-          data: trend((point) => point.retries),
-          color: "#8059AE",
-          dash: true,
-        },
-      ],
-    },
   ];
   const plotHeight = compact ? 74 : 142;
-  const layout = panels.map((_, index) => {
-    const secondGroup = index >= 2;
-    const rightColumn = !compact && secondGroup;
-    const top = compact
-      ? 58 + index * 135 + (secondGroup ? 52 : 0)
-      : 58 + (index % 2) * 240;
-    return {
-      top,
-      left: compact ? 52 : rightColumn ? "56%" : "6%",
-      right: compact ? 18 : rightColumn ? "6%" : "56%",
-      labelLeft: rightColumn ? "52%" : 16,
-    };
-  });
+  const layout = panels.map((_, index) => ({
+    top: 58 + index * (compact ? 135 : 220),
+    left: compact ? 52 : "6%",
+    right: compact ? 18 : "6%",
+    labelLeft: 16,
+  }));
   const series: LineSeriesOption[] = panels.flatMap((panel, index) =>
     panel.lines.map((line) => ({
       type: "line",
@@ -263,40 +201,24 @@ export default function WorkerTrendDialog({
   history,
   scope,
   onClose,
+  title,
+  loading = false,
+  error,
 }: {
   pool: CronDispatchCapacityItem;
   history: CronDispatchCapacityItem[];
   scope: WorkerTrendScope;
   onClose: () => void;
+  title?: string;
+  loading?: boolean;
+  error?: string;
 }) {
   const compact = Grid.useBreakpoint().md === false;
-  const { source, start, end, refresh } = scope;
+  const { start, end } = scope;
   const { provider_id, model_id } = pool;
-  const load = useCallback(
-    async (signal: AbortSignal) => {
-      void refresh;
-      const cutoff = Math.min(Date.parse(end), Date.now());
-      if (!(Date.parse(start) < cutoff)) return { cutoff, points: [] };
-      const { points } = await managedBatchBoard.workerTrends(
-        source,
-        {
-          start_time: start,
-          end_time: new Date(cutoff).toISOString(),
-          provider_id,
-          model_id,
-        },
-        signal,
-      );
-      return { cutoff, points };
-    },
-    [source, start, end, provider_id, model_id, refresh],
-  );
-  const trends = useBoardResource(load);
-  const points = trends.value?.points;
-  const cutoff = trends.value?.cutoff;
   const option = useMemo(() => {
     const from = Date.parse(start);
-    const to = cutoff ?? Math.min(Date.parse(end), Date.now());
+    const to = Math.min(Date.parse(end), Date.now());
     if (!(from < to)) return null;
     const withinRange = (value: string) => {
       const time = Date.parse(value);
@@ -308,30 +230,30 @@ export default function WorkerTrendDialog({
         row.model_id === model_id &&
         withinRange(row.created_at),
     );
-    const trendPoints = (points ?? []).filter((point) => withinRange(point.at));
-    return capacity.length || trendPoints.length
-      ? workerTrendOption(capacity, trendPoints, from, to, compact)
+    return capacity.length
+      ? workerTrendOption(capacity, from, to, compact)
       : null;
-  }, [history, provider_id, model_id, points, start, end, cutoff, compact]);
+  }, [history, provider_id, model_id, start, end, compact]);
   return (
     <Modal
       open
-      title={`${provider_id} / ${model_id} · 运行趋势`}
+      title={`${title ?? `${provider_id} / ${model_id}`} · 运行趋势`}
       width={1120}
       footer={null}
       onCancel={onClose}
     >
-      <p>容量和积压为共享池采样。累计结果和派发请求按新版批执行统计。</p>
-      {trends.error && <Alert type="error" message="新版批执行趋势加载失败" />}
-      <Spin spinning={trends.loading}>
+      <p>容量和积压来自 Worker 容量快照。</p>
+      {error && <Alert type="error" message="运行趋势加载失败" />}
+      <Spin spinning={loading}>
         {option ? (
           <ReactECharts
             option={option}
             notMerge
-            style={{ height: compact ? 646 : 500, width: "100%" }}
+            style={{ height: compact ? 340 : 480, width: "100%" }}
           />
         ) : (
-          !trends.loading && <Empty description="当前时间范围内暂无趋势记录" />
+          !loading &&
+          !error && <Empty description="当前时间范围内暂无趋势记录" />
         )}
       </Spin>
     </Modal>

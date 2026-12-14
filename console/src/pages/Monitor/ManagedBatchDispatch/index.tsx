@@ -820,6 +820,8 @@ function Board({ source, actor }: { source: string; actor: string }) {
       ) : (
         <ReportPoolWorkers
           source={source}
+          start={start}
+          end={end}
           refresh={refresh}
           onPolicySaved={reload}
         />

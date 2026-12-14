@@ -19,10 +19,12 @@ import {
 } from "../../../api/modules/managedBatchBoard";
 import type { CronDispatchCapacityItem } from "../../../api/modules/monitor";
 import styles from "../CronBatchDispatch/index.module.less";
+import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import workerStyles from "./workers.module.less";
 import { timeText } from "./format";
 import { useBoardResource } from "./useBoardResource";
 import WorkerPolicyPanel from "./WorkerPolicyPanel";
+import WorkerTrendDialog from "./WorkerTrendDialog";
 
 const PAGE_SIZE = 20;
 const statusLabels: Record<ReportPoolWorkerOccupant["status"], string> = {
@@ -119,10 +121,14 @@ function CapacityPanel({
 
 export default function ReportPoolWorkers({
   source,
+  start,
+  end,
   refresh,
   onPolicySaved,
 }: {
   source: string;
+  start: string;
+  end: string;
   refresh: number;
   onPolicySaved?: () => void;
 }) {
@@ -130,6 +136,32 @@ export default function ReportPoolWorkers({
   const [capacityPage, setCapacityPage] = useState(1);
   const [skillId, setSkillId] = useState("");
   const [revision, setRevision] = useState(0);
+  const [trendPool, setTrendPool] = useState<CronDispatchCapacityItem | null>(
+    null,
+  );
+  const loadTrend = useCallback(
+    (signal: AbortSignal) => {
+      void refresh;
+      if (!trendPool) return Promise.resolve(null);
+      const cutoff = Math.min(Date.parse(end), Date.now());
+      if (!(Date.parse(start) < cutoff)) return Promise.resolve(null);
+      return loadWorkerHistory(
+        (cursor) =>
+          managedBatchBoard.reportPoolWorkerHistory(
+            source,
+            {
+              start_time: start,
+              end_time: new Date(cutoff).toISOString(),
+              capacity_cursor: cursor,
+            },
+            signal,
+          ),
+        () => !signal.aborted,
+      );
+    },
+    [trendPool, source, start, end, refresh],
+  );
+  const trend = useBoardResource(loadTrend);
   const load = useCallback(
     (signal: AbortSignal) => {
       void refresh;
@@ -295,6 +327,14 @@ export default function ReportPoolWorkers({
         <article className={`${styles.panel} ${workerStyles.rightPanel}`}>
           <div className={styles.panelHeader}>
             <h2>报告池变动</h2>
+            <Button
+              size="small"
+              aria-haspopup="dialog"
+              disabled={!value?.current_capacity}
+              onClick={() => setTrendPool(value?.current_capacity ?? null)}
+            >
+              运行趋势
+            </Button>
           </div>
           {resource.loading ? (
             <Spin />
@@ -320,6 +360,17 @@ export default function ReportPoolWorkers({
             )}
         </article>
       </section>
+      {trendPool && (
+        <WorkerTrendDialog
+          pool={trendPool}
+          title="个人报告池"
+          scope={{ source, start, end, refresh }}
+          history={trend.value?.capacity_events ?? []}
+          loading={trend.loading}
+          error={trend.error}
+          onClose={() => setTrendPool(null)}
+        />
+      )}
       {value?.policy && (
         <WorkerPolicyPanel
           policies={[value.policy]}

@@ -78,43 +78,23 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("累计执行数等于成功与失败之和，曲线和联动时间轴截断到当前时刻", async () => {
-  api.workers.mockResolvedValue({
-    source_id: "bank",
-    policies: [],
-    capacity_events: [],
-    current_capacity: [
-      {
-        id: 1,
-        provider_id: "p",
-        model_id: "m",
-        effective_workers: 4,
-        max_workers: 8,
-      },
-    ],
-  });
-  api.workerTrends.mockImplementation(
-    async (_source, { end_time }: { end_time: string }) => ({
-      bucket_seconds: 600,
-      points: [
-        {
-          at: end_time,
-          total: 5,
-          success: 1,
-          failed: 1,
-          requests: 3,
-          retries: 1,
-          subtasks: 8,
-        },
-        {
-          at: new Date(Date.parse(end_time) + 3_600_000).toISOString(),
-          total: 10,
-          success: 1,
-          failed: 1,
-          requests: 11,
-          retries: 1,
-        },
-      ],
+it("模型池趋势只画容量快照，且不请求累计指标", async () => {
+  const capacity = {
+    id: 1,
+    provider_id: "p",
+    model_id: "m",
+    effective_workers: 4,
+    max_workers: 8,
+    claimed_count: 1,
+    running_count: 2,
+    pending_count: 5,
+  };
+  api.workers.mockImplementation(
+    async (_source, { start_time }: { start_time: string }) => ({
+      source_id: "bank",
+      policies: [],
+      current_capacity: [capacity],
+      capacity_events: [{ ...capacity, created_at: start_time }],
     }),
   );
   render(<ManagedBatchDispatchPage />);
@@ -124,53 +104,19 @@ it("累计执行数等于成功与失败之和，曲线和联动时间轴截断�
     }),
   );
   const dialog = await screen.findByRole("dialog");
-  await waitFor(() => expect(api.workerTrends).toHaveBeenCalledOnce());
-  const cutoff = Date.parse(api.workerTrends.mock.lastCall?.[1].end_time);
-  expect(cutoff).toBeLessThanOrEqual(Date.now());
-  const chart = await within(dialog).findByText("测试容量曲线");
-  expect(chart).toBeInTheDocument();
+  expect(await within(dialog).findByText("测试容量曲线")).toBeInTheDocument();
   const option = chartOptions.mock.lastCall?.[0] as {
     xAxis: { max: number }[];
-    axisPointer: { link: { xAxisIndex: number[] }[] };
-    dataZoom: { xAxisIndex: number[] }[];
-    tooltip: {
-      formatter: (params: { axisIndex: number; axisValue: number }[]) => string;
-    };
-    series: { name: string; data: [number, number][] }[];
+    series: { name: string }[];
   };
-  expect(option.xAxis.map((axis) => axis.max)).toEqual(Array(4).fill(cutoff));
-  expect(option.axisPointer.link).toEqual([
-    { xAxisIndex: [0, 1] },
-    { xAxisIndex: [2, 3] },
+  expect(option.series.map((series) => series.name)).toEqual([
+    "有效 Worker",
+    "占用 Worker",
+    "待运行任务（采样）",
   ]);
-  expect(option.dataZoom.map((zoom) => zoom.xAxisIndex)).toEqual([
-    [0, 1],
-    [0, 1],
-    [2, 3],
-    [2, 3],
-  ]);
-  const left = option.tooltip.formatter([{ axisIndex: 1, axisValue: cutoff }]);
-  expect(left).toContain("有效 Worker");
-  expect(left).toContain("待运行任务");
-  expect(left).not.toContain("累计执行数");
-  expect(left).not.toContain("发起请求总数");
-  const right = option.tooltip.formatter([{ axisIndex: 3, axisValue: cutoff }]);
-  expect(right).toContain("累计执行数 2");
-  expect(right).toContain("累计成功 1");
-  expect(right).toContain("累计失败 1");
-  expect(right).toContain("累计已触发子任务 8");
-  expect(right).toContain("发起请求总数 3");
-  expect(right).not.toContain("有效 Worker");
-  expect(right).not.toContain("待运行任务");
-  for (const name of ["累计执行数", "发起请求总数"]) {
-    const data = option.series.find((series) => series.name === name)?.data;
-    expect(data?.slice(-1)[0]).toEqual([cutoff, name === "累计执行数" ? 2 : 3]);
-  }
-  expect(api.workerTrends).toHaveBeenCalledWith(
-    "bank",
-    expect.objectContaining({ provider_id: "p", model_id: "m" }),
-    expect.any(AbortSignal),
-  );
+  expect(option.xAxis).toHaveLength(2);
+  expect(option.xAxis[0].max).toBeLessThanOrEqual(Date.now());
+  expect(api.workerTrends).not.toHaveBeenCalled();
 });
 
 it("整个时间区间在未来时不请求趋势接口", async () => {

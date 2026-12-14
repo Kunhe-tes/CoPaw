@@ -8,10 +8,20 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import ReportPoolWorkers from "./ReportPoolWorkers";
 
-const api = vi.hoisted(() => ({ reportPoolWorkers: vi.fn() }));
+const api = vi.hoisted(() => ({
+  reportPoolWorkers: vi.fn(),
+  reportPoolWorkerHistory: vi.fn(),
+}));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
 }));
+vi.mock("echarts-for-react", () => ({
+  default: () => <div>测试容量曲线</div>,
+}));
+const timeRange = {
+  start: "2026-12-13T00:00:00Z",
+  end: "2026-12-13T03:00:00Z",
+};
 vi.mock("./WorkerPolicyPanel", () => ({
   default: () => <div>报告池策略</div>,
 }));
@@ -82,7 +92,7 @@ it("展示报告池占用、容量调整和策略入口", async () => {
     ],
   });
 
-  render(<ReportPoolWorkers source="SRC" refresh={0} />);
+  render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
 
   expect(await screen.findByText("当前报告池占用（1）")).toBeVisible();
   expect(screen.getByText("张*")).toBeVisible();
@@ -92,6 +102,26 @@ it("展示报告池占用、容量调整和策略入口", async () => {
   expect(screen.getAllByText("经营方案").length).toBeGreaterThan(0);
   expect(screen.getByRole("columnheader", { name: "已结束" })).toBeVisible();
   expect(screen.getByRole("cell", { name: "7" })).toBeVisible();
+  expect(api.reportPoolWorkerHistory).not.toHaveBeenCalled();
+  api.reportPoolWorkerHistory.mockResolvedValue({
+    source_id: "SRC",
+    capacity_events: [
+      {
+        id: 1,
+        provider_id: "report_pool",
+        model_id: "default",
+        created_at: "2026-12-13T01:00:00Z",
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "运行趋势" }));
+  expect(await screen.findByText("个人报告池 · 运行趋势")).toBeInTheDocument();
+  expect(await screen.findByText("测试容量曲线")).toBeInTheDocument();
+  expect(api.reportPoolWorkerHistory).toHaveBeenCalledWith(
+    "SRC",
+    expect.objectContaining({ start_time: timeRange.start }),
+    expect.any(AbortSignal),
+  );
 });
 
 it("空结果隐藏分页，刷新后重新加载占用", async () => {
@@ -100,7 +130,7 @@ it("空结果隐藏分页，刷新后重新加载占用", async () => {
     total: 0,
     skills: [],
   });
-  render(<ReportPoolWorkers source="SRC" refresh={0} />);
+  render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
 
   expect(await screen.findByText("暂无派发或执行中的报告")).toBeVisible();
   expect(screen.queryByLabelText("个人报告池占用分页")).toBeNull();

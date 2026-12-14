@@ -763,6 +763,17 @@ export const managedBatchBoard = {
       signal,
     });
   },
+  reportPoolWorkerHistory: (
+    source: string,
+    filters: Filters,
+    signal?: AbortSignal,
+  ) =>
+    call<
+      Pick<
+        CronDispatchWorkersResponse,
+        "source_id" | "capacity_events" | "capacity_events_next_cursor"
+      >
+    >(source, `${MONITOR}/report-pool/workers/history`, filters, signal),
   reportPoolWorkers: (
     source: string,
     filters: {

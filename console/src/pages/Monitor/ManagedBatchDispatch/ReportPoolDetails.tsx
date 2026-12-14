@@ -43,8 +43,9 @@ const columns = (
   {
     title: "客户",
     dataIndex: "cust_nm",
-    render: (value, item) => value || item.custuid,
+    render: (value) => value || "—",
   },
+  { title: "custUid", dataIndex: "custuid", ellipsis: true },
   {
     title: "技能",
     ellipsis: true,
@@ -72,40 +73,28 @@ const columns = (
   { title: "开始时间", dataIndex: "started_at", render: timeText },
   {
     title: "操作",
-    render: (_, item) => (
-      <>
-        {item.report_url && (
-          <Button
-            type="link"
-            size="small"
-            onClick={() => window.open(item.report_url!, "_blank", "noopener")}
-          >
-            打开报告
+    render: (_, item) =>
+      item.status === "failed" &&
+      (unknownHandoff(item) ? (
+        <Popconfirm
+          title="确认原报告任务已停止或未受理？"
+          description="外部服务可能已受理上一次请求。核实后再重试。"
+          onConfirm={() => onRetry(item)}
+        >
+          <Button type="link" size="small" disabled={retrying}>
+            核实后重试
           </Button>
-        )}
-        {item.status === "failed" &&
-          (unknownHandoff(item) ? (
-            <Popconfirm
-              title="确认原报告任务已停止或未受理？"
-              description="外部服务可能已受理上一次请求。核实后再重试。"
-              onConfirm={() => onRetry(item)}
-            >
-              <Button type="link" size="small" disabled={retrying}>
-                核实后重试
-              </Button>
-            </Popconfirm>
-          ) : (
-            <Button
-              type="link"
-              size="small"
-              disabled={retrying}
-              onClick={() => onRetry(item)}
-            >
-              重试
-            </Button>
-          ))}
-      </>
-    ),
+        </Popconfirm>
+      ) : (
+        <Button
+          type="link"
+          size="small"
+          disabled={retrying}
+          onClick={() => onRetry(item)}
+        >
+          重试
+        </Button>
+      )),
   },
 ];
 
@@ -232,19 +221,6 @@ export default function ReportPoolDetails({
                     statusLabels[entry.status as ReportPoolReport["status"]],
                 },
                 { title: "失败原因", dataIndex: "error_reason" },
-                {
-                  title: "报告",
-                  render: (_, entry) =>
-                    entry.report_url && (
-                      <a
-                        href={entry.report_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                      >
-                        打开报告
-                      </a>
-                    ),
-                },
               ]}
             />
           ),
