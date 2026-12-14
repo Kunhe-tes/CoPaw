@@ -2246,7 +2246,7 @@ it("marks backend error conditions and identifies unlisted span types", async ()
   expect(
     (other.querySelector('[style*="background-color"]') as HTMLElement).style
       .backgroundColor,
-  ).toBe("rgb(139, 107, 98)");
+  ).toBe("rgb(137, 155, 181)");
   const missing = screen.getByRole("treeitem", { name: /missing interval/ });
   expect(missing.querySelector('[style*="background-color"]')).toBeNull();
   expect(missing).toHaveTextContent("结束时间未知");

@@ -35,14 +35,16 @@ type Attempt = {
   quality: string | null;
 };
 const EMPTY_ATTEMPTS: Attempt[] = [];
+const otherSpanColor = "#899bb5";
+const errorSpanColor = "#e04d6b";
 const spanColors: Record<string, string> = {
-  Agent: "#7486a2",
-  Loop: "#647796",
-  LLM: "#4975d5",
-  Tool: "#28897e",
-  SubAgent: "#2681ba",
-  Context: "#aa6715",
-  Checkpoint: "#617493",
+  Agent: "#6457df",
+  Loop: "#5685bd",
+  LLM: "#3970ec",
+  Tool: "#129b8c",
+  SubAgent: "#9276ef",
+  Context: "#189fc7",
+  Checkpoint: "#506488",
 };
 type Span = {
   span_id: string;
@@ -1338,11 +1340,11 @@ export default function AttemptView({
                     </span>
                   ))}
                   <span>
-                    <i style={{ backgroundColor: "#8b6b62" }} />
+                    <i style={{ backgroundColor: otherSpanColor }} />
                     其他类型
                   </span>
                   <span>
-                    <i style={{ backgroundColor: "#e04d6b" }} />
+                    <i style={{ backgroundColor: errorSpanColor }} />
                     异常
                   </span>
                 </div>
@@ -1411,7 +1413,7 @@ export default function AttemptView({
                                 span.span_type.toLowerCase(),
                             );
                             const color =
-                              (type && spanColors[type]) || "#8b6b62";
+                              (type && spanColors[type]) || otherSpanColor;
                             const duration = running
                               ? "进行中"
                               : !span.ended_at
@@ -1545,7 +1547,7 @@ export default function AttemptView({
                                         left: `${left}%`,
                                         width: `${right - left}%`,
                                         backgroundColor: failed
-                                          ? "#e04d6b"
+                                          ? errorSpanColor
                                           : color,
                                       }}
                                     />

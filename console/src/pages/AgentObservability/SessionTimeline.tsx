@@ -384,7 +384,9 @@ function TimelineView({
                       data-anomaly={turn.has_anomaly}
                     />
                     <span>
-                      <strong>{turn.question_preview || "无提问内容"}</strong>
+                      <strong title={turn.question_preview || undefined}>
+                        {turn.question_preview || "无提问内容"}
+                      </strong>
                       <small>{date(turn.created_at)}</small>
                     </span>
                   </button>

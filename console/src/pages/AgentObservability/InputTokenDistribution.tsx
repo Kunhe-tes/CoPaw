@@ -3,14 +3,14 @@ import { request } from "../../api/request";
 import styles from "./index.module.less";
 
 const categories: Record<string, { label: string; color: string }> = {
-  system: { label: "系统提示词", color: "#4975d5" },
-  developer: { label: "Developer 消息", color: "#5965a8" },
-  tool_description: { label: "工具描述", color: "#8198c7" },
-  user: { label: "用户消息", color: "#cd9447" },
-  assistant: { label: "模型消息", color: "#8974b8" },
-  tool_call: { label: "工具调用", color: "#8393a6" },
-  tool_result: { label: "工具结果", color: "#38978f" },
-  other: { label: "其他", color: "#748197" },
+  system: { label: "系统提示词", color: "#36b9de" },
+  developer: { label: "Developer 消息", color: "#6457df" },
+  tool_description: { label: "工具描述", color: "#4578f5" },
+  user: { label: "用户消息", color: "#28c4ae" },
+  assistant: { label: "模型消息", color: "#9276ef" },
+  tool_call: { label: "工具调用", color: "#83a6ff" },
+  tool_result: { label: "工具结果", color: "#1689aa" },
+  other: { label: "其他", color: "#a3b2cb" },
 };
 
 export default function InputTokenDistribution({

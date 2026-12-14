@@ -209,12 +209,15 @@
   flex: 0 0 clamp(310px, 27%, 420px);
   max-height: calc(min(600px, 62vh) + 140px);
   overflow: auto;
+  :global(.swe-tabs-nav),
   :global(.ant-tabs-nav) {
     margin-bottom: 12px;
   }
+  :global(.swe-tabs-tab),
   :global(.ant-tabs-tab) {
     padding: 9px 5px;
   }
+  :global(.swe-tabs-tab-btn),
   :global(.ant-tabs-tab-btn) {
     font-size: 13px;
   }
@@ -232,10 +235,11 @@
 .root dl > div,
 .drawerInspector dl > div {
   display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
+  grid-template-columns: minmax(78px, 27%) minmax(0, 1fr);
   gap: 8px;
   padding: 8px 0;
-  font-size: 13px;
+  font-size: 14px;
+  line-height: 22px;
   border-bottom: 1px solid #edf0f5;
 }
 .root dt,
@@ -246,6 +250,7 @@
 .drawerInspector dd {
   margin: 0;
   text-align: right;
+  color: #26364c;
   overflow-wrap: anywhere;
 }
 .inspector .nodeHeading,
@@ -265,6 +270,7 @@
   }
   span,
   code {
+    font-family: inherit;
     font-size: 13px;
     color: #52647d;
     overflow-wrap: anywhere;

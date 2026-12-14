@@ -96,7 +96,7 @@
   color: #202c40;
   font-variant-numeric: tabular-nums;
   h1 {
-    font-size: 23px;
+    font-size: 20px;
     font-weight: 600;
   }
   h2 {
@@ -152,24 +152,49 @@
       border: 0;
     }
   }
-  .subtitle {
-    margin-top: 10px;
+  .subtitle code,
+  .mono,
+  .anomalyEntry code {
+    font: inherit;
+    color: #46546a;
   }
+  .subtitle {
+    margin-top: 8px;
+  }
+  :global(.swe-btn),
+  :global(.swe-tag),
+  :global(.swe-checkbox-wrapper),
+  :global(.swe-alert),
+  :global(.swe-input),
+  :global(.swe-tabs) {
+    font-family: inherit;
+  }
+  :global(.swe-alert) {
+    margin-bottom: 14px;
+  }
+  :global(.swe-btn),
   :global(.ant-btn) {
     font-size: 13px;
     box-shadow: none;
   }
+  :global(.swe-tag),
   :global(.ant-tag) {
+    font-size: 13px;
+    line-height: 20px;
     margin-inline-end: 0;
     border-color: transparent;
   }
+  :global(.swe-tag-green),
   :global(.ant-tag-green),
+  :global(.swe-tag-success),
   :global(.ant-tag-success),
   .runLink [data-status="succeeded"] {
     color: #157960;
     background: transparent;
   }
+  :global(.swe-tag-red),
   :global(.ant-tag-red),
+  :global(.swe-tag-error),
   :global(.ant-tag-error) {
     color: #b44030;
     background: #fff0ec;
@@ -206,15 +231,18 @@
     }
   }
   strong {
-    font-size: 20px;
-    line-height: 30px;
+    font-size: 18px;
+    line-height: 28px;
     font-weight: 600;
   }
+  .runStatus:global(.swe-tag),
   .runStatus {
     align-self: flex-start;
     padding: 0;
-    font-size: 17px;
-    line-height: 28px;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 26px;
+    border: 0;
     white-space: normal;
   }
   .errorCount {
@@ -261,10 +289,10 @@
 }
 .tokenBar {
   display: flex;
-  height: 12px;
+  height: 10px;
   overflow: hidden;
   border-radius: 4px;
-  gap: 2px;
+  gap: 1px;
   > span {
     display: block;
     transition:
@@ -314,7 +342,7 @@
   width: 8px;
   height: 8px;
   flex: none;
-  border-radius: 2px;
+  border-radius: 50%;
 }
 
 @container (max-width: 520px) {
@@ -572,7 +600,7 @@ form.resultsPanel,
     display: flex;
     gap: 12px;
     align-items: flex-start;
-    padding: 16px 18px;
+    padding: 12px 16px;
     width: 100%;
     background: white;
     color: inherit;
@@ -597,16 +625,22 @@ form.resultsPanel,
       outline-offset: -2px;
     }
   }
-  strong,
-  small {
-    display: block;
-    overflow-wrap: anywhere;
+  button > span:last-child {
+    flex: 1;
+    min-width: 0;
   }
   strong {
-    font-weight: 500;
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: 14px;
+    line-height: 22px;
+    font-weight: 400;
   }
   small {
-    font-size: 12px;
+    display: block;
+    font-size: 13px;
     color: var(--obs-muted);
     margin-top: 5px;
   }
@@ -655,10 +689,14 @@ form.resultsPanel,
   gap: 8px;
 }
 .turnHead {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
+  strong {
+    font-weight: 600;
+  }
 }
 .turnTags {
   gap: 4px;
+  :global(.swe-tag-default),
   :global(.ant-tag-default) {
     background: transparent;
     color: var(--obs-muted);
@@ -666,8 +704,8 @@ form.resultsPanel,
 }
 .turnQuestion p {
   margin: 4px 0 18px;
-  font-size: 16px;
-  line-height: 1.6;
+  font-size: 14px;
+  line-height: 1.75;
   color: #202c40;
   white-space: pre-wrap;
 }
