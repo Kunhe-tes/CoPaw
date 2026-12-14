@@ -2117,7 +2117,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         provider_name_factory=lambda self, *args, **kwargs: (
             self._resolved_model_slot.get("provider_id")
         ),
-        input_arguments_factory=lambda *args, **kwargs: {},
         output_arguments_factory=build_chat_output_arguments,
     )
     async def _run_reasoning_with_internal_context(
