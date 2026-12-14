@@ -2488,7 +2488,7 @@ Resolved as limited to the Source System Configuration page and runtime resoluti
 Resolved as **Persisted Context Occupancy**, meaning the estimated persisted session context divided by the configured **Context Window**. Its user-facing breakdown is System Context, Active Tool Definitions, and Online Conversation Messages. It excludes the current unsent composer text and does not mean cumulative token usage across completed calls.
 
 **"Context Window Capacity"**:
-Resolved as the Main Agent running configuration `max_input_length`, not provider-reported model metadata. The indicator follows Swe's runtime budget because compaction and fit checks are governed by that configuration.
+Resolved as the selected model's configured input token limit, falling back to 131,072 tokens when the model has no configured limit. Context compaction and input fit checks follow this capacity.
 
 **"System Self-Check"**:
 Resolved as **System Runtime Diagnostic**. The existing lightweight health endpoint remains a liveness probe, while the scheduled `HEARTBEAT.md` run remains an Agent Heartbeat.

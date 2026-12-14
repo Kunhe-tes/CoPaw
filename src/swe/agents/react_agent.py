@@ -24,6 +24,7 @@ from pydantic import BaseModel
 
 from . import mcp_tool_registrar
 from .agent_runtime_builder import AgentRuntimeBuilder
+from .model_factory import model_input_limit
 from .builtin_tool_schemas import get_builtin_tool_schema
 from .command_handler import CommandHandler
 from .mcp_tool_registrar import McpToolRegistrar
@@ -491,9 +492,9 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
 
     def _apply_model_input_budget(self, model_config: Any) -> None:
         """Apply a selected model's context capacity to this run only."""
-        max_input_length = getattr(model_config, "max_input_length", None)
-        if max_input_length is not None:
-            self._agent_config.running.max_input_length = max_input_length
+        self._agent_config.running.max_input_length = model_input_limit(
+            model_config,
+        )
 
     def _capture_model_provider_snapshot(self, provider: Any) -> None:
         """Retain the Provider state selected when this Agent was created."""
@@ -645,6 +646,7 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
             memory_manager=self.memory_manager,
             enable_memory_manager=self._enable_memory_manager,
             request_context=self._request_context,
+            model_input_length=running_config.max_input_length,
         )
 
         # Register hooks

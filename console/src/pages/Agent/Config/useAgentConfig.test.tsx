@@ -40,6 +40,8 @@ it("梦境配置保存成功但同步未受理，保留保存事实并传出失�
   });
   const { result } = renderHook(useAgentConfig);
   await waitFor(() => expect(result.current.loading).toBe(false));
+  expect(mocks.api.getAgentLanguage).not.toHaveBeenCalled();
+  expect(mocks.api.getUserTimezone).not.toHaveBeenCalled();
   await act(async () => result.current.handleSave());
   expect(result.current.syncSubmission).toEqual(submission);
   expect(mocks.message.success).not.toHaveBeenCalled();
@@ -62,6 +64,24 @@ it("受理成功也只提示已受理，不宣称平台已同步", async () => {
     "配置已保存，平台同步已受理",
   );
   expect(result.current.syncSubmission?.request_id).toBe("save-2");
+});
+
+it("保存运行配置时不提交旧的智能体上下文长度", async () => {
+  mocks.api.getAgentRunningConfig.mockResolvedValue({
+    max_input_length: 64_000,
+    max_iters: 100,
+  });
+  mocks.api.updateAgentRunningConfig.mockResolvedValue({
+    scheduler_sync: { submission_status: "accepted", request_id: "save-3" },
+  });
+  const { result } = renderHook(useAgentConfig);
+  await waitFor(() => expect(result.current.loading).toBe(false));
+
+  await act(async () => result.current.handleSave());
+
+  expect(mocks.api.updateAgentRunningConfig).toHaveBeenCalledWith(
+    expect.not.objectContaining({ max_input_length: expect.anything() }),
+  );
 });
 
 it("来源切换后旧保存响应不能覆盖新来源回执或显示旧成功提示", async () => {

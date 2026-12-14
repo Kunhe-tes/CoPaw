@@ -24,12 +24,14 @@ def test_model_input_limit_overrides_only_agent_runtime_copy() -> None:
     assert original.running.max_input_length == 128_000
 
 
-def test_absent_model_input_limit_keeps_agent_runtime_budget() -> None:
+def test_absent_model_input_limit_uses_default_instead_of_saved_agent_budget() -> (
+    None
+):
     agent = object.__new__(SWEAgent)
     agent._agent_config = SimpleNamespace(
-        running=SimpleNamespace(max_input_length=128_000),
+        running=SimpleNamespace(max_input_length=64_000),
     )
 
     agent._apply_model_input_budget(ModelRuntimeConfig())
 
-    assert agent._agent_config.running.max_input_length == 128_000
+    assert agent._agent_config.running.max_input_length == 131_072

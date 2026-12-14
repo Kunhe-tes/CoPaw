@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { Button, Form, Tooltip } from "@agentscope-ai/design";
 import { SendOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
@@ -12,6 +13,10 @@ import {
   DistributeModal,
 } from "./components";
 import { PageHeader } from "@/components/PageHeader";
+import {
+  useProviderModelStore,
+  type ProviderModelData,
+} from "@/stores/providerModelStore";
 import styles from "./index.module.less";
 
 /** 配置组 key → 中文显示名称映射 */
@@ -24,6 +29,8 @@ const CONFIG_GROUP_LABELS: Record<string, string> = {
   memory_summary: "记忆摘要配置",
 };
 
+const DEFAULT_MODEL_INPUT_LENGTH = 131_072;
+
 function AgentConfigPage() {
   const { t } = useTranslation();
   const {
@@ -31,14 +38,8 @@ function AgentConfigPage() {
     loading,
     saving,
     error,
-    language,
-    savingLang,
-    timezone,
-    savingTimezone,
     fetchConfig,
     handleSave,
-    handleLanguageChange,
-    handleTimezoneChange,
     distributeModalOpen,
     currentConfigGroup,
     currentConfigGroupLabel,
@@ -49,10 +50,45 @@ function AgentConfigPage() {
     syncSubmission,
   } = useAgentConfig();
 
+  const loadModelData = useProviderModelStore((state) => state.loadModelData);
+  const modelScopeKey = JSON.stringify([
+    syncContext.tenant_id,
+    syncContext.source_id,
+  ]);
+  const [modelSnapshot, setModelSnapshot] = useState<{
+    scopeKey: string;
+    data: ProviderModelData;
+  } | null>(null);
+
+  useEffect(() => {
+    let isCurrent = true;
+    setModelSnapshot(null);
+    void loadModelData({ scope: "effective" })
+      .then((data) => {
+        if (isCurrent) {
+          setModelSnapshot({ scopeKey: modelScopeKey, data });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      isCurrent = false;
+    };
+  }, [loadModelData, modelScopeKey]);
+
+  const modelData =
+    modelSnapshot?.scopeKey === modelScopeKey ? modelSnapshot.data : undefined;
   const llmRetryEnabled = Form.useWatch("llm_retry_enabled", form) ?? true;
   const queryRetryEnabled =
     Form.useWatch(["query_retry", "enabled"], form) ?? false;
-  const maxInputLength = Form.useWatch("max_input_length", form) ?? 0;
+  const activeModel = modelData?.activeModels?.active_llm;
+  const activeProvider = activeModel
+    ? modelData?.providers.find((provider) => provider.id === activeModel.provider_id)
+    : undefined;
+  const configuredMaxInputLength = activeModel
+    ? activeProvider?.model_configs?.[activeModel.model]?.max_input_length
+    : undefined;
+  const maxInputLength =
+    configuredMaxInputLength ?? DEFAULT_MODEL_INPUT_LENGTH;
 
   if (loading) {
     return (
@@ -87,12 +123,6 @@ function AgentConfigPage() {
         <div className={styles.formContainer}>
           <Form form={form} layout="vertical" className={styles.form}>
             <ReactAgentCard
-              language={language}
-              savingLang={savingLang}
-              onLanguageChange={handleLanguageChange}
-              timezone={timezone}
-              savingTimezone={savingTimezone}
-              onTimezoneChange={handleTimezoneChange}
               extra={
                 canDistribute ? (
                   <Tooltip title={t("agentConfig.distributeTooltip")}>
