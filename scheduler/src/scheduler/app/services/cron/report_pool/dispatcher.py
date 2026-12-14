@@ -97,6 +97,9 @@ class ReportPoolDispatcher:
         row = await self.claim_one(scope)
         if row is None:
             return None
+        return await self.dispatch_claimed(row)
+
+    async def dispatch_claimed(self, row):
         identity = (row["id"], row["dispatch_token"])
         changed = await self.db.execute(
             "UPDATE swe_cron_report_pool_tasks "

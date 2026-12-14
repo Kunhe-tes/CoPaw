@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
+import asyncio
 import sqlite3
 from datetime import datetime, timedelta
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -93,6 +95,7 @@ async def test_dispatch_claims_and_marks_running():
             "skill_id": "S1",
             "sap_id": "SAP",
             "trace_id": "TR",
+            "factory_trace_id": "FACTORY",
         },
     )
     gate = CapacityGate()
@@ -127,6 +130,43 @@ async def test_dispatch_does_not_claim_when_capacity_is_full():
     ).dispatch_one(ReportPoolScope("SAP", "SRC"))
     assert result is None
     assert db.tx.updates == []
+
+
+@pytest.mark.asyncio
+async def test_worker_dispatches_multiple_claims_for_one_manager_concurrently(
+    monkeypatch,
+):
+    from scheduler.app.services.cron.report_pool.worker import ReportPoolWorker
+
+    monkeypatch.setenv(
+        "SCHEDULER_REPORT_POOL_EXTERNAL_BASE_URL",
+        "http://report.example",
+    )
+    db = FakeDb(None)
+    db.rows = [{"sap_id": "SAP", "source_id": "SRC"}]
+    worker = ReportPoolWorker(db)
+    claim = AsyncMock(side_effect=[{"id": 1}, {"id": 2}, None])
+    monkeypatch.setattr(worker.dispatcher, "claim_one", claim)
+    both_started = asyncio.Event()
+    release = asyncio.Event()
+    started = []
+
+    async def dispatch(row):
+        started.append(row["id"])
+        if len(started) == 2:
+            both_started.set()
+        await release.wait()
+
+    monkeypatch.setattr(worker.dispatcher, "dispatch_claimed", dispatch)
+    deliveries = set()
+    try:
+        await worker._submit_due(asyncio.Event(), deliveries)
+        await asyncio.wait_for(both_started.wait(), timeout=1)
+        assert set(started) == {1, 2}
+        assert claim.await_count == 3
+    finally:
+        release.set()
+        await asyncio.gather(*deliveries)
 
 
 @pytest.mark.asyncio
@@ -196,6 +236,7 @@ async def test_read_timeout_is_recorded_as_unknown_outcome():
             "skill_id": "S1",
             "sap_id": "SAP",
             "trace_id": "TR",
+            "factory_trace_id": "FACTORY",
         },
     )
     result = await ReportPoolDispatcher(

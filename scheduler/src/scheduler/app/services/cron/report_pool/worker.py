@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections import deque
 
 from .....config.constant import REPORT_POOL_EXTERNAL_BASE_URL_ENV
 from ..managed.capacity import ManagedCapacityGate
@@ -13,6 +14,7 @@ from .external_client import ReportPoolExternalClient
 from .retry import enqueue_due_auto_retries
 
 logger = logging.getLogger(__name__)
+CLAIMS_PER_SCAN = 100
 
 
 class ReportPoolWorker:
@@ -36,31 +38,23 @@ class ReportPoolWorker:
         )
 
     async def run_loop(self, stop_event: asyncio.Event) -> None:
+        deliveries: set[asyncio.Task] = set()
+        try:
+            await self._scan_until_stopped(stop_event, deliveries)
+            await asyncio.gather(*deliveries)
+        finally:
+            for task in deliveries:
+                task.cancel()
+            await asyncio.gather(*deliveries, return_exceptions=True)
+
+    async def _scan_until_stopped(self, stop_event, deliveries):
         while not stop_event.is_set():
             try:
                 await self.dispatcher.recover_stale_claims()
                 await enqueue_due_auto_retries(self.db)
             except Exception:
                 logger.exception("报告池自动重试扫描失败")
-            scopes = await self.db.fetch_all(
-                "SELECT DISTINCT sap_id, source_id "
-                "FROM swe_cron_report_pool_tasks "
-                "WHERE status='queued' "
-                "AND (not_before_at IS NULL OR not_before_at<=NOW())",
-            )
-            for row in scopes:
-                if stop_event.is_set():
-                    break
-                try:
-                    await self.dispatcher.dispatch_one(
-                        ReportPoolScope(row["sap_id"], row["source_id"]),
-                    )
-                except Exception:
-                    logger.exception(
-                        "报告池派发巡检失败 sap_id=%s source_id=%s",
-                        row.get("sap_id"),
-                        row.get("source_id"),
-                    )
+            await self._submit_due(stop_event, deliveries)
             try:
                 await asyncio.wait_for(
                     stop_event.wait(),
@@ -68,3 +62,40 @@ class ReportPoolWorker:
                 )
             except asyncio.TimeoutError:
                 pass
+
+    async def _submit_due(self, stop_event, deliveries):
+        rows = await self.db.fetch_all(
+            "SELECT DISTINCT sap_id, source_id "
+            "FROM swe_cron_report_pool_tasks "
+            "WHERE status='queued' "
+            "AND (not_before_at IS NULL OR not_before_at<=NOW())",
+        )
+        scopes = deque(
+            ReportPoolScope(row["sap_id"], row["source_id"]) for row in rows
+        )
+        budget = max(CLAIMS_PER_SCAN, len(scopes))
+        submitted = 0
+        while scopes and submitted < budget and not stop_event.is_set():
+            scope = scopes.popleft()
+            try:
+                row = await self.dispatcher.claim_one(scope)
+            except Exception:
+                logger.exception(
+                    "报告池领取失败 sap_id=%s source_id=%s",
+                    scope.sap_id,
+                    scope.source_id,
+                )
+                continue
+            if row is None:
+                continue
+            task = asyncio.create_task(self._deliver(row))
+            deliveries.add(task)
+            task.add_done_callback(deliveries.discard)
+            submitted += 1
+            scopes.append(scope)
+
+    async def _deliver(self, row):
+        try:
+            await self.dispatcher.dispatch_claimed(row)
+        except Exception:
+            logger.exception("报告池派发失败 task_row_id=%s", row["id"])

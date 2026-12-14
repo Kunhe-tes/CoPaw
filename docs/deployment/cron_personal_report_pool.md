@@ -1,5 +1,7 @@
 # 个人报告池部署
 
+Scheduler 按渠道共享并发额度。调度循环轮流领取各客户经理的任务，在数据库内预占容量后并发调用外部报告生成接口。派发中和执行中的任务都占用额度。
+
 上线前在 Scheduler 与 Monitor 共用的 MySQL 业务库中执行 [个人报告池首次建表 SQL](cron_personal_report_pool_create.sql)。执行前确认已有批调度策略表 `swe_cron_dispatch_model_worker_policy`。
 
 | 环境 | `SCHEDULER_REPORT_POOL_EXTERNAL_BASE_URL` |
