@@ -512,20 +512,12 @@ export default function WorkerPolicyPanel({
   onSaved?: () => void;
 }) {
   const [catalogRevision, setCatalogRevision] = useState(0);
-  const [tab, setTab] = useState("models");
   return (
     <article className={`${styles.panel} ${workerStyles.policyPanel}`}>
       <div className={styles.panelHeader}>
         <h2>{targetLabel}策略</h2>
-        {tab !== "strategies" && (
-          <Button size="small" onClick={() => setTab("strategies")}>
-            新增 / 修改策略
-          </Button>
-        )}
       </div>
       <Tabs
-        activeKey={tab}
-        onChange={setTab}
         items={[
           {
             key: "models",
