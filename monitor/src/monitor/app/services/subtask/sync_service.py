@@ -195,6 +195,8 @@ class SyncService:
             return "FAIL", "No body"
 
         status = body.get("status", "")
+        if status == "RUNNING":
+            return None, None
         if status not in VALID_SUBTASK_STATUSES:
             return None, f"Invalid status={status}"
 
@@ -428,8 +430,8 @@ class SyncService:
                 subtask.task_id[:20],
                 status,
             )
-        else:
-            detail.error = error or "Unknown error"
+        elif error:
+            detail.error = error
             logger.warning(
                 "Failed to query task %s: %s",
                 subtask.task_id[:20],
@@ -475,7 +477,7 @@ class SyncService:
             response.details.append(detail)
             if detail.new_status:
                 response.total_updated += 1
-            else:
+            elif detail.error:
                 response.total_failed += 1
 
         return response

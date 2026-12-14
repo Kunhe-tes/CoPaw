@@ -1922,10 +1922,11 @@ class QueryService:
                 "updated_at=NOW() WHERE id=%s AND status='success'",
                 (row["id"],),
             )
-        except LookupError:
+        except LookupError as exc:
             logger.info(
-                "Report pool plan index not ready: report_task_id=%s",
+                "Report pool plan index not ready: report_task_id=%s reason=%s",
                 row["id"],
+                exc,
             )
             return False
         except Exception:

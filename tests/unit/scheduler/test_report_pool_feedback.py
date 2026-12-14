@@ -39,7 +39,9 @@ async def test_report_pool_scope_is_discovered_for_capacity_adjustment():
     scopes = await ManagedCapacityFeedback(
         db,
         report_pool_enabled=True,
-    ).scopes(now_utc=datetime.now(timezone.utc))
+    ).scopes(now_utc=datetime(2026, 12, 14, 13, 10, tzinfo=timezone.utc))
+    assert db.calls[0][1][0] == "2026-12-14 13:10:00"
+    assert db.calls[1][1][0] == "2026-12-14 21:10:00"
     assert scopes == [
         {
             "source_id": "SRC",
@@ -65,7 +67,7 @@ async def test_report_pool_feedback_counts_terminals_and_returns_unused_ids():
             {"id": 13, "success_count": 0, "failure_count": 1},
         ],
     ]
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 12, 14, 13, 10, tzinfo=timezone.utc)
     result = await ManagedCapacityFeedback(db).summarize(
         since=now - timedelta(minutes=5),
         now_utc=now,
@@ -82,3 +84,13 @@ async def test_report_pool_feedback_counts_terminals_and_returns_unused_ids():
     assert result["success_count"] == 1
     assert result["failure_count"] == 1
     assert result["feedback_samples"] == {"report_pool_tasks": [12, 13]}
+    assert db.calls[0][1] == (
+        "2026-12-14 21:10:00",
+        "SRC",
+        "2026-12-14 21:05:00",
+    )
+    assert db.calls[1][1] == (
+        "SRC",
+        "2026-12-14 21:05:00",
+        "2026-12-14 21:10:00",
+    )

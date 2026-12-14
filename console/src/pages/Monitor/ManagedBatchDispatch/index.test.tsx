@@ -13,6 +13,8 @@ import WorkerTrendDialog from "./WorkerTrendDialog";
 
 const api = vi.hoisted(() => ({
   batches: vi.fn(),
+  tempBatches: vi.fn(),
+  tempControl: vi.fn(),
   detail: vi.fn(),
   workers: vi.fn(),
   workerOccupants: vi.fn(),
@@ -77,6 +79,42 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+it("临时任务批次可以点击并加载详情", async () => {
+  const first = {
+    batch_id: "first",
+    job_id: "job-1",
+    job_name: "第一批临时任务",
+    origin: "temp_queue",
+    status: "running",
+    completion_rate: 0,
+  };
+  const second = {
+    ...first,
+    batch_id: "second",
+    job_id: "job-2",
+    job_name: "第二批临时任务",
+  };
+  api.tempBatches.mockResolvedValue({ items: [first, second], total: 2 });
+  api.tempControl.mockResolvedValue(null);
+  api.detail.mockImplementation(async (_source, id: string) => ({
+    batch: id === second.batch_id ? second : first,
+    members: [],
+    member_total: 0,
+    events: [],
+    event_total: 0,
+  }));
+  render(<ManagedBatchDispatchPage />);
+  fireEvent.click(screen.getByText("临时任务", { exact: true }));
+  const row = await screen.findByRole("button", {
+    name: /第二批临时任务.*job-2/,
+  });
+  expect(row).toBeEnabled();
+  fireEvent.click(row);
+  await waitFor(() =>
+    expect(api.detail.mock.lastCall?.[1]).toBe(second.batch_id),
+  );
+});
 
 it("模型池趋势只画容量快照，且不请求累计指标", async () => {
   const capacity = {

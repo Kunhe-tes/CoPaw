@@ -11,6 +11,7 @@ import ReportPoolWorkers from "./ReportPoolWorkers";
 const api = vi.hoisted(() => ({
   reportPoolWorkers: vi.fn(),
   reportPoolWorkerHistory: vi.fn(),
+  reportPoolSkillTasks: vi.fn(),
 }));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
@@ -28,6 +29,46 @@ vi.mock("./WorkerPolicyPanel", () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it("点击技能打开任务明细并按页请求", async () => {
+  api.reportPoolWorkers.mockResolvedValue({
+    occupants: [],
+    total: 0,
+    skill_names: { SK1: "经营方案" },
+    skill_stats: [
+      {
+        skill_id: "SK1",
+        queued: 21,
+        in_progress: 0,
+        success: 0,
+        failed: 0,
+        skipped: 2,
+      },
+    ],
+  });
+  api.reportPoolSkillTasks.mockResolvedValue({ items: [], total: 21 });
+  render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
+
+  fireEvent.click(await screen.findByRole("button", { name: "经营方案" }));
+  expect(await screen.findByText("经营方案 · 报告任务")).toBeInTheDocument();
+  expect(api.reportPoolSkillTasks).toHaveBeenCalledWith(
+    "SRC",
+    "SK1",
+    1,
+    { start_time: timeRange.start, end_time: timeRange.end },
+    expect.any(AbortSignal),
+  );
+  fireEvent.click(await screen.findByTitle("2"));
+  await waitFor(() =>
+    expect(api.reportPoolSkillTasks).toHaveBeenCalledWith(
+      "SRC",
+      "SK1",
+      2,
+      { start_time: timeRange.start, end_time: timeRange.end },
+      expect.any(AbortSignal),
+    ),
+  );
 });
 
 it("展示报告池占用、容量调整和策略入口", async () => {
@@ -114,7 +155,10 @@ it("展示报告池占用、容量调整和策略入口", async () => {
       },
     ],
   });
-  fireEvent.click(screen.getByRole("button", { name: "运行趋势" }));
+  expect(screen.queryByRole("button", { name: "运行趋势" })).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: "查看个人报告池运行趋势" }),
+  );
   expect(await screen.findByText("个人报告池 · 运行趋势")).toBeInTheDocument();
   expect(await screen.findByText("测试容量曲线")).toBeInTheDocument();
   expect(api.reportPoolWorkerHistory).toHaveBeenCalledWith(

@@ -3,7 +3,26 @@ from __future__ import annotations
 
 import json
 
+from .capacity_history import _db_time
 from .skill_names import get_skill_names
+
+
+def _latest_tasks(source_id, start, end, skill_id=None):
+    clauses = ["source_id=%s"]
+    params: list[object] = [source_id]
+    for column, value in (
+        ("skill_id=%s", skill_id),
+        ("enqueue_time >= %s", _db_time(start)),
+        ("enqueue_time <= %s", _db_time(end)),
+    ):
+        if value is not None:
+            clauses.append(column)
+            params.append(value)
+    return (
+        "SELECT MAX(id) AS id FROM swe_cron_report_pool_tasks "
+        f"WHERE {' AND '.join(clauses)} GROUP BY enqueue_id,custuid,skill_id",
+        tuple(params),
+    )
 
 
 def _json_value(value):
@@ -19,6 +38,31 @@ class ReportPoolWorkerQuery:
     def __init__(self, db):
         self.db = db
 
+    async def read_skill_tasks(
+        self,
+        source_id,
+        skill_id,
+        page,
+        page_size,
+        *,
+        start=None,
+        end=None,
+    ):
+        latest, params = _latest_tasks(source_id, start, end, skill_id)
+        count = await self.db.fetch_one(
+            f"SELECT COUNT(*) AS total FROM ({latest}) latest",
+            params,
+        )
+        items = await self.db.fetch_all(
+            "SELECT t.id,t.custuid,t.cust_name,t.sap_id,t.status,t.attempt,"
+            "t.enqueue_time,t.started_at,t.finished_at "
+            "FROM swe_cron_report_pool_tasks t "
+            f"JOIN ({latest}) latest ON latest.id=t.id "
+            "ORDER BY t.id DESC LIMIT %s OFFSET %s",
+            (*params, page_size, (page - 1) * page_size),
+        )
+        return {"items": items, "total": int((count or {}).get("total") or 0)}
+
     async def read(
         self,
         source_id: str,
@@ -28,6 +72,8 @@ class ReportPoolWorkerQuery:
         capacity_page: int = 1,
         capacity_page_size: int = 20,
         skill_id=None,
+        start=None,
+        end=None,
     ):
         clauses = [
             "source_id=%s",
@@ -125,18 +171,18 @@ class ReportPoolWorkerQuery:
             event["matched_rule"] = _json_value(event.get("matched_rule"))
         if current:
             current["matched_rule"] = _json_value(current.get("matched_rule"))
+        latest, stats_params = _latest_tasks(source_id, start, end)
         skill_stats = await self.db.fetch_all(
             "SELECT t.skill_id, "
             "SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END) AS queued, "
             "SUM(CASE WHEN status IN ('dispatching','running') THEN 1 ELSE 0 END) AS in_progress, "
             "SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) AS success, "
-            "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed "
-            "FROM swe_cron_report_pool_tasks t JOIN ("
-            "SELECT MAX(id) AS id FROM swe_cron_report_pool_tasks "
-            "WHERE source_id=%s GROUP BY enqueue_id, custuid, skill_id"
-            ") latest ON latest.id=t.id GROUP BY t.skill_id "
+            "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed, "
+            "SUM(CASE WHEN status='skipped' THEN 1 ELSE 0 END) AS skipped "
+            "FROM swe_cron_report_pool_tasks t "
+            f"JOIN ({latest}) latest ON latest.id=t.id GROUP BY t.skill_id "
             "ORDER BY queued DESC, in_progress DESC, t.skill_id",
-            (source_id,),
+            stats_params,
         )
         skill_names = await get_skill_names(
             self.db,

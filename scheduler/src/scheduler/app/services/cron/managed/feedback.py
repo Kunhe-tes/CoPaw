@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """向唯一容量调整器提供新协议的已确认运行反馈，不重跑业务。"""
 
-from datetime import timezone
+from datetime import timedelta, timezone
 
 from .executions import RUN_TABLE
 from .operations import IDENTITY_FIELDS
@@ -29,6 +29,14 @@ def _utc_text(value):
     if value.tzinfo is not None:
         value = value.astimezone(timezone.utc).replace(tzinfo=None)
     return value.isoformat(" ")
+
+
+def _report_pool_time_text(value):
+    """Match the Beijing wall-clock timestamps in the report task table."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    beijing = timezone(timedelta(hours=8))
+    return value.astimezone(beijing).replace(tzinfo=None).isoformat(" ")
 
 
 def _scope_filter(scope):
@@ -91,7 +99,7 @@ class ManagedCapacityFeedback:
             "AND finished_at IS NOT NULL "
             "AND finished_at >= DATE_SUB(%s, INTERVAL 1 DAY) "
             "AND worker_feedback_used=0))" + source_clause,
-            (_utc_text(now_utc), *source_params),
+            (_report_pool_time_text(now_utc), *source_params),
         )
         unique = {
             (row["source_id"], row["provider_id"], row["model_id"]): row
@@ -186,7 +194,8 @@ class ManagedCapacityFeedback:
         scope,
         unused_only,
     ):
-        start, now = _utc_text(since), _utc_text(now_utc)
+        start = _report_pool_time_text(since)
+        now = _report_pool_time_text(now_utc)
         source_id = scope["source_id"]
         state = await self.db.fetch_one(
             "SELECT "

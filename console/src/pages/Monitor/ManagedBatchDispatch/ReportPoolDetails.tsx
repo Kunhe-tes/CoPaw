@@ -32,6 +32,7 @@ const statusLabels: Record<ReportPoolReport["status"], string> = {
   running: "执行中",
   success: "已完成",
   failed: "失败",
+  skipped: "已跳过",
 };
 const unknownHandoff = (item: ReportPoolReport) =>
   item.error_type === "report_dispatch_outcome_unknown";

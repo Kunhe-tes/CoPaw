@@ -160,8 +160,34 @@ async def report_pool_worker_history(
         raise board_error(exc) from exc
 
 
+@router.get("/report-pool/skill-tasks", summary="查询个人报告池技能任务")
+async def report_pool_skill_tasks(
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+    skill_id: str = Query(alias="skillId", min_length=1, max_length=128),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    check_range(start_time, end_time)
+    try:
+        return await ReportPoolWorkerQuery(service.db).read_skill_tasks(
+            source,
+            skill_id,
+            page,
+            page_size,
+            start=start_time,
+            end=end_time,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
 @router.get("/report-pool/workers", summary="查询个人报告池占用、容量和策略")
 async def report_pool_workers(
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
     capacity_page: int = Query(default=1, ge=1),
@@ -174,6 +200,7 @@ async def report_pool_workers(
     source=Depends(manager_source),
     service=Depends(board_service),
 ):
+    check_range(start_time, end_time)
     try:
         return await ReportPoolWorkerQuery(service.db).read(
             source,
@@ -182,6 +209,8 @@ async def report_pool_workers(
             capacity_page=capacity_page,
             capacity_page_size=capacity_page_size,
             skill_id=skill_id,
+            start=start_time,
+            end=end_time,
         )
     except Exception as exc:
         raise board_error(exc) from exc

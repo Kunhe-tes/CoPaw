@@ -152,7 +152,7 @@ class ReportPoolQueryService:
                     else (
                         "failed"
                         if any(status == "failed" for status in statuses)
-                        else "success"
+                        else "success" if "success" in statuses else "skipped"
                     )
                 )
             )

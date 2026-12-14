@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 from collections import deque
+from time import monotonic
 
 from .....config.constant import REPORT_POOL_EXTERNAL_BASE_URL_ENV
 from ..managed.capacity import ManagedCapacityGate
@@ -48,13 +49,13 @@ class ReportPoolWorker:
             await asyncio.gather(*deliveries, return_exceptions=True)
 
     async def _scan_until_stopped(self, stop_event, deliveries):
+        next_maintenance_at = monotonic()
         while not stop_event.is_set():
-            try:
-                await self.dispatcher.recover_stale_claims()
-                await enqueue_due_auto_retries(self.db)
-            except Exception:
-                logger.exception("报告池自动重试扫描失败")
-            await self._submit_due(stop_event, deliveries)
+            if monotonic() >= next_maintenance_at:
+                await self._maintain_queue()
+                next_maintenance_at = monotonic() + self.interval_seconds
+            if await self._submit_due(stop_event, deliveries):
+                continue
             try:
                 await asyncio.wait_for(
                     stop_event.wait(),
@@ -62,6 +63,13 @@ class ReportPoolWorker:
                 )
             except asyncio.TimeoutError:
                 pass
+
+    async def _maintain_queue(self):
+        try:
+            await self.dispatcher.recover_stale_claims()
+            await enqueue_due_auto_retries(self.db)
+        except Exception:
+            logger.exception("报告池自动重试扫描失败")
 
     async def _submit_due(self, stop_event, deliveries):
         rows = await self.db.fetch_all(
@@ -93,6 +101,7 @@ class ReportPoolWorker:
             task.add_done_callback(deliveries.discard)
             submitted += 1
             scopes.append(scope)
+        return submitted
 
     async def _deliver(self, row):
         try:

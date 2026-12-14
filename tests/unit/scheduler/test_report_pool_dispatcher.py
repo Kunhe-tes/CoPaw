@@ -160,13 +160,40 @@ async def test_worker_dispatches_multiple_claims_for_one_manager_concurrently(
     monkeypatch.setattr(worker.dispatcher, "dispatch_claimed", dispatch)
     deliveries = set()
     try:
-        await worker._submit_due(asyncio.Event(), deliveries)
+        assert await worker._submit_due(asyncio.Event(), deliveries) == 2
         await asyncio.wait_for(both_started.wait(), timeout=1)
         assert set(started) == {1, 2}
         assert claim.await_count == 3
     finally:
         release.set()
         await asyncio.gather(*deliveries)
+
+
+@pytest.mark.asyncio
+async def test_worker_waits_only_after_a_scan_without_claims(monkeypatch):
+    from scheduler.app.services.cron.report_pool import worker as report_worker
+
+    monkeypatch.setenv(
+        "SCHEDULER_REPORT_POOL_EXTERNAL_BASE_URL",
+        "http://report.example",
+    )
+    worker = report_worker.ReportPoolWorker(FakeDb(None))
+    submit = AsyncMock(side_effect=[1, 0])
+    maintain = AsyncMock()
+    monkeypatch.setattr(worker, "_submit_due", submit)
+    monkeypatch.setattr(worker, "_maintain_queue", maintain)
+    monkeypatch.setattr(report_worker, "monotonic", lambda: 1)
+    stop = asyncio.Event()
+
+    async def wait_for(waiter, timeout):
+        assert submit.await_count == 2
+        assert timeout == 2
+        stop.set()
+        await waiter
+
+    monkeypatch.setattr(report_worker.asyncio, "wait_for", wait_for)
+    await worker._scan_until_stopped(stop, set())
+    maintain.assert_awaited_once()
 
 
 @pytest.mark.asyncio

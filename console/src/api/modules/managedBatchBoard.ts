@@ -151,7 +151,13 @@ export interface ReportPoolReport {
   cust_nm: string | null;
   skill_id: string;
   skill_name?: string | null;
-  status: "queued" | "dispatching" | "running" | "success" | "failed";
+  status:
+    | "queued"
+    | "dispatching"
+    | "running"
+    | "success"
+    | "failed"
+    | "skipped";
   attempt: number;
   retry_count: number;
   error_type?: string | null;
@@ -173,6 +179,7 @@ export interface ReportPoolReportsResponse {
 
 export type ReportPoolMemberStatus =
   | "no_report"
+  | "skipped"
   | "running"
   | "failed"
   | "success";
@@ -217,6 +224,19 @@ export interface ReportPoolSkillStats {
   in_progress: number;
   success: number;
   failed: number;
+  skipped: number;
+}
+
+export interface ReportPoolSkillTask {
+  id: number;
+  custuid: string;
+  cust_name: string | null;
+  sap_id: string;
+  status: ReportPoolReport["status"];
+  attempt: number;
+  enqueue_time: string | null;
+  started_at: string | null;
+  finished_at: string | null;
 }
 
 export interface ReportPoolWorkersResponse {
@@ -774,6 +794,31 @@ export const managedBatchBoard = {
         "source_id" | "capacity_events" | "capacity_events_next_cursor"
       >
     >(source, `${MONITOR}/report-pool/workers/history`, filters, signal),
+  reportPoolSkillTasks: (
+    source: string,
+    skillId: string,
+    page: number,
+    range: { start_time: string; end_time: string },
+    signal?: AbortSignal,
+  ) =>
+    call<{ items: ReportPoolSkillTask[]; total: number }>(
+      source,
+      `${MONITOR}/report-pool/skill-tasks`,
+      { skillId, page, page_size: 20, ...range },
+      signal,
+    ),
+  skipReportPoolSkillTasks: (
+    source: string,
+    skillId: string,
+    range: { start_time: string; end_time: string },
+  ) =>
+    request<{ skipped: number }>(
+      `/scheduler/cron/report-pool/skill-tasks/skip?${new URLSearchParams({
+        skillId,
+        ...range,
+      })}`,
+      { method: "POST", headers: { "X-Source-Id": source } },
+    ),
   reportPoolWorkers: (
     source: string,
     filters: {
@@ -782,6 +827,8 @@ export const managedBatchBoard = {
       capacity_page?: number;
       capacity_page_size?: number;
       skillId?: string;
+      start_time?: string;
+      end_time?: string;
     },
     signal?: AbortSignal,
   ) =>

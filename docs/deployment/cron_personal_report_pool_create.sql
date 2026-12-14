@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_report_pool_tasks (
     factory_trace_id VARCHAR(64) NOT NULL COMMENT '工场调用链标识，派发报告时写入 x-b3-traceid 请求头',
     job_level TINYINT NOT NULL DEFAULT 0 COMMENT '继承自原请求的任务优先级，用于派发排序',
     enqueue_time DATETIME NOT NULL COMMENT '原始入队时间，重试沿用此值排序',
-    status VARCHAR(16) NOT NULL DEFAULT 'queued' COMMENT '执行状态，queued排队中、dispatching派发中、running执行中、success成功、failed失败',
+    status VARCHAR(16) NOT NULL DEFAULT 'queued' COMMENT '执行状态，queued排队中、dispatching派发中、running执行中、success成功、failed失败、skipped已跳过',
     retry_kind VARCHAR(16) NOT NULL DEFAULT 'auto' COMMENT '尝试类型，auto为首次执行或自动重试，manual为人工重试',
     attempt INT NOT NULL DEFAULT 1 COMMENT '当前尝试序号，从1开始递增',
     task_id VARCHAR(128) DEFAULT NULL COMMENT '外部报告服务返回的子任务标识',

@@ -4,6 +4,43 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 
+@pytest.mark.asyncio
+async def test_running_poll_is_neither_terminal_nor_a_query_failure(
+    monkeypatch,
+):
+    from monitor.app.models.subtask import SubtaskModel
+    from monitor.app.services.subtask.sync_service import SyncService
+
+    subtask = SubtaskModel(
+        task_id="TASK1",
+        trace_id="TR1",
+        task_type="plan",
+        filename="plan.html",
+    )
+    query = AsyncMock()
+    query.get_today_pending_subtasks.return_value = [subtask]
+    service = SyncService(query_service=query)
+    response = Mock(status_code=200)
+    response.json.return_value = {
+        "returnCode": "SUC0000",
+        "body": {"status": "RUNNING"},
+    }
+    monkeypatch.setattr(service, "_is_configured", lambda: True)
+    monkeypatch.setattr(
+        service,
+        "_get_client",
+        AsyncMock(return_value=Mock(post=AsyncMock(return_value=response))),
+    )
+    result = await service.sync_subtask_status()
+    assert (
+        result.total_scanned,
+        result.total_updated,
+        result.total_failed,
+    ) == (1, 0, 0)
+    query.update_subtask_status.assert_not_awaited()
+    query.settle_report_pool_task.assert_not_awaited()
+
+
 class FakeDb:
     def __init__(self):
         self.updates = []

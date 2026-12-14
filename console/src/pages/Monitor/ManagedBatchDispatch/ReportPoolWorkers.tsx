@@ -11,6 +11,7 @@ import {
   Tag,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
+import { ChevronRight } from "lucide-react";
 import {
   managedBatchBoard,
   type ReportPoolSkillStats,
@@ -25,6 +26,7 @@ import { timeText } from "./format";
 import { useBoardResource } from "./useBoardResource";
 import WorkerPolicyPanel from "./WorkerPolicyPanel";
 import WorkerTrendDialog from "./WorkerTrendDialog";
+import ReportPoolSkillTasks from "./ReportPoolSkillTasks";
 
 const PAGE_SIZE = 20;
 const statusLabels: Record<ReportPoolWorkerOccupant["status"], string> = {
@@ -59,15 +61,23 @@ const occupantColumns: ColumnsType<ReportPoolWorkerOccupant> = [
 function CapacityPanel({
   value,
   events,
+  onOpen,
 }: {
   value: CronDispatchCapacityItem | null;
   events: CronDispatchCapacityItem[];
+  onOpen: (value: CronDispatchCapacityItem) => void;
 }) {
   if (!value) return <Empty description="暂无报告池容量记录" />;
   return (
     <div className={workerStyles.workerPanelBody}>
       <div className={styles.capacityList}>
-        <div className={styles.capacityRow}>
+        <button
+          type="button"
+          className={styles.capacityRow}
+          aria-label="查看个人报告池运行趋势"
+          aria-haspopup="dialog"
+          onClick={() => onOpen(value)}
+        >
           <span className={styles.capacityMeta}>
             <strong>个人报告池</strong>
             <span>{value.decision_reason || "未记录原因"}</span>
@@ -89,7 +99,12 @@ function CapacityPanel({
             </strong>
             <span>有效并发 / 上限</span>
           </span>
-        </div>
+          <ChevronRight
+            size={15}
+            className={styles.capacityChevron}
+            aria-hidden="true"
+          />
+        </button>
       </div>
       <div className={workerStyles.workerHistory}>
         <div className={styles.subSectionTitle}>
@@ -135,6 +150,10 @@ export default function ReportPoolWorkers({
   const [page, setPage] = useState(1);
   const [capacityPage, setCapacityPage] = useState(1);
   const [skillId, setSkillId] = useState("");
+  const [detailSkill, setDetailSkill] = useState<{
+    id: string;
+    name: string;
+  } | null>(null);
   const [revision, setRevision] = useState(0);
   const [trendPool, setTrendPool] = useState<CronDispatchCapacityItem | null>(
     null,
@@ -174,11 +193,13 @@ export default function ReportPoolWorkers({
           capacity_page: capacityPage,
           capacity_page_size: 20,
           skillId: skillId || undefined,
+          start_time: start,
+          end_time: end,
         },
         signal,
       );
     },
-    [source, page, capacityPage, skillId, refresh, revision],
+    [source, page, capacityPage, skillId, start, end, refresh, revision],
   );
   const resource = useBoardResource(load);
   const value = resource.value as ReportPoolWorkersResponse | undefined;
@@ -193,7 +214,7 @@ export default function ReportPoolWorkers({
         <div className={styles.panelHeader}>
           <h2>按技能统计</h2>
           <span className={workerStyles.reportSkillScope}>
-            当前渠道 · 每份报告按最新尝试统计
+            当前渠道 · 按所选区间的入队时间统计 · 每份报告取最新尝试
           </span>
         </div>
         {resource.error ? (
@@ -213,7 +234,13 @@ export default function ReportPoolWorkers({
                 render: (_, item) => (
                   <Button
                     type="link"
-                    onClick={() => selectSkill(item.skill_id)}
+                    aria-haspopup="dialog"
+                    onClick={() =>
+                      setDetailSkill({
+                        id: item.skill_id,
+                        name: skillName(item.skill_id),
+                      })
+                    }
                   >
                     {skillName(item.skill_id)}
                   </Button>
@@ -232,6 +259,12 @@ export default function ReportPoolWorkers({
               },
               { title: "成功", dataIndex: "success", align: "right" },
               { title: "失败", dataIndex: "failed", align: "right" },
+              {
+                title: "已跳过",
+                dataIndex: "skipped",
+                align: "right",
+                render: (value) => value ?? 0,
+              },
             ]}
           />
         )}
@@ -327,14 +360,6 @@ export default function ReportPoolWorkers({
         <article className={`${styles.panel} ${workerStyles.rightPanel}`}>
           <div className={styles.panelHeader}>
             <h2>报告池变动</h2>
-            <Button
-              size="small"
-              aria-haspopup="dialog"
-              disabled={!value?.current_capacity}
-              onClick={() => setTrendPool(value?.current_capacity ?? null)}
-            >
-              运行趋势
-            </Button>
           </div>
           {resource.loading ? (
             <Spin />
@@ -344,6 +369,7 @@ export default function ReportPoolWorkers({
             <CapacityPanel
               value={value?.current_capacity || null}
               events={value?.capacity_events || []}
+              onOpen={setTrendPool}
             />
           )}
           {!resource.loading &&
@@ -360,6 +386,18 @@ export default function ReportPoolWorkers({
             )}
         </article>
       </section>
+      {detailSkill && (
+        <ReportPoolSkillTasks
+          key={JSON.stringify([detailSkill.id, start, end])}
+          source={source}
+          skillId={detailSkill.id}
+          skillName={detailSkill.name}
+          start={start}
+          end={end}
+          onClose={() => setDetailSkill(null)}
+          onSkipped={() => setRevision((value) => value + 1)}
+        />
+      )}
       {trendPool && (
         <WorkerTrendDialog
           pool={trendPool}

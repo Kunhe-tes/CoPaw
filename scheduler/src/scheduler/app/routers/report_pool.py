@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from .managed_cron import caller_identity
 
 from ..database.connection import get_db_connection
 from ..models.report_pool import (
@@ -23,6 +25,46 @@ router = APIRouter(
     prefix="/scheduler/cron/report-pool",
     tags=["report-pool"],
 )
+
+
+@router.post("/skill-tasks/skip")
+async def skip_queued_skill_tasks(
+    skill_id: str = Query(alias="skillId", min_length=1, max_length=128),
+    caller=Depends(caller_identity),
+    db=Depends(get_db_connection),
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+):
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
+    clauses = ["source_id=%s", "skill_id=%s", "status='queued'"]
+    params: list[object] = [caller.source_id, skill_id]
+    beijing = timezone(timedelta(hours=8))
+    bounds = [
+        (
+            value.astimezone(beijing).replace(tzinfo=None)
+            if value is not None and value.tzinfo is not None
+            else value
+        )
+        for value in (start_time, end_time)
+    ]
+    start, end = bounds
+    if start is not None and end is not None and start > end:
+        raise HTTPException(400, "invalid_cron_time_range")
+    for clause, value in zip(
+        ("enqueue_time >= %s", "enqueue_time <= %s"),
+        bounds,
+    ):
+        if value is not None:
+            clauses.append(clause)
+            params.append(value)
+    skipped = await db.execute(
+        "UPDATE swe_cron_report_pool_tasks SET status='skipped', "
+        "finished_at=NOW(),updated_at=NOW() "
+        f"WHERE {' AND '.join(clauses)}",
+        tuple(params),
+    )
+    return {"skipped": skipped}
 
 
 def _target(body, *, cust_uid: str, skill_id: str) -> dict:

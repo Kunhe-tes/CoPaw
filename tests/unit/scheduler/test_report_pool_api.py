@@ -1,7 +1,69 @@
 # -*- coding: utf-8 -*-
+import sqlite3
+from datetime import datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
 from scheduler.app.models.report_pool import ReportPoolEnqueueRequest
 from scheduler.app.models.report_pool import ReportPoolBatchRetryRequest
 from scheduler.app.routers.report_pool import _unique_customers
+
+
+@pytest.mark.asyncio
+async def test_skip_skill_only_updates_queued_rows_in_callers_channel():
+    from scheduler.app.routers.report_pool import skip_queued_skill_tasks
+
+    with sqlite3.connect(":memory:") as conn:
+        conn.create_function("NOW", 0, lambda: "2026-12-14 22:00:00")
+        conn.executescript("""
+            CREATE TABLE swe_cron_report_pool_tasks (
+                id INTEGER, source_id TEXT, skill_id TEXT, status TEXT,
+                finished_at TEXT, updated_at TEXT
+            );
+            INSERT INTO swe_cron_report_pool_tasks VALUES
+                (1,'src','skill','queued',NULL,NULL),
+                (2,'src','skill','running',NULL,NULL),
+                (3,'src','skill','failed',NULL,NULL),
+                (4,'other','skill','queued',NULL,NULL),
+                (5,'src','other','queued',NULL,NULL),
+                (6,'src','skill','dispatching',NULL,NULL);
+            ALTER TABLE swe_cron_report_pool_tasks ADD COLUMN enqueue_time TEXT;
+            UPDATE swe_cron_report_pool_tasks SET enqueue_time='2026-12-14 21:30:00';
+            INSERT INTO swe_cron_report_pool_tasks VALUES
+                (7,'src','skill','queued',NULL,NULL,'2026-12-13 21:30:00');
+        """)
+
+        class Db:
+            async def execute(self, sql, params):
+                return conn.execute(sql.replace("%s", "?"), params).rowcount
+
+        caller = SimpleNamespace(source_id="src", is_manager=False)
+        with pytest.raises(HTTPException) as exc:
+            await skip_queued_skill_tasks("skill", caller, Db())
+        assert exc.value.status_code == 403
+        caller.is_manager = True
+        result = await skip_queued_skill_tasks(
+            "skill",
+            caller,
+            Db(),
+            datetime(2026, 12, 14, 13, tzinfo=timezone.utc),
+            datetime(2026, 12, 14, 14, tzinfo=timezone.utc),
+        )
+        assert result == {"skipped": 1}
+        rows = conn.execute(
+            "SELECT status,finished_at FROM swe_cron_report_pool_tasks ORDER BY id",
+        ).fetchall()
+        assert rows == [
+            ("skipped", "2026-12-14 22:00:00"),
+            ("running", None),
+            ("failed", None),
+            ("queued", None),
+            ("queued", None),
+            ("dispatching", None),
+            ("queued", None),
+        ]
 
 
 def make_request(customers):
@@ -60,8 +122,6 @@ def test_batch_retry_accepts_single_job_identity_for_compatibility():
 
 from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock
-
-import pytest
 
 
 @pytest.mark.asyncio

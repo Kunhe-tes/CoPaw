@@ -35,6 +35,7 @@ import {
   timeText,
 } from "./format";
 import hoverStyles from "./hoverDetails.module.less";
+import detailTriggerStyles from "./memberSubtasks.module.less";
 import { useBoardResource } from "./useBoardResource";
 import { DependencyPanel } from "./DependencyPanel";
 import FailurePanel from "./FailurePanel";
@@ -61,13 +62,27 @@ function ReportPoolCell({
   if (!member.trace_id) return <Tag>无报告</Tag>;
   const statusLabel: Record<ReportPoolMemberStatus, string> = {
     no_report: "无报告",
+    skipped: "已跳过",
     running: "进行中",
     failed: "有失败",
     success: "已完成",
   };
+  const label = loading
+    ? "查询中"
+    : error
+    ? "查询失败"
+    : status
+    ? statusLabel[status]
+    : "—";
   return (
     <>
-      <Space size={4}>
+      <button
+        type="button"
+        className={detailTriggerStyles.trigger}
+        aria-label={`个人报告详情：${label}`}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
         <Tag
           color={
             status === "failed"
@@ -79,18 +94,9 @@ function ReportPoolCell({
               : undefined
           }
         >
-          {loading
-            ? "查询中"
-            : error
-            ? "查询失败"
-            : status
-            ? statusLabel[status]
-            : "—"}
+          {label}
         </Tag>
-        <Button type="link" size="small" onClick={() => setOpen(true)}>
-          详情
-        </Button>
-      </Space>
+      </button>
       <Modal
         title={`个人报告 · ${member.tenant_id}`}
         open={open}

@@ -527,7 +527,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
               {items.map((item) => (
                 <Dropdown
                   key={item.batch_id}
-                  trigger={["contextMenu"]}
+                  trigger={
+                    canOpenBatchMenu(item, temporary) ? ["contextMenu"] : []
+                  }
                   autoFocus
                   destroyOnHidden
                   overlayClassName={actionStyles.menu}
@@ -544,7 +546,6 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         : current,
                     )
                   }
-                  disabled={!canOpenBatchMenu(item, temporary)}
                   menu={{
                     "aria-label": item.job_name || "未命名任务",
                     items: batchMenuItems(item),

@@ -16,6 +16,7 @@ const api = vi.hoisted(() => ({
   dependencies: vi.fn(),
   attemptSubtasks: vi.fn(),
   reportPoolStatuses: vi.fn().mockResolvedValue({ items: [] }),
+  reportPoolReports: vi.fn().mockResolvedValue({ items: [] }),
   retryReportPoolBatch: vi
     .fn()
     .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
@@ -168,7 +169,16 @@ it("按当前成员页展示个人报告状态", async () => {
       onQueued={() => {}}
     />,
   );
-  expect(await screen.findByText("有失败")).toBeVisible();
+  const reportTag = await screen.findByRole(
+    "button",
+    { name: "个人报告详情：有失败" },
+    { timeout: 5000 },
+  );
+  expect(
+    screen.queryByRole("button", { name: "详情" }),
+  ).toBeNull();
+  fireEvent.click(reportTag);
+  expect(await screen.findByText("个人报告 · SAP1")).toBeInTheDocument();
   expect(api.reportPoolStatuses).toHaveBeenCalledWith(
     "bank",
     [{ sapId: "SAP1", traceId: "TRACE1", jobId: "JOB1" }],

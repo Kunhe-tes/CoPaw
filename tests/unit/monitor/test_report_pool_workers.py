@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import sqlite3
+from datetime import datetime, timezone
 
 import pytest
 
@@ -42,7 +43,11 @@ class FakeDb:
     async def fetch_all(self, query, params):
         self.fetch_all_calls.append((query, params))
         if "MAX(id) AS id" in query:
-            assert params == ("SRC",)
+            assert params == (
+                "SRC",
+                datetime(2026, 12, 14, 21),
+                datetime(2026, 12, 14, 22),
+            )
             with sqlite3.connect(":memory:") as conn:
                 conn.row_factory = sqlite3.Row
                 conn.executescript("""
@@ -57,10 +62,20 @@ class FakeDb:
                         (4,'SRC',1,'C2','SK1','queued'),
                         (5,'SRC',2,'C1','SK1','success'),
                         (6,'OTHER',3,'C1','SK1','failed');
+                    ALTER TABLE swe_cron_report_pool_tasks ADD COLUMN enqueue_time TEXT;
+                    UPDATE swe_cron_report_pool_tasks SET enqueue_time='2026-12-14 21:30:00';
+                    UPDATE swe_cron_report_pool_tasks SET enqueue_time='2026-12-13 21:30:00' WHERE id=5;
                 """)
                 return [
                     dict(row)
-                    for row in conn.execute(query.replace("%s", "?"), params)
+                    for row in conn.execute(
+                        query.replace("%s", "?"),
+                        (
+                            params[0],
+                            params[1].isoformat(" "),
+                            params[2].isoformat(" "),
+                        ),
+                    )
                 ]
         if "swe_marketplace_skills" in query:
             assert params == ("SRC", "SK1")
@@ -84,6 +99,8 @@ async def test_report_pool_worker_read_returns_occupants_capacity_and_policy():
         page=1,
         page_size=20,
         skill_id="SK1",
+        start=datetime(2026, 12, 14, 13, tzinfo=timezone.utc),
+        end=datetime(2026, 12, 14, 14, tzinfo=timezone.utc),
     )
     assert result["total"] == 1
     assert result["occupants"][0]["id"] == 7
@@ -96,7 +113,8 @@ async def test_report_pool_worker_read_returns_occupants_capacity_and_policy():
             "skill_id": "SK1",
             "queued": 1,
             "in_progress": 0,
-            "success": 2,
+            "skipped": 0,
+            "success": 1,
             "failed": 0,
         },
     ]
