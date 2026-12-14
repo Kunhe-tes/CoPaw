@@ -1166,11 +1166,13 @@ export default function AttemptView({
               </span>
             )}
           </nav>
-          <div role="group" aria-label="执行视图模式">
-            <Button aria-pressed={executionView === "tree"} onClick={() => updateView("tree")}>执行瀑布流</Button>
-            <Button aria-pressed={executionView === "messages"} onClick={() => updateView("messages")}>消息流</Button>
-          </div>
-          {executionView === "messages" ? (
+          <div className={styles.viewContainer}>
+            <div role="tablist" aria-label="执行视图模式" className={styles.viewTabs}>
+              <button role="tab" aria-selected={executionView === "tree"} onClick={() => updateView("tree")}>执行瀑布流</button>
+              <button role="tab" aria-selected={executionView === "messages"} onClick={() => updateView("messages")}>消息流</button>
+              <span className={executionView === "messages" ? styles.messageIndicator : styles.treeIndicator} />
+            </div>
+            <div role="tabpanel" hidden={executionView !== "messages"}>
             <MessageFlow
               key={`${runId}:${selectedAttempt || ""}`}
               runId={runId}
@@ -1182,7 +1184,8 @@ export default function AttemptView({
               loadingSpans={loading}
               onLoadMoreSpans={more}
             />
-          ) : <div className={styles.layout} data-narrow={narrow}>
+            </div>
+            <div role="tabpanel" hidden={executionView !== "tree"}><div className={styles.layout} data-narrow={narrow}>
             <div className={styles.timeline}>
               <div className={styles.chartToolbar}>
                 <h2>执行瀑布流</h2>
@@ -1565,7 +1568,8 @@ export default function AttemptView({
                 {inspector}
               </aside>
             )}
-          </div>}
+          </div></div>
+          </div>
         </>
       )}
     </div>

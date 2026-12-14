@@ -502,11 +502,9 @@ function ObservabilityView({
               <span>已知耗时（秒）</span>
               <strong>{duration(detail.run.duration_us)}</strong>
             </div>
-            <div className={styles.modelCounts}>
-              <div>
-                <span>模型请求次数</span>
-                <strong>{value(detail.run.request_attempt_count)}</strong>
-              </div>
+            <div>
+              <span>模型请求次数</span>
+              <strong>{value(detail.run.request_attempt_count)}</strong>
             </div>
             <div>
               <span>工具调用</span>
