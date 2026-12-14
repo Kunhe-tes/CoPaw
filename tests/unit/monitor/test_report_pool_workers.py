@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+import sqlite3
+
 import pytest
 
 
@@ -39,24 +41,34 @@ class FakeDb:
 
     async def fetch_all(self, query, params):
         self.fetch_all_calls.append((query, params))
-        if "GROUP BY skill_id" in query and "report_pool_tasks" in query:
+        if "MAX(id) AS id" in query:
             assert params == ("SRC",)
-            return [
-                {
-                    "skill_id": "SK1",
-                    "queued": 1,
-                    "in_progress": 2,
-                    "success": 3,
-                    "failed": 1,
-                },
-            ]
+            with sqlite3.connect(":memory:") as conn:
+                conn.row_factory = sqlite3.Row
+                conn.executescript("""
+                    CREATE TABLE swe_cron_report_pool_tasks (
+                        id INTEGER PRIMARY KEY, source_id TEXT, enqueue_id INTEGER,
+                        custuid TEXT, skill_id TEXT, status TEXT
+                    );
+                    INSERT INTO swe_cron_report_pool_tasks VALUES
+                        (1,'SRC',1,'C1','SK1','failed'),
+                        (2,'SRC',1,'C1','SK1','success'),
+                        (3,'SRC',1,'C2','SK1','failed'),
+                        (4,'SRC',1,'C2','SK1','queued'),
+                        (5,'SRC',2,'C1','SK1','success'),
+                        (6,'OTHER',3,'C1','SK1','failed');
+                """)
+                return [
+                    dict(row)
+                    for row in conn.execute(query.replace("%s", "?"), params)
+                ]
         if "swe_marketplace_skills" in query:
             assert params == ("SRC", "SK1")
             return [{"skill_id": "SK1", "skill_name": "经营方案"}]
         if "dispatch_worker_capacity" in query:
             return []
         if "report_pool_tasks" in query:
-            return [{"id": 7, "status": "queued", "skill_id": "SK1"}]
+            return [{"id": 7, "status": "running", "skill_id": "SK1"}]
         raise AssertionError(query)
 
 
@@ -79,11 +91,21 @@ async def test_report_pool_worker_read_returns_occupants_capacity_and_policy():
     assert result["policy"]["strategy"]["baseline_workers"] == 2
     assert result["skills"] == ["SK1"]
     assert result["skill_names"] == {"SK1": "经营方案"}
-    assert result["skill_stats"][0]["success"] == 3
+    assert result["skill_stats"] == [
+        {
+            "skill_id": "SK1",
+            "queued": 1,
+            "in_progress": 0,
+            "success": 2,
+            "failed": 0,
+        },
+    ]
     occupant_query = next(
         query
         for query, _ in db.fetch_all_calls
         if "report_pool_tasks" in query
     )
-    assert "status IN ('queued','dispatching','running')" in occupant_query
+    assert "status IN ('dispatching','running')" in occupant_query
+    assert "status IN ('dispatching','running')" in db.fetch_one_calls[0][0]
+    assert result["skill_stats"][0]["queued"] == 1
     assert "skill_id=%s" in occupant_query

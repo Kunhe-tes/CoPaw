@@ -64,6 +64,7 @@ class ExecutionDatabase(ManagementDatabase):
             );
             CREATE TABLE swe_cron_subtasks (
                 trace_id TEXT, task_id TEXT, status TEXT, error_type TEXT, created_at TEXT,
+                task_type TEXT DEFAULT 'list',
                 PRIMARY KEY (trace_id, task_id)
             );
         """)

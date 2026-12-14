@@ -32,7 +32,7 @@ it("展示报告池占用、容量调整和策略入口", async () => {
         skill_id: "SK1",
         custuid: "C1",
         cust_name: "张*",
-        status: "queued",
+        status: "running",
         retry_kind: "auto",
         attempt: 1,
         enqueue_time: "2026-12-13T01:00:00Z",
@@ -86,7 +86,7 @@ it("展示报告池占用、容量调整和策略入口", async () => {
 
   expect(await screen.findByText("当前报告池占用（1）")).toBeVisible();
   expect(screen.getByText("张*")).toBeVisible();
-  expect(screen.getByText("排队中")).toBeVisible();
+  expect(screen.getByText("执行中")).toBeVisible();
   expect(screen.getByText("2 / 4")).toBeVisible();
   expect(screen.getByText("报告池策略")).toBeVisible();
   expect(screen.getAllByText("经营方案").length).toBeGreaterThan(0);
@@ -102,10 +102,10 @@ it("空结果隐藏分页，刷新后重新加载占用", async () => {
   });
   render(<ReportPoolWorkers source="SRC" refresh={0} />);
 
-  expect(await screen.findByText("暂无排队或执行中的报告")).toBeVisible();
+  expect(await screen.findByText("暂无派发或执行中的报告")).toBeVisible();
   expect(screen.queryByLabelText("个人报告池占用分页")).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "刷新占用" }));
   await waitFor(() => expect(api.reportPoolWorkers).toHaveBeenCalledTimes(2));
-  expect(await screen.findByText("暂无排队或执行中的报告")).toBeVisible();
+  expect(await screen.findByText("暂无派发或执行中的报告")).toBeVisible();
 });

@@ -204,7 +204,7 @@ export interface ReportPoolWorkerOccupant {
   skill_id: string;
   custuid: string;
   cust_name: string | null;
-  status: "queued" | "dispatching" | "running";
+  status: "dispatching" | "running";
   retry_kind: "auto" | "manual";
   attempt: number;
   enqueue_time: string | null;

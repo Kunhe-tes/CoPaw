@@ -114,6 +114,11 @@ async def test_workflow_feedback_uses_only_frozen_subtask_counts(
         "('workflow-trace','pending',NULL,NULL), "
         "('other-trace','model','FAIL','Prompt')",
     )
+    await db.execute(
+        "INSERT INTO swe_cron_subtasks(trace_id,task_id,status,error_type,task_type) VALUES "
+        "('workflow-trace','plan-ok','SUC',NULL,'plan'), "
+        "('workflow-trace','plan-fail','FAIL','Prompt','plan')",
+    )
     feedback = ManagedCapacityFeedback(db)
     now = utc_now()
     args = {

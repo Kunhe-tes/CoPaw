@@ -31,7 +31,7 @@ class ReportPoolWorkerQuery:
     ):
         clauses = [
             "source_id=%s",
-            "status IN ('queued','dispatching','running')",
+            "status IN ('dispatching','running')",
         ]
         params: list[object] = [source_id]
         if skill_id:
@@ -48,7 +48,7 @@ class ReportPoolWorkerQuery:
             "status,retry_kind,attempt,enqueue_time,not_before_at,started_at "
             "FROM swe_cron_report_pool_tasks WHERE "
             + where
-            + " ORDER BY CASE status WHEN 'running' THEN 0 WHEN 'dispatching' THEN 1 ELSE 2 END,"
+            + " ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END,"
             "job_level DESC,enqueue_time ASC,id ASC LIMIT %s OFFSET %s",
             (*params, page_size, (page - 1) * page_size),
         )
@@ -126,13 +126,16 @@ class ReportPoolWorkerQuery:
         if current:
             current["matched_rule"] = _json_value(current.get("matched_rule"))
         skill_stats = await self.db.fetch_all(
-            "SELECT skill_id, "
+            "SELECT t.skill_id, "
             "SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END) AS queued, "
             "SUM(CASE WHEN status IN ('dispatching','running') THEN 1 ELSE 0 END) AS in_progress, "
             "SUM(CASE WHEN status='success' THEN 1 ELSE 0 END) AS success, "
             "SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed "
-            "FROM swe_cron_report_pool_tasks WHERE source_id=%s GROUP BY skill_id "
-            "ORDER BY queued DESC, in_progress DESC, skill_id",
+            "FROM swe_cron_report_pool_tasks t JOIN ("
+            "SELECT MAX(id) AS id FROM swe_cron_report_pool_tasks "
+            "WHERE source_id=%s GROUP BY enqueue_id, custuid, skill_id"
+            ") latest ON latest.id=t.id GROUP BY t.skill_id "
+            "ORDER BY queued DESC, in_progress DESC, t.skill_id",
             (source_id,),
         )
         skill_names = await get_skill_names(

@@ -26,7 +26,6 @@ import WorkerPolicyPanel from "./WorkerPolicyPanel";
 
 const PAGE_SIZE = 20;
 const statusLabels: Record<ReportPoolWorkerOccupant["status"], string> = {
-  queued: "排队中",
   dispatching: "派发中",
   running: "执行中",
 };
@@ -39,12 +38,7 @@ const occupantColumns: ColumnsType<ReportPoolWorkerOccupant> = [
   { title: "报告任务", dataIndex: "job_id", ellipsis: true },
   {
     title: "时间",
-    render: (_, row) =>
-      row.status === "queued"
-        ? timeText(row.enqueue_time)
-        : row.started_at
-        ? timeText(row.started_at)
-        : "未开始",
+    render: (_, row) => (row.started_at ? timeText(row.started_at) : "未开始"),
   },
   {
     title: "状态",
@@ -167,7 +161,7 @@ export default function ReportPoolWorkers({
         <div className={styles.panelHeader}>
           <h2>按技能统计</h2>
           <span className={workerStyles.reportSkillScope}>
-            当前渠道 · 累计执行次数，含重试
+            当前渠道 · 每份报告按最新尝试统计
           </span>
         </div>
         {resource.error ? (
@@ -272,8 +266,8 @@ export default function ReportPoolWorkers({
                         image={Empty.PRESENTED_IMAGE_SIMPLE}
                         description={
                           skillId
-                            ? "该技能暂无排队或执行中的报告"
-                            : "暂无排队或执行中的报告"
+                            ? "该技能暂无派发或执行中的报告"
+                            : "暂无派发或执行中的报告"
                         }
                       >
                         {skillId && (

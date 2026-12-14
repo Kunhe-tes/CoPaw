@@ -56,7 +56,7 @@
 }
 
 .reportOccupantsTable {
-  flex: 1;
+  flex: 1 1 0;
   min-height: 0;
   overflow: auto;
 }
@@ -259,6 +259,11 @@
   .leftColumn,
   .reportOccupants {
     height: auto;
+  }
+
+  .reportOccupantsTable {
+    flex: initial;
+    max-height: 340px;
   }
 
   .rightPanel {
