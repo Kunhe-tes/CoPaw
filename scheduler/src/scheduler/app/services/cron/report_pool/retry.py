@@ -53,9 +53,9 @@ async def _retry_one(
     await tx.execute(
         "INSERT INTO swe_cron_report_pool_tasks "
         "(enqueue_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,custuid,"
-        "cust_name,job_level,enqueue_time,status,retry_kind,attempt,"
-        "not_before_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued',"
-        "'manual',%s,%s)",
+        "cust_name,factory_trace_id,job_level,enqueue_time,status,retry_kind,"
+        "attempt,not_before_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
+        "'queued','manual',%s,%s)",
         (
             latest["enqueue_id"],
             latest["source_id"],
@@ -66,6 +66,7 @@ async def _retry_one(
             latest["bbk"],
             latest["custuid"],
             latest.get("cust_name"),
+            latest["factory_trace_id"],
             latest["job_level"],
             latest["enqueue_time"],
             int(latest["attempt"]) + 1,
@@ -156,8 +157,9 @@ async def enqueue_due_auto_retries(db, *, limit: int = 100) -> int:
             await tx.execute(
                 "INSERT INTO swe_cron_report_pool_tasks "
                 "(enqueue_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,custuid,"
-                "cust_name,job_level,enqueue_time,status,retry_kind,attempt,not_before_at) "
-                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued','auto',%s,%s)",
+                "cust_name,factory_trace_id,job_level,enqueue_time,status,retry_kind,"
+                "attempt,not_before_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued','auto',%s,%s)",
                 (
                     latest["enqueue_id"],
                     latest["source_id"],
@@ -168,6 +170,7 @@ async def enqueue_due_auto_retries(db, *, limit: int = 100) -> int:
                     latest["bbk"],
                     latest["custuid"],
                     latest.get("cust_name"),
+                    latest["factory_trace_id"],
                     latest["job_level"],
                     latest["enqueue_time"],
                     int((max_attempt or {}).get("latest_attempt") or 0) + 1,

@@ -48,6 +48,7 @@ class ReportPoolExternalClient:
         skill_id: str,
         sap_id: str,
         trace_id: str,
+        factory_trace_id: str,
     ) -> ReportPoolDispatchResult:
         request = ReportPoolDispatchRequest(
             custUid=cust_uid,
@@ -56,7 +57,7 @@ class ReportPoolExternalClient:
             traceId=trace_id,
             forceRerun=True,
         )
-        response = await self._post(request)
+        response = await self._post(request, factory_trace_id)
         if str(response.code) != "200":
             raise ReportPoolExternalError(
                 f"report_pool_external_{str(response.code).lower()}",
@@ -84,13 +85,17 @@ class ReportPoolExternalClient:
     async def _post(
         self,
         request: ReportPoolDispatchRequest,
+        factory_trace_id: str,
     ) -> ReportPoolResponse:
         url = f"{self.base_url}{REPORT_GENERATE_PATH}"
         try:
             if self.http is not None:
                 response = await self.http.post(
                     url,
-                    headers={"Content-Type": "application/json"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "x-b3-traceid": factory_trace_id,
+                    },
                     json=request.model_dump(by_alias=True),
                     timeout=self.timeout,
                 )
@@ -101,7 +106,10 @@ class ReportPoolExternalClient:
                 ) as client:
                     response = await client.post(
                         url,
-                        headers={"Content-Type": "application/json"},
+                        headers={
+                            "Content-Type": "application/json",
+                            "x-b3-traceid": factory_trace_id,
+                        },
                         json=request.model_dump(by_alias=True),
                     )
             response.raise_for_status()

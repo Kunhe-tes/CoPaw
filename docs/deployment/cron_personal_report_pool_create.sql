@@ -1,5 +1,5 @@
--- 个人报告池首次建表。Scheduler 与 Monitor 使用同一个业务数据库。
--- 已建表环境的字段升级和默认策略初始化见 cron_personal_report_pool.md。
+-- 个人报告池首次建表，在 Scheduler 与 Monitor 共用的 MySQL 业务库执行。
+-- 建表后在 RMASSIST 渠道的个人报告池页面设置策略，再开始派发。
 
 CREATE TABLE IF NOT EXISTS swe_cron_report_pool_enqueues (
     id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT '入队请求主键',
@@ -32,6 +32,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_report_pool_tasks (
     bbk VARCHAR(64) NOT NULL COMMENT '分行号',
     custuid VARCHAR(64) NOT NULL COMMENT '生成报告的客户标识',
     cust_name VARCHAR(255) DEFAULT NULL COMMENT '调用方提供的脱敏客户姓名',
+    factory_trace_id VARCHAR(64) NOT NULL COMMENT '工场调用链标识，派发报告时写入 x-b3-traceid 请求头',
     job_level TINYINT NOT NULL DEFAULT 0 COMMENT '继承自原请求的任务优先级，用于派发排序',
     enqueue_time DATETIME NOT NULL COMMENT '原始入队时间，重试沿用此值排序',
     status VARCHAR(16) NOT NULL DEFAULT 'queued' COMMENT '执行状态，queued排队中、dispatching派发中、running执行中、success成功、failed失败',
@@ -56,3 +57,8 @@ CREATE TABLE IF NOT EXISTS swe_cron_report_pool_tasks (
     KEY idx_report_pool_trace (sap_id, source_id, trace_id, job_id, custuid, skill_id, id),
     KEY idx_report_pool_index (sap_id, index_synced, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人报告池执行尝试表';
+
+-- 仅登记 RMASSIST 的页面配置入口。默认策略和时段在页面中填写。
+INSERT IGNORE INTO swe_cron_dispatch_model_worker_policy
+    (source_id, provider_id, model_id, default_strategy_id, strategy_schedule, enabled)
+VALUES ('RMASSIST', 'report_pool', 'default', '', JSON_ARRAY(), 1);

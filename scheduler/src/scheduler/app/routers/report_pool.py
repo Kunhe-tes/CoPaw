@@ -165,15 +165,6 @@ async def enqueue_report_pool(
                         skipped=existing["skipped_count"],
                     )
 
-            await tx.execute(
-                "INSERT IGNORE INTO swe_cron_dispatch_model_worker_policy "
-                "(source_id,provider_id,model_id,default_strategy_id,strategy_schedule,enabled) "
-                "SELECT %s,'report_pool','default',default_strategy_id,"
-                "strategy_schedule,enabled FROM swe_cron_dispatch_model_worker_policy "
-                "WHERE source_id='default' AND provider_id='default' AND model_id='default'",
-                (body.source_id,),
-            )
-
             state = await tx.fetch_one(
                 "SELECT batch_follow_level FROM swe_cron_job_states "
                 "WHERE job_id=%s AND tenant_id=%s AND source_id=%s",
@@ -211,9 +202,9 @@ async def enqueue_report_pool(
                 await tx.execute(
                     "INSERT INTO swe_cron_report_pool_tasks "
                     "(enqueue_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,"
-                    "custuid,cust_name,job_level,enqueue_time,status,retry_kind,"
-                    "not_before_at) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,"
-                    "'queued','auto',%s)",
+                    "custuid,cust_name,factory_trace_id,job_level,enqueue_time,"
+                    "status,retry_kind,not_before_at) "
+                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued','auto',%s)",
                     (
                         enqueue_id,
                         body.source_id,
@@ -224,6 +215,7 @@ async def enqueue_report_pool(
                         body.bbk,
                         customer.cust_uid,
                         customer.cust_name,
+                        body.factory_trace_id,
                         job_level,
                         now,
                         now,

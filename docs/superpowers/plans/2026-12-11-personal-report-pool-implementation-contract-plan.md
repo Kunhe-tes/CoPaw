@@ -18,7 +18,7 @@ origin: docs/superpowers/specs/2026-12-11-personal-report-pool-design.md
 
 - 外部接口基址通过 Scheduler 配置注入：ST `http://agentframework.paasst.cmbchina.cn`，生产 `http://agentframework.paas.cmbchina.cn`。
 - 外部路径为 `/cust-business/cust/generate-html/retry-by-cust-skill`，请求使用 `POST application/json`。
-- 请求字段映射为 `custUid`、`skillId`、`sapId`、`traceId`、`forceRerun=true`。
+- 请求字段映射为 `custUid`、`skillId`、`sapId`、`traceId`、`forceRerun=true`；入队接口额外接收必填 `factory_trace_id`，逐客户复制到报告任务行，并在派发时通过 `x-b3-traceid` Header 发送给外部生成接口。
 - 外部成功必须返回统一响应 `code=200`，并在当前客户的 `custResultList` 中提供 `taskId`。缺少 `taskId` 视为协议失败；HTTP 状态码和业务码分别校验。
 - 手动重试创建 `queued` 执行行，进入统一报告池调度；自动尝试最多 3 次，手动重试可继续追加，没有固定次数上限。
 - `report_task_id` 唯一定位报告池执行行；`trace_id`、`task_id`、`sap_id`、`source_id` 做一致性校验。报告池外部入口不要求身份 Header，`source_id`、`sap_id` 等上下文从请求体读取，`sap_id` 直接作为基础设施层 `tenant_id` 参与查询边界。
@@ -29,21 +29,19 @@ origin: docs/superpowers/specs/2026-12-11-personal-report-pool-design.md
 
 ### U1：数据库与配置契约
 
-**目标**：新增入队表、执行表、必要索引和外部接口配置，支持增量初始化和已存在数据库升级。
+**目标**：手工创建入队表、执行表和必要索引，登记 RMASSIST 报告池入口，管理员在看板配置策略。
 
 **文件**：
 
-- `scheduler/src/scheduler/app/database/schema.py`
-- `scheduler/src/scheduler/migrate_report_pool.py`
+- `docs/deployment/cron_personal_report_pool_create.sql`（手工执行）
 - `scheduler/src/scheduler/config/constant.py`
 - `scheduler/src/scheduler/config/envs/dev.json`
 - `scheduler/src/scheduler/config/envs/prd.json`
 - `docs/deployment/cron_personal_report_pool.md`
-- `tests/unit/scheduler/test_report_pool_schema.py`
 
 **关键决策**：执行表保留 `retry_kind`，自动行最多 `attempt=3`，人工行继续递增 attempt；不再使用单次人工重试唯一槽位。
 
-**测试场景**：首次建表、重复建表、升级已有表、索引覆盖入队排序/状态扫描/索引补偿、ST/PRD 配置读取和空配置拒绝。
+**测试场景**：首次建表、重复执行保留已保存的策略、索引覆盖入队排序/状态扫描/索引补偿、ST/PRD 配置读取和空配置拒绝。
 
 ### U2：Scheduler 入队、重试和外部客户端契约
 
@@ -131,7 +129,6 @@ U2 依赖 U1，U3 依赖 U1/U2，U4 依赖 U1/U2，U5 依赖 U2/U4。
 
 ## 5. 需要在实现前锁定的事项
 
-- 外部接口按当前文档只发送 `Content-Type: application/json`，不追加未定义的鉴权 Header；若部署后网关要求凭据，另行增加配置化 Header 契约。
 - Monitor 与 Scheduler 是否继续共用同一数据库连接配置和事务可见性。
 - report_url 的域名、参数编码和客户信息脱敏规则。
 

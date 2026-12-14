@@ -4,6 +4,7 @@
 Provides methods for creating and querying subtask records.
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timedelta
@@ -22,6 +23,11 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 50
 
 CUSTOMER_NAME_FIELD = "EAC_NM"
+REPORT_TERMINAL_STATUS = dict.fromkeys(
+    ("FAIL", "PART_SUC", "TIMEOUT"),
+    "failed",
+)
+REPORT_TERMINAL_STATUS["SUC"] = "success"
 
 RESULT_INDEX_REQUIRED_FIELDS = (
     "first_bbk_id",
@@ -702,6 +708,67 @@ class QueryService:
             (status, factory_trace_id, datetime.now(), business_id),
         )
         return updated_count
+
+    async def apply_report_callback(self, business_id: str) -> bool:
+        """Use persisted terminals even on duplicate or conflicting callbacks."""
+        try:
+            rows = await self.db.fetch_all(
+                """
+                SELECT r.id,r.sap_id,r.source_id,r.trace_id,r.task_id,r.status,
+                       s.status AS terminal,s.error_type,s.error_reason
+                FROM swe_cron_subtasks s
+                JOIN swe_cron_report_pool_tasks r
+                  ON r.trace_id=s.trace_id AND r.custuid=s.custuid
+                 AND (r.skill_id=s.skill_id OR s.skill_id IS NULL)
+                 AND (r.task_id=s.task_id OR
+                      (r.status='dispatching' AND r.task_id IS NULL))
+                WHERE s.business_id=%s AND s.has_main_task=1
+                  AND s.task_type='plan'
+                  AND s.status IN ('SUC','FAIL','PART_SUC','TIMEOUT')
+                  AND (r.status IN ('dispatching','running')
+                       OR (r.status='success' AND r.index_synced=0 AND s.status='SUC'))
+                """,
+                (business_id,),
+            )
+        except Exception as exc:
+            if exc.args and exc.args[0] == 1146:
+                return False
+            logger.exception("报告池回调关联查询失败")
+            return True
+
+        pending = False
+        for row in rows:
+            if row["status"] == "dispatching":
+                # Wait for the actual task ID before binding an early callback.
+                pending = True
+                continue
+            try:
+                if row["status"] == "running":
+                    changed = await self._settle_report_row(
+                        row["id"],
+                        REPORT_TERMINAL_STATUS[row["terminal"]],
+                        row,
+                    )
+                    if not changed:
+                        pending = True
+                        continue
+                if row["terminal"] == "SUC":
+                    pending |= not await self._sync_report_index(row)
+            except Exception:
+                logger.exception("报告池回填失败 report_task_id=%s", row["id"])
+                pending = True
+        return pending
+
+    async def retry_report_callback(self, business_id: str) -> None:
+        """Cover the dispatch handoff window without polling the external API."""
+        for delay in (1, 2, 4, 8, 16, 32, 60):
+            await asyncio.sleep(delay)
+            if not await self.apply_report_callback(business_id):
+                return
+        logger.warning(
+            "报告池回填仍未完成，请重放对应业务回调 business_id=%s",
+            business_id,
+        )
 
     async def get_pending_executions(
         self,
@@ -1799,12 +1866,7 @@ class QueryService:
         subtask_status: str,
     ) -> int:
         """Reconcile a report-pool row from the status just read by Monitor."""
-        mapped = {
-            "SUC": "success",
-            "FAIL": "failed",
-            "PART_SUC": "failed",
-            "TIMEOUT": "failed",
-        }.get(subtask_status)
+        mapped = REPORT_TERMINAL_STATUS.get(subtask_status)
         if mapped is None:
             return 0
         subtask = await self.db.fetch_one(
@@ -1820,48 +1882,61 @@ class QueryService:
         )
         settled = 0
         for row in rows:
-            changed = await self.db.execute(
-                "UPDATE swe_cron_report_pool_tasks SET status=%s, "
-                "finished_at=NOW(), error_type=%s, error_reason=%s, "
-                "updated_at=NOW() "
-                "WHERE id=%s AND status='running'",
-                (
-                    mapped,
-                    (subtask or {}).get("error_type"),
-                    ((subtask or {}).get("error_reason") or "")[:2048] or None,
-                    row["id"],
-                ),
+            changed = await self._settle_report_row(
+                row["id"],
+                mapped,
+                subtask or {},
             )
-            if not changed:
-                continue
             settled += changed
-            if mapped == "success":
-                try:
-                    await self.index_report_pool_plan(
-                        report_task_id=row["id"],
-                        trace_id=row["trace_id"],
-                        task_id=row["task_id"],
-                        sap_id=row["sap_id"],
-                        source_id=row["source_id"],
-                    )
-                    await self.db.execute(
-                        "UPDATE swe_cron_report_pool_tasks SET index_synced=1, "
-                        "updated_at=NOW() WHERE id=%s AND status='success'",
-                        (row["id"],),
-                    )
-                except LookupError:
-                    # The external status may arrive before the plan row is visible.
-                    # Keep the task successful and let the Monitor compensation scan retry indexing.
-                    logger.info(
-                        "Report pool plan index not ready: report_task_id=%s",
-                        row["id"],
-                    )
-                except Exception:
-                    logger.exception(
-                        "Report pool plan index failed: report_task_id=%s",
-                        row["id"],
-                    )
+            if changed and mapped == "success":
+                await self._sync_report_index(row)
         return settled
+
+    async def _settle_report_row(
+        self,
+        report_id: int,
+        status: str,
+        details: dict,
+    ) -> int:
+        return await self.db.execute(
+            "UPDATE swe_cron_report_pool_tasks SET status=%s, "
+            "finished_at=NOW(), error_type=%s, error_reason=%s, updated_at=NOW() "
+            "WHERE id=%s AND status='running'",
+            (
+                status,
+                details.get("error_type"),
+                (details.get("error_reason") or "")[:2048] or None,
+                report_id,
+            ),
+        )
+
+    async def _sync_report_index(self, row: dict) -> bool:
+        try:
+            await self.index_report_pool_plan(
+                report_task_id=row["id"],
+                trace_id=row["trace_id"],
+                task_id=row["task_id"],
+                sap_id=row["sap_id"],
+                source_id=row["source_id"],
+            )
+            await self.db.execute(
+                "UPDATE swe_cron_report_pool_tasks SET index_synced=1, "
+                "updated_at=NOW() WHERE id=%s AND status='success'",
+                (row["id"],),
+            )
+        except LookupError:
+            logger.info(
+                "Report pool plan index not ready: report_task_id=%s",
+                row["id"],
+            )
+            return False
+        except Exception:
+            logger.exception(
+                "Report pool plan index failed: report_task_id=%s",
+                row["id"],
+            )
+            return False
+        return True
 
     async def compensate_report_pool_indexes(self, *, limit: int = 100) -> int:
         rows = await self.db.fetch_all(
@@ -1873,28 +1948,7 @@ class QueryService:
         )
         synced = 0
         for row in rows:
-            try:
-                await self.index_report_pool_plan(
-                    report_task_id=row["id"],
-                    trace_id=row["trace_id"],
-                    task_id=row["task_id"],
-                    sap_id=row["sap_id"],
-                    source_id=row["source_id"],
-                )
-            except LookupError:
-                continue
-            except Exception:
-                logger.exception(
-                    "Report pool plan index compensation failed: report_task_id=%s",
-                    row["id"],
-                )
-                continue
-            await self.db.execute(
-                "UPDATE swe_cron_report_pool_tasks SET index_synced=1, "
-                "updated_at=NOW() WHERE id=%s AND status='success'",
-                (row["id"],),
-            )
-            synced += 1
+            synced += await self._sync_report_index(row)
         return synced
 
     async def reconcile_report_pool_tasks(self, *, limit: int = 100) -> int:

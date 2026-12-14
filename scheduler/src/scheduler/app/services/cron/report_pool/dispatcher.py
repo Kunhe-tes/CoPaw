@@ -113,6 +113,7 @@ class ReportPoolDispatcher:
                     skill_id=row["skill_id"],
                     sap_id=row["sap_id"],
                     trace_id=row["trace_id"],
+                    factory_trace_id=row["factory_trace_id"],
                 ),
                 timeout=HANDOFF_TIMEOUT,
             )

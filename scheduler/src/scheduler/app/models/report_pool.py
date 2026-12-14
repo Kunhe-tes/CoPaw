@@ -25,6 +25,7 @@ class ReportPoolEnqueueRequest(BaseModel):
     )
     source_id: str = Field(alias="sourceId", min_length=1, max_length=64)
     trace_id: str = Field(alias="traceId", min_length=1, max_length=64)
+    factory_trace_id: str = Field(min_length=1, max_length=64)
     job_id: str = Field(alias="jobId", min_length=1, max_length=64)
     skill_id: str = Field(alias="skillId", min_length=1, max_length=64)
     sap_id: str = Field(alias="sapId", min_length=1, max_length=64)
