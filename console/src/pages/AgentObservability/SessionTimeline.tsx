@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Spin, Tag } from "antd";
-import { ChevronRight, MessageSquare, RefreshCw, Workflow } from "lucide-react";
+import {
+  CircleAlert,
+  ChevronRight,
+  MessageSquare,
+  RefreshCw,
+  Workflow,
+} from "lucide-react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
@@ -250,7 +256,7 @@ function TimelineView({
       </main>
     );
   return (
-    <main className={styles.page}>
+    <main className={`${styles.page} ${styles.detail} ${styles.sessionPage}`}>
       <ObservabilityNav embedded={embedded} source={source} />
       <div className={styles.breadcrumb}>
         {back}
@@ -501,6 +507,7 @@ function TimelineView({
                               )}?${query}`}
                               state={timelineReturn(turn.question_id)}
                             >
+                              <CircleAlert size={15} aria-hidden />
                               <span>
                                 {ANOMALY_LABEL[node.kind] || node.kind} ·{" "}
                                 {node.name}
@@ -510,7 +517,7 @@ function TimelineView({
                                   {(node.duration_us / 1000).toFixed(1)} ms
                                 </code>
                               )}
-                              <span aria-hidden="true">→</span>
+                              <ChevronRight size={14} aria-hidden />
                             </Link>
                           </p>
                         );
@@ -535,7 +542,9 @@ function TimelineView({
                               <span className={styles.mono}>
                                 {run.obs_run_id}
                               </span>
-                              <Tag>{run.status || "unknown"}</Tag>
+                              <Tag data-status={run.status}>
+                                {run.status || "unknown"}
+                              </Tag>
                               <span
                                 aria-hidden="true"
                                 className={styles.openRun}

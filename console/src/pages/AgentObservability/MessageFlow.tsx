@@ -297,6 +297,7 @@ export default function MessageFlow({
               <li
                 key={id}
                 tabIndex={-1}
+                data-status={span.status}
                 className={`${styles.card} ${spanClass(span)}`}
                 data-testid="message-flow-entry"
               >

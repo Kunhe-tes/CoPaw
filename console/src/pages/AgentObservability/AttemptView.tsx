@@ -7,6 +7,15 @@ import {
   type CSSProperties,
 } from "react";
 import { Alert, Button, Drawer, Input, Spin, Tabs, Tag } from "antd";
+import {
+  ChartNoAxesGantt,
+  MessagesSquare,
+  RefreshCw,
+  ZoomIn,
+  ZoomOut,
+  Link2,
+  ScanSearch,
+} from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
@@ -27,10 +36,10 @@ type Attempt = {
 };
 const EMPTY_ATTEMPTS: Attempt[] = [];
 const spanColors: Record<string, string> = {
-  Agent: "#425cc8",
+  Agent: "#7486a2",
   Loop: "#647796",
-  LLM: "#7855cd",
-  Tool: "#078477",
+  LLM: "#4975d5",
+  Tool: "#28897e",
   SubAgent: "#2681ba",
   Context: "#aa6715",
   Checkpoint: "#617493",
@@ -1067,6 +1076,7 @@ export default function AttemptView({
     <div className={styles.root} ref={root}>
       <div className={styles.toolbar}>
         <Button
+          icon={<RefreshCw size={14} />}
           onClick={() => void refresh.refresh()}
           loading={refresh.refreshing}
           disabled={loading}
@@ -1142,33 +1152,53 @@ export default function AttemptView({
         </div>
       ) : (
         <>
-          <nav className={styles.attempts} aria-label="执行片段">
-            <strong>Attempt ({ordered.length})</strong>
-            {ordered.map((a) => (
+          <div className={styles.viewBar}>
+            <div
+              className={styles.modes}
+              role="group"
+              aria-label="执行视图模式"
+            >
               <Button
-                key={a.attempt_id}
-                aria-pressed={a.attempt_id === selectedAttempt}
-                type={a.attempt_id === selectedAttempt ? "primary" : "default"}
-                onClick={() => {
-                  setTarget(null);
-                  setInvalid(false);
-                  setSelectedAttempt(a.attempt_id);
-                  setZoom(1);
-                  updateLink(a.attempt_id, null);
-                }}
+                icon={<ChartNoAxesGantt size={16} />}
+                aria-pressed={executionView === "tree"}
+                onClick={() => updateView("tree")}
               >
-                Attempt {a.attempt_index} · {shown(a.status)}
+                执行瀑布流
               </Button>
-            ))}
-            {attempt && (
-              <span className={styles.attemptMeta}>
-                {time(attempt.started_at)} · {spans.length} 个已加载 Span
-              </span>
-            )}
-          </nav>
-          <div role="group" aria-label="执行视图模式">
-            <Button aria-pressed={executionView === "tree"} onClick={() => updateView("tree")}>执行瀑布流</Button>
-            <Button aria-pressed={executionView === "messages"} onClick={() => updateView("messages")}>消息流</Button>
+              <Button
+                icon={<MessagesSquare size={16} />}
+                aria-pressed={executionView === "messages"}
+                onClick={() => updateView("messages")}
+              >
+                消息流
+              </Button>
+            </div>
+            <nav className={styles.attempts} aria-label="执行片段">
+              <strong>Attempt ({ordered.length})</strong>
+              {ordered.map((a) => (
+                <Button
+                  key={a.attempt_id}
+                  aria-pressed={a.attempt_id === selectedAttempt}
+                  type={
+                    a.attempt_id === selectedAttempt ? "primary" : "default"
+                  }
+                  onClick={() => {
+                    setTarget(null);
+                    setInvalid(false);
+                    setSelectedAttempt(a.attempt_id);
+                    setZoom(1);
+                    updateLink(a.attempt_id, null);
+                  }}
+                >
+                  Attempt {a.attempt_index} · {shown(a.status)}
+                </Button>
+              ))}
+              {attempt && (
+                <span className={styles.attemptMeta}>
+                  {time(attempt.started_at)} · {spans.length} 个已加载 Span
+                </span>
+              )}
+            </nav>
           </div>
           {executionView === "messages" ? (
             <MessageFlow
@@ -1182,390 +1212,410 @@ export default function AttemptView({
               loadingSpans={loading}
               onLoadMoreSpans={more}
             />
-          ) : <div className={styles.layout} data-narrow={narrow}>
-            <div className={styles.timeline}>
-              <div className={styles.chartToolbar}>
-                <h2>执行瀑布流</h2>
-                <div className={styles.controls}>
-                  <Input
-                    aria-label="搜索当前 Attempt"
-                    value={query}
-                    onChange={(e) => setQuery(e.target.value)}
-                    onPressEnter={() => void search("text")}
-                    placeholder="搜索名称、操作、工具或模型"
-                  />
-                  <Button
-                    onClick={() => void search("text")}
-                    loading={searchLoading}
-                  >
-                    搜索
-                  </Button>
-                  <Button
-                    aria-label="放大时间轴"
-                    disabled={zoom >= 4}
-                    onClick={() => setZoom((value) => value + 1)}
-                  >
-                    ＋
-                  </Button>
-                  <Button
-                    aria-label="缩小时间轴"
-                    disabled={zoom <= 1}
-                    onClick={() => setZoom((value) => value - 1)}
-                  >
-                    −
-                  </Button>
-                  <Button
-                    onClick={() => void search("errors", undefined, true)}
-                    danger
-                    loading={searchLoading}
-                  >
-                    定位异常
-                  </Button>
-                  <Button
-                    onClick={async () => {
-                      const url = new URL(window.location.href);
-                      const share = new URLSearchParams(location.search);
-                      if (selectedAttempt)
-                        share.set("attempt", selectedAttempt);
-                      if (selected) share.set("span", selected);
-                      else share.delete("span");
-                      url.search = share.toString();
-                      setCopyLink(url.toString());
-                      try {
-                        if (!navigator.clipboard?.writeText) throw new Error();
-                        await navigator.clipboard.writeText(url.toString());
-                        setCopyStatus("链接已复制");
-                      } catch {
-                        const input = document.createElement("textarea");
-                        input.value = url.toString();
-                        input.style.position = "fixed";
-                        input.style.left = "-9999px";
-                        document.body.appendChild(input);
-                        input.select();
-                        let copied = false;
-                        try {
-                          copied = document.execCommand("copy");
-                        } catch {
-                          /* report below */
-                        }
-                        input.remove();
-                        setCopyStatus(
-                          copied
-                            ? "链接已复制"
-                            : "复制失败，请手动复制下方链接",
-                        );
-                      }
-                    }}
-                  >
-                    复制分享链接
-                  </Button>
-                </div>
-              </div>
-              {copyStatus && <div role="status">{copyStatus}</div>}
-              {copyStatus.startsWith("复制失败") && (
-                <Input
-                  aria-label="分享链接"
-                  readOnly
-                  value={copyLink}
-                  onFocus={(e) => e.currentTarget.select()}
-                />
-              )}
-              {searchError && (
-                <Alert type="error" message="搜索暂不可用，请重试" />
-              )}
-              {searchMode && !searchError && (
-                <div className={styles.results} aria-label="搜索结果">
-                  {!results.length && !searchLoading && (
-                    <span>没有匹配的 Span</span>
-                  )}
-                  {results.map((item) => (
-                    <Button key={item.span_id} onClick={() => locateSpan(item)}>
-                      {item.name} · {item.attempt_id}
-                    </Button>
-                  ))}
-                  {searchCursor && (
+          ) : (
+            <div className={styles.layout} data-narrow={narrow}>
+              <div className={styles.timeline}>
+                <div className={styles.chartToolbar}>
+                  <h2>执行瀑布流</h2>
+                  <div className={styles.controls}>
+                    <Input
+                      aria-label="搜索当前 Attempt"
+                      value={query}
+                      onChange={(e) => setQuery(e.target.value)}
+                      onPressEnter={() => void search("text")}
+                      placeholder="搜索名称、操作、工具或模型"
+                    />
                     <Button
+                      onClick={() => void search("text")}
                       loading={searchLoading}
-                      onClick={() => void search(searchMode, searchCursor)}
                     >
-                      更多结果
+                      搜索
                     </Button>
-                  )}
-                </div>
-              )}
-              <div className={styles.legend} aria-label="Span 类型图例">
-                {Object.entries(spanColors).map(([label, color]) => (
-                  <span key={label}>
-                    <i style={{ backgroundColor: color }} />
-                    {label}
-                  </span>
-                ))}
-                <span>
-                  <i style={{ backgroundColor: "#8b6b62" }} />
-                  其他类型
-                </span>
-                <span>
-                  <i style={{ backgroundColor: "#e04d6b" }} />
-                  异常
-                </span>
-              </div>
-              {spans.length > 0 && (
-                <>
-                  <div
-                    className={styles.scroll}
-                    role="tree"
-                    aria-label="执行树"
-                  >
-                    <div
-                      className={styles.spanGrid}
-                      style={{ "--timeline-zoom": zoom } as CSSProperties}
+                    <Button
+                      className={styles.zoomIn}
+                      aria-label="放大时间轴"
+                      disabled={zoom >= 4}
+                      onClick={() => setZoom((value) => value + 1)}
                     >
-                      <div className={styles.header} role="presentation">
-                        <strong>Span / 执行层级</strong>
-                        <strong className={styles.duration}>耗时</strong>
-                        <div
-                          className={styles.axis}
-                          aria-label="时间轴（相对 Attempt 起点）"
-                        >
-                          {[0, 0.25, 0.5, 0.75, 1].map((fraction) => (
-                            <span
-                              key={fraction}
-                              style={{ left: `${fraction * 100}%` }}
-                            >
-                              {Number.isFinite(origin)
-                                ? ms(range * fraction)
-                                : "—"}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                      {rows.map(
-                        (
-                          { span, depth, hasChildren, orphan, cycle },
-                          index,
-                        ) => {
-                          const failed = isErrorSpan(span);
-                          const {
-                            start,
-                            end: finish,
-                            running,
-                          } = spanTime(span);
-                          const hasInterval =
-                            Number.isFinite(origin) &&
-                            Number.isFinite(start) &&
-                            Number.isFinite(finish) &&
-                            finish >= start &&
-                            finish >= origin;
-                          const left = hasInterval
-                            ? ((Math.max(start, origin) - origin) / range) * 100
-                            : 0;
-                          const right = hasInterval
-                            ? ((finish - origin) / range) * 100
-                            : 0;
-                          const type = Object.keys(spanColors).find(
-                            (key) =>
-                              key.toLowerCase() ===
-                              span.span_type.toLowerCase(),
+                      <ZoomIn size={16} />
+                    </Button>
+                    <Button
+                      aria-label="缩小时间轴"
+                      disabled={zoom <= 1}
+                      onClick={() => setZoom((value) => value - 1)}
+                    >
+                      <ZoomOut size={16} />
+                    </Button>
+                    <Button
+                      onClick={() => void search("errors", undefined, true)}
+                      icon={<ScanSearch size={16} />}
+                      loading={searchLoading}
+                    >
+                      定位异常
+                    </Button>
+                    <Button
+                      icon={<Link2 size={16} />}
+                      onClick={async () => {
+                        const url = new URL(window.location.href);
+                        const share = new URLSearchParams(location.search);
+                        if (selectedAttempt)
+                          share.set("attempt", selectedAttempt);
+                        if (selected) share.set("span", selected);
+                        else share.delete("span");
+                        url.search = share.toString();
+                        setCopyLink(url.toString());
+                        try {
+                          if (!navigator.clipboard?.writeText)
+                            throw new Error();
+                          await navigator.clipboard.writeText(url.toString());
+                          setCopyStatus("链接已复制");
+                        } catch {
+                          const input = document.createElement("textarea");
+                          input.value = url.toString();
+                          input.style.position = "fixed";
+                          input.style.left = "-9999px";
+                          document.body.appendChild(input);
+                          input.select();
+                          let copied = false;
+                          try {
+                            copied = document.execCommand("copy");
+                          } catch {
+                            /* report below */
+                          }
+                          input.remove();
+                          setCopyStatus(
+                            copied
+                              ? "链接已复制"
+                              : "复制失败，请手动复制下方链接",
                           );
-                          const color = (type && spanColors[type]) || "#8b6b62";
-                          const duration = running
-                            ? "进行中"
-                            : !span.ended_at
-                            ? "结束时间未知"
-                            : span.duration_us != null
-                            ? ms(span.duration_us)
-                            : "未记录耗时";
-                          return (
-                            <div
-                              className={`${styles.row} ${
-                                selected === span.span_id ? styles.selected : ""
-                              }`}
-                              key={span.span_id}
-                              data-span-id={span.span_id}
-                              role="treeitem"
-                              aria-level={depth + 1}
-                              aria-expanded={
-                                hasChildren
-                                  ? !collapsed.has(span.span_id)
-                                  : undefined
-                              }
-                              aria-selected={selected === span.span_id}
-                              tabIndex={0}
-                              onClick={() => select(span.span_id)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" || e.key === " ") {
-                                  e.preventDefault();
-                                  select(span.span_id);
-                                } else if (
-                                  e.key === "ArrowDown" ||
-                                  e.key === "ArrowUp"
-                                ) {
-                                  e.preventDefault();
-                                  const nodes =
-                                    e.currentTarget.parentElement?.querySelectorAll<HTMLElement>(
-                                      '[role="treeitem"]',
-                                    );
-                                  nodes?.[
-                                    Math.max(
-                                      0,
-                                      Math.min(
-                                        rows.length - 1,
-                                        index +
-                                          (e.key === "ArrowDown" ? 1 : -1),
-                                      ),
-                                    )
-                                  ]?.focus();
-                                } else if (
-                                  hasChildren &&
-                                  (e.key === "ArrowLeft" ||
-                                    e.key === "ArrowRight")
-                                ) {
-                                  e.preventDefault();
-                                  setCollapsed((old) => {
-                                    const next = new Set(old);
-                                    if (e.key === "ArrowLeft")
-                                      next.add(span.span_id);
-                                    else next.delete(span.span_id);
-                                    return next;
-                                  });
+                        }
+                      }}
+                    >
+                      复制分享链接
+                    </Button>
+                  </div>
+                </div>
+                {copyStatus && <div role="status">{copyStatus}</div>}
+                {copyStatus.startsWith("复制失败") && (
+                  <Input
+                    aria-label="分享链接"
+                    readOnly
+                    value={copyLink}
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                )}
+                {searchError && (
+                  <Alert type="error" message="搜索暂不可用，请重试" />
+                )}
+                {searchMode && !searchError && (
+                  <div className={styles.results} aria-label="搜索结果">
+                    {!results.length && !searchLoading && (
+                      <span>没有匹配的 Span</span>
+                    )}
+                    {results.map((item) => (
+                      <Button
+                        key={item.span_id}
+                        onClick={() => locateSpan(item)}
+                      >
+                        {item.name} · {item.attempt_id}
+                      </Button>
+                    ))}
+                    {searchCursor && (
+                      <Button
+                        loading={searchLoading}
+                        onClick={() => void search(searchMode, searchCursor)}
+                      >
+                        更多结果
+                      </Button>
+                    )}
+                  </div>
+                )}
+                <div className={styles.legend} aria-label="Span 类型图例">
+                  {Object.entries(spanColors).map(([label, color]) => (
+                    <span key={label}>
+                      <i style={{ backgroundColor: color }} />
+                      {label}
+                    </span>
+                  ))}
+                  <span>
+                    <i style={{ backgroundColor: "#8b6b62" }} />
+                    其他类型
+                  </span>
+                  <span>
+                    <i style={{ backgroundColor: "#e04d6b" }} />
+                    异常
+                  </span>
+                </div>
+                {spans.length > 0 && (
+                  <>
+                    <div
+                      className={styles.scroll}
+                      role="tree"
+                      aria-label="执行树"
+                    >
+                      <div
+                        className={styles.spanGrid}
+                        style={{ "--timeline-zoom": zoom } as CSSProperties}
+                      >
+                        <div className={styles.header} role="presentation">
+                          <strong>Span / 执行层级</strong>
+                          <strong className={styles.duration}>耗时</strong>
+                          <div
+                            className={styles.axis}
+                            aria-label="时间轴（相对 Attempt 起点）"
+                          >
+                            {[0, 0.25, 0.5, 0.75, 1].map((fraction) => (
+                              <span
+                                key={fraction}
+                                title={
+                                  Number.isFinite(origin)
+                                    ? ms(range * fraction)
+                                    : "—"
                                 }
-                              }}
-                            >
-                              <div
-                                className={styles.name}
-                                style={{
-                                  paddingLeft: 8 + Math.min(depth, 10) * 14,
-                                }}
+                                style={{ left: `${fraction * 100}%` }}
                               >
-                                <button
-                                  type="button"
-                                  className={styles.toggle}
-                                  aria-label={`${
-                                    collapsed.has(span.span_id)
-                                      ? "展开"
-                                      : "收起"
-                                  } ${span.name}`}
-                                  disabled={!hasChildren}
-                                  onKeyDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
+                                {Number.isFinite(origin)
+                                  ? ms(range * fraction)
+                                  : "—"}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                        {rows.map(
+                          (
+                            { span, depth, hasChildren, orphan, cycle },
+                            index,
+                          ) => {
+                            const failed = isErrorSpan(span);
+                            const {
+                              start,
+                              end: finish,
+                              running,
+                            } = spanTime(span);
+                            const hasInterval =
+                              Number.isFinite(origin) &&
+                              Number.isFinite(start) &&
+                              Number.isFinite(finish) &&
+                              finish >= start &&
+                              finish >= origin;
+                            const left = hasInterval
+                              ? ((Math.max(start, origin) - origin) / range) *
+                                100
+                              : 0;
+                            const right = hasInterval
+                              ? ((finish - origin) / range) * 100
+                              : 0;
+                            const type = Object.keys(spanColors).find(
+                              (key) =>
+                                key.toLowerCase() ===
+                                span.span_type.toLowerCase(),
+                            );
+                            const color =
+                              (type && spanColors[type]) || "#8b6b62";
+                            const duration = running
+                              ? "进行中"
+                              : !span.ended_at
+                              ? "结束时间未知"
+                              : span.duration_us != null
+                              ? ms(span.duration_us)
+                              : "未记录耗时";
+                            return (
+                              <div
+                                className={`${styles.row} ${
+                                  selected === span.span_id
+                                    ? styles.selected
+                                    : ""
+                                }`}
+                                key={span.span_id}
+                                data-span-id={span.span_id}
+                                role="treeitem"
+                                aria-level={depth + 1}
+                                aria-expanded={
+                                  hasChildren
+                                    ? !collapsed.has(span.span_id)
+                                    : undefined
+                                }
+                                aria-selected={selected === span.span_id}
+                                tabIndex={0}
+                                onClick={() => select(span.span_id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    select(span.span_id);
+                                  } else if (
+                                    e.key === "ArrowDown" ||
+                                    e.key === "ArrowUp"
+                                  ) {
+                                    e.preventDefault();
+                                    const nodes =
+                                      e.currentTarget.parentElement?.querySelectorAll<HTMLElement>(
+                                        '[role="treeitem"]',
+                                      );
+                                    nodes?.[
+                                      Math.max(
+                                        0,
+                                        Math.min(
+                                          rows.length - 1,
+                                          index +
+                                            (e.key === "ArrowDown" ? 1 : -1),
+                                        ),
+                                      )
+                                    ]?.focus();
+                                  } else if (
+                                    hasChildren &&
+                                    (e.key === "ArrowLeft" ||
+                                      e.key === "ArrowRight")
+                                  ) {
+                                    e.preventDefault();
                                     setCollapsed((old) => {
                                       const next = new Set(old);
-                                      if (next.has(span.span_id))
-                                        next.delete(span.span_id);
-                                      else next.add(span.span_id);
+                                      if (e.key === "ArrowLeft")
+                                        next.add(span.span_id);
+                                      else next.delete(span.span_id);
                                       return next;
                                     });
+                                  }
+                                }}
+                              >
+                                <div
+                                  className={styles.name}
+                                  style={{
+                                    paddingLeft: 8 + Math.min(depth, 10) * 14,
                                   }}
                                 >
-                                  {hasChildren
-                                    ? collapsed.has(span.span_id)
-                                      ? "▸"
-                                      : "▾"
-                                    : "·"}
-                                </button>
-                                <span
-                                  className={styles.typeMark}
-                                  title={type || span.span_type}
-                                  style={{ color }}
-                                >
-                                  {(type || span.span_type)
-                                    .slice(0, 1)
-                                    .toUpperCase()}
-                                </span>
-                                <span
-                                  className={styles.nodeName}
-                                  title={span.name}
-                                >
-                                  {span.name}
-                                </span>
-                                {failed && <Tag color="error">异常</Tag>}
-                                {cycle && <Tag>父链存在循环</Tag>}
-                                {orphan && (
-                                  <Tag>
-                                    {parentStates[span.span_id] ||
-                                      "父节点状态查询中"}
-                                  </Tag>
-                                )}
-                              </div>
-                              <span className={styles.duration}>
-                                {duration}
-                              </span>
-                              <div className={styles.track}>
-                                {hasInterval && (
-                                  <span
-                                    className={styles.bar}
-                                    style={{
-                                      left: `${left}%`,
-                                      width: `${right - left}%`,
-                                      backgroundColor: failed
-                                        ? "#e04d6b"
-                                        : color,
+                                  <button
+                                    type="button"
+                                    className={styles.toggle}
+                                    aria-label={`${
+                                      collapsed.has(span.span_id)
+                                        ? "展开"
+                                        : "收起"
+                                    } ${span.name}`}
+                                    disabled={!hasChildren}
+                                    onKeyDown={(e) => e.stopPropagation()}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setCollapsed((old) => {
+                                        const next = new Set(old);
+                                        if (next.has(span.span_id))
+                                          next.delete(span.span_id);
+                                        else next.add(span.span_id);
+                                        return next;
+                                      });
                                     }}
-                                  />
-                                )}
+                                  >
+                                    {hasChildren
+                                      ? collapsed.has(span.span_id)
+                                        ? "▸"
+                                        : "▾"
+                                      : "·"}
+                                  </button>
+                                  <span
+                                    className={styles.typeMark}
+                                    title={type || span.span_type}
+                                    style={{ color }}
+                                  >
+                                    {(type || span.span_type)
+                                      .slice(0, 1)
+                                      .toUpperCase()}
+                                  </span>
+                                  <span
+                                    className={styles.nodeName}
+                                    title={span.name}
+                                  >
+                                    {span.name}
+                                  </span>
+                                  {failed && <Tag color="error">异常</Tag>}
+                                  {cycle && <Tag>父链存在循环</Tag>}
+                                  {orphan && (
+                                    <Tag>
+                                      {parentStates[span.span_id] ||
+                                        "父节点状态查询中"}
+                                    </Tag>
+                                  )}
+                                </div>
+                                <span className={styles.duration}>
+                                  {duration}
+                                </span>
+                                <div className={styles.track}>
+                                  {hasInterval && (
+                                    <span
+                                      className={styles.bar}
+                                      style={{
+                                        left: `${left}%`,
+                                        width: `${right - left}%`,
+                                        backgroundColor: failed
+                                          ? "#e04d6b"
+                                          : color,
+                                      }}
+                                    />
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          );
-                        },
-                      )}
+                            );
+                          },
+                        )}
+                      </div>
                     </div>
+                    <div className={styles.chartFooter}>
+                      <span>时间轴以 Attempt 起点为 0</span>
+                      <span>{zoom}× 时间轴</span>
+                    </div>
+                  </>
+                )}
+                {!loading && !spans.length && !error && (
+                  <div className={styles.emptyTrace}>
+                    <strong>此片段暂无 Span</strong>
                   </div>
-                  <div className={styles.chartFooter}>
-                    <span>时间轴以 Attempt 起点为 0</span>
-                    <span>{zoom}× 时间轴</span>
-                  </div>
-                </>
-              )}
-              {!loading && !spans.length && !error && (
-                <div className={styles.emptyTrace}>
-                  <strong>此片段暂无 Span</strong>
-                </div>
-              )}
-              {error && (
-                <Alert
-                  type="error"
-                  message="加载 Span 失败"
-                  action={
-                    <Button
-                      onClick={cursor ? more : () => setRetry((n) => n + 1)}
-                    >
-                      重试
-                    </Button>
-                  }
-                />
-              )}
-              {loading && <Spin tip="正在加载 Span" />}
-              {cursor && (
-                <Button
-                  onClick={more}
-                  loading={loading}
-                  disabled={refresh.refreshing}
+                )}
+                {error && (
+                  <Alert
+                    type="error"
+                    message="加载 Span 失败"
+                    action={
+                      <Button
+                        onClick={cursor ? more : () => setRetry((n) => n + 1)}
+                      >
+                        重试
+                      </Button>
+                    }
+                  />
+                )}
+                {loading && <Spin tip="正在加载 Span" />}
+                {cursor && (
+                  <Button
+                    onClick={more}
+                    loading={loading}
+                    disabled={refresh.refreshing}
+                  >
+                    加载更多
+                  </Button>
+                )}
+              </div>
+              {narrow && selectedSpan ? (
+                <Drawer
+                  title="查看节点详情"
+                  open={Boolean(selectedSpan) && !drawerDismissed}
+                  width="min(420px, 100%)"
+                  onClose={() => setDrawerDismissed(true)}
                 >
-                  加载更多
-                </Button>
-              )}
-            </div>
-            {narrow && selectedSpan ? (
-              <Drawer
-                title="查看节点详情"
-                open={Boolean(selectedSpan) && !drawerDismissed}
-                width="min(420px, 100%)"
-                onClose={() => setDrawerDismissed(true)}
-              >
-                <aside className={styles.drawerInspector} aria-label="节点详情">
+                  <aside
+                    className={styles.drawerInspector}
+                    aria-label="节点详情"
+                  >
+                    {inspector}
+                  </aside>
+                </Drawer>
+              ) : (
+                <aside
+                  className={narrow ? styles.inlineOverview : styles.inspector}
+                  aria-label="节点详情"
+                >
                   {inspector}
                 </aside>
-              </Drawer>
-            ) : (
-              <aside
-                className={narrow ? styles.inlineOverview : styles.inspector}
-                aria-label="节点详情"
-              >
-                {inspector}
-              </aside>
-            )}
-          </div>}
+              )}
+            </div>
+          )}
         </>
       )}
     </div>
