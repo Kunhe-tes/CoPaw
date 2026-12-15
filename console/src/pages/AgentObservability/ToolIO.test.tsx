@@ -31,11 +31,11 @@ it("shows typed parameters and reuses the loaded snapshot across modes and sizes
       },
     });
   try {
-    render(<ToolIO runId="run" spanId="span" sourceKey="source" />);
-    expect(await screen.findByText("工具参数")).toBeInTheDocument();
+    render(<ToolIO runId="run" spanId="span" sourceKey="source" structured />);
+    expect(await screen.findByText("command")).toBeInTheDocument();
     expect(screen.getByText("boolean")).toBeInTheDocument();
     expect(screen.getByText("false")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "原始" }));
+    fireEvent.click(screen.getByRole("button", { name: "查看原始数据" }));
     expect(screen.getByText(/"command": "pwd"/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /复\s*制/ }));
     expect(await screen.findByText("已复制原始正文")).toBeInTheDocument();
@@ -47,8 +47,9 @@ it("shows typed parameters and reuses the loaded snapshot across modes and sizes
     expect(screen.getByText(/"command": "pwd"/)).toBeInTheDocument();
     expect(request).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
+    expect(await screen.findByText(/"name": "file-0"/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "可视化" }));
-    expect(await screen.findByText("工具返回值")).toBeInTheDocument();
+    expect(await screen.findByText("file-0")).toBeInTheDocument();
     expect(screen.getByText("已显示 10 / 11 项")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "显示更多" }));
     expect(screen.getByText("file-10")).toBeInTheDocument();
@@ -63,8 +64,18 @@ it("shows typed parameters and reuses the loaded snapshot across modes and sizes
 
 it("reports oversize content explicitly", async () => {
   request.mockResolvedValueOnce({ status: "not_saved", reason: "oversize" });
-  render(<ToolIO runId="run" spanId="span" sourceKey="source" />);
+  render(<ToolIO runId="run" spanId="span" sourceKey="source" structured />);
   expect(
     await screen.findByText("内容超过单文档上限，未留存"),
   ).toBeInTheDocument();
+});
+
+it("keeps the waterfall default in raw mode", async () => {
+  request.mockResolvedValueOnce({
+    status: "available",
+    payload: { payload: { command: "pwd" } },
+  });
+  render(<ToolIO runId="run" spanId="span" sourceKey="source" />);
+  expect(await screen.findByText(/\"command\"/)).toBeInTheDocument();
+  expect(screen.queryByText("command")).not.toBeInTheDocument();
 });
