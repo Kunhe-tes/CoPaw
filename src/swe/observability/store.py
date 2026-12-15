@@ -854,6 +854,7 @@ class ObservabilityStore:
         attempt_id: str | None = None,
         limit: int = 32,
         after: tuple[Any, str] | None = None,
+        content_types: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         """Return bounded metadata-only evidence locators for a Run or Span."""
         if not source_ids:
@@ -898,6 +899,18 @@ class ObservabilityStore:
                 "AND scoped_span.attempt_id=%s)"
             )
             attempt_params.append(attempt_id)
+        content_type_filter = ""
+        content_type_params: list[str] = []
+        if content_types:
+            content_type_filter = (
+                " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,"
+                "'$.content_ref.content_type')) COLLATE utf8mb4_bin,"
+                "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.content_type')) "
+                "COLLATE utf8mb4_bin) IN ("
+                + ",".join(["%s"] * len(content_types))
+                + ")"
+            )
+            content_type_params.extend(content_types)
         after_filter = ""
         after_params: list[Any] = []
         if after is not None:
@@ -969,6 +982,7 @@ class ObservabilityStore:
             "AND candidate.source_key IN ("
             + placeholders
             + ")"
+            + content_type_filter
             + span_filter
             + attempt_filter
             + " AND ("
@@ -1015,6 +1029,7 @@ class ObservabilityStore:
                     *[item.encode() for item in source_ids],
                     run_id,
                     *[item.encode() for item in source_ids],
+                    *content_type_params,
                     *span_params,
                     *attempt_params,
                     *[item.encode() for item in source_ids],
@@ -1052,6 +1067,7 @@ class ObservabilityStore:
         attempt_id: str | None = None,
         limit: int = 128,
         after: tuple[Any, str] | None = None,
+        content_types: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
         """Return the bounded evidence locators for one Run or Attempt."""
         return await self.list_span_evidence_refs(
@@ -1060,6 +1076,7 @@ class ObservabilityStore:
             attempt_id=attempt_id,
             limit=limit,
             after=after,
+            content_types=content_types,
         )
 
     async def list_run_assets(

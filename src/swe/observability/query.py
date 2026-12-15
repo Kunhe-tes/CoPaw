@@ -78,6 +78,8 @@ router = APIRouter(prefix="/agent-observability", tags=["agent-observability"])
 _MAX_PAGE_SIZE = 200
 _MAX_EVENT_PAGE_SIZE = 500
 _MAX_EVENT_RESPONSE_BYTES = 1_000_000
+# A 32 KiB base64 chunk uses about 44 KiB, leaving ample room for metadata.
+_MAX_CONVERSATION_EVIDENCE_REFS = 12
 _MAX_RUN_CANDIDATES = 50_000
 _MAX_RUN_RESPONSE_BYTES = 1_000_000
 _MAX_SPAN_SEARCH_CANDIDATES = 50_000
@@ -1419,8 +1421,9 @@ async def run_conversation(  # pylint: disable=too-many-statements
             run_id=run_id,
             source_ids=sources,
             attempt_id=attempt_id,
-            limit=129,
+            limit=_MAX_CONVERSATION_EVIDENCE_REFS + 1,
             after=(continuation[0], continuation[1]) if continuation else None,
+            content_types=("user_question", "assistant_answer"),
         )
     except HTTPException:
         raise
@@ -1455,6 +1458,7 @@ async def run_conversation(  # pylint: disable=too-many-statements
                 source_ids=sources,
                 attempt_id=None,
                 limit=128,
+                content_types=("user_question",),
             )
         except Exception as exc:
             raise HTTPException(
@@ -1472,8 +1476,8 @@ async def run_conversation(  # pylint: disable=too-many-statements
             ),
             None,
         )
-    has_more = len(references) > 128
-    references = references[:128]
+    has_more = len(references) > _MAX_CONVERSATION_EVIDENCE_REFS
+    references = references[:_MAX_CONVERSATION_EVIDENCE_REFS]
     answer_references = [
         item
         for item in references
