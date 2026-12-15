@@ -10,6 +10,12 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from ..agent_context import get_agent_for_request
+from ...config.context import (
+    get_current_scope_id,
+    get_current_source_id,
+    get_current_tenant_id,
+    resolve_request_effective_tenant_id,
+)
 from ..crons.auth_state import (
     append_user_profile_from_cookie,
     cleanup_cron_auth_except_source,
@@ -222,11 +228,23 @@ async def refresh_cron_auth_token(
     response: Response,
 ) -> CronAuthTokenResponse:
     """Return a reusable or freshly issued cron auth token and cookie."""
-    workspace = await get_agent_for_request(request)
+    tenant_id = get_current_tenant_id()
+    if tenant_id is None:
+        tenant_id = getattr(request.state, "tenant_id", None)
+    source_id = get_current_source_id()
+    if source_id is None:
+        source_id = getattr(request.state, "source_id", None)
+    scope_id = get_current_scope_id()
+    if scope_id is None:
+        scope_id = getattr(request.state, "scope_id", None)
+    effective_tenant_id = resolve_request_effective_tenant_id(
+        tenant_id,
+        source_id,
+        scope_id,
+    )
     try:
         resolved = await resolve_auth_token_for_execution(
-            tenant_id=workspace.tenant_id,
-            workspace_dir=workspace.workspace_dir,
+            tenant_id=effective_tenant_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

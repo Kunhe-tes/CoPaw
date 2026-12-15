@@ -480,15 +480,14 @@ async def test_configure_cron_auth_returns_refreshed_status(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_refresh_cron_auth_token_returns_latest_credentials(monkeypatch):
-    async def fake_get_agent_for_request(_request):
-        return SimpleNamespace(tenant_id="tenant-a", workspace_dir="/tmp/ws")
-
     expires_at = auth_state.utc_now() + timedelta(hours=2)
     captured = {}
     monkeypatch.setattr(
         auth_router,
         "get_agent_for_request",
-        fake_get_agent_for_request,
+        AsyncMock(
+            side_effect=AssertionError("workspace lookup should be skipped"),
+        ),
     )
 
     async def fake_resolve_auth_token_for_execution(**kwargs):
@@ -507,15 +506,21 @@ async def test_refresh_cron_auth_token_returns_latest_credentials(monkeypatch):
     )
     response_headers = {}
     raw_response = SimpleNamespace(headers=response_headers)
+    request_scope = encode_scope_id("tenant-a", "RMASSIST")
 
     result = await auth_router.refresh_cron_auth_token(
-        request=SimpleNamespace(),
+        request=SimpleNamespace(
+            state=SimpleNamespace(
+                tenant_id="tenant-a",
+                source_id="RMASSIST",
+                scope_id=request_scope,
+            ),
+        ),
         response=raw_response,
     )
 
     assert captured == {
-        "tenant_id": "tenant-a",
-        "workspace_dir": "/tmp/ws",
+        "tenant_id": request_scope,
     }
     assert result == auth_router.CronAuthTokenResponse(
         token="latest-token",
@@ -531,13 +536,12 @@ async def test_refresh_cron_auth_token_returns_latest_credentials(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_refresh_cron_auth_token_rejects_unconfigured_state(monkeypatch):
-    async def fake_get_agent_for_request(_request):
-        return SimpleNamespace(tenant_id="tenant-a", workspace_dir="/tmp/ws")
-
     monkeypatch.setattr(
         auth_router,
         "get_agent_for_request",
-        fake_get_agent_for_request,
+        AsyncMock(
+            side_effect=AssertionError("workspace lookup should be skipped"),
+        ),
     )
     monkeypatch.setattr(
         auth_router,
@@ -554,7 +558,9 @@ async def test_refresh_cron_auth_token_rejects_unconfigured_state(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await auth_router.refresh_cron_auth_token(
-            request=SimpleNamespace(),
+            request=SimpleNamespace(
+                state=SimpleNamespace(tenant_id="tenant-a"),
+            ),
             response=SimpleNamespace(headers={}),
         )
 
@@ -564,13 +570,12 @@ async def test_refresh_cron_auth_token_rejects_unconfigured_state(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_refresh_cron_auth_token_rejects_expired_user_info(monkeypatch):
-    async def fake_get_agent_for_request(_request):
-        return SimpleNamespace(tenant_id="tenant-a", workspace_dir="/tmp/ws")
-
     monkeypatch.setattr(
         auth_router,
         "get_agent_for_request",
-        fake_get_agent_for_request,
+        AsyncMock(
+            side_effect=AssertionError("workspace lookup should be skipped"),
+        ),
     )
 
     async def fake_resolve_auth_token_for_execution(**_kwargs):
@@ -584,7 +589,9 @@ async def test_refresh_cron_auth_token_rejects_expired_user_info(monkeypatch):
 
     with pytest.raises(HTTPException) as exc_info:
         await auth_router.refresh_cron_auth_token(
-            request=SimpleNamespace(),
+            request=SimpleNamespace(
+                state=SimpleNamespace(tenant_id="tenant-a"),
+            ),
             response=SimpleNamespace(headers={}),
         )
 
