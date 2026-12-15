@@ -6,6 +6,7 @@ import json
 import logging
 from collections import Counter
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from functools import partial
 from time import monotonic
 from uuid import uuid4
@@ -37,6 +38,15 @@ MANAGED_RECOVERY_LIMIT_MAX = 200
 MANAGED_DISPATCH_BUDGET_DEFAULT = 5
 INVALIDATION_INTERVAL_SECONDS = 10
 INVALIDATION_PAGE_LIMIT = 16
+
+
+@dataclass
+class _ScopeScan:
+    deadline: float
+    full_parents: set
+    counts: Counter
+    with_parent: bool
+    attempted: set = field(default_factory=set)
 
 
 def _scan_log(scan_id, phase, *, scope=None, level=logging.INFO, **fields):
@@ -347,7 +357,7 @@ class ManagedRecoveryWorker:
         scan_id = scan_id or uuid4().hex
         counts = Counter()
         started = monotonic()
-        scan_started = deadline = None
+        scan_started = None
         stage, stage_started = "capacity", started
         result = "error"
         _scan_log(
@@ -387,15 +397,21 @@ class ManagedRecoveryWorker:
                 full_parents=len(full_parents),
                 elapsed_ms=_elapsed_ms(stage_started),
             )
-            with_parent = bool(quota_slots)
-            pool_full = False
-            attempted = set()
+            page_result = "next_page"
             scan_started = monotonic()
             deadline = scan_started + self.dispatch_budget_seconds
+            scan = _ScopeScan(
+                deadline,
+                full_parents,
+                counts,
+                bool(quota_slots),
+            )
             while monotonic() < deadline:
                 # 配额路径保留较大的候选页，减少满额父任务积压导致的回查。
                 page_size = (
-                    MANAGED_RECOVERY_LIMIT_MAX if with_parent else self.limit
+                    MANAGED_RECOVERY_LIMIT_MAX
+                    if scan.with_parent
+                    else self.limit
                 )
                 counts["pages"] += 1
                 stage, stage_started = "candidate_page", monotonic()
@@ -403,54 +419,21 @@ class ManagedRecoveryWorker:
                     running=False,
                     scope=scope,
                     full_parents=full_parents,
-                    attempted=attempted,
+                    attempted=scan.attempted,
                     limit=page_size,
-                    with_parent=with_parent,
+                    with_parent=scan.with_parent,
                 )
                 query_ms = _elapsed_ms(stage_started)
                 stage, stage_started = "page_claims", monotonic()
                 before = counts.copy()
-                page_result = "next_page"
-                for row in rows:
-                    if monotonic() >= deadline:
-                        page_result = "budget_reached"
-                        break
-                    execution_id = row["execution_id"]
-                    attempted.add(execution_id)
-                    if execution_id in deliveries:
-                        counts["inflight_skipped"] += 1
-                        continue
-                    if _parent_quota_reached(row, full_parents):
-                        counts["quota_blocked"] += 1
-                        continue
-                    try:
-                        claim = await self.dispatcher.dispatch_registered(
-                            execution_id,
-                            capacity_permit=permit,
-                            report_capacity=True,
-                            submit_delivery=partial(submit, execution_id),
-                            model_work=ModelWork.REFILL,
-                        )
-                    except ModelPoolFull:
-                        pool_full = True
-                        page_result = "pool_full"
-                        break
-                    except BatchWorkerQuotaReached as exc:
-                        full_parents.add(exc.parent)
-                        counts["quota_blocked"] += 1
-                        if not with_parent:
-                            with_parent = True
-                            page_result = "quota_filter_enabled"
-                            break
-                    else:
-                        counts["checked"] += 1
-                        if claim and claim.get("model_pool_filled"):
-                            pool_full = True
-                            page_result = "pool_full"
-                            break
-                else:
-                    if len(rows) < page_size:
-                        page_result = "candidates_exhausted"
+                page_result = await self._claim_scope_page(
+                    rows,
+                    page_size,
+                    scan,
+                    deliveries,
+                    permit,
+                    submit,
+                )
                 _scan_log(
                     scan_id,
                     "candidate_page",
@@ -474,7 +457,11 @@ class ManagedRecoveryWorker:
                     "budget_reached",
                 }:
                     break
-            result = "pool_full" if pool_full else "candidates_exhausted"
+            result = (
+                "pool_full"
+                if page_result == "pool_full"
+                else "candidates_exhausted"
+            )
             return counts["checked"]
         except asyncio.CancelledError:
             result = "cancelled"
@@ -492,40 +479,115 @@ class ManagedRecoveryWorker:
             )
             raise
         finally:
-            finished = monotonic()
-            budget_reached = deadline is not None and finished >= deadline
-            if budget_reached and result in {
-                "pool_full",
-                "candidates_exhausted",
-            }:
-                result = "budget_reached"
-            counts["budget_reached"] = int(budget_reached)
-            if totals is not None:
-                totals.update(counts)
-            _scan_log(
+            self._finish_scope_scan(
                 scan_id,
-                "pool_end",
-                scope=scope,
-                result=result,
-                pages=counts["pages"],
-                checked=counts["checked"],
-                claimed=counts["claimed"],
-                quota_blocked=counts["quota_blocked"],
-                inflight_skipped=counts["inflight_skipped"],
-                elapsed_ms=int((finished - started) * 1000),
-                scan_ms=(
-                    int((finished - scan_started) * 1000)
-                    if scan_started is not None
-                    else 0
-                ),
-                budget_ms=self.dispatch_budget_seconds * 1000,
-                budget_reached=budget_reached,
-                over_budget_ms=(
-                    int(max(0, finished - deadline) * 1000)
-                    if deadline is not None
-                    else 0
-                ),
+                scope,
+                result,
+                counts,
+                started,
+                scan_started,
+                totals,
             )
+
+    def _finish_scope_scan(
+        self,
+        scan_id,
+        scope,
+        result,
+        counts,
+        started,
+        scan_started,
+        totals,
+    ):
+        deadline = (
+            scan_started + self.dispatch_budget_seconds
+            if scan_started is not None
+            else None
+        )
+        finished = monotonic()
+        budget_reached = deadline is not None and finished >= deadline
+        if budget_reached and result in {
+            "pool_full",
+            "candidates_exhausted",
+        }:
+            result = "budget_reached"
+        counts["budget_reached"] = int(budget_reached)
+        if totals is not None:
+            totals.update(counts)
+        _scan_log(
+            scan_id,
+            "pool_end",
+            scope=scope,
+            result=result,
+            pages=counts["pages"],
+            checked=counts["checked"],
+            claimed=counts["claimed"],
+            quota_blocked=counts["quota_blocked"],
+            inflight_skipped=counts["inflight_skipped"],
+            elapsed_ms=int((finished - started) * 1000),
+            scan_ms=(
+                int((finished - scan_started) * 1000)
+                if scan_started is not None
+                else 0
+            ),
+            budget_ms=self.dispatch_budget_seconds * 1000,
+            budget_reached=budget_reached,
+            over_budget_ms=(
+                int(max(0, finished - deadline) * 1000)
+                if deadline is not None
+                else 0
+            ),
+        )
+
+    async def _claim_scope_page(
+        self,
+        rows,
+        page_size,
+        scan,
+        deliveries,
+        permit,
+        submit,
+    ):
+        page_result = "next_page"
+        for row in rows:
+            if monotonic() >= scan.deadline:
+                page_result = "budget_reached"
+                break
+            execution_id = row["execution_id"]
+            scan.attempted.add(execution_id)
+            if execution_id in deliveries:
+                scan.counts["inflight_skipped"] += 1
+                continue
+            if _parent_quota_reached(row, scan.full_parents):
+                scan.counts["quota_blocked"] += 1
+                continue
+            try:
+                claim = await self.dispatcher.dispatch_registered(
+                    execution_id,
+                    capacity_permit=permit,
+                    report_capacity=True,
+                    submit_delivery=partial(submit, execution_id),
+                    model_work=ModelWork.REFILL,
+                )
+            except ModelPoolFull:
+                page_result = "pool_full"
+                break
+            except BatchWorkerQuotaReached as exc:
+                scan.full_parents.add(exc.parent)
+                scan.counts["quota_blocked"] += 1
+                if not scan.with_parent:
+                    scan.with_parent = True
+                    page_result = "quota_filter_enabled"
+                    break
+            else:
+                scan.counts["checked"] += 1
+                if claim and claim.get("model_pool_filled"):
+                    page_result = "pool_full"
+                    break
+        else:
+            if len(rows) < page_size:
+                page_result = "candidates_exhausted"
+        return page_result
 
     async def _recover(self):
         rows = await self._execution_rows(running=True)

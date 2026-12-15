@@ -79,4 +79,53 @@ describe("新版看板独立契约", () => {
       managedBatchBoard.failures("bank", "batch", ["other"], signal, 200),
     ).rejects.toThrow("接口未返回请求的失败成员范围");
   });
+  it("查询个人报告状态并将手动重试提交到报告池队列", async () => {
+    const signal = new AbortController().signal;
+    await managedBatchBoard.reportPoolReports(
+      "bank",
+      { sapId: "SAP1", traceId: "TR1", jobId: "JOB1", custUid: "C1" },
+      signal,
+    );
+    expect(mocked).toHaveBeenCalledWith(
+      "/monitor/report-pool/reports?sapId=SAP1&traceId=TR1&jobId=JOB1&custUid=C1",
+      expect.objectContaining({ headers: { "X-Source-Id": "bank" }, signal }),
+    );
+    await managedBatchBoard.retryReportPool("bank", {
+      sourceId: "bank",
+      sapId: "SAP1",
+      traceId: "TR1",
+      jobId: "JOB1",
+      custUid: "C1",
+      skillId: "SK1",
+    });
+    expect(mocked).toHaveBeenLastCalledWith(
+      "/scheduler/cron/report-pool/retry",
+      expect.objectContaining({ method: "POST" }),
+    );
+    await managedBatchBoard.reportPoolStatuses(
+      "bank",
+      [{ sapId: "SAP1", traceId: "TR1", jobId: "JOB1" }],
+      signal,
+    );
+    expect(mocked).toHaveBeenLastCalledWith(
+      "/monitor/report-pool/member-statuses",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "X-Source-Id": "bank" },
+        signal,
+      }),
+    );
+    await managedBatchBoard.reportPoolWorkers(
+      "bank",
+      { page: 1, page_size: 20, skillId: "SK1" },
+      signal,
+    );
+    expect(mocked).toHaveBeenLastCalledWith(
+      "/monitor/cron/managed-dispatch/report-pool/workers?page=1&page_size=20&skillId=SK1",
+      expect.objectContaining({
+        headers: { "X-Source-Id": "bank" },
+        signal,
+      }),
+    );
+  });
 });

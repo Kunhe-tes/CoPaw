@@ -207,6 +207,7 @@ async def _mark_feedback_used(cur, samples):
     for key, table, id_column in (
         ("retry_events", "swe_cron_dispatch_events", "id"),
         ("managed_runs", "swe_cron_execution_runs", "execution_id"),
+        ("report_pool_tasks", "swe_cron_report_pool_tasks", "id"),
     ):
         ids = sorted(samples.get(key, []))
         for start in range(0, len(ids), 500):

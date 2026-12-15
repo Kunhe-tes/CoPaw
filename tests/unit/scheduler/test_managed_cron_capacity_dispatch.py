@@ -204,7 +204,9 @@ async def test_text_batch_bypasses_pool_and_keeps_batch_gates(callback_setup):
     assert await work.rows(running=False, direct=True) == []
     assert await service._claim(row, True) is None
     db.conn.execute("UPDATE swe_cron_execution_runs SET not_before_at=NULL")
-    assert await work.scopes() == []
+    # 找池只按排队段发现池，不再逐行判断候选资格；text 批次是否进入模型池
+    # 由随后的候选查询过滤，因此这里能看到池但候选仍为空。
+    assert len(await work.scopes()) == 1
     assert await work.rows(running=False, direct=True) == [
         {"execution_id": row["execution_id"]},
     ]

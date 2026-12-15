@@ -60,5 +60,6 @@ def test_failure_settlement_error_types(rows, expected):
     assert "async_status = 'error'" in sql
     assert "WHERE id = %s" in sql
     assert "async_status IS NULL OR async_status = ''" in sql
-    assert "swe_cron_subtasks" not in sql
+    assert "SELECT s.factory_trace_id" in sql
+    assert "AND s.task_type = 'list'" not in sql
     db.execute.assert_awaited_once()

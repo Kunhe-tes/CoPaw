@@ -15,6 +15,7 @@ from .task_type_report import router as task_type_report_router
 from .managed_cron_board import router as managed_cron_board_router
 from .batch_status_report import router as batch_status_report_router
 from .plan_customer_count import router as plan_customer_count_router
+from .report_pool_query import router as report_pool_query_router
 
 api_router = APIRouter()
 api_router.include_router(health_router, tags=["health"])
@@ -36,3 +37,4 @@ api_router.include_router(managed_cron_board_router)
 api_router.include_router(batch_status_report_router)
 
 api_router.include_router(plan_customer_count_router)
+api_router.include_router(report_pool_query_router)

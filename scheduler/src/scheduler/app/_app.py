@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -21,6 +22,7 @@ from ..config.constant import (
     DOCS_ENABLED,
     ENV_NAME,
     get_scheduler_database_config,
+    REPORT_POOL_EXTERNAL_BASE_URL_ENV,
 )
 from .routers import api_router
 from .services.cron.scheduling_service import get_cron_scheduling_service
@@ -30,6 +32,7 @@ from .services.cron.managed.runtime import (
 )
 from .services.cron.system.runtime import system_lifespan
 from .services.cron.batch_status_report.runtime import report_lifespan
+from .services.cron.report_pool.worker import ReportPoolWorker
 from .services.cron.swe_routing import validate_swe_source_routes
 
 configure_logging()
@@ -43,11 +46,10 @@ async def lifespan(fastapi_app: FastAPI):
     logger.info("Environment: %s", ENV_NAME)
     validate_swe_source_routes()
 
-    db_initialized = False
+    db = None
     if DB_HOST:
         try:
-            await init_db_connection(get_scheduler_database_config())
-            db_initialized = True
+            db = await init_db_connection(get_scheduler_database_config())
             logger.info("Scheduler database initialized successfully")
         except Exception as exc:  # pylint: disable=broad-except
             logger.warning("Scheduler database initialization failed: %s", exc)
@@ -62,7 +64,7 @@ async def lifespan(fastapi_app: FastAPI):
     scheduler_stop_event: asyncio.Event | None = None
     scheduler_task: asyncio.Task | None = None
     if (
-        db_initialized
+        db is not None
         and getattr(
             fastapi_app.state,
             "managed_cron_worker",
@@ -84,7 +86,8 @@ async def lifespan(fastapi_app: FastAPI):
         logger.info("新版模型池容量调整循环未启动")
 
     try:
-        yield
+        async with _report_pool_lifespan(fastapi_app, db):
+            yield
     finally:
         if scheduler_task is not None:
             try:
@@ -105,6 +108,51 @@ async def lifespan(fastapi_app: FastAPI):
                 )
 
         await _close_database()
+
+
+@asynccontextmanager
+async def _report_pool_lifespan(app: FastAPI, db):
+    worker = None
+    if (
+        db is not None
+        and os.environ.get(REPORT_POOL_EXTERNAL_BASE_URL_ENV, "").strip()
+    ):
+        if getattr(app.state, "managed_cron_worker", None) is None:
+            logger.warning("个人报告池未启动，模型池租约和容量服务未就绪")
+        else:
+            try:
+                await ReportPoolWorker.assert_storage_ready(db)
+                worker = ReportPoolWorker(db)
+            except Exception as exc:
+                logger.warning(
+                    "个人报告池未启动 error_type=%s",
+                    type(exc).__name__,
+                )
+
+    if worker is None:
+        yield
+        return
+
+    stop_event = asyncio.Event()
+    task = asyncio.create_task(
+        worker.run_loop(stop_event),
+        name="cron-report-pool-service",
+    )
+    app.state.report_pool_task = task
+    app.state.report_pool_stop_event = stop_event
+    logger.info("个人报告池调度循环已启动")
+    try:
+        yield
+    finally:
+        stop_event.set()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=10)
+        except asyncio.TimeoutError:
+            task.cancel()
+        except Exception:
+            logger.exception("个人报告池调度循环停止异常")
+        await asyncio.gather(task, return_exceptions=True)
+        logger.info("个人报告池调度循环已停止")
 
 
 async def _close_database():

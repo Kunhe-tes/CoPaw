@@ -13,13 +13,15 @@ from ..models.managed_board import (
     BoardWorkerTrendQuery,
 )
 from ..services.cron.managed_board import ManagedBoardQuery
+from ..services.cron.capacity_history import read_capacity_page
 from ..services.cron.managed_board_attempts import read_member_attempt
 from ..services.cron.managed_board_subtasks import (
     attempt_subtask_detail,
     attempt_subtasks,
 )
-from ..services.cron.managed_board_sql import db_time
+from ..services.cron.managed_board_sql import db_time, time_text
 from ..services.cron.managed_board_workers import shared_workers
+from ..services.cron.report_pool_workers import ReportPoolWorkerQuery
 from ..services.cron.managed_board_occupancy import (
     occupant_subtask_run,
     worker_occupants,
@@ -124,6 +126,91 @@ async def workers(
             start.replace(tzinfo=timezone.utc) if start else None,
             end.replace(tzinfo=timezone.utc) if end else None,
             capacity_cursor,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get("/report-pool/workers/history", summary="查询个人报告池容量趋势")
+async def report_pool_worker_history(
+    start_time: datetime,
+    end_time: datetime,
+    capacity_cursor: str | None = Query(default=None, max_length=2048),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    check_range(start_time, end_time)
+    try:
+        rows, next_cursor = await read_capacity_page(
+            service.db,
+            source,
+            start_time,
+            end_time,
+            capacity_cursor,
+            report_pool=True,
+        )
+        for row in rows:
+            row["created_at"] = time_text(row["created_at"], local=True)
+        return {
+            "source_id": source,
+            "capacity_events": rows,
+            "capacity_events_next_cursor": next_cursor,
+        }
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get("/report-pool/skill-tasks", summary="查询个人报告池技能任务")
+async def report_pool_skill_tasks(
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+    skill_id: str = Query(alias="skillId", min_length=1, max_length=128),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    check_range(start_time, end_time)
+    try:
+        return await ReportPoolWorkerQuery(service.db).read_skill_tasks(
+            source,
+            skill_id,
+            page,
+            page_size,
+            start=start_time,
+            end=end_time,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get("/report-pool/workers", summary="查询个人报告池占用、容量和策略")
+async def report_pool_workers(
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    capacity_page: int = Query(default=1, ge=1),
+    capacity_page_size: int = Query(default=20, ge=1, le=100),
+    skill_id: str | None = Query(
+        default=None,
+        alias="skillId",
+        max_length=128,
+    ),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    check_range(start_time, end_time)
+    try:
+        return await ReportPoolWorkerQuery(service.db).read(
+            source,
+            page=page,
+            page_size=page_size,
+            capacity_page=capacity_page,
+            capacity_page_size=capacity_page_size,
+            skill_id=skill_id,
+            start=start_time,
+            end=end_time,
         )
     except Exception as exc:
         raise board_error(exc) from exc
@@ -244,7 +331,11 @@ async def member_subtasks(
 ):
     try:
         run = await read_member_attempt(
-            service.db, source, batch_id, member_id, execution_id
+            service.db,
+            source,
+            batch_id,
+            member_id,
+            execution_id,
         )
         return await attempt_subtasks(service.db, run, page, page_size)
     except Exception as exc:
@@ -265,7 +356,11 @@ async def member_subtask_detail(
 ):
     try:
         run = await read_member_attempt(
-            service.db, source, batch_id, member_id, execution_id
+            service.db,
+            source,
+            batch_id,
+            member_id,
+            execution_id,
         )
         return await attempt_subtask_detail(service.db, run, task_id)
     except Exception as exc:

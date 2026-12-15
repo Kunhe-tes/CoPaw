@@ -1,12 +1,15 @@
 # -*- coding: utf-8 -*-
-"""Read only the subtasks linked to a source-authorized batch attempt."""
+"""Read list subtasks linked to a source-authorized batch attempt."""
 
 import json
 
 from .managed_board_sql import time_text
+from .skill_names import get_skill_names
 
 TERMINAL_STATUSES = {"SUC", "FAIL", "PART_SUC", "TIMEOUT"}
-TRACE_FILTER = "trace_id=%s AND trace_id COLLATE utf8mb4_bin=%s"
+LIST_SUBTASK_FILTER = (
+    "trace_id=%s AND trace_id COLLATE utf8mb4_bin=%s AND task_type='list'"
+)
 
 
 async def attempt_subtasks(db, run, page, page_size):
@@ -15,12 +18,13 @@ async def attempt_subtasks(db, run, page, page_size):
     if not trace:
         return result
     count = await db.fetch_one(
-        f"SELECT COUNT(*) AS total FROM swe_cron_subtasks WHERE {TRACE_FILTER}",
+        f"SELECT COUNT(*) AS total FROM swe_cron_subtasks WHERE {LIST_SUBTASK_FILTER}",
         (trace, trace),
     )
     rows = await db.fetch_all(
         "SELECT task_id,status,error_type,error_reason,created_at,updated_at "
-        f"FROM swe_cron_subtasks WHERE {TRACE_FILTER} ORDER BY id LIMIT %s OFFSET %s",
+        f"FROM swe_cron_subtasks WHERE {LIST_SUBTASK_FILTER} "
+        "ORDER BY id LIMIT %s OFFSET %s",
         (trace, trace, page_size, (page - 1) * page_size),
     )
     result["total"] = int(count["total"])
@@ -48,7 +52,7 @@ async def attempt_subtask_detail(db, run, task_id):
         raise LookupError("cron_subtask_not_found")
     row = await db.fetch_one(
         "SELECT id,task_id,cust_nm,custuid,bbk_org_id,factory_trace_id "
-        f"FROM swe_cron_subtasks WHERE {TRACE_FILTER} "
+        f"FROM swe_cron_subtasks WHERE {LIST_SUBTASK_FILTER} "
         "AND task_id=%s AND task_id COLLATE utf8mb4_bin=%s",
         (trace, trace, task_id, task_id),
     )
@@ -56,6 +60,14 @@ async def attempt_subtask_detail(db, run, task_id):
         raise LookupError("cron_subtask_not_found")
     subtask_id = row.pop("id")
     row["skill_ids"] = await _skill_ids(db, run, subtask_id)
+    names = await get_skill_names(
+        db,
+        run.get("source_id"),
+        row["skill_ids"],
+    )
+    row["skill_names"] = [
+        names.get(skill_id, skill_id) for skill_id in row["skill_ids"]
+    ]
     return row
 
 

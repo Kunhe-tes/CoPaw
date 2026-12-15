@@ -108,7 +108,7 @@ class ExecutionSettlement:
                 "COUNT(CASE WHEN status<>'SUC' AND "
                 "INSTR(COALESCE(error_type,'') COLLATE utf8mb4_bin,'Prompt')>0 "
                 "THEN 1 END) AS failures FROM swe_cron_subtasks "
-                f"WHERE trace_id=%s AND status IN {SUBTASK_TERMINAL}",
+                f"WHERE trace_id=%s AND task_type='list' AND status IN {SUBTASK_TERMINAL}",
                 (history["trace_id"],),
             )
             if counts["total"]:

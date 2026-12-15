@@ -56,10 +56,10 @@ _COMPLETE_SORT = "r.dispatch_sort_complete=1"
 _REFILL_INDEX_HINT = (
     "/*+ JOIN_PREFIX(r) INDEX(r idx_managed_execution_waiting_sort) */ "
 )
-# 找池没有 scope 等值，必须让执行表驱动，才能只扫待派发段并按池标识去重。
-_POOL_INDEX_HINT = (
-    "/*+ JOIN_FIXED_ORDER() INDEX(r idx_managed_execution_waiting_pool) */ "
-)
+# 找池只扫生成列的等值前缀，投影列全部被索引覆盖，不再逐行判断候选资格；
+# 具体某条能否派发由随后的候选查询过滤，这里放宽不会漏派。
+_POOL_INDEX_HINT = "/*+ INDEX(r idx_managed_execution_waiting_pool) */ "
+_SCOPE_PROJECTION = ",".join(f"r.{name}" for name in SCOPE_FIELDS)
 
 
 def _order_by(expressions):
@@ -206,14 +206,16 @@ class ManagedWorkQuery:
         return rows
 
     async def _scope_page(self, after):
-        sql, params = _base(False, model_work=ModelWork.REFILL)
-        fields = ",".join(f"r.{name}" for name in SCOPE_FIELDS)
+        """只按生成列等值前缀找池，避免把整段排队行逐条做候选资格判断。"""
+        where = "WHERE r.dispatch_waiting=1 AND r.dispatch_sort_complete=1"
+        params = []
         if after is not None:
-            sql += f" AND ({fields})>(%s,%s,%s)"
+            where += f" AND ({_SCOPE_PROJECTION})>(%s,%s,%s)"
             params.extend(after)
         return await self.db.fetch_all(
-            f"SELECT {_POOL_INDEX_HINT}DISTINCT {fields}{sql} "
-            f"ORDER BY {fields} LIMIT %s",
+            f"SELECT {_POOL_INDEX_HINT}DISTINCT {_SCOPE_PROJECTION} "
+            f"FROM {RUN_TABLE} r {where} "
+            f"ORDER BY {_SCOPE_PROJECTION} LIMIT %s",
             (*params, self.limit),
         )
 
