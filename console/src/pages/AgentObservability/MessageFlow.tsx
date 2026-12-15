@@ -211,7 +211,7 @@ function stepName(step: MessageFlowStep, index: number) {
   return `模型调用 ${index + 1}`;
 }
 
-function stepLabel(step: MessageFlowStep, index: number) {
+function stepLabel(step: MessageFlowStep) {
   if (step.kind === "model") return "模型调用";
   if (step.kind === "tool") return "工具调用";
   if (step.kind === "approval") return "审批";
@@ -248,9 +248,10 @@ function isTerminal(status: AttemptStatus) {
 }
 
 function messageKey(message: ConversationMessage) {
-  return `${message.message_id || ""}:${message.occurrence_id ?? ""}:${
-    message.evidence_ref || ""
-  }`;
+  if (message.message_id && message.occurrence_id != null) {
+    return `${message.message_id || ""}:${message.occurrence_id ?? ""}`;
+  }
+  return `evidence:${message.evidence_ref || ""}`;
 }
 
 function mergeAnswers(
@@ -317,10 +318,11 @@ export default function MessageFlow({
   onLocateException: (spanId: string) => void;
 }) {
   const panel = useRef<HTMLElement>(null);
+  const lastFocusedEntry = useRef<HTMLElement | null>(null);
+  const hasLoadedConversation = useRef(false);
   const location = useLocation();
   const [question, setQuestion] = useState<ConversationMessage | null>(null);
   const [answers, setAnswers] = useState<ConversationMessage[]>([]);
-  const [answersLoaded, setAnswersLoaded] = useState(false);
   const [conversationCursor, setConversationCursor] = useState<string | null>(
     null,
   );
@@ -348,7 +350,7 @@ export default function MessageFlow({
   useEffect(() => {
     let active = true;
     setConversationError(null);
-    setConversationLoading(!answersLoaded);
+    setConversationLoading(!hasLoadedConversation.current);
     const params = new URLSearchParams({ attempt_id: attemptId });
     request<ConversationPage>(
       `/agent-observability/runs/${encodeURIComponent(
@@ -376,7 +378,7 @@ export default function MessageFlow({
             null,
           ),
         );
-        setAnswersLoaded(true);
+        hasLoadedConversation.current = true;
         setConversationCursor((current) => current || page.next_cursor || null);
       })
       .catch((error: { status?: number }) => {
@@ -464,15 +466,20 @@ export default function MessageFlow({
       ) {
         return;
       }
-      const group = grouped.get(spanId) || [];
+      const parentSpanId = matchedStep.primarySpan?.span_id;
+      if (!parentSpanId) return;
+      const group = grouped.get(parentSpanId) || [];
       group.push(answer);
-      grouped.set(spanId, group);
+      grouped.set(parentSpanId, group);
     });
     return grouped;
   }, [visibleAnswers, steps]);
   const placedAnswerKeys = useMemo(
-    () => new Set([...answersBySpan.values()].flat().map(messageKey)),
-    [answersBySpan],
+    () =>
+      stepsExpanded
+        ? new Set([...answersBySpan.values()].flat().map(messageKey))
+        : new Set<string>(),
+    [answersBySpan, stepsExpanded],
   );
   const questionText = question ? messageContent(question) : "";
   const questionLabel = question
@@ -615,15 +622,19 @@ export default function MessageFlow({
   };
 
   const moveFocus = (offset: number) => {
-    const entries = panel.current?.querySelectorAll<HTMLElement>(
-      '[data-testid="message-flow-entry"]',
+    const entries = Array.from(
+      panel.current?.querySelectorAll<HTMLElement>(
+        '[data-testid="message-flow-entry"]',
+      ) || [],
+    ).filter(
+      (entry) =>
+        !entry.closest("[hidden]") && !entry.closest('[aria-hidden="true"]'),
     );
-    if (!entries?.length) return;
-    const current = Array.from(entries).findIndex(
-      (entry) => entry === document.activeElement,
-    );
+    if (!entries.length) return;
+    const current = entries.indexOf(lastFocusedEntry.current as HTMLElement);
     const index = Math.max(0, Math.min(entries.length - 1, current + offset));
     entries[index].focus();
+    lastFocusedEntry.current = entries[index];
     entries[index].scrollIntoView?.({ block: "nearest" });
   };
 
@@ -634,10 +645,9 @@ export default function MessageFlow({
       ...(stepsExpanded
         ? steps.map(
             (step, index) =>
-              `${stepLabel(step, index)} · ${stepName(
+              `${stepLabel(step)} · ${stepName(step, index)} · ${stepStatus(
                 step,
-                index,
-              )} · ${stepStatus(step)}`,
+              )}`,
           )
         : []),
       ...visibleAnswers.map(
@@ -729,6 +739,12 @@ export default function MessageFlow({
         aria-label="消息流"
         tabIndex={0}
         role="region"
+        onFocusCapture={(event) => {
+          const entry = (event.target as HTMLElement).closest<HTMLElement>(
+            '[data-testid="message-flow-entry"]',
+          );
+          if (entry) lastFocusedEntry.current = entry;
+        }}
       >
         {copyStatus && (
           <span className={styles.copyStatus} role="status">
@@ -833,7 +849,11 @@ export default function MessageFlow({
                           )
                           ?.scrollIntoView?.({
                             block: "start",
-                            behavior: "smooth",
+                            behavior: window.matchMedia(
+                              "(prefers-reduced-motion: reduce)",
+                            ).matches
+                              ? "instant"
+                              : "smooth",
                           });
                       }, 200);
                     }
@@ -848,10 +868,9 @@ export default function MessageFlow({
                         type="button"
                         className={styles.stepRow}
                         aria-expanded={isOpen}
-                        aria-label={`${stepLabel(
+                        aria-label={`${stepLabel(step)} ${title}，${stepStatus(
                           step,
-                          index,
-                        )} ${title}，${stepStatus(step)}${
+                        )}${
                           stepDuration(step) ? `，${stepDuration(step)}` : ""
                         }`}
                         onClick={toggle}
@@ -875,7 +894,7 @@ export default function MessageFlow({
                           )}
                         </span>
                         <span className={styles.stepKind}>
-                          {stepLabel(step, index)}
+                          {stepLabel(step)}
                         </span>
                         <span className={styles.stepName}>{title}</span>
                         <span
@@ -901,19 +920,18 @@ export default function MessageFlow({
                           )}
                         </span>
                       </button>
-                      {step.kind === "exception" &&
-                        step.exceptionTargetSpanId && (
-                          <div className={styles.exceptionLink}>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onLocateException(step.exceptionTargetSpanId!)
-                              }
-                            >
-                              查看异常节点
-                            </button>
-                          </div>
-                        )}
+                      {step.exceptionTargetSpanId && (
+                        <div className={styles.exceptionLink}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onLocateException(step.exceptionTargetSpanId!)
+                            }
+                          >
+                            查看异常节点
+                          </button>
+                        </div>
+                      )}
                       {loadedDetails[step.key] && span && hasDetails && (
                         <div className={styles.stepDetail} hidden={!isOpen}>
                           <StepDetails
@@ -924,6 +942,9 @@ export default function MessageFlow({
                             refreshKey={refreshKey}
                           />
                         </div>
+                      )}
+                      {step.kind === "approval" && isOpen && (
+                        <ApprovalDetails runId={runId} events={step.events} />
                       )}
                       {span &&
                         (answersBySpan.get(span.span_id) || []).map(
@@ -1008,10 +1029,7 @@ export default function MessageFlow({
                 >
                   {loadingSpans
                     ? "正在加载…"
-                    : `已加载 ${
-                        spans.filter((span) => span.attempt_id === attemptId)
-                          .length
-                      } 步 · 加载更多`}
+                    : `已加载 ${steps.length} 步 · 加载更多`}
                 </Button>
               )}
               {loadingSpans && !hasMoreSpans && (
@@ -1217,7 +1235,6 @@ function AnswerBubble({
   errorKey: string | null;
 }) {
   const text = messageContent(message);
-  const key = messageKey(message);
   const [copyStatus, setCopyStatus] = useState("");
   return (
     <article
