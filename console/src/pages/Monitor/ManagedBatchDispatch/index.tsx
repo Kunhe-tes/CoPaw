@@ -43,6 +43,7 @@ import { useBoardResource } from "./useBoardResource";
 import BatchDetail from "./BatchDetail";
 import SharedWorkers from "./SharedWorkers";
 import WorkerOccupants from "./WorkerOccupants";
+import ReportPoolWorkers from "./ReportPoolWorkers";
 import FailureSummary from "./FailureSummary";
 
 const followFilterOptions = [
@@ -132,6 +133,7 @@ function buildRange(key: string): [Dayjs, Dayjs] {
 }
 function Board({ source, actor }: { source: string; actor: string }) {
   const [tab, setTab] = useState<"cron" | "temp_queue">("cron");
+  const [workerView, setWorkerView] = useState<"model" | "report">("model");
   const temporary = tab === "temp_queue";
   const [controlSaving, setControlSaving] = useState(false);
   const [ratioEditor, setRatioEditor] = useState<{
@@ -525,7 +527,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
               {items.map((item) => (
                 <Dropdown
                   key={item.batch_id}
-                  trigger={["contextMenu"]}
+                  trigger={
+                    canOpenBatchMenu(item, temporary) ? ["contextMenu"] : []
+                  }
                   autoFocus
                   destroyOnHidden
                   overlayClassName={actionStyles.menu}
@@ -542,7 +546,6 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         : current,
                     )
                   }
-                  disabled={!canOpenBatchMenu(item, temporary)}
                   menu={{
                     "aria-label": item.job_name || "未命名任务",
                     items: batchMenuItems(item),
@@ -787,24 +790,43 @@ function Board({ source, actor }: { source: string; actor: string }) {
           />
         </Modal>
       )}
-      <SharedWorkers
-        scope={{ source, start, end, refresh }}
-        onPolicySaved={reload}
-        value={workers.value}
-        loading={workers.loading}
-        error={workers.error}
-        occupants={
-          <WorkerOccupants
-            source={source}
-            refresh={refresh}
-            onCleared={reload}
-            pools={[
-              ...(workers.value?.policies ?? []),
-              ...(workers.value?.current_capacity ?? []),
-            ]}
-          />
-        }
+      <Segmented
+        aria-label="Worker 池类型"
+        value={workerView}
+        options={[
+          { label: "模型池", value: "model" },
+          { label: "个人报告池", value: "report" },
+        ]}
+        onChange={(value) => setWorkerView(value as "model" | "report")}
       />
+      {workerView === "model" ? (
+        <SharedWorkers
+          scope={{ source, start, end, refresh }}
+          onPolicySaved={reload}
+          value={workers.value}
+          loading={workers.loading}
+          error={workers.error}
+          occupants={
+            <WorkerOccupants
+              source={source}
+              refresh={refresh}
+              onCleared={reload}
+              pools={[
+                ...(workers.value?.policies ?? []),
+                ...(workers.value?.current_capacity ?? []),
+              ]}
+            />
+          }
+        />
+      ) : (
+        <ReportPoolWorkers
+          source={source}
+          start={start}
+          end={end}
+          refresh={refresh}
+          onPolicySaved={reload}
+        />
+      )}
     </div>
   );
 }

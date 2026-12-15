@@ -9,7 +9,7 @@ Provides endpoints for:
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 
 from ..models.subtask import (
     BusinessStatusUpdateRequest,
@@ -91,6 +91,7 @@ async def create_subtask(
 )
 async def update_status_by_business_id(
     request: BusinessStatusUpdateRequest,
+    background_tasks: BackgroundTasks,
     query_service: QueryService = Depends(get_query_service),
 ) -> BusinessStatusUpdateResponse:
     """Accept gateway-authenticated terminal results; preserve existing terminals."""
@@ -99,6 +100,11 @@ async def update_status_by_business_id(
         request.status,
         (request.factory_trace_id or "").strip() or None,
     )
+    if await query_service.apply_report_callback(request.business_id):
+        background_tasks.add_task(
+            query_service.retry_report_callback,
+            request.business_id,
+        )
     return BusinessStatusUpdateResponse(updated_count=updated)
 
 

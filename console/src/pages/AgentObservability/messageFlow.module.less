@@ -3,7 +3,7 @@
   min-width: 0;
   overflow: hidden;
   border: 1px solid #e1e7ef;
-  border-radius: 12px;
+  border-radius: 10px;
   background: #fff;
 }
 
@@ -23,17 +23,19 @@
 }
 
 .toolbar {
+  background: #f7f9fc;
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 14px 18px;
   border-bottom: 1px solid #e7edf6;
   color: #17243b;
-  font-size: 14px;
+  font-size: 16px;
 
-  span {
-    color: #71809a;
-    font-size: 11px;
+  > span {
+    color: #637086;
+    font-size: 13px;
   }
 }
 
@@ -48,13 +50,14 @@
   z-index: 2;
   top: 58px;
   right: 18px;
-  color: #71809a;
-  font-size: 10px;
+  color: #637086;
+  font-size: 13px;
 }
 
 .flowActions {
+  flex-wrap: wrap;
   display: flex;
-  justify-content: flex-end;
+  justify-content: flex-start;
   gap: 8px;
   padding: 0 18px 14px;
 }
@@ -84,89 +87,76 @@
 }
 
 .timeline {
-  position: relative;
   margin: 0;
-  padding: 0 0 0 44px;
+  padding: 0;
   list-style: none;
-
-  &::before {
-    position: absolute;
-    top: 16px;
-    bottom: 28px;
-    left: 15px;
-    width: 2px;
-    background: linear-gradient(#d8e5ff, #e4dcff 65%, #dceee9);
-    content: "";
-  }
 }
-
 .card {
   position: relative;
-  margin: 0 0 14px;
-  padding: 0 14px 14px;
-  border: 1px solid #e7edf6;
-  border-radius: 12px;
-  background: #fff;
-  box-shadow: 0 2px 7px rgba(37, 70, 120, 0.025);
-
+  padding: 0 0 0 190px;
+  margin-bottom: 20px;
+  overflow-wrap: anywhere;
   &::before {
-    position: absolute;
-    top: 20px;
-    left: -36px;
-    z-index: 1;
-    width: 11px;
-    height: 11px;
-    border: 2px solid #6b95f3;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 0 0 4px #f4f7fc;
     content: "";
+    position: absolute;
+    left: 165px;
+    top: 0;
+    bottom: 0;
+    width: 2px;
+    background: #d7e3fa;
+  }
+  &:not(:last-child) {
+    padding-bottom: 20px;
+    border-bottom: 1px solid #e2e7ee;
+  }
+  > button {
+    margin-top: 8px;
   }
 }
-
-.modelCard {
-  background: linear-gradient(110deg, #faf7ff, #fff);
-
-  &::before {
-    border-color: #8b5cf6;
-  }
-}
-
-.toolCard {
-  background: linear-gradient(110deg, #effaf7, #fff);
-
-  &::before {
-    border-color: #0f9e91;
-  }
-}
-
-.subagentCard::before {
-  border-color: #3478f6;
-}
-
-.eventCard::before {
-  border-color: #c17b26;
-}
-
-.operationCard::before {
-  border-color: #71809a;
-}
-
 .time {
-  display: block;
-  padding-top: 10px;
-  color: #71809a;
-  font-size: 10px;
+  position: absolute;
+  left: 0;
+  top: 8px;
+  max-width: 125px;
+  color: #637086;
+  font-size: 13px;
 }
-
+.modelCard::before {
+  background: #ccdafa;
+}
+.toolCard::before {
+  background: #c7e4e0;
+}
+.subagentCard::before {
+  background: #cddfec;
+}
+.eventCard::before,
+.operationCard::before {
+  background: #dce2eb;
+}
+.toolCard[data-status="failed"] {
+  > .cardBody {
+    background: #fff5f2;
+    color: #b44030;
+    border-radius: 6px;
+    padding: 10px 14px;
+  }
+  .status {
+    color: #b44030;
+  }
+}
+.card[data-status="succeeded"] > .cardHead .status {
+  color: #157960;
+}
 .cardHead {
   display: flex;
   min-width: 0;
   align-items: center;
+  flex-wrap: wrap;
   gap: 9px;
   padding: 8px 0;
   color: #25344f;
-  font-size: 12px;
+  font-size: 14px;
 
   > div {
     min-width: 0;
@@ -176,8 +166,8 @@
   small {
     display: block;
     margin-top: 3px;
-    color: #71809a;
-    font-size: 10px;
+    color: #637086;
+    font-size: 13px;
   }
 }
 
@@ -188,15 +178,15 @@
   flex: none;
   place-items: center;
   border-radius: 8px;
-  background: #eee6ff;
-  color: #8656dc;
+  background: #f1f5fc;
+  color: #53698a;
 }
 
 .status {
   max-width: 48%;
   margin-left: auto;
-  color: #71809a;
-  font-size: 10px;
+  color: #637086;
+  font-size: 13px;
   overflow-wrap: anywhere;
   text-align: right;
 }
@@ -207,19 +197,19 @@
   border-radius: 7px;
   background: #f1f4fa;
   color: #63728d;
-  font-size: 10px;
+  font-size: 13px;
 }
 
 .userMessage,
 .assistantMessage {
   margin: 0 0 8px;
-  padding-left: 36px;
-  font-size: 12px;
+  padding-left: 0;
+  font-size: 14px;
   line-height: 1.7;
 }
 
 .userMessage {
-  color: #315d4d;
+  color: #26374e;
 }
 
 .assistantMessage {
@@ -229,7 +219,7 @@
 .cardBody {
   padding: 0 0 8px 36px;
   color: #43536d;
-  font-size: 12px;
+  font-size: 14px;
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
@@ -239,13 +229,13 @@
   flex-wrap: wrap;
   gap: 8px;
   padding: 7px 0 0 36px;
-  color: #71809a;
-  font-size: 10px;
+  color: #637086;
+  font-size: 13px;
 }
 
 .disclosure {
   margin: 6px 0;
-  border: 1px solid #ece8f7;
+  border: 1px solid #e2e7ef;
   border-radius: 9px;
   background: rgba(255, 255, 255, 0.82);
 
@@ -253,15 +243,15 @@
     padding: 9px 11px;
     color: #3b4861;
     cursor: pointer;
-    font-size: 11px;
-    font-weight: 650;
+    font-size: 13px;
+    font-weight: 500;
   }
 }
 
 .contextBody {
   padding: 0 11px 11px;
   color: #53617a;
-  font-size: 11px;
+  font-size: 13px;
   line-height: 1.65;
   overflow-wrap: anywhere;
 
@@ -276,7 +266,7 @@
 .contextMessage {
   margin-top: 7px;
   padding: 8px 10px;
-  border: 1px solid #ece7f6;
+  border: 1px solid #e2e7ef;
   border-radius: 8px;
   background: #fff;
 
@@ -288,8 +278,8 @@
 .state,
 .empty {
   padding: 10px 12px;
-  color: #71809a;
-  font-size: 11px;
+  color: #637086;
+  font-size: 13px;
   overflow-wrap: anywhere;
 }
 
@@ -298,7 +288,7 @@
   align-items: center;
   gap: 8px;
   color: #b42318;
-  font-size: 12px;
+  font-size: 14px;
 }
 
 .toolSummary {
@@ -309,7 +299,7 @@
   background: #f6f8fc;
   color: #4c5c75;
   font-family: monospace;
-  font-size: 11px;
+  font-size: 13px;
   overflow-wrap: anywhere;
 
   pre {
@@ -323,7 +313,7 @@
   display: inline-block;
   margin: 4px 0 0 36px;
   color: #3478f6;
-  font-size: 11px;
+  font-size: 13px;
 }
 
 @media (max-width: 700px) {
@@ -333,18 +323,21 @@
     padding: 14px 12px;
   }
 
-  .timeline {
-    padding-left: 35px;
-
+  .card {
+    padding-left: 12px;
     &::before {
-      left: 11px;
+      left: 0;
     }
   }
-
-  .card::before {
-    left: -31px;
+  .time {
+    position: static;
+    display: block;
+    max-width: none;
   }
-
+  .cardBody,
+  .nodeMeta {
+    padding-left: 0;
+  }
   .status {
     max-width: 38%;
   }

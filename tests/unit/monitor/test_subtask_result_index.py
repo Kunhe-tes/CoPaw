@@ -78,6 +78,64 @@ def _result_index_batch_insert_calls(db):
     ]
 
 
+def test_completion_candidates_do_not_require_a_list_subtask():
+    class CandidateDb:
+        async def fetch_all(self, sql, params=None):
+            self.sql = sql
+            self.params = params
+            return []
+
+    db = CandidateDb()
+    asyncio.run(QueryService(db=db)._get_completed_execution_candidates())
+
+    assert "AND s.task_type = 'list'" in db.sql
+    assert "AND EXISTS" not in db.sql
+
+
+def test_completion_candidates_allow_no_list_and_ignore_pending_plan():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    try:
+        connection.executescript(
+            """
+            CREATE TABLE swe_cron_executions (
+                id INTEGER, job_id TEXT, trace_id TEXT, actual_time TEXT,
+                created_at TEXT, async_status TEXT, status TEXT
+            );
+            CREATE TABLE swe_cron_jobs (
+                id TEXT, tenant_id TEXT, bbk_id TEXT, source_id TEXT, skill_ids TEXT
+            );
+            CREATE TABLE swe_cron_subtasks (
+                trace_id TEXT, task_type TEXT, status TEXT
+            );
+            INSERT INTO swe_cron_jobs VALUES
+              ('job','sap','bbk','source','skill');
+            INSERT INTO swe_cron_executions VALUES
+              (1,'job','no-list',NULL,NULL,NULL,'success'),
+              (2,'job','pending-plan',NULL,NULL,NULL,'success'),
+              (3,'job','pending-list',NULL,NULL,NULL,'success'),
+              (4,'job','done-list',NULL,NULL,NULL,'success');
+            INSERT INTO swe_cron_subtasks VALUES
+              ('pending-plan','plan',NULL),
+              ('pending-list','list',NULL),
+              ('done-list','list','SUC');
+            """,
+        )
+
+        class CandidateDb(SqliteSubtaskDb):
+            async def fetch_all(self, sql, params=None):
+                return await super().fetch_all(sql, params or ())
+
+        rows = asyncio.run(
+            QueryService(
+                db=CandidateDb(connection),
+            )._get_completed_execution_candidates(),
+        )
+        assert [row["execution_id"] for row in rows] == [1, 2, 4]
+    finally:
+        connection.close()
+
+
 def test_batch_update_indexes_success_execution_results():
     db = FakeDb()
     success_count, error_count, indexed_count, indexed_users = asyncio.run(
@@ -391,14 +449,14 @@ class SqliteSubtaskDb:
         ]
 
 
-def test_success_lists_require_success_plan_in_same_trace():
+def test_success_list_indexing_does_not_wait_for_plan():
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row
     try:
         connection.execute(
             """CREATE TABLE swe_cron_subtasks (
                 id INTEGER, trace_id TEXT, task_id TEXT, filename TEXT,
-                task_type TEXT, custuid TEXT, cust_nm TEXT, bbk_org_id TEXT,
+                task_type TEXT, skill_id TEXT, custuid TEXT, cust_nm TEXT, bbk_org_id TEXT,
                 template_id INTEGER, result_id TEXT, status TEXT, created_at TEXT,
                 has_plan_task INTEGER NOT NULL DEFAULT 1
             )""",
@@ -430,13 +488,14 @@ def test_success_lists_require_success_plan_in_same_trace():
         ):
             connection.execute(
                 """INSERT INTO swe_cron_subtasks
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     number,
                     trace,
                     str(number),
                     "result.html",
                     kind,
+                    "skill",
                     "customer",
                     "Customer",
                     "772",
@@ -458,10 +517,12 @@ def test_success_lists_require_success_plan_in_same_trace():
             trace: {row["task_type"] for row in rows}
             for trace, rows in grouped.items()
         } == {
-            "plan-only": {"plan"},
             "list-only": {"list"},
-            "both": {"list", "plan"},
-            "failed-list": {"plan"},
+            "list-only-default": {"list"},
+            "both": {"list"},
+            "failed-plan": {"list"},
+            "pending-plan": {"list"},
+            "unindexed-plan": {"list"},
         }
     finally:
         connection.close()

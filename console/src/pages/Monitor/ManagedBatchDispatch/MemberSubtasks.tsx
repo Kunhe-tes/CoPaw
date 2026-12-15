@@ -61,7 +61,7 @@ function SubtaskDetail({
         {
           key: "skills",
           label: "子任务技能 ID",
-          children: item.skill_ids.join("、") || "—",
+          children: (item.skill_names || item.skill_ids).join("、") || "—",
         },
       ]}
     />

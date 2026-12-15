@@ -195,6 +195,8 @@ class SyncService:
             return "FAIL", "No body"
 
         status = body.get("status", "")
+        if status == "RUNNING":
+            return None, None
         if status not in VALID_SUBTASK_STATUSES:
             return None, f"Invalid status={status}"
 
@@ -332,6 +334,24 @@ class SyncService:
             old_status=subtask.status,
         )
 
+        async def settle_report_pool_status(status: str) -> None:
+            if subtask.task_type != "plan":
+                return
+            try:
+                await self.query_service.settle_report_pool_task(
+                    trace_id=subtask.trace_id,
+                    task_id=subtask.task_id,
+                    subtask_status=status,
+                )
+            except Exception as exc:
+                if exc.args and exc.args[0] == 1146:
+                    return
+                logger.exception(
+                    "Failed to reconcile report-pool task trace_id=%s task_id=%s",
+                    subtask.trace_id,
+                    subtask.task_id,
+                )
+
         # 固定 task_id="default" 的子任务直接标记成功
         if subtask.task_id == "default":
             if subtask.has_main_task == 0:
@@ -345,6 +365,7 @@ class SyncService:
                     "SUC",
                     "",
                 )
+            await settle_report_pool_status("SUC")
             detail.new_status = "SUC"
             logger.info(
                 "Auto-marked default subtask as SUC: trace_id=%s",
@@ -371,6 +392,7 @@ class SyncService:
                 "TIMEOUT",
                 "",
             )
+            await settle_report_pool_status("TIMEOUT")
             detail.new_status = "TIMEOUT"
             detail.error = (
                 f"Pending over {FALLBACK_TIMEOUT_MINUTES}min, fallback TIMEOUT"
@@ -401,14 +423,15 @@ class SyncService:
                     error_reason=subtask.error_reason,
                     factory_trace_id=subtask.factory_trace_id,
                 )
+            await settle_report_pool_status(status)
             detail.new_status = status
             logger.info(
                 "Synced subtask status: task_id=%s status=%s",
                 subtask.task_id[:20],
                 status,
             )
-        else:
-            detail.error = error or "Unknown error"
+        elif error:
+            detail.error = error
             logger.warning(
                 "Failed to query task %s: %s",
                 subtask.task_id[:20],
@@ -454,7 +477,7 @@ class SyncService:
             response.details.append(detail)
             if detail.new_status:
                 response.total_updated += 1
-            else:
+            elif detail.error:
                 response.total_failed += 1
 
         return response
@@ -479,12 +502,24 @@ class SyncService:
             indexed_users,
         ) = await self.query_service.batch_update_execution_async_status()
         self._schedule_result_index_user_push(indexed_users)
+        report_settled_count = report_indexed_count = 0
+        try:
+            report_settled_count = (
+                await self.query_service.reconcile_report_pool_tasks()
+            )
+            report_indexed_count = (
+                await self.query_service.compensate_report_pool_indexes()
+            )
+        except Exception as exc:
+            if not exc.args or exc.args[0] != 1146:
+                logger.exception("报告池同步失败，将在下次同步重试")
 
         total_updated = success_count + error_count
         logger.info(
-            "Execution async_status sync completed: updated=%d indexed=%d",
+            "Execution async_status sync completed: updated=%d indexed=%d report_settled=%d",
             total_updated,
-            indexed_count,
+            indexed_count + report_indexed_count,
+            report_settled_count,
         )
 
         return ExecutionAsyncStatusResponse(

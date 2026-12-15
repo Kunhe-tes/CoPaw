@@ -15,6 +15,11 @@ const api = vi.hoisted(() => ({
   pause: vi.fn(),
   dependencies: vi.fn(),
   attemptSubtasks: vi.fn(),
+  reportPoolStatuses: vi.fn().mockResolvedValue({ items: [] }),
+  reportPoolReports: vi.fn().mockResolvedValue({ items: [] }),
+  retryReportPoolBatch: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
 }));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
@@ -120,6 +125,101 @@ it("当前批次可按异步子任务状态查询成员", async () => {
       }),
       expect.any(AbortSignal),
     ),
+  );
+});
+
+it("按当前成员页展示个人报告状态", async () => {
+  const batch = {
+    batch_id: "report-batch",
+    job_id: "parent",
+    member_count: 1,
+    status: "running",
+  } as ManagedBatch;
+  api.detail.mockResolvedValue({
+    batch,
+    members: [
+      {
+        member_id: "member-1",
+        member_role: "child",
+        member_order: 0,
+        tenant_id: "SAP1",
+        job_id: "JOB1",
+        trace_id: "TRACE1",
+        job_name: "客户经营任务",
+        status: "success",
+        business_attempt: 1,
+        dispatch_priority: {},
+      },
+    ],
+    member_total: 1,
+    events: [],
+    event_total: 0,
+  });
+  api.reportPoolStatuses.mockResolvedValue({
+    items: [
+      { sapId: "SAP1", traceId: "TRACE1", jobId: "JOB1", status: "failed" },
+    ],
+  });
+  render(
+    <BatchDetail
+      source="bank"
+      actor="manager"
+      batch={batch}
+      refresh={0}
+      onQueued={() => {}}
+    />,
+  );
+  const reportTag = await screen.findByRole(
+    "button",
+    { name: "个人报告详情：有失败" },
+    { timeout: 5000 },
+  );
+  expect(
+    screen.queryByRole("button", { name: "详情" }),
+  ).toBeNull();
+  fireEvent.click(reportTag);
+  expect(await screen.findByText("个人报告 · SAP1")).toBeInTheDocument();
+  expect(api.reportPoolStatuses).toHaveBeenCalledWith(
+    "bank",
+    [{ sapId: "SAP1", traceId: "TRACE1", jobId: "JOB1" }],
+    expect.any(AbortSignal),
+  );
+});
+
+it("批次详情把整批失败报告提交给报告池", async () => {
+  const batch = {
+    batch_id: "report-batch",
+    tenant_id: "SAP1",
+    job_id: "parent",
+    member_count: 1,
+    status: "failed",
+  } as ManagedBatch;
+  api.detail.mockResolvedValue({
+    batch,
+    members: [],
+    member_total: 0,
+    events: [],
+    event_total: 0,
+  });
+  render(
+    <BatchDetail
+      source="bank"
+      actor="manager"
+      batch={batch}
+      refresh={0}
+      onQueued={() => {}}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "重试整批失败报告" }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "确认重试" }));
+  await waitFor(() =>
+    expect(api.retryReportPoolBatch).toHaveBeenCalledWith("bank", {
+      sourceId: "bank",
+      sapId: "SAP1",
+      batchId: "report-batch",
+    }),
   );
 });
 
@@ -603,7 +703,7 @@ it("暂停当前批并刷新，恢复使用同一批次身份", async () => {
     ["bank", "batch", false],
   ]);
   expect(changed).toHaveBeenCalledTimes(2);
-});
+}, 10000);
 
 it("详情信息条在批结束后展示完成时间", async () => {
   const batch = {

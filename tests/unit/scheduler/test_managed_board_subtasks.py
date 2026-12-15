@@ -29,18 +29,25 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
     db.conn.executescript("""
         DROP TABLE IF EXISTS swe_cron_subtasks;
         CREATE TABLE swe_cron_subtasks (
-            id INTEGER PRIMARY KEY, trace_id TEXT, task_id TEXT, status TEXT,
+            id INTEGER PRIMARY KEY, trace_id TEXT, task_id TEXT, task_type TEXT, status TEXT,
             factory_trace_id TEXT, error_type TEXT, error_reason TEXT,
             custuid TEXT, cust_nm TEXT, bbk_org_id TEXT, created_at TEXT, updated_at TEXT
         );
         CREATE TABLE swe_cron_result_index (
             source_id TEXT, execution_id INTEGER, subtask_id INTEGER, skill_id TEXT
         );
+        CREATE TABLE swe_marketplace_skills (
+            source_id TEXT, skill_id TEXT, cn_name TEXT, skill_name TEXT
+        );
+        INSERT INTO swe_marketplace_skills VALUES
+            ('other','skill-1','其他渠道名称',NULL),
+            ('bank','skill-1','经营方案',NULL);
         INSERT INTO swe_cron_subtasks VALUES
-            (1,'initial-trace','async-task','FAIL','factory-1','Prompt','模型无响应',
+            (1,'initial-trace','async-task','list','FAIL','factory-1','Prompt','模型无响应',
              'customer-1','测试客户','001','2026-12-08 09:00:00','2026-12-08 09:02:00'),
-            (2,'different-trace','outside','SUC',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
-            (3,'initial-trace','second',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'2026-12-08 09:01:00',NULL);
+            (2,'different-trace','outside','list','SUC',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL),
+            (3,'initial-trace','second','list',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'2026-12-08 09:01:00',NULL),
+            (4,'initial-trace','plan-task','plan','SUC',NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL);
         UPDATE swe_cron_execution_runs SET trace_id='initial-trace',
             spec_json=JSON_SET(spec_json,'$.skill_ids','frozen-skill'),
             settled_status='error', settled_error_code='cron_async_subtasks_failed';
@@ -50,10 +57,12 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
     board = ManagedBoardQuery(db)
     retry = BatchRetryService(db)
     await retry.retry(
-        caller, batch, retry_body(await retry.preview(caller, batch))
+        caller,
+        batch,
+        retry_body(await retry.preview(caller, batch)),
     )
     latest = await db.fetch_one(
-        "SELECT current_execution_id FROM swe_cron_managed_batch_members"
+        "SELECT current_execution_id FROM swe_cron_managed_batch_members",
     )
     app = FastAPI()
     app.include_router(router)
@@ -65,7 +74,8 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
         "x-user-role": "manager",
     }
     async with AsyncClient(
-        transport=ASGITransport(app=app), base_url="http://test"
+        transport=ASGITransport(app=app),
+        base_url="http://test",
     ) as client:
         attempts = (await client.get(base, headers=headers)).json()["items"]
         assert (
@@ -83,10 +93,11 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
                 "error_reason": "模型无响应",
                 "started_at": "2026-12-08T09:00:00+08:00",
                 "finished_at": "2026-12-08T09:02:00+08:00",
-            }
+            },
         ]
         detail = await client.get(
-            f"{path}/detail?task_id=async-task", headers=headers
+            f"{path}/detail?task_id=async-task",
+            headers=headers,
         )
         assert detail.json() == {
             "task_id": "async-task",
@@ -95,9 +106,11 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
             "bbk_org_id": "001",
             "factory_trace_id": "factory-1",
             "skill_ids": ["skill-1"],
+            "skill_names": ["经营方案"],
         }
         second = await client.get(
-            f"{path}/detail?task_id=second", headers=headers
+            f"{path}/detail?task_id=second",
+            headers=headers,
         )
         assert second.json()["skill_ids"] == ["frozen-skill"]
         assert (
@@ -130,5 +143,5 @@ async def test_reads_original_attempt_subtasks_and_customer_detail(
         )
         assert occupied.status_code == 200
         assert [row["task_id"] for row in occupied.json()["items"]] == [
-            "outside"
+            "outside",
         ]
