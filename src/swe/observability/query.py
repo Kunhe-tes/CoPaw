@@ -141,6 +141,15 @@ class EvidenceResponse(BaseModel):
     generated_at: datetime
 
 
+class ConversationResponse(BaseModel):
+    scope: str
+    attempt_id: str | None
+    question: dict[str, Any]
+    answers: list[dict[str, Any]]
+    next_cursor: str | None = None
+    generated_at: datetime
+
+
 class AssetResponse(BaseModel):
     items: list[dict[str, Any]]
     next_cursor: str | None
@@ -1348,6 +1357,266 @@ async def run_detail(
 
 
 @router.get(
+    "/runs/{run_id}/conversation",
+    response_model=ConversationResponse,
+)
+async def run_conversation(  # pylint: disable=too-many-statements
+    run_id: str,
+    request: Request,
+    attempt_id: str | None = Query(None),
+    cursor: str | None = Query(None, max_length=2048),
+    evidence_cursor: str | None = Query(None, max_length=2048),
+) -> ConversationResponse:
+    role = _require_observability_reader(request)
+    if not isinstance(cursor, str):
+        cursor = None
+    if not isinstance(evidence_cursor, str):
+        evidence_cursor = None
+    try:
+        UUID(run_id)
+        if attempt_id is not None:
+            UUID(attempt_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid run identity",
+        ) from exc
+    sources = _authorized_sources(request, None)
+    store = getattr(request.app.state, "agent_observability_store", None)
+    if not isinstance(store, ObservabilityStore):
+        raise HTTPException(
+            status_code=503,
+            detail="Agent observability storage unavailable",
+        )
+    authority = {
+        "kind": "conversation",
+        "role": role,
+        "sources": sources,
+        "tenant_id": _request_tenant_id(request),
+        "run_id": run_id,
+        "attempt_id": attempt_id,
+    }
+    continuation = _decode_cursor(cursor, authority) if cursor else None
+    chunk_authority = {**authority, "max_bytes": 32 * 1024}
+    evidence_continuation = (
+        _decode_evidence_cursor(evidence_cursor, chunk_authority)
+        if evidence_cursor
+        else None
+    )
+    try:
+        run = await store.get_run(
+            service_unit_id=service_unit_id(),
+            run_id=run_id,
+            source_ids=sources,
+        )
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        attempts = await store.list_attempts(run_id=run_id)
+        attempt_ids = {str(item.get("attempt_id")) for item in attempts}
+        if attempt_id is not None and attempt_id not in attempt_ids:
+            raise HTTPException(status_code=404, detail="Attempt not found")
+        references = await store.list_run_evidence_refs(
+            run_id=run_id,
+            source_ids=sources,
+            attempt_id=attempt_id,
+            limit=129,
+            after=(continuation[0], continuation[1]) if continuation else None,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Agent observability conversation unavailable",
+        ) from exc
+
+    question_id = run.get("root_question_key")
+    if isinstance(question_id, bytes):
+        question_id = question_id.decode("utf-8", errors="replace")
+    question_reference = next(
+        (
+            item
+            for item in references
+            if item.get("content_type") == "user_question"
+            and item.get("chat_id")
+            == _population_identity(run.get("chat_key"))
+            and item.get("message_id") == question_id
+        ),
+        None,
+    )
+    if (
+        question_reference is None
+        and attempt_id is not None
+        and continuation is None
+    ):
+        try:
+            run_references = await store.list_run_evidence_refs(
+                run_id=run_id,
+                source_ids=sources,
+                attempt_id=None,
+                limit=128,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Agent observability conversation unavailable",
+            ) from exc
+        question_reference = next(
+            (
+                item
+                for item in run_references
+                if item.get("content_type") == "user_question"
+                and item.get("chat_id")
+                == _population_identity(run.get("chat_key"))
+                and item.get("message_id") == question_id
+            ),
+            None,
+        )
+    has_more = len(references) > 128
+    references = references[:128]
+    answer_references = [
+        item
+        for item in references
+        if item.get("content_type") == "assistant_answer"
+        and item.get("chat_id") == _population_identity(run.get("chat_key"))
+    ]
+
+    history = None
+    workspace = None
+
+    async def load(reference):
+        nonlocal history, workspace
+        item, history, workspace = await _load_evidence_item(
+            reference,
+            request=request,
+            run=run,
+            history=history,
+            workspace=workspace,
+            max_bytes=32 * 1024,
+            authority=chunk_authority,
+            chunk_offset=(
+                evidence_continuation[1]
+                if evidence_continuation
+                and reference.get("evidence_ref") == evidence_continuation[0]
+                else 0
+            ),
+            expected_digest=(
+                evidence_continuation[2]
+                if evidence_continuation
+                and reference.get("evidence_ref") == evidence_continuation[0]
+                else None
+            ),
+            require_admitted_question=(
+                reference.get("content_type") == "user_question"
+            ),
+        )
+        message = item.get("message")
+        if not isinstance(message, dict):
+            message = None
+        result = {
+            "message_id": reference.get("message_id"),
+            "occurrence_id": reference.get("occurrence_id"),
+            "span_id": reference.get("span_id"),
+            "occurred_at": reference.get("occurred_at"),
+            "evidence_ref": item.get("evidence_ref"),
+            "role": (
+                "user"
+                if reference.get("content_type") == "user_question"
+                else "assistant"
+            ),
+            "status": item.get("status", "unavailable"),
+            "message": message,
+        }
+        for field in (
+            "message_chunk",
+            "chunk_offset",
+            "chunk_encoding",
+            "has_more",
+            "next_cursor",
+            "truncated",
+        ):
+            if field in item:
+                result[
+                    "evidence_cursor" if field == "next_cursor" else field
+                ] = item[field]
+        return result
+
+    if continuation is not None:
+        question = {
+            "message_id": question_id,
+            "role": "user",
+            "status": "already_returned",
+            "message": None,
+        }
+    elif question_reference is None:
+        question = {
+            "message_id": question_id,
+            "role": "user",
+            "status": "not_recorded",
+            "message": None,
+        }
+    else:
+        question = await load(question_reference)
+    answers = []
+    seen_answers = set()
+    for reference in answer_references:
+        identity = (
+            reference.get("message_id"),
+            reference.get("occurrence_id"),
+            reference.get("reference_id"),
+        )
+        if identity in seen_answers:
+            continue
+        seen_answers.add(identity)
+        answers.append(await load(reference))
+    answers.sort(
+        key=lambda item: (
+            str(
+                (item.get("message") or {}).get("timestamp")
+                or item.get("occurred_at")
+                or "",
+            ),
+            str(item.get("message_id") or ""),
+            (
+                item.get("occurrence_id")
+                if type(item.get("occurrence_id")) is int
+                else -1
+            ),
+        ),
+    )
+    next_cursor = None
+    if has_more and references:
+        last_reference = references[-1]
+        occurred_at = last_reference.get("occurred_at")
+        event_id = last_reference.get("event_id")
+        if isinstance(occurred_at, datetime) and isinstance(event_id, str):
+            next_cursor = _encode_cursor(occurred_at, event_id, authority)
+    response = ConversationResponse(
+        scope="attempt" if attempt_id is not None else "run",
+        attempt_id=attempt_id,
+        question=question,
+        answers=answers,
+        next_cursor=next_cursor,
+        generated_at=datetime.now(timezone.utc),
+    )
+    if (
+        len(
+            json.dumps(
+                jsonable_encoder(response),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8"),
+        )
+        > _MAX_EVENT_RESPONSE_BYTES
+    ):
+        raise HTTPException(
+            status_code=413,
+            detail="conversation_response_too_large",
+        )
+    return response
+
+
+@router.get(
     "/runs/{run_id}/spans/search",
     response_model=SpanSearchResponse,
 )
@@ -2216,6 +2485,7 @@ async def _load_evidence_item(
     authority: dict[str, Any],
     chunk_offset: int = 0,
     expected_digest: str | None = None,
+    require_admitted_question: bool = False,
 ) -> tuple[dict[str, Any], Any, Any]:
     item = {
         key: reference[key]
@@ -2272,7 +2542,19 @@ async def _load_evidence_item(
         workspace_dir=getattr(workspace, "workspace_dir", None),
     ):
         try:
-            if workspace is not None and is_nas_reference:
+            if (
+                require_admitted_question
+                and reference.get("content_type") == "user_question"
+                and workspace is not None
+            ):
+                result = await _read_admitted_question(
+                    workspace,
+                    request,
+                    run,
+                    chat_id,
+                    message_id,
+                )
+            elif workspace is not None and is_nas_reference:
                 result = await _nas_message_occurrence(
                     workspace,
                     request,
