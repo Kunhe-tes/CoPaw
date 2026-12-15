@@ -47,7 +47,7 @@ const modelStep: MessageFlowStep = {
   at: null,
 };
 
-it("waits for activation, loads the owning request span, and caches directions", async () => {
+it("waits for activation and loads both directions from the owning request span", async () => {
   request
     .mockResolvedValueOnce({
       status: "available",
@@ -68,27 +68,33 @@ it("waits for activation, loads the owning request span, and caches directions",
   expect(request).not.toHaveBeenCalled();
 
   rerender(<StepDetails {...props} active />);
-  expect(await screen.findByText("1. 用户消息")).toBeInTheDocument();
-  expect(request).toHaveBeenCalledTimes(1);
-  expect(request.mock.calls[0][0]).toContain("/spans/request-1/model-io");
-
-  fireEvent.click(screen.getByRole("button", { name: "输出" }));
+  expect(await screen.findByText("模型输入")).toBeInTheDocument();
+  expect(await screen.findByText("模型输出")).toBeInTheDocument();
   expect(await screen.findByText("answer")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "输入" }));
-  expect(await screen.findByText("1. 用户消息")).toBeInTheDocument();
-  await waitFor(() =>
-    expect(screen.getByRole("button", { name: "输入" })).toHaveAttribute(
-      "aria-pressed",
-      "true",
-    ),
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[0][0]).toContain("/spans/request-1/model-io");
+  expect(request.mock.calls.map(([url]) => url)).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining("direction=input"),
+      expect.stringContaining("direction=output"),
+    ]),
   );
+
+  rerender(<StepDetails {...props} active />);
   expect(request).toHaveBeenCalledTimes(2);
 });
 
 it("retries only the selected direction and refreshes on request", async () => {
   request
     .mockResolvedValueOnce({ status: "unavailable" })
-    .mockResolvedValueOnce({ status: "available", payload: { messages: [] } });
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: { result: { content: [{ type: "text", text: "out" }] } },
+    })
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: { messages: [{ role: "user", content: "retry input" }] },
+    });
   render(
     <StepDetails
       step={modelStep}
@@ -99,9 +105,10 @@ it("retries only the selected direction and refreshes on request", async () => {
     />,
   );
   expect(await screen.findByText("正文暂不可用")).toBeInTheDocument();
+  expect(await screen.findByText("out")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /重\s*试/ }));
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-  expect(request.mock.calls[1][0]).toContain("direction=input");
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(3));
+  expect(request.mock.calls[2][0]).toContain("direction=input");
 });
 
 it("refreshes the selected snapshot and shows typed tool parameters", async () => {
@@ -112,7 +119,15 @@ it("refreshes the selected snapshot and shows typed tool parameters", async () =
     })
     .mockResolvedValueOnce({
       status: "available",
+      payload: { payload: [{ name: "file-a", size: 1 }] },
+    })
+    .mockResolvedValueOnce({
+      status: "available",
       payload: { payload: { command: "ls", enabled: true } },
+    })
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: { payload: [{ name: "file-b", size: 2 }] },
     });
   const step: MessageFlowStep = {
     key: "span:tool",
@@ -141,13 +156,20 @@ it("refreshes the selected snapshot and shows typed tool parameters", async () =
   const { rerender } = render(<StepDetails {...props} />);
   expect(await screen.findByText("command")).toBeInTheDocument();
   expect(screen.getByText("boolean")).toBeInTheDocument();
+  expect(await screen.findByText("工具输出")).toBeInTheDocument();
+  expect(request).toHaveBeenCalledTimes(2);
   rerender(<StepDetails {...props} refreshKey={1} />);
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(4));
+  expect(request.mock.calls[0][0]).toContain("/spans/tool-span/tool-io");
   expect(request.mock.calls[1][0]).toContain("/spans/tool-span/tool-io");
   expect(await screen.findByText("ls")).toBeInTheDocument();
 });
 
 it("deduplicates concurrent reads and keeps retry snapshots when switching", async () => {
+  request.mockResolvedValue({
+    status: "available",
+    payload: { messages: [{ role: "user", content: "cached" }] },
+  });
   request
     .mockResolvedValueOnce({
       status: "available",
@@ -181,12 +203,12 @@ it("deduplicates concurrent reads and keeps retry snapshots when switching", asy
       <StepDetails {...props} />
     </>,
   );
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
   expect(await screen.findAllByText("1. 用户消息")).toHaveLength(2);
   const pickers = screen.getAllByRole("combobox", { name: "模型请求轮次" });
   fireEvent.change(pickers[0], { target: { value: "request-1" } });
-  await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(4));
   fireEvent.change(pickers[0], { target: { value: "request-2" } });
   expect(pickers[0]).toHaveValue("request-2");
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request).toHaveBeenCalledTimes(4);
 });

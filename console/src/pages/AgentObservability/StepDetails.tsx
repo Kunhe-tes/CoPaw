@@ -95,6 +95,7 @@ export default function StepDetails({
                 active={active && selected}
                 refreshKey={refreshKey}
                 structured
+                showBothDirections
               />
             </div>
           );
@@ -123,6 +124,7 @@ export default function StepDetails({
           active={active}
           refreshKey={refreshKey}
           structured
+          showBothDirections
         />
       </div>
     );
