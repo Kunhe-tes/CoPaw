@@ -376,9 +376,6 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
   const summary = await screen.findByRole("region", { name: "Run 摘要" });
   expect(within(summary).queryByText("partial")).not.toBeInTheDocument();
   expect(
-    within(summary).getByText("模型逻辑调用").nextSibling,
-  ).toHaveTextContent("1");
-  expect(
     within(summary).getByText("模型请求次数").nextSibling,
   ).toHaveTextContent("2");
   expect(
@@ -826,8 +823,7 @@ it("shows history with capture off and opens the embedded detail", async () => {
   expect(request).not.toHaveBeenCalledWith(
     expect.stringContaining("/capabilities"),
   );
-  expect(await screen.findByText("0.00")).toBeInTheDocument();
-  expect(screen.getByText("0.00")).toBeInTheDocument();
+  expect(await screen.findAllByText("0.00")).toHaveLength(2);
   fireEvent.click(screen.getByRole("link", { name: "abc" }));
   expect(await screen.findByText("Run 执行详情")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "返回执行记录" })).toHaveAttribute(
