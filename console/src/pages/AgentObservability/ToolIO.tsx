@@ -10,6 +10,7 @@ export default function ToolIO({
   active,
   refreshKey,
   structured,
+  showBothDirections,
 }: {
   runId: string;
   spanId: string;
@@ -18,6 +19,7 @@ export default function ToolIO({
   active?: boolean;
   refreshKey?: number;
   structured?: boolean;
+  showBothDirections?: boolean;
 }) {
   return (
     <SnapshotViewer
@@ -31,10 +33,10 @@ export default function ToolIO({
       refreshKey={refreshKey}
       cacheScope={sourceKey}
       structured={structured}
+      showBothDirections={showBothDirections}
     >
       {(value, direction) => (
         <div className={styles.stack} key={direction}>
-          <h4>{direction === "input" ? "工具参数" : "工具返回值"}</h4>
           <SnapshotValue value={value} parameters={direction === "input"} />
         </div>
       )}

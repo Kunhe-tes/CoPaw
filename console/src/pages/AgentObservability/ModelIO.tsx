@@ -230,6 +230,7 @@ export default function ModelIO({
   active,
   refreshKey,
   structured,
+  showBothDirections,
 }: {
   runId: string;
   spanId: string;
@@ -238,6 +239,7 @@ export default function ModelIO({
   active?: boolean;
   refreshKey?: number;
   structured?: boolean;
+  showBothDirections?: boolean;
 }) {
   const endpoint = `/agent-observability/runs/${encodeURIComponent(
     runId,
@@ -252,6 +254,7 @@ export default function ModelIO({
       refreshKey={refreshKey}
       cacheScope={sourceKey}
       structured={structured}
+      showBothDirections={showBothDirections}
     >
       {(value, direction) => {
         const payload = asRecord(value);
