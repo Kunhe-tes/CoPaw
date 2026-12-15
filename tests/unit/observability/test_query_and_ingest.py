@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
 from contextlib import asynccontextmanager
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -28,11 +29,247 @@ from swe.observability.query import (
     business_population,
     health,
     performance_overview,
+    run_conversation,
     run_assets,
     span_evidence,
     span_ancestors,
 )
 from swe.observability.store import _span_for_api
+
+
+@pytest.mark.asyncio
+async def test_run_conversation_uses_selected_attempt_and_exact_evidence(
+    monkeypatch,
+):
+    from swe.observability.store import ObservabilityStore
+
+    run_id, attempt_id = str(uuid4()), str(uuid4())
+    question_id = "question-1"
+    store = ObservabilityStore(SimpleNamespace())
+    store.get_run = AsyncMock(
+        return_value={
+            "run_id": run_id,
+            "service_unit_key": b"swe",
+            "source_key": b"source-a",
+            "tenant_key": b"tenant-a",
+            "agent_key": b"agent-a",
+            "chat_key": b"chat-a",
+            "session_key": b"session-a",
+            "root_question_key": question_id.encode(),
+        },
+    )
+    store.list_attempts = AsyncMock(
+        return_value=[{"attempt_id": attempt_id, "attempt_index": 2}],
+    )
+    store.list_run_evidence_refs = AsyncMock(
+        return_value=[
+            {
+                "evidence_ref": "question-ref",
+                "span_id": str(uuid4()),
+                "chat_id": "chat-a",
+                "message_id": question_id,
+                "content_type": "user_question",
+                "saved_state": "available",
+            },
+            {
+                "evidence_ref": "answer-ref-1",
+                "span_id": str(uuid4()),
+                "chat_id": "chat-a",
+                "message_id": "answer-1",
+                "occurrence_id": 0,
+                "content_type": "assistant_answer",
+                "saved_state": "available",
+            },
+            {
+                "evidence_ref": "answer-ref-2",
+                "span_id": str(uuid4()),
+                "chat_id": "chat-a",
+                "message_id": "answer-2",
+                "occurrence_id": 0,
+                "content_type": "assistant_answer",
+                "saved_state": "available",
+            },
+        ],
+    )
+
+    loaded_references = []
+
+    async def load_item(reference, **kwargs):
+        loaded_references.append(
+            (reference["content_type"], kwargs["require_admitted_question"]),
+        )
+        return (
+            {
+                "status": "available",
+                "message": {
+                    "id": reference["message_id"],
+                    "type": "message",
+                    "role": (
+                        "user"
+                        if reference["content_type"] == "user_question"
+                        else "assistant"
+                    ),
+                    "timestamp": "2026-12-15T00:00:00Z",
+                    "content": [
+                        {"type": "text", "text": reference["message_id"]},
+                    ],
+                },
+            },
+            None,
+            None,
+        )
+
+    monkeypatch.setattr(
+        "swe.observability.query._load_evidence_item",
+        load_item,
+    )
+    monkeypatch.setattr(
+        "swe.observability.query._authorized_sources",
+        lambda *_: ["source-a"],
+    )
+    monkeypatch.setattr(
+        "swe.observability.query.service_unit_id",
+        lambda: "swe",
+    )
+    monkeypatch.setattr(
+        "swe.observability.query._require_observability_reader",
+        lambda *_: "manager",
+    )
+    request = SimpleNamespace(
+        headers={"X-User-Role": "manager"},
+        state=SimpleNamespace(
+            source_id="source-a",
+            effective_tenant_id="tenant-a",
+        ),
+        app=SimpleNamespace(
+            state=SimpleNamespace(agent_observability_store=store),
+        ),
+    )
+
+    response = await run_conversation(run_id, request, attempt_id=attempt_id)
+
+    assert response.scope == "attempt"
+    assert response.attempt_id == attempt_id
+    assert response.question["message"]["id"] == question_id
+    assert [item["message"]["id"] for item in response.answers] == [
+        "answer-1",
+        "answer-2",
+    ]
+    assert response.answers[0]["span_id"] != response.answers[1]["span_id"]
+    assert loaded_references == [
+        ("user_question", True),
+        ("assistant_answer", False),
+        ("assistant_answer", False),
+    ]
+    store.list_run_evidence_refs.assert_awaited_once_with(
+        run_id=run_id,
+        source_ids=["source-a"],
+        attempt_id=attempt_id,
+        limit=129,
+        after=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_run_conversation_rejects_attempt_outside_run(monkeypatch):
+    from swe.observability.store import ObservabilityStore
+
+    run_id, attempt_id = str(uuid4()), str(uuid4())
+    store = ObservabilityStore(SimpleNamespace())
+    store.get_run = AsyncMock(return_value={"run_id": run_id})
+    store.list_attempts = AsyncMock(return_value=[])
+    store.list_run_evidence_refs = AsyncMock()
+    monkeypatch.setattr(
+        "swe.observability.query._authorized_sources",
+        lambda *_: ["source-a"],
+    )
+    monkeypatch.setattr(
+        "swe.observability.query.service_unit_id",
+        lambda: "swe",
+    )
+    monkeypatch.setattr(
+        "swe.observability.query._require_observability_reader",
+        lambda *_: "manager",
+    )
+    request = SimpleNamespace(
+        headers={"X-User-Role": "manager"},
+        state=SimpleNamespace(
+            source_id="source-a",
+            effective_tenant_id="tenant-a",
+        ),
+        app=SimpleNamespace(
+            state=SimpleNamespace(agent_observability_store=store),
+        ),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await run_conversation(run_id, request, attempt_id=attempt_id)
+
+    assert exc_info.value.status_code == 404
+    store.list_run_evidence_refs.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_run_evidence_refs_filter_by_attempt_in_one_bounded_query():
+    from swe.observability.store import ObservabilityStore
+
+    run_id, attempt_id, span_id = str(uuid4()), str(uuid4()), str(uuid4())
+
+    class Session:
+        query = ""
+        params = ()
+
+        async def fetch_all(self, query, params):
+            self.query = query
+            self.params = params
+            return [
+                {
+                    "event_id": "event-1",
+                    "span_id": span_id,
+                    "occurred_at": datetime(2026, 12, 15),
+                    "metadata_text": json.dumps(
+                        {
+                            "chat_id": "chat-a",
+                            "message_id": "answer-a",
+                            "content_type": "assistant_answer",
+                            "saved_state": "available",
+                            "event_type": "evidence.linked",
+                        },
+                    ),
+                },
+            ]
+
+    session = Session()
+
+    @asynccontextmanager
+    async def acquire_session():
+        yield session
+
+    store = ObservabilityStore(SimpleNamespace(acquire=acquire_session))
+    refs = await store.list_run_evidence_refs(
+        run_id=run_id,
+        source_ids=["source-a"],
+        attempt_id=attempt_id,
+        limit=128,
+        after=(datetime(2026, 12, 15), "event-previous"),
+    )
+
+    assert refs[0]["span_id"] == span_id
+    assert refs[0]["event_id"] == "event-1"
+    assert refs[0]["occurred_at"] == datetime(2026, 12, 15)
+    assert "scoped_span.attempt_id=%s" in session.query
+    assert "occurred_at > %s" in session.query
+    assert session.params == (
+        b"source-a",
+        run_id,
+        b"source-a",
+        attempt_id,
+        b"source-a",
+        datetime(2026, 12, 15),
+        datetime(2026, 12, 15),
+        "event-previous",
+        128,
+    )
 
 
 def test_scope_matches_logical_and_runtime_tenant_only_within_source():
@@ -1666,6 +1903,7 @@ async def test_store_projects_only_bounded_evidence_locator_fields():
     } == {
         (2, "available"): {
             "evidence_ref": "event:event-2",
+            "event_id": "event-2",
             "chat_id": "chat-1",
             "message_id": "message-1",
             "occurrence_id": 2,
@@ -1674,6 +1912,7 @@ async def test_store_projects_only_bounded_evidence_locator_fields():
         },
         (None, "unresolved"): {
             "evidence_ref": "event:event-3",
+            "event_id": "event-3",
             "chat_id": "chat-1",
             "message_id": "message-1",
             "content_type": "tool_output",
