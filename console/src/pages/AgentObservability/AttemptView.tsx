@@ -1620,7 +1620,7 @@ export default function AttemptView({
                   </Button>
                 )}
               </div>
-              {narrow && selectedSpan ? (
+              {narrow && selectedSpan && executionView !== "messages" ? (
                 <Drawer
                   title="查看节点详情"
                   open={Boolean(selectedSpan) && !drawerDismissed}
