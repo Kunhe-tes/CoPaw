@@ -269,6 +269,97 @@
   overflow: auto;
 }
 
+.reportListTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  margin-right: 32px;
+
+  > span:first-child {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.reportListFilters {
+  width: 100%;
+  margin-bottom: 4px;
+}
+
+.reportListTable {
+  margin-top: 8px;
+}
+
+.reportFailureSummary {
+  margin: 8px 0;
+  color: #b42318;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  min-width: 0;
+}
+
+.reportFailureSummaryText {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
+
+  &:focus {
+    outline: 2px solid #3769fc;
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}
+
+.retryCounts {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+
+  :global(.ant-btn-link) {
+    padding-inline: 2px;
+    height: auto;
+    line-height: inherit;
+  }
+}
+
+.historyAttempt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+
+  :global(.ant-tag) {
+    margin-inline-end: 0;
+  }
+}
+
+.historyText {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+
+  &:focus {
+    outline: 2px solid #3769fc;
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+}
+
+.historyRowHighlight > td {
+  background-color: #eef4ff !important;
+}
+
 @media (max-width: 1080px) {
   .subtaskSummary.subtaskSummary {
     grid-template-columns: repeat(4, minmax(0, 1fr));

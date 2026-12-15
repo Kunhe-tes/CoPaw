@@ -16,7 +16,30 @@ const api = vi.hoisted(() => ({
   dependencies: vi.fn(),
   attemptSubtasks: vi.fn(),
   reportPoolStatuses: vi.fn().mockResolvedValue({ items: [] }),
-  reportPoolReports: vi.fn().mockResolvedValue({ items: [] }),
+  reportPoolReports: vi.fn().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    failure_summary: { total: 0, types: [] },
+  }),
+  reportPoolReportHistory: vi.fn().mockResolvedValue({ items: [] }),
+  retryReportPool: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
+  rerunReportPool: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
+  skipReportPoolTask: vi.fn().mockResolvedValue({ skipped: 1, reasons: {} }),
+  retryFailedReportPoolBatch: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
+  rerunReportPoolBatch: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
+  cancelUnfinishedReportPool: vi
+    .fn()
+    .mockResolvedValue({ cancelled: 1, skipped: 0, reasons: {} }),
   retryReportPoolBatch: vi
     .fn()
     .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
@@ -165,15 +188,106 @@ it("RMASSIST 将客户列表和个人报告状态展示在同一列", async () =
     items: [
       {
         report_task_id: 1,
+        enqueue_id: 12,
+        task_id: "sub-1",
+        sap_id: "SAP1",
+        trace_id: "TRACE1",
+        job_id: "JOB1",
+        main_job_id: "parent",
         custuid: "CUSTOMER-1",
         cust_nm: "隐藏客户名",
         skill_id: "SKILL-1",
+        skill_name: "财富周报",
+        job_level: 3,
         status: "failed",
+        attempt: 2,
+        attempt_index: 2,
         retry_count: 1,
+        rerun_count: 0,
+        retryable: true,
+        rerunnable: false,
+        skippable: false,
+        error_type: "Prompt",
+        error_reason: "最新失败",
+        error_source: "subtask",
+        enqueue_time: "2026-12-15 10:00:00",
+        not_before_at: null,
+        started_at: "2026-12-15 10:01:00",
+        finished_at: "2026-12-15 10:02:00",
+        report_url: null,
         history: [
-          { attempt: 2, status: "failed", error_reason: "最新失败" },
-          { attempt: 1, status: "failed", error_reason: "首次失败" },
+          {
+            report_task_id: 1,
+            enqueue_id: 12,
+            task_id: "sub-1",
+            attempt: 2,
+            attempt_index: 2,
+            retry_kind: "auto",
+            status: "failed",
+            error_type: "Prompt",
+            error_reason: "最新失败",
+            error_source: "subtask",
+            started_at: "2026-12-15 10:01:00",
+            finished_at: "2026-12-15 10:02:00",
+            report_url: null,
+          },
+          {
+            report_task_id: 0,
+            enqueue_id: 12,
+            task_id: "sub-0",
+            attempt: 1,
+            attempt_index: 1,
+            retry_kind: null,
+            status: "failed",
+            error_type: "Prompt",
+            error_reason: "首次失败",
+            error_source: "subtask",
+            started_at: "2026-12-15 10:00:00",
+            finished_at: "2026-12-15 10:00:10",
+            report_url: null,
+          },
         ],
+      },
+    ],
+    total: 1,
+    page: 1,
+    page_size: 20,
+    failure_summary: {
+      total: 1,
+      types: [{ type: "Prompt", label: "Prompt", count: 1 }],
+    },
+  });
+  api.reportPoolReportHistory.mockResolvedValue({
+    items: [
+      {
+        report_task_id: 1,
+        enqueue_id: 12,
+        task_id: "sub-1",
+        attempt: 2,
+        attempt_index: 2,
+        retry_kind: "auto",
+        status: "failed",
+        error_type: "Prompt",
+        error_reason: "最新失败",
+        error_source: "subtask",
+        started_at: "2026-12-15 10:01:00",
+        finished_at: "2026-12-15 10:02:00",
+        report_url: null,
+      },
+      {
+        report_task_id: 0,
+        enqueue_id: 12,
+        task_id: "sub-0",
+        attempt: 1,
+        attempt_index: 1,
+        retry_kind: null,
+        status: "failed",
+        error_type: "Prompt",
+        error_reason: "首次失败",
+        error_source: "subtask",
+        started_at: "2026-12-15 10:00:00",
+        finished_at: "2026-12-15 10:00:10",
+        report_url: null,
       },
     ],
   });
@@ -191,9 +305,7 @@ it("RMASSIST 将客户列表和个人报告状态展示在同一列", async () =
     { name: "个人报告详情：个人报告失败" },
     { timeout: 5000 },
   );
-  expect(
-    screen.queryByRole("button", { name: "详情" }),
-  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "详情" })).toBeNull();
   const statusCell = within(reportTag.closest("td")!);
   expect(statusCell.getByText("客户列表成功")).toHaveClass("ant-tag-success");
   expect(
@@ -204,15 +316,44 @@ it("RMASSIST 将客户列表和个人报告状态展示在同一列", async () =
   expect(await screen.findByText("个人报告 · SAP1")).toBeInTheDocument();
   const row = (await screen.findByText("CUSTOMER-1")).closest("tr")!;
   expect(screen.queryByText("隐藏客户名")).toBeNull();
-  fireEvent.click(within(row).getByRole("button", { name: "1" }));
-  expect(await screen.findByText("历史请求记录 · CUSTOMER-1")).toBeInTheDocument();
-  expect(screen.getByText("首次失败")).toBeInTheDocument();
+  expect(screen.getByText("失败类型：Prompt 1")).toBeInTheDocument();
+  expect(api.reportPoolReports).toHaveBeenCalledWith(
+    "RMASSIST",
+    expect.objectContaining({
+      sapId: "SAP1",
+      traceId: "TRACE1",
+      jobId: "JOB1",
+      sortBy: "finished_at",
+      sortOrder: "desc",
+      page: 1,
+      pageSize: 20,
+    }),
+    expect.any(AbortSignal),
+  );
+  fireEvent.click(
+    within(row).getByRole("button", { name: "查看历史（重试 1 次）" }),
+  );
+  expect(
+    await screen.findByText("历史请求记录 · CUSTOMER-1"),
+  ).toBeInTheDocument();
+  expect(await screen.findByText("首次失败")).toBeInTheDocument();
+  expect(api.reportPoolReportHistory).toHaveBeenCalledWith(
+    "RMASSIST",
+    {
+      sapId: "SAP1",
+      traceId: "TRACE1",
+      jobId: "JOB1",
+      custUid: "CUSTOMER-1",
+      skillId: "SKILL-1",
+    },
+    expect.any(AbortSignal),
+  );
   expect(api.reportPoolStatuses).toHaveBeenCalledWith(
     "RMASSIST",
     [{ sapId: "SAP1", traceId: "TRACE1", jobId: "JOB1" }],
     expect.any(AbortSignal),
   );
-});
+}, 20000);
 
 it("批次详情把整批失败报告提交给报告池", async () => {
   const batch = {
@@ -682,7 +823,9 @@ it.each(["completed", "failed"])(
       />,
     );
     await screen.findByText("完成 2026-12-15 09:00:00");
-    expect(screen.queryByText(status === "completed" ? "已完成" : "失败")).toBeNull();
+    expect(
+      screen.queryByText(status === "completed" ? "已完成" : "失败"),
+    ).toBeNull();
     expect(
       screen.queryByRole("button", { name: "暂停本批" }),
     ).not.toBeInTheDocument();

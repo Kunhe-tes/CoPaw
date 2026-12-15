@@ -216,6 +216,90 @@ async def report_pool_workers(
         raise board_error(exc) from exc
 
 
+@router.get("/report-pool/skill-stats", summary="按技能统计个人报告池报告状态")
+async def report_pool_skill_stats(
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    check_range(start_time, end_time)
+    try:
+        return await ReportPoolWorkerQuery(service.db).skill_stats(
+            source,
+            start=start_time,
+            end=end_time,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get("/report-pool/job-stats", summary="按主任务统计个人报告池报告状态")
+async def report_pool_job_stats(
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    check_range(start_time, end_time)
+    try:
+        return await ReportPoolWorkerQuery(service.db).job_stats(
+            source,
+            start=start_time,
+            end=end_time,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get("/report-pool/occupants", summary="查询当前个人报告池占用")
+async def report_pool_occupants(
+    skill_id: str | None = Query(
+        default=None,
+        alias="skillId",
+        max_length=128,
+    ),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    try:
+        return await ReportPoolWorkerQuery(service.db).occupants(
+            source,
+            skill_id=skill_id,
+            page=page,
+            page_size=page_size,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
+@router.get(
+    "/report-pool/capacity",
+    summary="查询个人报告池当前容量与变动记录",
+)
+async def report_pool_capacity(
+    start_time: datetime | None = None,
+    end_time: datetime | None = None,
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=20, ge=1, le=100),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    check_range(start_time, end_time)
+    try:
+        return await ReportPoolWorkerQuery(service.db).capacity(
+            source,
+            start=start_time,
+            end=end_time,
+            page=page,
+            page_size=page_size,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
 @router.get("/workers/occupants", summary="查询当前共享 Worker 占用明细")
 async def occupants(
     filters: BoardOccupancyQuery = Depends(),

@@ -78,6 +78,10 @@ class ReportPoolWorker:
             "WHERE status='queued' "
             "AND (not_before_at IS NULL OR not_before_at<=NOW())",
         )
+        if not rows:
+            # 没有到期排队任务：记录 no_due，便于观测 1 秒等待扫描。
+            logger.info("report_pool_dispatch_scan result=no_due")
+            return 0
         submitted = 0
         for row in rows:
             if stop_event.is_set():
@@ -94,24 +98,32 @@ class ReportPoolWorker:
         permit = await self.dispatcher.prepare_capacity(source_id)
         if permit is None:
             logger.info(
-                "report_pool_dispatch_scan source_id=%s result=lease_unavailable",
+                "report_pool_dispatch_scan source_id=%s "
+                "result=lease_unavailable elapsed_ms=%s",
                 source_id,
+                int((monotonic() - started) * 1000),
             )
             return 0
-        rows = await self.dispatcher.claim_batch(
+        outcome = await self.dispatcher.claim_batch_result(
             source_id,
             capacity_permit=permit,
         )
+        rows = outcome.rows
         for row in rows:
             task = asyncio.create_task(self._deliver(row))
             deliveries.add(task)
             task.add_done_callback(deliveries.discard)
+        # 区分 lease_unavailable/capacity_full/no_due/claimed；
+        # claimed 时附带 available/claimed 数，不改变既有等待与优先级策略。
         logger.info(
-            "report_pool_dispatch_scan source_id=%s effective_workers=%s "
-            "claimed=%s inflight=%s elapsed_ms=%s",
+            "report_pool_dispatch_scan source_id=%s result=%s "
+            "effective_workers=%s available=%s claimed=%s inflight=%s "
+            "elapsed_ms=%s",
             source_id,
+            outcome.outcome,
             permit.policy["effective_workers"],
-            len(rows),
+            outcome.available,
+            outcome.claimed,
             len(deliveries),
             int((monotonic() - started) * 1000),
         )

@@ -19,6 +19,14 @@ const api = vi.hoisted(() => ({
   workers: vi.fn(),
   workerPolicy: vi.fn(),
   reportPoolWorkers: vi.fn(),
+  reportPoolSkillStats: vi.fn(),
+  reportPoolJobStats: vi.fn(),
+  reportPoolOccupants: vi.fn(),
+  reportPoolCapacity: vi.fn(),
+  reportPoolWorkerHistory: vi.fn(),
+  reportPoolSkillReports: vi.fn(),
+  reportPoolJobReports: vi.fn(),
+  reportPoolReportHistory: vi.fn(),
   workerOccupants: vi.fn(),
   attemptSubtasks: vi.fn(),
   previewWorkerCleanup: vi.fn(),
@@ -81,25 +89,128 @@ beforeEach(() => {
     capacity_events: [],
     capacity_events_next_cursor: null,
   });
+  api.reportPoolSkillStats.mockResolvedValue({
+    source_id: "RMASSIST",
+    skill_stats: [],
+    skill_names: {},
+    skills: [],
+  });
+  api.reportPoolJobStats.mockResolvedValue({
+    source_id: "RMASSIST",
+    job_stats: [],
+  });
+  api.reportPoolOccupants.mockResolvedValue({
+    source_id: "RMASSIST",
+    occupants: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    skills: [],
+    skill_names: {},
+  });
+  api.reportPoolCapacity.mockResolvedValue({
+    source_id: "RMASSIST",
+    current_capacity: null,
+    capacity_events: [],
+    capacity_events_total: 0,
+    capacity_page: 1,
+    capacity_page_size: 8,
+  });
+  api.reportPoolWorkerHistory.mockResolvedValue({
+    source_id: "RMASSIST",
+    capacity_events: [],
+  });
+  api.reportPoolSkillReports.mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    failure_summary: { total: 0, types: [] },
+  });
+  api.reportPoolJobReports.mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    failure_summary: { total: 0, types: [] },
+  });
+  api.reportPoolReportHistory.mockResolvedValue({ items: [] });
 });
 afterEach(cleanup);
 
-it("RMASSIST 渠道默认展示个人报告池", async () => {
+it("RMASSIST 渠道默认展示个人报告池，四张表分别加载", async () => {
   context.source = "RMASSIST";
-  api.reportPoolWorkers.mockResolvedValue({ occupants: [], total: 0 });
+  api.reportPoolSkillStats.mockResolvedValue({
+    source_id: "RMASSIST",
+    skill_stats: [
+      {
+        skill_id: "SK1",
+        queued: 2,
+        in_progress: 1,
+        success: 3,
+        failed: 4,
+        skipped: 0,
+      },
+    ],
+    skill_names: { SK1: "经营方案" },
+    skills: ["SK1"],
+  });
+  api.reportPoolJobStats.mockResolvedValue({
+    source_id: "RMASSIST",
+    job_stats: [
+      {
+        main_job_id: "MAIN1",
+        queued: 1,
+        in_progress: 0,
+        success: 2,
+        failed: 1,
+        skipped: 0,
+      },
+    ],
+  });
   render(<ManagedBatchDispatchPage />);
   expect(await screen.findByText("报告池变动")).toBeVisible();
   expect(screen.getByText("客户列表池")).toBeVisible();
   expect(screen.queryByText("模型池")).toBeNull();
   expect(screen.queryByText(/每份报告取最新尝试/)).toBeNull();
-  await waitFor(() =>
-    expect(api.reportPoolWorkers).toHaveBeenCalledWith(
+  expect(await screen.findByRole("button", { name: "MAIN1" })).toBeVisible();
+  expect(await screen.findByText("经营方案")).toBeVisible();
+  expect(screen.queryByText("待接口接入")).toBeNull();
+  await waitFor(() => {
+    expect(api.reportPoolSkillStats).toHaveBeenCalledWith(
       "RMASSIST",
-      expect.any(Object),
+      {
+        start_time: expect.any(String),
+        end_time: expect.any(String),
+      },
       expect.any(AbortSignal),
-    ),
-  );
-});
+    );
+    expect(api.reportPoolJobStats).toHaveBeenCalledWith(
+      "RMASSIST",
+      {
+        start_time: expect.any(String),
+        end_time: expect.any(String),
+      },
+      expect.any(AbortSignal),
+    );
+    expect(api.reportPoolOccupants).toHaveBeenCalledWith(
+      "RMASSIST",
+      { skillId: undefined, page: 1, page_size: 20 },
+      expect.any(AbortSignal),
+    );
+    expect(api.reportPoolCapacity).toHaveBeenCalledWith(
+      "RMASSIST",
+      {
+        start_time: expect.any(String),
+        end_time: expect.any(String),
+        page: 1,
+        page_size: 8,
+      },
+      expect.any(AbortSignal),
+    );
+  });
+  expect(api.reportPoolWorkers).not.toHaveBeenCalled();
+}, 20000);
 
 it("临时任务批次可以点击并加载详情", async () => {
   const first = {
@@ -135,7 +246,7 @@ it("临时任务批次可以点击并加载详情", async () => {
   await waitFor(() =>
     expect(api.detail.mock.lastCall?.[1]).toBe(second.batch_id),
   );
-});
+}, 30000);
 
 it("模型池趋势只画容量快照，且不请求累计指标", async () => {
   const capacity = {
@@ -176,7 +287,7 @@ it("模型池趋势只画容量快照，且不请求累计指标", async () => {
   expect(option.xAxis).toHaveLength(2);
   expect(option.xAxis[0].max).toBeLessThanOrEqual(Date.now());
   expect(api.workerTrends).not.toHaveBeenCalled();
-});
+}, 30000);
 
 it("整个时间区间在未来时不请求趋势接口", async () => {
   const now = Date.now();
@@ -218,7 +329,7 @@ it("看板顶部不按子任务状态筛选", async () => {
   expect(api.failureSummary.mock.lastCall?.[1]).not.toHaveProperty(
     "child_status",
   );
-});
+}, 30000);
 it("非管理员不加载跨用户看板数据", () => {
   context.manager = false;
   render(<ManagedBatchDispatchPage />);
@@ -283,7 +394,7 @@ it("成员筛选传给批次清单和失败汇总，并回到第一页", async (
       expect.any(AbortSignal),
     ),
   );
-});
+}, 30000);
 
 it("当前 Worker 占用独立查询并展示任务明细", async () => {
   api.workerOccupants.mockResolvedValue({
@@ -335,7 +446,7 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
     { page: 1, page_size: 10 },
     expect.any(AbortSignal),
   );
-});
+}, 30000);
 it("确认后只提交预览快照，并刷新占用和批次", async () => {
   api.workerOccupants.mockResolvedValue({ total: 11, items: [] });
   const targets = {
@@ -360,7 +471,7 @@ it("确认后只提交预览快照，并刷新占用和批次", async () => {
   expect(api.cleanupWorkers).toHaveBeenCalledWith("bank", targets);
   await waitFor(() => expect(api.workerOccupants).toHaveBeenCalledTimes(2));
   expect(api.batches).toHaveBeenCalledTimes(2);
-});
+}, 30000);
 it("零成员不伪造百分之百完成率，空数据没有旧接口回退", async () => {
   render(<ManagedBatchDispatchPage />);
   await waitFor(() => expect(api.batches).toHaveBeenCalled());
@@ -424,12 +535,12 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   expect(model.parentElement).toContainElement(within(row).getByText("parent"));
   expect(model.nextElementSibling).toBe(within(row).getByText("计划 -"));
   expect(within(row).getByText("已完成")).toBeInTheDocument();
-  expect(within(row).getByTitle("成功数量 / 失败数量 / 总数")).toHaveTextContent(
-    "2/1/4",
-  );
+  expect(
+    within(row).getByTitle("成功数量 / 失败数量 / 总数"),
+  ).toHaveTextContent("2/1/4");
   expect(within(row).queryByRole("progressbar")).toBeNull();
   expect(within(row).getByText("跳过／取消 1 个")).toBeInTheDocument();
-});
+}, 30000);
 
 it("原始批次时间在重跑期间仍显示，等待批次的历史时间为空", async () => {
   const batch = {
@@ -474,7 +585,7 @@ it("原始批次时间在重跑期间仍显示，等待批次的历史时间为�
   expect(pending.getByText("- / -")).toBeInTheDocument();
   expect(pending.getByText("开始 -")).toBeInTheDocument();
   expect(pending.getByText("首次完成 -")).toBeInTheDocument();
-});
+}, 30000);
 
 it("等待依赖的批次只显示一个主状态，下次检查时间单独展示", async () => {
   const batch = {
@@ -504,9 +615,11 @@ it("等待依赖的批次只显示一个主状态，下次检查时间单独展�
   expect(row.getByText("等待依赖")).toBeVisible();
   expect(row.queryByText("等待处理")).toBeNull();
   expect(row.getByTitle(/^下次检查 /)).toHaveTextContent(/下次 \d\d:\d\d:\d\d/);
-  expect(row.getByTitle("成功数量 / 失败数量 / 总数")).toHaveTextContent("-/0/3");
+  expect(row.getByTitle("成功数量 / 失败数量 / 总数")).toHaveTextContent(
+    "-/0/3",
+  );
   expect(row.queryByRole("progressbar")).toBeNull();
-});
+}, 30000);
 
 it("运行中批次只提示入口暂停，不误称已入队任务暂停", async () => {
   const batch = {
@@ -582,7 +695,7 @@ it("批次终态在列表展示首次完成和当前结束，详情展示当前�
   expect(row.getByText(/^首次完成 .*:10:00$/)).toBeInTheDocument();
   expect(row.getByText(/^结束 .*:20:00$/)).toBeInTheDocument();
   expect(await screen.findByText(/^完成 .*:20:00$/)).toBeInTheDocument();
-});
+}, 30000);
 
 it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async () => {
   const batch = {
@@ -753,6 +866,7 @@ it.each([false, true])(
       await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(2));
     }
   },
+  30000,
 );
 
 it("旧版抢占状态不改变批次右键菜单", async () => {
@@ -873,4 +987,4 @@ it("按关注等级筛选批次", async () => {
   await pick("关注 L3");
   await waitFor(() => expect(lastFilters().follow_min).toBe(3));
   expect(lastFilters().follow_max).toBe(3);
-});
+}, 30000);

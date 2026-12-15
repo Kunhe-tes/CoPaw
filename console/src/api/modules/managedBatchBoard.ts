@@ -145,38 +145,88 @@ export interface ManagedBatchMember {
   viewer_heat_score: number | null;
 }
 
+export type ReportPoolReportStatus =
+  | "queued"
+  | "dispatching"
+  | "running"
+  | "success"
+  | "failed"
+  | "skipped";
+
+/** 列表服务端筛选状态：dispatching/running 统一用 in_progress。 */
+export type ReportPoolReportFilterStatus =
+  | "queued"
+  | "in_progress"
+  | "success"
+  | "failed"
+  | "skipped";
+
+export type ReportPoolSortField = "started_at" | "finished_at";
+export type ReportPoolSortOrder = "asc" | "desc";
+
+export interface ReportPoolHistoryItem {
+  report_task_id: number;
+  enqueue_id: number;
+  task_id: string | null;
+  attempt: number;
+  attempt_index: number;
+  retry_kind?: "auto" | "manual" | "rerun" | string | null;
+  status: ReportPoolReportStatus;
+  error_type?: string | null;
+  error_reason: string | null;
+  error_source?: "subtask" | "pool" | null;
+  started_at: string | null;
+  finished_at: string | null;
+  report_url: string | null;
+}
+
 export interface ReportPoolReport {
   report_task_id: number;
+  enqueue_id: number;
+  task_id: string | null;
+  sap_id: string;
+  trace_id: string;
+  job_id: string;
+  main_job_id: string | null;
   custuid: string;
   cust_nm: string | null;
   skill_id: string;
   skill_name?: string | null;
-  status:
-    | "queued"
-    | "dispatching"
-    | "running"
-    | "success"
-    | "failed"
-    | "skipped";
+  job_level: number | null;
+  status: ReportPoolReportStatus;
   attempt: number;
+  attempt_index: number;
   retry_count: number;
-  retryable?: boolean;
+  rerun_count: number;
+  retryable: boolean;
+  rerunnable: boolean;
+  skippable: boolean;
   error_type?: string | null;
   error_reason: string | null;
-  report_url: string | null;
+  error_source?: "subtask" | "pool" | null;
+  enqueue_time: string | null;
+  not_before_at: string | null;
   started_at: string | null;
   finished_at: string | null;
-  history: {
-    attempt: number;
-    status: string;
-    error_reason: string | null;
-    error_type?: string | null;
-    report_url: string | null;
-  }[];
+  report_url: string | null;
+  history: ReportPoolHistoryItem[];
+}
+
+export interface ReportPoolFailureSummary {
+  total: number;
+  types: { type: string | null; label: string; count: number }[];
 }
 
 export interface ReportPoolReportsResponse {
   items: ReportPoolReport[];
+  total: number;
+  page: number;
+  page_size: number;
+  failure_summary: ReportPoolFailureSummary;
+}
+
+export interface ReportPoolReportHistoryResponse {
+  items: ReportPoolHistoryItem[];
 }
 
 export type ReportPoolMemberStatus =
@@ -215,8 +265,11 @@ export interface ReportPoolWorkerOccupant {
   custuid: string;
   cust_name: string | null;
   status: "dispatching" | "running";
-  retry_kind: "auto" | "manual";
+  retry_kind: "auto" | "manual" | "rerun";
   attempt: number;
+  attempt_index?: number;
+  retry_count?: number;
+  job_level?: number | null;
   enqueue_time: string | null;
   not_before_at: string | null;
   started_at: string | null;
@@ -228,6 +281,82 @@ export interface ReportPoolSkillStats {
   success: number;
   failed: number;
   skipped: number;
+}
+export interface ReportPoolJobStat {
+  main_job_id: string;
+  queued: number;
+  in_progress: number;
+  success: number;
+  failed: number;
+  skipped: number;
+}
+export interface ReportPoolSkillStatsResponse {
+  source_id?: string;
+  skill_stats: ReportPoolSkillStats[];
+  skill_names?: Record<string, string>;
+  skills?: string[];
+}
+export interface ReportPoolJobStatsResponse {
+  source_id?: string;
+  job_stats: ReportPoolJobStat[];
+}
+export interface ReportPoolOccupantsResponse {
+  source_id?: string;
+  occupants: ReportPoolWorkerOccupant[];
+  total: number;
+  page: number;
+  page_size: number;
+  skills: string[];
+  skill_names?: Record<string, string>;
+}
+export interface ReportPoolCapacityResponse {
+  source_id?: string;
+  current_capacity: CronDispatchCapacityItem | null;
+  capacity_events: CronDispatchCapacityItem[];
+  capacity_events_total: number;
+  capacity_page: number;
+  capacity_page_size: number;
+}
+export type ReportPoolBatchScope =
+  | {
+      sourceId: string;
+      scope: "member";
+      sapId: string;
+      traceId: string;
+      jobId: string;
+    }
+  | {
+      sourceId: string;
+      scope: "skill";
+      skillId: string;
+      startTime: string;
+      endTime: string;
+    }
+  | {
+      sourceId: string;
+      scope: "job";
+      mainJobId: string;
+      startTime: string;
+      endTime: string;
+    };
+export interface ReportPoolCancelResponse {
+  cancelled: number;
+  skipped: number;
+  reasons: Record<string, number>;
+}
+export interface ReportPoolSkipResponse {
+  skipped: number;
+  reasons: Record<string, number>;
+  queued?: number;
+  cancelled?: number;
+}
+export interface ReportPoolReportQuery {
+  custUid?: string;
+  status?: ReportPoolReportFilterStatus;
+  sortBy?: ReportPoolSortField;
+  sortOrder?: ReportPoolSortOrder;
+  page?: number;
+  pageSize?: number;
 }
 
 export interface ReportPoolSkillTask {
@@ -480,6 +609,8 @@ const WORKER_CLEANUP = "/scheduler/cron/managed-dispatch/workers/cleanup";
 const WORKER_POLICY = "/scheduler/cron/managed-dispatch/workers/policy";
 const WORKER_STRATEGIES = "/scheduler/cron/managed-dispatch/workers/strategies";
 const REPORT_POOL = "/monitor/report-pool/reports";
+const REPORT_POOL_VIEW = "/monitor/cron/managed-dispatch/report-pool";
+const REPORT_POOL_SCHEDULER = "/scheduler/cron/report-pool";
 type WorkerPolicyPool = { provider_id: string; model_id: string };
 const idPath = (id: string) => encodeURIComponent(id);
 const subtaskPath = (target: ManagedSubtaskTarget) =>
@@ -775,17 +906,129 @@ export const managedBatchBoard = {
       jobId: string;
       custUid?: string;
       skillId?: string;
+      status?: ReportPoolReportFilterStatus;
+      sortBy?: ReportPoolSortField;
+      sortOrder?: ReportPoolSortOrder;
+      page?: number;
+      pageSize?: number;
     },
     signal?: AbortSignal,
-  ) => {
-    const params = new URLSearchParams();
-    for (const [name, value] of Object.entries(filters))
-      if (value !== undefined && value !== "") params.set(name, String(value));
-    return request<ReportPoolReportsResponse>(`${REPORT_POOL}?${params}`, {
-      headers: { "X-Source-Id": source },
+  ) =>
+    call<ReportPoolReportsResponse>(
+      source,
+      REPORT_POOL,
+      { ...filters },
       signal,
-    });
-  },
+    ),
+  reportPoolSkillReports: (
+    source: string,
+    filters: {
+      skillId: string;
+      startTime?: string;
+      endTime?: string;
+      custUid?: string;
+      status?: ReportPoolReportFilterStatus;
+      sortBy?: ReportPoolSortField;
+      sortOrder?: ReportPoolSortOrder;
+      page?: number;
+      pageSize?: number;
+    },
+    signal?: AbortSignal,
+  ) =>
+    call<ReportPoolReportsResponse>(
+      source,
+      "/monitor/report-pool/skill-reports",
+      { ...filters },
+      signal,
+    ),
+  reportPoolJobReports: (
+    source: string,
+    filters: {
+      mainJobId: string;
+      startTime?: string;
+      endTime?: string;
+      custUid?: string;
+      status?: ReportPoolReportFilterStatus;
+      sortBy?: ReportPoolSortField;
+      sortOrder?: ReportPoolSortOrder;
+      page?: number;
+      pageSize?: number;
+    },
+    signal?: AbortSignal,
+  ) =>
+    call<ReportPoolReportsResponse>(
+      source,
+      "/monitor/report-pool/job-reports",
+      { ...filters },
+      signal,
+    ),
+  reportPoolReportHistory: (
+    source: string,
+    filters: {
+      sapId: string;
+      traceId: string;
+      jobId: string;
+      custUid: string;
+      skillId: string;
+      attemptIndex?: number;
+    },
+    signal?: AbortSignal,
+  ) =>
+    call<ReportPoolReportHistoryResponse>(
+      source,
+      `${REPORT_POOL}/history`,
+      { ...filters },
+      signal,
+    ),
+  reportPoolSkillStats: (
+    source: string,
+    filters: { start_time?: string; end_time?: string } = {},
+    signal?: AbortSignal,
+  ) =>
+    call<ReportPoolSkillStatsResponse>(
+      source,
+      `${REPORT_POOL_VIEW}/skill-stats`,
+      { ...filters },
+      signal,
+    ),
+  reportPoolJobStats: (
+    source: string,
+    filters: { start_time?: string; end_time?: string } = {},
+    signal?: AbortSignal,
+  ) =>
+    call<ReportPoolJobStatsResponse>(
+      source,
+      `${REPORT_POOL_VIEW}/job-stats`,
+      { ...filters },
+      signal,
+    ),
+  reportPoolOccupants: (
+    source: string,
+    filters: { skillId?: string; page?: number; page_size?: number } = {},
+    signal?: AbortSignal,
+  ) =>
+    call<ReportPoolOccupantsResponse>(
+      source,
+      `${REPORT_POOL_VIEW}/occupants`,
+      { ...filters },
+      signal,
+    ),
+  reportPoolCapacity: (
+    source: string,
+    filters: {
+      start_time?: string;
+      end_time?: string;
+      page?: number;
+      page_size?: number;
+    } = {},
+    signal?: AbortSignal,
+  ) =>
+    call<ReportPoolCapacityResponse>(
+      source,
+      `${REPORT_POOL_VIEW}/capacity`,
+      { ...filters },
+      signal,
+    ),
   reportPoolWorkerHistory: (
     source: string,
     filters: Filters,
@@ -866,6 +1109,7 @@ export const managedBatchBoard = {
       custUid: string;
       skillId: string;
       confirmedReportTaskId?: number;
+      expectedReportTaskId?: number;
     },
   ) =>
     request<ReportPoolRetryResponse>("/scheduler/cron/report-pool/retry", {
@@ -877,6 +1121,56 @@ export const managedBatchBoard = {
       "/scheduler/cron/report-pool/retry-batch",
       {
         method: "POST",
+        body: JSON.stringify(body),
+      },
+    ),
+  rerunReportPool: (
+    source: string,
+    body: {
+      sourceId: string;
+      sapId: string;
+      traceId: string;
+      jobId: string;
+      custUid: string;
+      skillId: string;
+      expectedReportTaskId?: number;
+    },
+  ) =>
+    request<ReportPoolRetryResponse>(`${REPORT_POOL_SCHEDULER}/rerun`, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+      body: JSON.stringify(body),
+    }),
+  rerunReportPoolBatch: (source: string, body: ReportPoolBatchScope) =>
+    request<ReportPoolRetryResponse>(`${REPORT_POOL_SCHEDULER}/rerun-batch`, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+      body: JSON.stringify(body),
+    }),
+  skipReportPoolTask: (
+    source: string,
+    body: { sourceId: string; reportTaskId: number },
+  ) =>
+    request<ReportPoolSkipResponse>(`${REPORT_POOL_SCHEDULER}/tasks/skip`, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+      body: JSON.stringify(body),
+    }),
+  cancelUnfinishedReportPool: (source: string, body: ReportPoolBatchScope) =>
+    request<ReportPoolCancelResponse>(
+      `${REPORT_POOL_SCHEDULER}/cancel-unfinished`,
+      {
+        method: "POST",
+        headers: { "X-Source-Id": source },
+        body: JSON.stringify(body),
+      },
+    ),
+  retryFailedReportPoolBatch: (source: string, body: ReportPoolBatchScope) =>
+    request<ReportPoolRetryResponse>(
+      `${REPORT_POOL_SCHEDULER}/retry-failed-batch`,
+      {
+        method: "POST",
+        headers: { "X-Source-Id": source },
         body: JSON.stringify(body),
       },
     ),

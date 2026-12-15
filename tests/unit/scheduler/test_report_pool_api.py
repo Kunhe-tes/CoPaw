@@ -215,3 +215,363 @@ async def test_batch_retry_uses_the_managed_receipt_and_member_identity(
 
     assert response.queued == 1
     retry.assert_awaited_once_with(db, [member])
+
+
+def _caller(source="SRC", is_manager=True):
+    return SimpleNamespace(source_id=source, is_manager=is_manager)
+
+
+def test_report_pool_scope_request_validates_required_fields_by_scope():
+    from pydantic import ValidationError
+
+    from scheduler.app.models.report_pool import ReportPoolScopeRequest
+
+    member = ReportPoolScopeRequest.model_validate(
+        {
+            "sourceId": "SRC",
+            "scope": "member",
+            "sapId": "SAP1",
+            "traceId": "TR1",
+            "jobId": "JOB1",
+        },
+    )
+    assert (member.sap_id, member.trace_id, member.job_id) == (
+        "SAP1",
+        "TR1",
+        "JOB1",
+    )
+
+    skill = ReportPoolScopeRequest.model_validate(
+        {
+            "sourceId": "SRC",
+            "scope": "skill",
+            "skillId": "SK1",
+            "startTime": "2026-12-15T09:00:00+08:00",
+            "endTime": "2026-12-15T10:00:00+08:00",
+        },
+    )
+    assert skill.skill_id == "SK1"
+    assert skill.start_time.tzinfo is not None
+
+    job = ReportPoolScopeRequest.model_validate(
+        {
+            "sourceId": "SRC",
+            "scope": "job",
+            "mainJobId": "MAIN1",
+            "startTime": "2026-12-15T09:00:00",
+            "endTime": "2026-12-15T10:00:00",
+        },
+    )
+    assert job.main_job_id == "MAIN1"
+
+    for payload in (
+        {
+            "sourceId": "SRC",
+            "scope": "member",
+            "sapId": "SAP1",
+            "traceId": "TR1",
+        },
+        {"sourceId": "SRC", "scope": "skill"},
+        {"sourceId": "SRC", "scope": "job"},
+        {"sourceId": "SRC", "scope": "other"},
+    ):
+        with pytest.raises(ValidationError):
+            ReportPoolScopeRequest.model_validate(payload)
+
+
+def test_task_skip_request_requires_report_task_id():
+    from pydantic import ValidationError
+
+    from scheduler.app.models.report_pool import ReportPoolTaskSkipRequest
+
+    body = ReportPoolTaskSkipRequest.model_validate(
+        {"sourceId": "SRC", "reportTaskId": 123},
+    )
+    assert (body.source_id, body.report_task_id) == ("SRC", 123)
+    for payload in (
+        {"sourceId": "SRC"},
+        {"sourceId": "SRC", "reportTaskId": 0},
+        {"reportTaskId": 123},
+    ):
+        with pytest.raises(ValidationError):
+            ReportPoolTaskSkipRequest.model_validate(payload)
+
+
+@pytest.mark.asyncio
+async def test_rerun_endpoint_enforces_manager_source_and_maps_response(
+    monkeypatch,
+):
+    from scheduler.app.models.report_pool import ReportPoolRerunRequest
+    from scheduler.app.routers import report_pool
+
+    service = AsyncMock(
+        return_value={"queued": 1, "skipped": 0, "reasons": {}},
+    )
+    monkeypatch.setattr(report_pool, "rerun_single", service)
+    body = ReportPoolRerunRequest.model_validate(
+        {
+            "sourceId": "SRC",
+            "sapId": "SAP1",
+            "traceId": "TR1",
+            "jobId": "JOB1",
+            "custUid": "C1",
+            "skillId": "SK1",
+        },
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await report_pool.rerun_report_pool(
+            body,
+            _caller(is_manager=False),
+            object(),
+        )
+    assert (exc.value.status_code, exc.value.detail) == (
+        403,
+        "cron_batch_manager_required",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await report_pool.rerun_report_pool(
+            body,
+            _caller(source="OTHER"),
+            object(),
+        )
+    assert (exc.value.status_code, exc.value.detail) == (
+        403,
+        "report_pool_source_forbidden",
+    )
+    assert service.await_count == 0
+
+    db = object()
+    response = await report_pool.rerun_report_pool(body, _caller(), db)
+
+    assert response.queued == 1
+    service.assert_awaited_once()
+    assert service.await_args.args[0] is db
+    assert service.await_args.args[1] == {
+        "source_id": "SRC",
+        "sap_id": "SAP1",
+        "trace_id": "TR1",
+        "job_id": "JOB1",
+        "custuid": "C1",
+        "skill_id": "SK1",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("endpoint_name", "service_name", "service_result"),
+    [
+        (
+            "rerun_report_pool_batch",
+            "rerun_batch",
+            {
+                "queued": 2,
+                "skipped": 1,
+                "reasons": {"latest_not_completed": 1},
+            },
+        ),
+        (
+            "cancel_unfinished_report_pool",
+            "cancel_unfinished",
+            {
+                "cancelled": 2,
+                "skipped": 1,
+                "reasons": {"in_flight_not_cancellable": 1},
+            },
+        ),
+        (
+            "retry_failed_report_pool_batch",
+            "retry_failed_batch",
+            {
+                "queued": 1,
+                "skipped": 1,
+                "reasons": {"dispatch_outcome_confirmation_required": 1},
+            },
+        ),
+    ],
+)
+async def test_scope_endpoints_enforce_manager_source_and_normalize_time(
+    monkeypatch,
+    endpoint_name,
+    service_name,
+    service_result,
+):
+    from scheduler.app.models.report_pool import ReportPoolScopeRequest
+    from scheduler.app.routers import report_pool
+
+    service = AsyncMock(return_value=service_result)
+    monkeypatch.setattr(report_pool, service_name, service)
+    endpoint = getattr(report_pool, endpoint_name)
+    body = ReportPoolScopeRequest.model_validate(
+        {
+            "sourceId": "SRC",
+            "scope": "skill",
+            "skillId": "SK1",
+            "startTime": "2026-12-14T16:00:00+00:00",
+            "endTime": "2026-12-15T15:59:59+00:00",
+        },
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await endpoint(body, _caller(is_manager=False), object())
+    assert (exc.value.status_code, exc.value.detail) == (
+        403,
+        "cron_batch_manager_required",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await endpoint(body, _caller(source="OTHER"), object())
+    assert (exc.value.status_code, exc.value.detail) == (
+        403,
+        "report_pool_source_forbidden",
+    )
+    assert service.await_count == 0
+
+    db = object()
+    response = await endpoint(body, _caller(), db)
+
+    assert response.model_dump() == service_result
+    scope = service.await_args.args[1]
+    assert service.await_args.args[0] is db
+    assert scope.source_id == "SRC"
+    assert scope.scope == "skill"
+    assert scope.skill_id == "SK1"
+    # UTC 时间统一转为北京时间 naive 后比较。
+    assert scope.start_time == datetime(2026, 12, 15, 0, 0)
+    assert scope.end_time == datetime(2026, 12, 15, 23, 59, 59)
+
+
+@pytest.mark.asyncio
+async def test_scope_endpoints_reject_invalid_time_range(monkeypatch):
+    from scheduler.app.models.report_pool import ReportPoolScopeRequest
+    from scheduler.app.routers import report_pool
+
+    service = AsyncMock()
+    monkeypatch.setattr(report_pool, "rerun_batch", service)
+    monkeypatch.setattr(report_pool, "cancel_unfinished", service)
+    monkeypatch.setattr(report_pool, "retry_failed_batch", service)
+    body = ReportPoolScopeRequest.model_validate(
+        {
+            "sourceId": "SRC",
+            "scope": "job",
+            "mainJobId": "MAIN1",
+            "startTime": "2026-12-15T10:00:00+08:00",
+            "endTime": "2026-12-15T09:00:00+08:00",
+        },
+    )
+
+    for endpoint in (
+        report_pool.rerun_report_pool_batch,
+        report_pool.cancel_unfinished_report_pool,
+        report_pool.retry_failed_report_pool_batch,
+    ):
+        with pytest.raises(HTTPException) as exc:
+            await endpoint(body, _caller(), object())
+        assert (exc.value.status_code, exc.value.detail) == (
+            400,
+            "invalid_cron_time_range",
+        )
+    assert service.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_skip_task_endpoint_enforces_manager_source_and_returns_result(
+    monkeypatch,
+):
+    from scheduler.app.models.report_pool import ReportPoolTaskSkipRequest
+    from scheduler.app.routers import report_pool
+
+    service = AsyncMock(return_value={"skipped": 1, "reasons": {}})
+    monkeypatch.setattr(report_pool, "skip_task", service)
+    body = ReportPoolTaskSkipRequest.model_validate(
+        {"sourceId": "SRC", "reportTaskId": 123},
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await report_pool.skip_report_pool_task(
+            body,
+            _caller(is_manager=False),
+            object(),
+        )
+    assert (exc.value.status_code, exc.value.detail) == (
+        403,
+        "cron_batch_manager_required",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await report_pool.skip_report_pool_task(
+            body,
+            _caller(source="OTHER"),
+            object(),
+        )
+    assert (exc.value.status_code, exc.value.detail) == (
+        403,
+        "report_pool_source_forbidden",
+    )
+    assert service.await_count == 0
+
+    db = object()
+    response = await report_pool.skip_report_pool_task(body, _caller(), db)
+    assert response.skipped == 1
+    service.assert_awaited_once_with(db, "SRC", 123)
+
+
+@pytest.mark.asyncio
+async def test_new_endpoints_map_storage_errors_to_503(monkeypatch):
+    from scheduler.app.models.report_pool import (
+        ReportPoolRerunRequest,
+        ReportPoolScopeRequest,
+        ReportPoolTaskSkipRequest,
+    )
+    from scheduler.app.routers import report_pool
+
+    for name in (
+        "rerun_single",
+        "rerun_batch",
+        "cancel_unfinished",
+        "retry_failed_batch",
+        "skip_task",
+    ):
+        monkeypatch.setattr(
+            report_pool,
+            name,
+            AsyncMock(side_effect=RuntimeError("storage down")),
+        )
+    rerun_body = ReportPoolRerunRequest.model_validate(
+        {
+            "sourceId": "SRC",
+            "sapId": "SAP1",
+            "traceId": "TR1",
+            "jobId": "JOB1",
+            "custUid": "C1",
+            "skillId": "SK1",
+        },
+    )
+    scope_body = ReportPoolScopeRequest.model_validate(
+        {
+            "sourceId": "SRC",
+            "scope": "member",
+            "sapId": "SAP1",
+            "traceId": "TR1",
+            "jobId": "JOB1",
+        },
+    )
+    skip_body = ReportPoolTaskSkipRequest.model_validate(
+        {"sourceId": "SRC", "reportTaskId": 123},
+    )
+
+    checks = [
+        (report_pool.rerun_report_pool, rerun_body),
+        (report_pool.rerun_report_pool_batch, scope_body),
+        (report_pool.skip_report_pool_task, skip_body),
+        (report_pool.cancel_unfinished_report_pool, scope_body),
+        (report_pool.retry_failed_report_pool_batch, scope_body),
+    ]
+    for endpoint, body in checks:
+        with pytest.raises(HTTPException) as exc:
+            await endpoint(body, _caller(), object())
+        assert (exc.value.status_code, exc.value.detail) == (
+            503,
+            "report_pool_storage_unavailable",
+        )

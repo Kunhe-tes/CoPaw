@@ -33,16 +33,28 @@ export function ReportPoolStatus({
     <Tag color={statusColors[status]}>{reportPoolStatusLabels[status]}</Tag>
   );
   if (status !== "failed" || (!errorType && !errorReason)) return tag;
+  const failureText = [
+    errorType ? `失败类型：${errorType}` : "",
+    errorReason ? `失败详情：${errorReason}` : "",
+  ]
+    .filter(Boolean)
+    .join("；");
   return (
     <Tooltip
       title={
         <>
-          {errorType && <div>错误类型：{errorType}</div>}
+          {errorType && <div>失败类型：{errorType}</div>}
           {errorReason && <div>失败详情：{errorReason}</div>}
         </>
       }
+      trigger={["hover", "focus"]}
     >
-      {tag}
+      <span
+        tabIndex={0}
+        aria-label={`${reportPoolStatusLabels[status]}，${failureText}`}
+      >
+        {tag}
+      </span>
     </Tooltip>
   );
 }

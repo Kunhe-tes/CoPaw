@@ -2,9 +2,37 @@
 
 Scheduler 按渠道共享并发额度。同一渠道先派发等级高的任务，同等级按入队时间和任务记录 ID 升序领取。在同一数据库事务内按可用额度批量领取并预占容量，提交后并发调用外部报告生成接口。派发中和执行中的任务都占用额度，派发失败或 Monitor 回填终态后释放额度。
 
-领取到任务后继续下一轮扫描。整轮未领取到任务时等待 1 秒再扫描。过期领取恢复和自动重试扫描仍每 2 秒检查一次。
+领取到任务后继续下一轮扫描。整轮未领取到任务时等待 1 秒再扫描。过期领取恢复和自动重试扫描仍每 2 秒检查一次。领取扫描日志 `report_pool_dispatch_scan` 区分 `result=lease_unavailable|capacity_full|no_due|claimed`；`capacity_full` 表示有到期排队但剩余额度为 0，`no_due` 表示无到期排队，`claimed` 附带 `available/claimed` 数量，不改变任务等级优先级、渠道并发上限与既有等待策略。
 
-自动重试只处理符合条件的 Prompt 类子任务失败。手动重试支持所有失败类型，派发结果未知时需先核实原任务状态，再单条确认重试。
+自动重试只处理符合条件的 Prompt 类子任务失败，且受理结果未知的记录不参与自动重试。每个运行轮次最多自动重试 2 次（轮次内 `retry_kind IN ('auto','rerun')` 的行最多 3 行，含首行）；轮次起点取「谱系内最后一个 `rerun` 行 ID」与「最新 enqueue 的首行 ID」的较大值。手动重试不占自动重试额度，重跑（`rerun`）或外部再次入队开启新一轮。所有重试/重跑行的 `attempt` 取谱系最大 `attempt + 1`；自动/手动重试沿用最新行的 `enqueue_id` 与身份字段，重跑行沿用最新行的 `enqueue_id`、`enqueue_time`、`job_level`、`factory_trace_id`、`bbk`、`cust_name` 等字段。
+
+手动重试支持所有失败类型，派发结果未知时需先核实原任务状态，再单条确认重试（`confirmedReportTaskId`）；`/retry`、`/retry-batch` 保持既有入参与响应并兼容，批量重试目标按完整谱系身份去重。
+
+## 看板管理操作
+
+以下接口位于 `/api/scheduler/cron/report-pool`，均要求 manager 身份（`caller_identity`），且 `caller.source_id` 必须等于请求体 `sourceId`（不一致返回 403 `report_pool_source_forbidden`）。所有写操作在短事务内锁定最新执行行并校验最新状态，部分失败按行计入 `skipped`/`reasons`，单条操作或候选查询遇到存储异常时返回 503 `report_pool_storage_unavailable`。批量操作作用域只由维度与入队时间范围决定，不随列表筛选与分页缩小；时间参数带时区时统一转换为北京时间（UTC+8）naive 后比较，起止倒置返回 400 `invalid_cron_time_range`。
+
+| 接口 | 请求作用域 | 响应 | 行为摘要 |
+| --- | --- | --- | --- |
+| `POST /rerun` | `sourceId/sapId/traceId/jobId/custUid/skillId` | `{queued, skipped, reasons}` | 最新行 `success` 且无在途行时追加 `rerun` 行；不存在 `report_not_found`、在途 `attempt_in_progress`、非完成 `latest_not_completed` |
+| `POST /rerun-batch` | `member`：`sapId+traceId+jobId`；`skill`：`skillId+startTime+endTime`；`job`：`mainJobId+startTime+endTime` | `{queued, skipped, reasons}` | 作用域内每谱系最新报告中 `success` 的追加 `rerun` 行，其余计 `latest_not_completed` |
+| `POST /tasks/skip` | `sourceId/reportTaskId` | `{skipped, reasons}` | 仅当执行行仍为 `queued` 且属于当前渠道时置 `skipped` 并写 `finished_at/updated_at`；否则 `not_found`/`not_queued` |
+| `POST /cancel-unfinished` | 同 `rerun-batch` 的三种 scope | `{cancelled, skipped, reasons}` | 仅 `queued` 置 `skipped`；`dispatching/running` 不撤销，保留原状态并计入 `skipped`、原因 `in_flight_not_cancellable` |
+| `POST /retry-failed-batch` | 同 `rerun-batch` 的三种 scope | `{queued, skipped, reasons}` | 枚举最新失败谱系逐个执行成员级重试规则；受理结果未知计 `dispatch_outcome_confirmation_required`（不自动重放）、在途 `attempt_in_progress`、锁内已非失败 `latest_not_failed` |
+
+技能/主任务范围先在范围内按 `enqueue_time` 过滤执行行，再按谱系取最新行。主任务归属解析与 Monitor 同口径：优先使用已确认批次关系（报告行 → `swe_cron_execution_runs` 完整身份 → `swe_cron_managed_batch_members` → `swe_cron_managed_trigger_receipts`，取回执 `job_id`），其次 `swe_cron_jobs_v2` 在 `(job_id, tenant_id, source_id)` 唯一且由 Scheduler 管理、未删除时取非空 `parent_job_id`，归属缺失或历史任务回退为报告行自身 `job_id`。
+
+详情页发起单条重试或重跑时传入 `expectedReportTaskId`。锁定的最新尝试若与该 ID 不同，返回跳过原因 `report_attempt_changed`，前端刷新后可重新选择。旧调用方仍可省略该字段，派发结果未知的报告仍须传入 `confirmedReportTaskId`。
+
+新版批量操作如果在处理某条报告时遇到存储异常，会停止处理并返回已确认生效的数量。故障行和后续未处理行计入 `skipped`，原因是 `storage_error`，需要刷新核对。候选查询本身失败时仍返回 503。
+
+## 待部署环境验证项（issue 04）
+
+本地单测已覆盖领取扫描的 `lease_unavailable`/`capacity_full`/`no_due`/`claimed` 分支、批量领取与既有等待策略；以下压测项需在部署环境使用持续有到期排队任务的短任务样本验证并回填 issue 04 评论：
+
+- 外部任务完成到报告池终态回填、终态回填到下一条领取的延迟（分钟级/秒级分布），以及占用变化。
+- 积压期间每分钟完成数与补位延迟、吞吐是否改善，批量预占后的补位间隔。
+- 1 秒等待下数据库查询频率与负载是否可接受，并确认仍保留渠道并发上限与任务等级优先级顺序。
 
 已有报告池表可以在部署前手工补充渠道队列索引。
 
