@@ -171,6 +171,118 @@ describe("aggregateMessageFlow", () => {
     expect(model?.exceptionTargetSpanId).toBe("request-1");
   });
 
+  it("does not attach spanless exceptions to approvals or clear an existing target", () => {
+    const steps = aggregateMessageFlow(
+      [
+        span({
+          span_id: "failed-model",
+          status: "failed",
+          error_type: "provider_error",
+        }),
+      ],
+      [
+        event({
+          event_id: "approval-blocked",
+          event_name: "approval.blocked",
+          approval_request_id: "approval-id",
+        }),
+        event({
+          event_id: "spanless-error",
+          event_name: "span.event",
+          metadata: { event_type: "model.error" },
+        }),
+        event({
+          event_id: "model-error",
+          event_name: "span.event",
+          span_id: "failed-model",
+          metadata: { event_type: "model.error" },
+        }),
+      ],
+    );
+
+    const approval = steps.find(({ kind }) => kind === "approval");
+    const model = steps.find(({ key }) => key === "span:failed-model");
+    const spanlessError = steps.find(
+      ({ key }) => key === "event:spanless-error",
+    );
+    expect(approval?.events.map(({ event_id }) => event_id)).toEqual([
+      "approval-blocked",
+    ]);
+    expect(spanlessError?.kind).toBe("exception");
+    expect(model?.exceptionTargetSpanId).toBe("failed-model");
+    expect(model?.events.map(({ event_id }) => event_id)).toEqual([
+      "model-error",
+    ]);
+  });
+
+  it("targets failed model attempts and subagents for waterfall navigation", () => {
+    const steps = aggregateMessageFlow(
+      [
+        span({ span_id: "model", status: "completed" }),
+        span({
+          span_id: "failed-request",
+          operation: "request_attempt",
+          parent_span_id: "model",
+          status: "failed",
+          has_error: true,
+        }),
+        span({
+          span_id: "failed-subagent",
+          span_type: "SubAgent",
+          operation: "run",
+          status: "failed",
+          has_error: true,
+        }),
+      ],
+      [],
+    );
+
+    expect(
+      steps.find(({ key }) => key === "span:model")?.exceptionTargetSpanId,
+    ).toBe("failed-request");
+    expect(
+      steps.find(({ key }) => key === "span:failed-subagent")
+        ?.exceptionTargetSpanId,
+    ).toBe("failed-subagent");
+  });
+
+  it("retains subagent relation events on their source step", () => {
+    const steps = aggregateMessageFlow(
+      [
+        span({
+          span_id: "starting-tool",
+          span_type: "Tool",
+          operation: "execute",
+          tool_key: "start_subagent",
+        }),
+        span({
+          span_id: "subagent",
+          span_type: "SubAgent",
+          operation: "run",
+        }),
+      ],
+      [
+        event({
+          event_id: "subagent-link",
+          event_name: "span.event",
+          span_id: "starting-tool",
+          metadata: {
+            event_type: "link.added",
+            links: [
+              { relation_type: "starts_subagent", obs_span_id: "subagent" },
+            ],
+          },
+        }),
+      ],
+    );
+
+    expect(
+      steps
+        .find(({ key }) => key === "span:starting-tool")
+        ?.events.map(({ event_id }) => event_id),
+    ).toEqual(["subagent-link"]);
+  });
+
   it("uses stable IDs to merge overlapping span and event pages", () => {
     expect(
       mergeSpanPages(

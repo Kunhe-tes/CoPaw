@@ -187,6 +187,7 @@ export function aggregateMessageFlow(
     const detailSpans = (requestsByParent.get(span.span_id) || []).sort(
       compareAttempts,
     );
+    const failedRequest = [...detailSpans].reverse().find(isFailedSpan);
     return {
       key: `span:${span.span_id}`,
       kind: "model",
@@ -194,6 +195,11 @@ export function aggregateMessageFlow(
       detailSpans,
       events: [],
       at: span.started_at,
+      ...(failedRequest
+        ? { exceptionTargetSpanId: failedRequest.span_id }
+        : isFailedSpan(span)
+        ? { exceptionTargetSpanId: span.span_id }
+        : {}),
       ...(detailSpans.length ? { attemptCount: detailSpans.length } : {}),
     };
   });
@@ -214,6 +220,9 @@ export function aggregateMessageFlow(
         events: [],
         at: request.started_at,
         attemptCount: 1,
+        ...(isFailedSpan(request)
+          ? { exceptionTargetSpanId: request.span_id }
+          : {}),
       });
     });
 
@@ -242,6 +251,9 @@ export function aggregateMessageFlow(
           detailSpans: [],
           events: [],
           at: span.started_at,
+          ...(isFailedSpan(span)
+            ? { exceptionTargetSpanId: span.span_id }
+            : {}),
         });
         return;
       }
@@ -280,27 +292,43 @@ export function aggregateMessageFlow(
   });
   steps.push(...approvals.values());
 
-  scopedEvents.filter(isExceptionEvent).forEach((event) => {
-    const owner = steps.find(
-      (step) => step.primarySpan?.span_id === event.span_id,
+  const stepForSpan = (spanId: string | null | undefined) => {
+    if (!spanId) return undefined;
+    return steps.find(
+      (step) =>
+        step.primarySpan?.span_id === spanId ||
+        step.detailSpans.some((span) => span.span_id === spanId),
     );
-    if (owner) {
-      owner.events.push(event);
-      owner.exceptionTargetSpanId = linkedSpanId(event.metadata?.links);
-      return;
-    }
-    steps.push({
-      key: `event:${event.event_id}`,
-      kind: "exception",
-      primarySpan: null,
-      detailSpans: [],
-      events: [event],
-      at: event.occurred_at,
-      ...(linkedSpanId(event.metadata?.links)
-        ? { exceptionTargetSpanId: linkedSpanId(event.metadata?.links) }
-        : {}),
+  };
+
+  scopedEvents
+    .filter((event) => eventType(event) === "link.added")
+    .forEach((event) => {
+      stepForSpan(event.span_id)?.events.push(event);
     });
-  });
+
+  scopedEvents
+    .filter((event) => isExceptionEvent(event) && !isApprovalEvent(event))
+    .forEach((event) => {
+      const owner = stepForSpan(event.span_id);
+      if (owner) {
+        owner.events.push(event);
+        owner.exceptionTargetSpanId =
+          linkedSpanId(event.metadata?.links) || owner.exceptionTargetSpanId;
+        return;
+      }
+      steps.push({
+        key: `event:${event.event_id}`,
+        kind: "exception",
+        primarySpan: null,
+        detailSpans: [],
+        events: [event],
+        at: event.occurred_at,
+        ...(linkedSpanId(event.metadata?.links)
+          ? { exceptionTargetSpanId: linkedSpanId(event.metadata?.links) }
+          : {}),
+      });
+    });
 
   return steps.sort(compareRows);
 }
