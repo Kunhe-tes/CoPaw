@@ -227,11 +227,19 @@ export default function ModelIO({
   spanId,
   sourceKey,
   summary,
+  active,
+  refreshKey,
+  structured,
+  showBothDirections,
 }: {
   runId: string;
   spanId: string;
   sourceKey: string;
   summary?: React.ComponentProps<typeof SnapshotViewer>["summary"];
+  active?: boolean;
+  refreshKey?: number;
+  structured?: boolean;
+  showBothDirections?: boolean;
 }) {
   const endpoint = `/agent-observability/runs/${encodeURIComponent(
     runId,
@@ -242,6 +250,11 @@ export default function ModelIO({
       endpoint={endpoint}
       kind="模型"
       summary={summary}
+      active={active}
+      refreshKey={refreshKey}
+      cacheScope={sourceKey}
+      structured={structured}
+      showBothDirections={showBothDirections}
     >
       {(value, direction) => {
         const payload = asRecord(value);

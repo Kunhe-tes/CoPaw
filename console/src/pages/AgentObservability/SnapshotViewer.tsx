@@ -14,6 +14,7 @@ import { copyToClipboard } from "@/utils/clipboard";
 import styles from "./snapshotViewer.module.less";
 
 export type Direction = "input" | "output";
+const allDirections: Direction[] = ["input", "output"];
 type Summary = { label: string; value: string | number }[];
 
 type Result = {
@@ -22,6 +23,21 @@ type Result = {
   capture?: string;
   payload?: Record<string, unknown>;
 };
+
+const inFlightRequests = new Map<string, Promise<Result>>();
+
+function requestSnapshot(key: string, url: string) {
+  const existing = inFlightRequests.get(key);
+  if (existing) return existing;
+  const pending = Promise.resolve()
+    .then(() => request<Result>(url))
+    .catch(() => ({ status: "unavailable" }));
+  inFlightRequests.set(key, pending);
+  void pending.finally(() => {
+    if (inFlightRequests.get(key) === pending) inFlightRequests.delete(key);
+  });
+  return pending;
+}
 
 const reasons: Record<string, string> = {
   write_pending: "正文仍在等待写入",
@@ -97,40 +113,71 @@ export default function SnapshotViewer({
   endpoint,
   kind,
   summary = [],
+  active: enabled = true,
+  refreshKey = 0,
+  cacheScope = "",
+  structured = false,
+  showBothDirections = false,
   children,
 }: {
   endpoint: string;
   kind: "模型" | "工具";
   summary?: Summary;
+  active?: boolean;
+  refreshKey?: number;
+  cacheScope?: string;
+  structured?: boolean;
+  showBothDirections?: boolean;
   children: (value: unknown, direction: Direction) => ReactNode;
 }) {
   const [direction, setDirection] = useState<Direction>("input");
-  const raw = true;
+  const snapshotDirections = showBothDirections ? allDirections : [direction];
+  const [raw, setRaw] = useState(!structured);
   const [wrap, setWrap] = useState(true);
   const [expanded, setExpanded] = useState(false);
-  const [retry, setRetry] = useState(0);
-  const url = `${endpoint}?direction=${direction}`;
-  const [loaded, setLoaded] = useState<{
-    url: string;
-    retry: number;
-    result: Result;
-  }>();
-  const result =
-    loaded?.url === url && loaded.retry === retry ? loaded.result : undefined;
+  const [retries, setRetries] = useState<Record<Direction, number>>({
+    input: 0,
+    output: 0,
+  });
+  const [loaded, setLoaded] = useState<
+    Partial<
+      Record<Direction, { retry: number; refreshKey: number; result: Result }>
+    >
+  >({});
   useEffect(() => {
-    let active = true;
-    request<Result>(url)
-      .then(
-        (value) => value,
-        () => ({ status: "unavailable" }),
-      )
-      .then((result) => {
-        if (active) setLoaded({ url, retry, result });
+    if (!enabled) return;
+    let mounted = true;
+    const directionsToLoad = showBothDirections ? allDirections : [direction];
+    directionsToLoad.forEach((target) => {
+      const retry = retries[target];
+      const targetLoad = loaded[target];
+      if (targetLoad?.retry === retry && targetLoad.refreshKey === refreshKey) {
+        return;
+      }
+      const url = `${endpoint}?direction=${target}`;
+      const requestKey = JSON.stringify([cacheScope, url, retry, refreshKey]);
+      void requestSnapshot(requestKey, url).then((result) => {
+        if (mounted) {
+          setLoaded((current) => ({
+            ...current,
+            [target]: { retry, refreshKey, result },
+          }));
+        }
       });
+    });
     return () => {
-      active = false;
+      mounted = false;
     };
-  }, [url, retry]);
+  }, [
+    cacheScope,
+    direction,
+    enabled,
+    endpoint,
+    loaded,
+    refreshKey,
+    retries,
+    showBothDirections,
+  ]);
 
   const [container] = useState(() => document.createElement("div"));
   const body = useRef<HTMLDivElement>(null);
@@ -170,7 +217,33 @@ export default function SnapshotViewer({
     return () => document.removeEventListener("keydown", closeReader, true);
   }, [expanded, changeSize]);
 
-  const value = kind === "工具" ? result?.payload?.payload : result?.payload;
+  const resultFor = (target: Direction) => {
+    const targetLoad = loaded[target];
+    return targetLoad?.retry === retries[target] &&
+      targetLoad.refreshKey === refreshKey
+      ? targetLoad.result
+      : undefined;
+  };
+  const valueFor = (target: Direction) => {
+    const result = resultFor(target);
+    return kind === "工具" ? result?.payload?.payload : result?.payload;
+  };
+  const [copyFeedback, setCopyFeedback] = useState<
+    Partial<Record<Direction, string>>
+  >({});
+  const copyDirection = async (target: Direction) => {
+    const value = valueFor(target);
+    const text = JSON.stringify(value, null, 2);
+    try {
+      const copied = text ? await copyToClipboard(text) : false;
+      setCopyFeedback((current) => ({
+        ...current,
+        [target]: copied ? "已复制正文" : "复制失败",
+      }));
+    } catch {
+      setCopyFeedback((current) => ({ ...current, [target]: "复制失败" }));
+    }
+  };
   const title = `${kind}输入输出`;
   const content = (
     <section className={styles.viewer} aria-label={title}>
@@ -185,18 +258,45 @@ export default function SnapshotViewer({
         </div>
       )}
       <div className={styles.toolbar}>
-        <div className={styles.segment} role="group" aria-label="快照方向">
-          {(["input", "output"] as const).map((option) => (
-            <button
-              key={option}
-              type="button"
-              aria-pressed={direction === option}
-              onClick={() => setDirection(option)}
-            >
-              {option === "input" ? "输入" : "输出"}
-            </button>
-          ))}
-        </div>
+        {!showBothDirections && (
+          <div className={styles.segment} role="group" aria-label="快照方向">
+            {(["input", "output"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                aria-pressed={direction === option}
+                onClick={() => setDirection(option)}
+              >
+                {option === "input" ? "输入" : "输出"}
+              </button>
+            ))}
+          </div>
+        )}
+        {structured &&
+          snapshotDirections.some(
+            (target) => resultFor(target)?.status === "available",
+          ) && (
+            <>
+              {!raw && !showBothDirections && (
+                <Button
+                  size="small"
+                  icon={<Copy size={14} />}
+                  onClick={() => void copyDirection(direction)}
+                >
+                  复制
+                </Button>
+              )}
+              {!showBothDirections && copyFeedback[direction] && (
+                <span role="status">{copyFeedback[direction]}</span>
+              )}
+              <Button
+                size="small"
+                onClick={() => setRaw((current) => !current)}
+              >
+                {raw ? "可视化" : "查看原始数据"}
+              </Button>
+            </>
+          )}
         {!expanded && (
           <Button
             ref={expandButton}
@@ -210,46 +310,87 @@ export default function SnapshotViewer({
       </div>
       <div
         ref={body}
-        className={styles.body}
+        className={`${styles.body} ${
+          showBothDirections ? styles.bothDirections : ""
+        }`}
         data-expanded={expanded}
         tabIndex={0}
         role="region"
         aria-label="快照正文"
       >
-        {!result ? (
-          <div className={styles.state} role="status">
-            <Spin size="small" /> 正在加载{kind}
-            {direction === "input" ? "输入" : "输出"}
-          </div>
-        ) : result.status !== "available" ? (
-          <div className={styles.state} role="status">
-            {statusText(result)}
-            {(result.status === "unavailable" ||
-              result.status === "pending") && (
-              <Button size="small" onClick={() => setRetry((n) => n + 1)}>
-                {result.status === "pending" ? "刷新" : "重试"}
-              </Button>
-            )}
-          </div>
-        ) : (
-          <>
-            {kind === "模型" && result.payload?.completeness === "partial" && (
-              <p className={styles.notice} role="status">
-                部分输出
-              </p>
-            )}
-            {raw ? (
-              <RawSnapshot
-                key={url}
-                value={value}
-                wrap={wrap}
-                onWrap={setWrap}
-              />
-            ) : (
-              children(value, direction)
-            )}
-          </>
-        )}
+        {snapshotDirections.map((target) => {
+          const result = resultFor(target);
+          const value = valueFor(target);
+          const url = `${endpoint}?direction=${target}`;
+          return (
+            <div key={target} className={styles.directionPanel}>
+              {showBothDirections && (
+                <h4>
+                  {kind}
+                  {target === "input" ? "输入" : "输出"}
+                </h4>
+              )}
+              {!result ? (
+                <div className={styles.state} role="status">
+                  <Spin size="small" /> 正在加载{kind}
+                  {target === "input" ? "输入" : "输出"}
+                </div>
+              ) : result.status !== "available" ? (
+                <div className={styles.state} role="status">
+                  {statusText(result)}
+                  {(result.status === "unavailable" ||
+                    result.status === "pending") && (
+                    <Button
+                      size="small"
+                      onClick={() =>
+                        setRetries((current) => ({
+                          ...current,
+                          [target]: current[target] + 1,
+                        }))
+                      }
+                    >
+                      {result.status === "pending" ? "刷新" : "重试"}
+                    </Button>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {kind === "模型" &&
+                    target === "output" &&
+                    result.payload?.completeness === "partial" && (
+                      <p className={styles.notice} role="status">
+                        部分输出
+                      </p>
+                    )}
+                  {structured && showBothDirections && !raw && (
+                    <div className={styles.toolbar}>
+                      <Button
+                        size="small"
+                        icon={<Copy size={14} />}
+                        onClick={() => void copyDirection(target)}
+                      >
+                        复制
+                      </Button>
+                      {copyFeedback[target] && (
+                        <span role="status">{copyFeedback[target]}</span>
+                      )}
+                    </div>
+                  )}
+                  {raw ? (
+                    <RawSnapshot
+                      key={url}
+                      value={value}
+                      wrap={wrap}
+                      onWrap={setWrap}
+                    />
+                  ) : (
+                    children(value, target)
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })}
       </div>
     </section>
   );
