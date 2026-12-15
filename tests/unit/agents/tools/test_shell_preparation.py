@@ -379,7 +379,7 @@ async def test_opencli_refresh_mirrors_before_foreground_or_background_launch(
     from datetime import timedelta
     from unittest.mock import AsyncMock
     from swe.agents.tools import shell, background_process
-    from swe.app.crons import auth_state, auth_mirror
+    from swe.app.crons import auth_state, auth_storage
 
     tenant_dir = shell_roots / "alice"
     tenant_dir.mkdir()
@@ -390,25 +390,42 @@ async def test_opencli_refresh_mirrors_before_foreground_or_background_launch(
         lambda _: secret_dir,
     )
     monkeypatch.setattr(auth_state, "get_auth_token", lambda _: "new-token")
-    await auth_state.save_cron_auth_state(
-        auth_state.CronAuthState(
-            user_info={"id": "alice"},
-            user_info_expires_at=auth_state.utc_now() + timedelta(days=1),
-            cookie_header="identity=alice",
-        ),
-        tenant_id="alice",
+    initial_state = auth_state.CronAuthState(
+        user_info={"id": "alice"},
+        user_info_expires_at=auth_state.utc_now() + timedelta(days=1),
+        cookie_header="identity=alice",
     )
-    repository = SimpleNamespace(upsert=AsyncMock(), delete=AsyncMock())
-    auth_mirror.set_cron_auth_repository(repository)
-    commands = []
-    loop_thread = threading.get_ident()
+    stored = {"alice": initial_state}
 
-    async def record_mirror(scope, state):
+    async def get_state(scope):
+        state = stored.get(scope)
+        if state is None:
+            return None
+        row = state.model_dump()
+        import json
+
+        row["user_info"] = json.dumps(state.user_info)
+        return row
+
+    async def upsert_state(scope, state):
         assert threading.get_ident() == loop_thread
         assert scope == "alice"
         assert state.auth_token == "new-token"
+        stored[scope] = state.model_copy(deep=True)
 
-    repository.upsert.side_effect = record_mirror
+    repository = SimpleNamespace(
+        get=AsyncMock(side_effect=get_state),
+        upsert=AsyncMock(side_effect=upsert_state),
+        delete=AsyncMock(),
+    )
+    from swe.app.crons.auth_repository import CronAuthRepository
+
+    repository.state_from_row = CronAuthRepository.state_from_row
+    auth_storage.set_cron_auth_repository(repository)
+    commands = []
+    loop_thread = threading.get_ident()
+
+    repository.upsert.side_effect = upsert_state
 
     def launched(command):
         repository.upsert.assert_awaited_once()
@@ -447,7 +464,7 @@ async def test_opencli_refresh_mirrors_before_foreground_or_background_launch(
             )
             await execute("opencli apps list", cwd=str(tenant_dir))
     finally:
-        auth_mirror.set_cron_auth_repository(None)
+        auth_storage.set_cron_auth_repository(None)
     assert commands == [
         [
             "opencli",

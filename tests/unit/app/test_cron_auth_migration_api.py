@@ -161,7 +161,7 @@ async def test_shutdown_closes_runner_before_cleanup_failure_and_clears_mirror(
     monkeypatch,
 ):
     app_module = importlib.import_module("swe.app._app")
-    mirror = importlib.import_module("swe.app.crons.auth_mirror")
+    mirror = importlib.import_module("swe.app.crons.auth_storage")
     events = []
 
     class Runner:

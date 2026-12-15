@@ -40,6 +40,14 @@ from swe.providers.models import ModelSlotConfig
 from swe.tracing.models import TraceStatus
 
 
+@pytest.fixture(autouse=True)
+def _bind_empty_cron_auth_database(monkeypatch):
+    from swe.app.crons import auth_storage
+
+    repository = SimpleNamespace(get=AsyncMock(return_value=None))
+    monkeypatch.setattr(auth_storage, "_repository", repository)
+
+
 class _Repo:
     def __init__(self, job: CronJobSpec) -> None:
         self._job = job
