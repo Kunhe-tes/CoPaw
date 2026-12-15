@@ -16,7 +16,30 @@ const api = vi.hoisted(() => ({
   dependencies: vi.fn(),
   attemptSubtasks: vi.fn(),
   reportPoolStatuses: vi.fn().mockResolvedValue({ items: [] }),
-  reportPoolReports: vi.fn().mockResolvedValue({ items: [] }),
+  reportPoolReports: vi.fn().mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    failure_summary: { total: 0, types: [] },
+  }),
+  reportPoolReportHistory: vi.fn().mockResolvedValue({ items: [] }),
+  retryReportPool: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
+  rerunReportPool: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
+  skipReportPoolTask: vi.fn().mockResolvedValue({ skipped: 1, reasons: {} }),
+  retryFailedReportPoolBatch: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
+  rerunReportPoolBatch: vi
+    .fn()
+    .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
+  cancelUnfinishedReportPool: vi
+    .fn()
+    .mockResolvedValue({ cancelled: 1, skipped: 0, reasons: {} }),
   retryReportPoolBatch: vi
     .fn()
     .mockResolvedValue({ queued: 1, skipped: 0, reasons: {} }),
@@ -128,7 +151,7 @@ it("当前批次可按异步子任务状态查询成员", async () => {
   );
 });
 
-it("按当前成员页展示个人报告状态", async () => {
+it("RMASSIST 将客户列表和个人报告状态展示在同一列", async () => {
   const batch = {
     batch_id: "report-batch",
     job_id: "parent",
@@ -147,6 +170,7 @@ it("按当前成员页展示个人报告状态", async () => {
         trace_id: "TRACE1",
         job_name: "客户经营任务",
         status: "success",
+        settled_status: "success",
         business_attempt: 1,
         dispatch_priority: {},
       },
@@ -160,9 +184,116 @@ it("按当前成员页展示个人报告状态", async () => {
       { sapId: "SAP1", traceId: "TRACE1", jobId: "JOB1", status: "failed" },
     ],
   });
+  api.reportPoolReports.mockResolvedValueOnce({
+    items: [
+      {
+        report_task_id: 1,
+        enqueue_id: 12,
+        task_id: "sub-1",
+        sap_id: "SAP1",
+        trace_id: "TRACE1",
+        job_id: "JOB1",
+        main_job_id: "parent",
+        custuid: "CUSTOMER-1",
+        cust_nm: "隐藏客户名",
+        skill_id: "SKILL-1",
+        skill_name: "财富周报",
+        job_level: 3,
+        status: "failed",
+        attempt: 2,
+        attempt_index: 2,
+        retry_count: 1,
+        rerun_count: 0,
+        retryable: true,
+        rerunnable: false,
+        skippable: false,
+        error_type: "Prompt",
+        error_reason: "最新失败",
+        error_source: "subtask",
+        enqueue_time: "2026-12-15 10:00:00",
+        not_before_at: null,
+        started_at: "2026-12-15 10:01:00",
+        finished_at: "2026-12-15 10:02:00",
+        report_url: null,
+        history: [
+          {
+            report_task_id: 1,
+            enqueue_id: 12,
+            task_id: "sub-1",
+            attempt: 2,
+            attempt_index: 2,
+            retry_kind: "auto",
+            status: "failed",
+            error_type: "Prompt",
+            error_reason: "最新失败",
+            error_source: "subtask",
+            started_at: "2026-12-15 10:01:00",
+            finished_at: "2026-12-15 10:02:00",
+            report_url: null,
+          },
+          {
+            report_task_id: 0,
+            enqueue_id: 12,
+            task_id: "sub-0",
+            attempt: 1,
+            attempt_index: 1,
+            retry_kind: null,
+            status: "failed",
+            error_type: "Prompt",
+            error_reason: "首次失败",
+            error_source: "subtask",
+            started_at: "2026-12-15 10:00:00",
+            finished_at: "2026-12-15 10:00:10",
+            report_url: null,
+          },
+        ],
+      },
+    ],
+    total: 1,
+    page: 1,
+    page_size: 20,
+    failure_summary: {
+      total: 1,
+      types: [{ type: "Prompt", label: "Prompt", count: 1 }],
+    },
+  });
+  api.reportPoolReportHistory.mockResolvedValue({
+    items: [
+      {
+        report_task_id: 1,
+        enqueue_id: 12,
+        task_id: "sub-1",
+        attempt: 2,
+        attempt_index: 2,
+        retry_kind: "auto",
+        status: "failed",
+        error_type: "Prompt",
+        error_reason: "最新失败",
+        error_source: "subtask",
+        started_at: "2026-12-15 10:01:00",
+        finished_at: "2026-12-15 10:02:00",
+        report_url: null,
+      },
+      {
+        report_task_id: 0,
+        enqueue_id: 12,
+        task_id: "sub-0",
+        attempt: 1,
+        attempt_index: 1,
+        retry_kind: null,
+        status: "failed",
+        error_type: "Prompt",
+        error_reason: "首次失败",
+        error_source: "subtask",
+        started_at: "2026-12-15 10:00:00",
+        finished_at: "2026-12-15 10:00:10",
+        report_url: null,
+      },
+    ],
+  });
   render(
     <BatchDetail
-      source="bank"
+      source="RMASSIST"
       actor="manager"
       batch={batch}
       refresh={0}
@@ -171,20 +302,58 @@ it("按当前成员页展示个人报告状态", async () => {
   );
   const reportTag = await screen.findByRole(
     "button",
-    { name: "个人报告详情：有失败" },
+    { name: "个人报告详情：个人报告失败" },
     { timeout: 5000 },
   );
+  expect(screen.queryByRole("button", { name: "详情" })).toBeNull();
+  const statusCell = within(reportTag.closest("td")!);
+  expect(statusCell.getByText("客户列表成功")).toHaveClass("ant-tag-success");
   expect(
-    screen.queryByRole("button", { name: "详情" }),
-  ).toBeNull();
+    statusCell.getByRole("button", { name: "查看成员 SAP1 的客户列表" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "个人报告" })).toBeNull();
   fireEvent.click(reportTag);
   expect(await screen.findByText("个人报告 · SAP1")).toBeInTheDocument();
+  const row = (await screen.findByText("CUSTOMER-1")).closest("tr")!;
+  expect(screen.queryByText("隐藏客户名")).toBeNull();
+  expect(screen.getByText("失败类型：Prompt 1")).toBeInTheDocument();
+  expect(api.reportPoolReports).toHaveBeenCalledWith(
+    "RMASSIST",
+    expect.objectContaining({
+      sapId: "SAP1",
+      traceId: "TRACE1",
+      jobId: "JOB1",
+      sortBy: "finished_at",
+      sortOrder: "desc",
+      page: 1,
+      pageSize: 20,
+    }),
+    expect.any(AbortSignal),
+  );
+  fireEvent.click(
+    within(row).getByRole("button", { name: "查看历史（重试 1 次）" }),
+  );
+  expect(
+    await screen.findByText("历史请求记录 · CUSTOMER-1"),
+  ).toBeInTheDocument();
+  expect(await screen.findByText("首次失败")).toBeInTheDocument();
+  expect(api.reportPoolReportHistory).toHaveBeenCalledWith(
+    "RMASSIST",
+    {
+      sapId: "SAP1",
+      traceId: "TRACE1",
+      jobId: "JOB1",
+      custUid: "CUSTOMER-1",
+      skillId: "SKILL-1",
+    },
+    expect.any(AbortSignal),
+  );
   expect(api.reportPoolStatuses).toHaveBeenCalledWith(
-    "bank",
+    "RMASSIST",
     [{ sapId: "SAP1", traceId: "TRACE1", jobId: "JOB1" }],
     expect.any(AbortSignal),
   );
-});
+}, 20000);
 
 it("批次详情把整批失败报告提交给报告池", async () => {
   const batch = {
@@ -462,6 +631,7 @@ it("异步子任务失败单独显示红色标签，不把主执行成功当作�
         member_order: 0,
         job_id: "child",
         job_name: "异步报告",
+        trace_id: "TRACE2",
         member_role: "child",
         business_attempt: 1,
         status: "success",
@@ -482,6 +652,7 @@ it("异步子任务失败单独显示红色标签，不把主执行成功当作�
   );
   expect(await screen.findByText("子任务失败")).toHaveClass("ant-tag-error");
   expect(screen.getByText("主执行成功")).toHaveClass("ant-tag-success");
+  expect(api.reportPoolStatuses).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -608,14 +779,16 @@ it("父任务模型和错误说明沿用旧版展示，不展示Owner或优先JS
   expect(
     screen.getByRole("button", { name: "重试次数 2，查看尝试历史" }),
   ).toBeInTheDocument();
-  expect(screen.getByText("Network,Prompt")).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "子任务错误" })).toBeNull();
   expect(screen.getByText("子任务 -")).toBeInTheDocument();
   expect(screen.queryByText(/次投递|业务尝试/)).toBeNull();
   expect(
     screen.getByText("frozen-provider / frozen-model"),
   ).toBeInTheDocument();
   expect(screen.queryByText(/Owner/)).toBeNull();
-  expect(screen.getByText("子任务执行失败: 报告生成失败")).toBeInTheDocument();
+  expect(
+    screen.getByText("子任务执行失败: 报告生成失败").closest("td"),
+  ).toContainElement(screen.getByText("子任务：Network,Prompt"));
   expect(screen.queryByText(/\{"basis"/)).toBeNull();
   fireEvent.mouseOver(screen.getByLabelText("批内顺位 1，查看优先详情"));
   expect(
@@ -634,7 +807,7 @@ it.each(["completed", "failed"])(
       status: "running",
     } as ManagedBatch;
     api.detail.mockResolvedValue({
-      batch: { ...batch, status },
+      batch: { ...batch, status, finished_at: "2026-12-15 09:00:00" },
       members: [],
       member_total: 0,
       events: [],
@@ -649,7 +822,10 @@ it.each(["completed", "failed"])(
         onQueued={() => {}}
       />,
     );
-    await screen.findByText(status === "completed" ? "已完成" : "失败");
+    await screen.findByText("完成 2026-12-15 09:00:00");
+    expect(
+      screen.queryByText(status === "completed" ? "已完成" : "失败"),
+    ).toBeNull();
     expect(
       screen.queryByRole("button", { name: "暂停本批" }),
     ).not.toBeInTheDocument();

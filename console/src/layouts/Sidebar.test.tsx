@@ -85,6 +85,7 @@ const expandedLabels = [
   "专家社区",
   "nav.cronJobs",
   "定时任务（新）",
+  "任务依赖管理",
   "nav.channels",
   "nav.agentConfig",
   "nav.tools",
@@ -101,8 +102,7 @@ const expandedLabels = [
   "Agent 可观测",
   "运营看板",
   "质量工程看板",
-  "批调度监控",
-  "批调度看板（新）",
+  "批调度看板",
   "定时任务追踪",
   "Claw技能运行看板",
   "Messages",
@@ -116,8 +116,7 @@ const conditionalLabels = new Set([
   "系统自检",
   "Agent 可观测",
   "质量工程看板",
-  "批调度监控",
-  "批调度看板（新）",
+  "批调度看板",
   "定时任务追踪",
   "Claw技能运行看板",
   "异步任务中心",
@@ -131,8 +130,7 @@ const managementLabels = [
 ];
 const governanceLabels = [
   "质量工程看板",
-  "批调度监控",
-  "批调度看板（新）",
+  "批调度看板",
   "定时任务追踪",
 ];
 const clawLabels = ["Claw技能运行看板"];
@@ -335,7 +333,8 @@ describe("Sidebar merged cron tracking navigation", () => {
       </MemoryRouter>,
     );
     const tracking = screen.queryByText("定时任务追踪");
-    const batch = screen.queryByText("批调度看板（新）");
+    const batch = screen.queryByText("批调度看板");
+    expect(screen.queryByText("批调度监控")).not.toBeInTheDocument();
     if (!scope.visible) {
       expect(tracking).not.toBeInTheDocument();
       expect(batch).not.toBeInTheDocument();
@@ -343,6 +342,10 @@ describe("Sidebar merged cron tracking navigation", () => {
     }
     expect(tracking).toBeInTheDocument();
     expect(batch).toBeInTheDocument();
+    fireEvent.click(batch!);
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      "/monitor/cron-batch-dispatch-new",
+    );
     fireEvent.click(tracking!);
     expect(screen.getByTestId("location")).toHaveTextContent(
       "/monitor/cron-task-tracking",
