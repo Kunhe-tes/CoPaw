@@ -8,6 +8,7 @@ import base64
 import hashlib
 import json
 import math
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -150,6 +151,16 @@ class ConversationResponse(BaseModel):
     answers: list[dict[str, Any]]
     next_cursor: str | None = None
     generated_at: datetime
+
+
+@dataclass(frozen=True)
+class _ConversationRequestContext:
+    sources: list[str]
+    store: ObservabilityStore
+    authority: dict[str, Any]
+    continuation: Any
+    chunk_authority: dict[str, Any]
+    evidence_continuation: Any
 
 
 class AssetResponse(BaseModel):
@@ -1358,17 +1369,13 @@ async def run_detail(
     )
 
 
-@router.get(
-    "/runs/{run_id}/conversation",
-    response_model=ConversationResponse,
-)
-async def run_conversation(  # pylint: disable=too-many-statements
+def _conversation_request_context(
     run_id: str,
     request: Request,
-    attempt_id: str | None = Query(None),
-    cursor: str | None = Query(None, max_length=2048),
-    evidence_cursor: str | None = Query(None, max_length=2048),
-) -> ConversationResponse:
+    attempt_id: str | None,
+    cursor: str | None,
+    evidence_cursor: str | None,
+) -> _ConversationRequestContext:
     role = _require_observability_reader(request)
     if not isinstance(cursor, str):
         cursor = None
@@ -1405,6 +1412,23 @@ async def run_conversation(  # pylint: disable=too-many-statements
         if evidence_cursor
         else None
     )
+    return _ConversationRequestContext(
+        sources=sources,
+        store=store,
+        authority=authority,
+        continuation=continuation,
+        chunk_authority=chunk_authority,
+        evidence_continuation=evidence_continuation,
+    )
+
+
+async def _conversation_run_and_references(
+    store: ObservabilityStore,
+    run_id: str,
+    attempt_id: str | None,
+    sources: list[str],
+    continuation: Any,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     try:
         run = await store.get_run(
             service_unit_id=service_unit_id(),
@@ -1432,7 +1456,19 @@ async def run_conversation(  # pylint: disable=too-many-statements
             status_code=503,
             detail="Agent observability conversation unavailable",
         ) from exc
+    return run, references
 
+
+async def _conversation_question_reference(
+    store: ObservabilityStore,
+    request: Request,
+    run_id: str,
+    run: dict[str, Any],
+    references: list[dict[str, Any]],
+    sources: list[str],
+    attempt_id: str | None,
+    continuation: Any,
+) -> tuple[Any, Any]:
     question_id = run.get("root_question_key")
     if isinstance(question_id, bytes):
         question_id = question_id.decode("utf-8", errors="replace")
@@ -1476,40 +1512,40 @@ async def run_conversation(  # pylint: disable=too-many-statements
             ),
             None,
         )
-    has_more = len(references) > _MAX_CONVERSATION_EVIDENCE_REFS
-    references = references[:_MAX_CONVERSATION_EVIDENCE_REFS]
-    answer_references = [
-        item
-        for item in references
-        if item.get("content_type") == "assistant_answer"
-        and item.get("chat_id") == _population_identity(run.get("chat_key"))
-    ]
+    return question_id, question_reference
 
-    history = None
-    workspace = None
 
-    async def load(reference):
-        nonlocal history, workspace
-        item, history, workspace = await _load_evidence_item(
+class _ConversationEvidenceLoader:
+    def __init__(
+        self,
+        request: Request,
+        run: dict[str, Any],
+        authority: dict[str, Any],
+        evidence_continuation: Any,
+    ) -> None:
+        self.request = request
+        self.run = run
+        self.authority = authority
+        self.evidence_continuation = evidence_continuation
+        self.history = None
+        self.workspace = None
+
+    async def load(self, reference: dict[str, Any]) -> dict[str, Any]:
+        continuation = self.evidence_continuation
+        is_continuation = (
+            continuation is not None
+            and reference.get("evidence_ref") == continuation[0]
+        )
+        item, self.history, self.workspace = await _load_evidence_item(
             reference,
-            request=request,
-            run=run,
-            history=history,
-            workspace=workspace,
+            request=self.request,
+            run=self.run,
+            history=self.history,
+            workspace=self.workspace,
             max_bytes=32 * 1024,
-            authority=chunk_authority,
-            chunk_offset=(
-                evidence_continuation[1]
-                if evidence_continuation
-                and reference.get("evidence_ref") == evidence_continuation[0]
-                else 0
-            ),
-            expected_digest=(
-                evidence_continuation[2]
-                if evidence_continuation
-                and reference.get("evidence_ref") == evidence_continuation[0]
-                else None
-            ),
+            authority=self.authority,
+            chunk_offset=continuation[1] if is_continuation else 0,
+            expected_digest=continuation[2] if is_continuation else None,
             require_admitted_question=(
                 reference.get("content_type") == "user_question"
             ),
@@ -1545,6 +1581,50 @@ async def run_conversation(  # pylint: disable=too-many-statements
                 ] = item[field]
         return result
 
+
+async def _conversation_response(
+    request: Request,
+    run_id: str,
+    attempt_id: str | None,
+    sources: list[str],
+    store: ObservabilityStore,
+    authority: dict[str, Any],
+    continuation: Any,
+    chunk_authority: dict[str, Any],
+    evidence_continuation: Any,
+) -> ConversationResponse:
+    run, references = await _conversation_run_and_references(
+        store,
+        run_id,
+        attempt_id,
+        sources,
+        continuation,
+    )
+    question_id, question_reference = await _conversation_question_reference(
+        store,
+        request,
+        run_id,
+        run,
+        references,
+        sources,
+        attempt_id,
+        continuation,
+    )
+    has_more = len(references) > _MAX_CONVERSATION_EVIDENCE_REFS
+    references = references[:_MAX_CONVERSATION_EVIDENCE_REFS]
+    answer_references = [
+        item
+        for item in references
+        if item.get("content_type") == "assistant_answer"
+        and item.get("chat_id") == _population_identity(run.get("chat_key"))
+    ]
+
+    loader = _ConversationEvidenceLoader(
+        request,
+        run,
+        chunk_authority,
+        evidence_continuation,
+    )
     if continuation is not None:
         question = {
             "message_id": question_id,
@@ -1560,7 +1640,7 @@ async def run_conversation(  # pylint: disable=too-many-statements
             "message": None,
         }
     else:
-        question = await load(question_reference)
+        question = await loader.load(question_reference)
     answers = []
     seen_answers = set()
     for reference in answer_references:
@@ -1572,7 +1652,7 @@ async def run_conversation(  # pylint: disable=too-many-statements
         if identity in seen_answers:
             continue
         seen_answers.add(identity)
-        answers.append(await load(reference))
+        answers.append(await loader.load(reference))
     answers.sort(
         key=lambda item: (
             str(
@@ -1618,6 +1698,37 @@ async def run_conversation(  # pylint: disable=too-many-statements
             detail="conversation_response_too_large",
         )
     return response
+
+
+@router.get(
+    "/runs/{run_id}/conversation",
+    response_model=ConversationResponse,
+)
+async def run_conversation(
+    run_id: str,
+    request: Request,
+    attempt_id: str | None = Query(None),
+    cursor: str | None = Query(None, max_length=2048),
+    evidence_cursor: str | None = Query(None, max_length=2048),
+) -> ConversationResponse:
+    context = _conversation_request_context(
+        run_id,
+        request,
+        attempt_id,
+        cursor,
+        evidence_cursor,
+    )
+    return await _conversation_response(
+        request,
+        run_id,
+        attempt_id,
+        context.sources,
+        context.store,
+        context.authority,
+        context.continuation,
+        context.chunk_authority,
+        context.evidence_continuation,
+    )
 
 
 @router.get(
