@@ -26,6 +26,7 @@ from agentscope.tool import Toolkit, ToolResponse
 # Pre-import heavy dependencies to avoid first-request latency
 from swe.agents.memory.base_memory_manager import BaseMemoryManager
 from swe.agents.model_factory import (
+    model_input_limit,
     create_model_and_formatter,
     create_model_and_formatter_async,
 )
@@ -546,7 +547,7 @@ See: https://docs.trychroma.com/docs/overview/troubleshooting#sqlite
             as_llm_formatter=bound_formatter,
             as_token_counter=get_swe_token_counter(agent_config),
             language=agent_config.language,
-            max_input_length=agent_config.running.max_input_length,
+            max_input_length=model_input_limit(bound_chat_model),
             compact_ratio=cc.memory_compact_ratio,
             previous_summary=previous_summary,
             return_dict=True,
@@ -620,7 +621,7 @@ See: https://docs.trychroma.com/docs/overview/troubleshooting#sqlite
             as_token_counter=get_swe_token_counter(agent_config),
             toolkit=self.summary_toolkit,
             language=agent_config.language,
-            max_input_length=agent_config.running.max_input_length,
+            max_input_length=model_input_limit(bound_chat_model),
             compact_ratio=cc.memory_compact_ratio,
             timezone=(await run_runtime_state_work(load_config)).user_timezone
             or None,

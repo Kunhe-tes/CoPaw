@@ -264,7 +264,7 @@ def expert_main_policy_reason(
     if not decision.allowed:
         return decision.reason
     if include_budget:
-        _consume_tool_budget(agent, tool_name, tool_input, tool_call_id)
+        _record_expert_tool_call(agent, tool_name, tool_input, tool_call_id)
     elif tool_call_id in context.get("_expert_main_counted_calls", {}):
         context["_expert_main_counted_calls"][tool_call_id] = json.dumps(
             [tool_name, tool_input],
@@ -307,14 +307,12 @@ async def expert_main_approval_action(
     )
 
 
-def _consume_tool_budget(
+def _record_expert_tool_call(
     agent: Any,
     tool_name: str,
     tool_input: dict,
     tool_call_id: str,
 ) -> None:
-    from ...agents.tool_guard_mixin import PreToolUseTerminalStop
-
     context = agent._request_context
     fingerprint = json.dumps(
         [tool_name, tool_input],
@@ -333,16 +331,6 @@ def _consume_tool_budget(
         context.pop("_expert_main_approved_tool_call", None)
         return
     usage = context["_expert_main_usage"]
-    if (
-        usage.get("tool_calls", 0)
-        >= context["expert_main_budget"]["max_tool_calls"]
-    ):
-        context["expert_main_terminal_reason"] = "tool_call_budget_exceeded"
-        reason = "Expert main tool-call budget exceeded"
-        stop = getattr(agent, "_request_pre_tool_terminal_stop", None)
-        if callable(stop):
-            stop(reason)
-        raise PreToolUseTerminalStop(reason)
     usage["tool_calls"] = usage.get("tool_calls", 0) + 1
     counted[tool_call_id] = fingerprint
 

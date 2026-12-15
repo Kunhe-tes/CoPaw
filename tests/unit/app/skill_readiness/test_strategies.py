@@ -3,14 +3,13 @@
 
 from __future__ import annotations
 
-import json
 import asyncio
 from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from swe.app.crons.auth_state import CRON_AUTH_FILE_NAME, utc_now
+from swe.app.crons.auth_state import CronAuthState, utc_now
 from swe.app.crons.models import CronJobSpec
 from swe.app.skill_readiness.models import (
     SkillReadinessCheckConfig,
@@ -297,21 +296,15 @@ async def test_cron_auth_valid_requires_future_user_info_expiry(
     monkeypatch,
 ):
     context = _context(tmp_path, monkeypatch)
-    auth_path = config_utils.get_tenant_secrets_dir(context.scope_id) / (
-        CRON_AUTH_FILE_NAME
-    )
-    auth_path.parent.mkdir(parents=True)
-    auth_path.write_text(
-        json.dumps(
-            {
-                "user_info": {"user": "alice"},
-                "user_info_expires_at": (
-                    utc_now() + timedelta(hours=1)
-                ).isoformat(),
-            },
-        ),
-        encoding="utf-8",
-    )
+
+    async def load_state(*, tenant_id, **_kwargs):
+        assert tenant_id == context.scope_id
+        return CronAuthState(
+            user_info={"user": "alice"},
+            user_info_expires_at=utc_now() + timedelta(hours=1),
+        )
+
+    monkeypatch.setattr(strategies_module, "load_cron_auth_state", load_state)
 
     result = await CronAuthValidStrategy().run(
         context,

@@ -6,6 +6,10 @@ import { useIframeStore } from "../../stores/iframeStore";
 import Page from ".";
 import { buildAuthHeaders } from "../../api/authHeaders";
 
+vi.mock("@/components/agentscope-chat", () => ({
+  Markdown: ({ content }: { content: string }) => <div>{content}</div>,
+}));
+
 const response = (body: unknown) =>
   new Response(JSON.stringify(body), {
     status: 200,

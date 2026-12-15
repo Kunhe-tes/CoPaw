@@ -194,6 +194,9 @@ function requestValue(key: string, value: unknown, isTime?: boolean) {
 export default function AttemptView({
   runId,
   chatKey,
+  rootQuestionKey,
+  tenantKey,
+  agentKey,
   attempts = EMPTY_ATTEMPTS,
   sourceKey = "",
   exceptionRequest = 0,
@@ -202,6 +205,9 @@ export default function AttemptView({
 }: {
   runId: string;
   chatKey?: string | null;
+  rootQuestionKey?: string | null;
+  tenantKey?: string | null;
+  agentKey?: string | null;
   attempts?: Attempt[];
   sourceKey?: string;
   exceptionRequest?: number;
@@ -222,6 +228,12 @@ export default function AttemptView({
   const [selectedAttempt, setSelectedAttempt] = useState(
     () => linkedAttempt || ordered[ordered.length - 1]?.attempt_id,
   );
+  const [messageActionsHost, setMessageActionsHost] = useState<HTMLElement | null>(null);
+  const messageViewKey = `${runId}:${selectedAttempt || ""}`;
+  const [activatedMessageViews, setActivatedMessageViews] = useState<Record<string, boolean>>(
+    () => executionView === "messages" ? { [messageViewKey]: true } : {},
+  );
+  const messageViewActivated = executionView === "messages" || activatedMessageViews[messageViewKey];
   const [target, setTarget] = useState<string | null>(linkedSpan);
   const [invalid, setInvalid] = useState(false);
   const [locationError, setLocationError] = useState(false);
@@ -294,6 +306,9 @@ export default function AttemptView({
     );
   };
   const updateView = (view: "tree" | "messages") => {
+    if (view === "messages") {
+      setActivatedMessageViews((current) => ({ ...current, [messageViewKey]: true }));
+    }
     const next = new URLSearchParams(location.search);
     if (view === "tree") next.delete("view");
     else next.set("view", view);
@@ -310,6 +325,21 @@ export default function AttemptView({
     setLocationRequest((request) => request + 1);
     if (span.attempt_id) setSelectedAttempt(span.attempt_id);
     updateLink(span.attempt_id, span.span_id);
+  };
+  const locateExceptionFromMessages = (spanId: string) => {
+    const span = spans.find((item) => item.span_id === spanId);
+    const attemptId = span?.attempt_id || selectedAttempt;
+    setInvalid(false);
+    setDrawerDismissed(false);
+    setTab("details");
+    setTarget(spanId);
+    setLocationRequest((request) => request + 1);
+    if (attemptId) setSelectedAttempt(attemptId);
+    const next = new URLSearchParams(location.search);
+    if (attemptId) next.set("attempt", attemptId);
+    next.set("span", spanId);
+    next.delete("view");
+    navigate({ pathname: location.pathname, search: next.toString() }, { state: location.state });
   };
   const search = async (
     mode: "text" | "errors",
@@ -1175,6 +1205,11 @@ export default function AttemptView({
                 消息流
               </Button>
             </div>
+            <div
+              ref={setMessageActionsHost}
+              className={styles.messageActions}
+              style={{ display: executionView === "messages" ? undefined : "none" }}
+            />
             <nav className={styles.attempts} aria-label="执行片段">
               <strong>Attempt ({ordered.length})</strong>
               {ordered.map((a) => (
@@ -1202,19 +1237,10 @@ export default function AttemptView({
               )}
             </nav>
           </div>
-          {executionView === "messages" ? (
-            <MessageFlow
-              key={`${runId}:${selectedAttempt || ""}`}
-              runId={runId}
-              chatKey={chatKey}
-              attemptId={selectedAttempt || ""}
-              spans={spans}
-              sourceKey={sourceKey}
-              hasMoreSpans={Boolean(cursor)}
-              loadingSpans={loading}
-              onLoadMoreSpans={more}
-            />
-          ) : (
+          <div
+            style={{ display: executionView === "messages" ? "none" : undefined }}
+            aria-hidden={executionView === "messages"}
+          >
             <div className={styles.layout} data-narrow={narrow}>
               <div className={styles.timeline}>
                 <div className={styles.chartToolbar}>
@@ -1594,7 +1620,7 @@ export default function AttemptView({
                   </Button>
                 )}
               </div>
-              {narrow && selectedSpan ? (
+              {narrow && selectedSpan && executionView !== "messages" ? (
                 <Drawer
                   title="查看节点详情"
                   open={Boolean(selectedSpan) && !drawerDismissed}
@@ -1617,7 +1643,34 @@ export default function AttemptView({
                 </aside>
               )}
             </div>
-          )}
+          </div>
+          <div
+            style={{ display: executionView === "messages" ? undefined : "none" }}
+            aria-hidden={executionView !== "messages"}
+          >
+            {messageViewActivated && (
+              <MessageFlow
+                key={`${runId}:${selectedAttempt || ""}:${sourceKey}`}
+                runId={runId}
+                chatKey={chatKey}
+                rootQuestionKey={rootQuestionKey}
+                tenantKey={tenantKey}
+                agentKey={agentKey}
+                attemptId={selectedAttempt || ""}
+                attemptStatus={attempt?.status || runStatus}
+                durationUs={attempt?.duration_us ?? null}
+                spans={spans}
+                events={[]}
+                sourceKey={sourceKey}
+                refreshKey={refreshedAt || 0}
+                toolbarHost={messageActionsHost}
+                hasMoreSpans={Boolean(cursor)}
+                loadingSpans={loading}
+                onLoadMoreSpans={more}
+                onLocateException={locateExceptionFromMessages}
+              />
+            )}
+          </div>
         </>
       )}
     </div>

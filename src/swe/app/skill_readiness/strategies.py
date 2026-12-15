@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import re
 import time
 from dataclasses import dataclass, field
@@ -12,15 +11,15 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from ...app.crons.auth_state import (
-    CRON_AUTH_FILE_NAME,
-    CronAuthState,
+    load_cron_auth_state,
     ensure_utc,
     utc_now,
 )
+from ...app.crons.auth_repository import CronAuthRepositoryUnavailable
 from ...app.crons.models import CronJobSpec, cron_skill_ids_contains
 from ...config.config import load_agent_config
 from ...config.context import resolve_request_effective_tenant_id
-from ...config.utils import get_tenant_secrets_dir, get_tenant_working_dir
+from ...config.utils import get_tenant_working_dir
 from ...providers.models import ModelSlotConfig
 from ...providers.provider_manager import ProviderManager
 from .models import (
@@ -253,28 +252,24 @@ class CronAuthValidStrategy:
     ) -> SkillReadinessCheckResult:
         _ = config
         started_at = time.perf_counter()
-        auth_path = (
-            get_tenant_secrets_dir(context.scope_id) / CRON_AUTH_FILE_NAME
-        )
-        if not auth_path.is_file():
+        try:
+            state = await load_cron_auth_state(tenant_id=context.scope_id)
+            expires_at = ensure_utc(state.user_info_expires_at)
+        except CronAuthRepositoryUnavailable:
             return _result(
                 self.name,
                 self.display_name,
                 "fail",
-                "cron_auth.json 不存在",
-                {"path": str(auth_path)},
+                "cron auth 数据库不可用",
+                {},
                 _elapsed_ms(started_at),
             )
-        try:
-            raw_state = json.loads(auth_path.read_text(encoding="utf-8"))
-            state = CronAuthState.model_validate(raw_state)
-            expires_at = ensure_utc(state.user_info_expires_at)
-        except (OSError, ValueError, TypeError) as exc:
+        except (ValueError, TypeError) as exc:
             return _result(
                 self.name,
                 self.display_name,
                 "fail",
-                "cron_auth.json 内容无效",
+                "cron auth 数据无效",
                 {"error": str(exc)},
                 _elapsed_ms(started_at),
             )
@@ -284,7 +279,7 @@ class CronAuthValidStrategy:
                 self.name,
                 self.display_name,
                 "fail",
-                "cron_auth.json 缺少 user_info_expires_at",
+                "cron auth 缺少 user_info_expires_at",
                 {},
                 _elapsed_ms(started_at),
             )

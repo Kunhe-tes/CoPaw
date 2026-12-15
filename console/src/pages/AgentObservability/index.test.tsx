@@ -28,6 +28,9 @@ vi.mock("../../stores/iframeStore", () => ({
   useIframeStore: (select: (s: typeof state) => unknown) => select(state),
 }));
 vi.mock("../../api/request", () => ({ request }));
+vi.mock("@/components/agentscope-chat", () => ({
+  Markdown: ({ content }: { content: string }) => <div>{content}</div>,
+}));
 vi.mock("./InputTokenDistribution", () => ({ default: () => null }));
 const run = {
   run_id: "abc",
@@ -85,7 +88,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("restores the semantic message flow from the URL, scopes its snapshots to the selected Attempt, and supports browser history", async () => {
+it("shows only the selected Attempt's recorded conversation in message flow", async () => {
   const attempt1 = {
     attempt_id: "a1",
     attempt_index: 1,
@@ -139,6 +142,37 @@ it("restores the semantic message flow from the URL, scopes its snapshots to the
   request.mockImplementation((path: string) => {
     if (path.includes("capabilities"))
       return Promise.resolve({ capture_enabled: true });
+    if (path.includes("/conversation")) {
+      const attemptId = new URL(`http://localhost${path}`).searchParams.get(
+        "attempt_id",
+      );
+      return Promise.resolve({
+        scope: "attempt",
+        attempt_id: attemptId,
+        question: {
+          message_id: "question-1",
+          role: "user",
+          status: "available",
+          message: {
+            content: "captured user question",
+            timestamp: "2026-12-01T00:00:00Z",
+          },
+        },
+        answers: [
+          {
+            message_id: `answer-${attemptId}`,
+            role: "assistant",
+            status: "available",
+            message: {
+              content:
+                attemptId === "a1" ? "attempt one answer" : "attempt two answer",
+              timestamp: "2026-12-01T00:00:03Z",
+            },
+          },
+        ],
+        next_cursor: null,
+      });
+    }
     if (path.includes("/content")) {
       return Promise.resolve({
         status: "available",
@@ -268,71 +302,12 @@ it("restores the semantic message flow from the URL, scopes its snapshots to the
     "/agent-observability/runs/abc?attempt=a1&view=messages&hideMenu=true",
   );
   expect(await screen.findByText("captured user question")).toBeInTheDocument();
-  expect(await screen.findByText("captured model answer")).toBeInTheDocument();
-  expect(
-    screen.getByText("captured system prompt").closest("details"),
-  ).not.toHaveAttribute("open");
-  expect(screen.getByText("approval.requested")).toBeInTheDocument();
-  expect(screen.getByText("正文未留存")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "按需读取审批内容" }));
-  expect(await screen.findByText(/"decision": "approve"/)).toBeInTheDocument();
-  expect(
-    screen.getByText("captured thinking content").closest("details"),
-  ).not.toHaveAttribute("open");
-  expect(screen.queryByText("approval.resolved")).not.toBeInTheDocument();
-  expect(
-    screen.getByRole("link", { name: /SubAgent 状态与结果摘要/ }),
-  ).toHaveAttribute(
-    "href",
-    "/agent-observability/runs/child-run?attempt=child-attempt&span=child-span&hideMenu=true",
-  );
-  const timelineEntries = screen.getAllByTestId("message-flow-entry");
-  expect(timelineEntries[0]).toHaveTextContent("approval.requested");
-  expect(timelineEntries[1]).toHaveTextContent("audit.started");
-  expect(timelineEntries[2]).toHaveTextContent("model-a1");
-  fireEvent.click(screen.getByRole("button", { name: "加载更多事件" }));
-  expect(
-    await screen.findByText("approval.content_available"),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "加载更多执行节点" }));
-  expect(
-    await screen.findByText(/工具执行 · read_directory/),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "展开本次模型输入" }));
-  expect(await screen.findByText(/完整输入/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "收起本次模型输入" }));
-  fireEvent.click(screen.getByRole("button", { name: "全屏查看" }));
-  expect(screen.getByRole("region", { name: "消息流" }).className).toMatch(
-    /fullscreen/,
-  );
-  fireEvent.keyDown(document, { key: "Escape" });
-  expect(screen.getByRole("button", { name: "全屏查看" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "↓ 下一条" }));
-  expect(screen.getAllByTestId("message-flow-entry")[0]).toHaveFocus();
-  expect(screen.getByTestId("route-search")).toHaveTextContent("view=messages");
-  expect(
-    request.mock.calls.some(([path]) => String(path).includes("attempt_id=a1")),
-  ).toBe(true);
-
-  fireEvent.click(screen.getByRole("button", { name: "执行树/耗时瀑布" }));
-  expect(screen.getByTestId("route-search")).not.toHaveTextContent(
-    "view=messages",
-  );
-  fireEvent.click(screen.getByRole("button", { name: "浏览器后退" }));
-  expect(
-    await screen.findByRole("region", { name: "消息流" }),
-  ).toBeInTheDocument();
-  expect(screen.getByTestId("route-search")).toHaveTextContent("view=messages");
+  expect(await screen.findByText("attempt one answer")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /Attempt 2/ }));
-  expect(await screen.findByText("approval.resolved")).toBeInTheDocument();
-  expect(screen.getByText("正文超限")).toBeInTheDocument();
-  expect(screen.queryByText("approval.requested")).not.toBeInTheDocument();
+  expect(await screen.findByText("attempt two answer")).toBeInTheDocument();
+  expect(screen.queryByText("attempt one answer")).not.toBeInTheDocument();
   expect(screen.getByTestId("route-search")).toHaveTextContent("view=messages");
   expect(screen.getByTestId("route-search")).toHaveTextContent("hideMenu=true");
-  fireEvent.click(screen.getByRole("button", { name: "浏览器前进" }));
-  expect(
-    await screen.findByRole("tree", { name: "执行树" }),
-  ).toBeInTheDocument();
 });
 
 it("falls back to the execution tree for an unknown Run detail view parameter", async () => {
@@ -401,14 +376,11 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
   const summary = await screen.findByRole("region", { name: "Run 摘要" });
   expect(within(summary).queryByText("partial")).not.toBeInTheDocument();
   expect(
-    within(summary).getByText("模型逻辑调用").nextSibling,
-  ).toHaveTextContent("1");
-  expect(
     within(summary).getByText("模型请求次数").nextSibling,
   ).toHaveTextContent("2");
   expect(
     within(summary).getByText("输入 Tokens").nextSibling,
-  ).toHaveTextContent("已观测 20");
+  ).toHaveTextContent("20");
   expect(
     within(summary).getByText("输出 Tokens").nextElementSibling,
   ).toHaveTextContent("未记录");
@@ -851,8 +823,7 @@ it("shows history with capture off and opens the embedded detail", async () => {
   expect(request).not.toHaveBeenCalledWith(
     expect.stringContaining("/capabilities"),
   );
-  expect(await screen.findByText("0 秒")).toBeInTheDocument();
-  expect(screen.getByText("0K Tokens")).toBeInTheDocument();
+  expect(await screen.findAllByText("0.00")).toHaveLength(2);
   fireEvent.click(screen.getByRole("link", { name: "abc" }));
   expect(await screen.findByText("Run 执行详情")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "返回执行记录" })).toHaveAttribute(

@@ -814,6 +814,28 @@ def _resolve_model_slot_and_provider(
     return model_slot, provider
 
 
+DEFAULT_MODEL_INPUT_LENGTH = 131_072
+
+
+def model_input_limit(model_config: Any) -> int:
+    """Resolve a model's configured input limit."""
+    limit = getattr(model_config, "max_input_length", None)
+    return DEFAULT_MODEL_INPUT_LENGTH if limit is None else limit
+
+
+def active_model_input_limit(tenant_id: str | None) -> int:
+    """Read the effective model budget without constructing a model client."""
+    try:
+        slot, provider = _resolve_model_slot_and_provider(
+            tenant_id,
+            None,
+            None,
+        )
+    except ValueError:
+        return DEFAULT_MODEL_INPUT_LENGTH
+    return model_input_limit(provider.get_model_config(slot.model))
+
+
 def _create_model_from_provider(
     provider: Any,
     model_slot: Any,
@@ -1142,6 +1164,7 @@ def create_model_and_formatter(
             count_requests=True,
         )
 
+        wrapped_model.max_input_length = model_input_limit(model_config)
         return wrapped_model, formatter
     finally:
         logger.debug(

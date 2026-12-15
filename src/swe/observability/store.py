@@ -849,11 +849,14 @@ class ObservabilityStore:
         self,
         *,
         run_id: str,
-        span_id: str,
+        span_id: str | None = None,
         source_ids: list[str],
+        attempt_id: str | None = None,
         limit: int = 32,
+        after: tuple[Any, str] | None = None,
+        content_types: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return only bounded, metadata-only evidence locators for a Span."""
+        """Return bounded metadata-only evidence locators for a Run or Span."""
         if not source_ids:
             return []
         placeholders = ",".join(["%s"] * len(source_ids))
@@ -881,6 +884,41 @@ class ObservabilityStore:
             "JSON_UNQUOTE(JSON_EXTRACT(linked.metadata_text,"
             "'$.occurrence_id')) COLLATE utf8mb4_bin)"
         )
+        span_filter = ""
+        span_params: list[Any] = []
+        if span_id is not None:
+            span_filter = " AND candidate.span_id=%s"
+            span_params.append(span_id)
+        attempt_filter = ""
+        attempt_params: list[Any] = []
+        if attempt_id is not None:
+            attempt_filter = (
+                " AND EXISTS (SELECT 1 FROM swe_agentobs_spans scoped_span "
+                "WHERE scoped_span.run_id=candidate.run_id "
+                "AND scoped_span.span_id=candidate.span_id "
+                "AND scoped_span.attempt_id=%s)"
+            )
+            attempt_params.append(attempt_id)
+        content_type_filter = ""
+        content_type_params: list[str] = []
+        if content_types:
+            content_type_filter = (
+                " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,"
+                "'$.content_ref.content_type')) COLLATE utf8mb4_bin,"
+                "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.content_type')) "
+                "COLLATE utf8mb4_bin) IN ("
+                + ",".join(["%s"] * len(content_types))
+                + ")"
+            )
+            content_type_params.extend(content_types)
+        after_filter = ""
+        after_params: list[Any] = []
+        if after is not None:
+            after_filter = (
+                " AND (occurred_at > %s OR "
+                "(occurred_at = %s AND event_id > %s))"
+            )
+            after_params.extend((after[0], after[0], after[1]))
         legacy_linked_match = (
             "EXISTS (SELECT 1 FROM swe_agentobs_events legacy_linked "
             "WHERE legacy_linked.run_id=candidate.run_id "
@@ -917,7 +955,7 @@ class ObservabilityStore:
         )
         query = (
             "WITH ranked_evidence AS ("
-            "SELECT event_id,occurred_at,metadata_text,"
+            "SELECT event_id,occurred_at,metadata_text,candidate.span_id AS span_id,"
             "IF(JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.event_type'))="
             "'evidence.pending' AND "
             "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.reference_id')) "
@@ -938,10 +976,16 @@ class ObservabilityStore:
             "ORDER BY IF(JSON_UNQUOTE(JSON_EXTRACT(metadata_text,'$.event_type'))="
             "'evidence.linked',0,1),occurred_at,event_id) AS locator_rank "
             "FROM swe_agentobs_events candidate WHERE candidate.run_id=%s "
-            "AND candidate.span_id=%s AND candidate.event_name='span.event' "
+            "AND candidate.event_name='span.event' "
             "AND JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.event_type')) "
             "IN ('evidence.pending','evidence.linked') "
-            "AND candidate.source_key IN (" + placeholders + ") AND ("
+            "AND candidate.source_key IN ("
+            + placeholders
+            + ")"
+            + content_type_filter
+            + span_filter
+            + attempt_filter
+            + " AND ("
             "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.event_type'))="
             "'evidence.linked' OR NOT EXISTS (SELECT 1 FROM swe_agentobs_events linked "
             "WHERE linked.run_id=candidate.run_id AND linked.span_id=candidate.span_id "
@@ -973,9 +1017,9 @@ class ObservabilityStore:
             "JSON_UNQUOTE(JSON_EXTRACT(linked.metadata_text,'$.content_type')) COLLATE utf8mb4_bin) <=> "
             "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.content_ref.content_type')) COLLATE utf8mb4_bin,"
             "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.content_type')) COLLATE utf8mb4_bin))) "
-            ") SELECT event_id,occurred_at,metadata_text,"
+            ") SELECT event_id,occurred_at,metadata_text,span_id,"
             "legacy_pending_ambiguous "
-            "FROM ranked_evidence WHERE locator_rank=1 "
+            "FROM ranked_evidence WHERE locator_rank=1" + after_filter + " "
             "ORDER BY occurred_at,event_id LIMIT %s"
         )
         async with self.connection.acquire() as session:
@@ -984,9 +1028,12 @@ class ObservabilityStore:
                 (
                     *[item.encode() for item in source_ids],
                     run_id,
-                    span_id,
                     *[item.encode() for item in source_ids],
+                    *content_type_params,
+                    *span_params,
+                    *attempt_params,
                     *[item.encode() for item in source_ids],
+                    *after_params,
                     limit,
                 ),
             )
@@ -1011,6 +1058,26 @@ class ObservabilityStore:
                 ):
                     refs_by_identity[identity] = safe
         return list(refs_by_identity.values())
+
+    async def list_run_evidence_refs(
+        self,
+        *,
+        run_id: str,
+        source_ids: list[str],
+        attempt_id: str | None = None,
+        limit: int = 128,
+        after: tuple[Any, str] | None = None,
+        content_types: tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return the bounded evidence locators for one Run or Attempt."""
+        return await self.list_span_evidence_refs(
+            run_id=run_id,
+            source_ids=source_ids,
+            attempt_id=attempt_id,
+            limit=limit,
+            after=after,
+            content_types=content_types,
+        )
 
     async def list_run_assets(
         self,
@@ -1510,6 +1577,12 @@ def _evidence_ref_for_row(row: dict[str, Any]) -> dict[str, Any] | None:
         if key in reference
         and (isinstance(reference[key], str) or type(reference[key]) is int)
     }
+    if isinstance(row.get("span_id"), str):
+        safe["span_id"] = row["span_id"]
+    if isinstance(row.get("event_id"), str):
+        safe["event_id"] = row["event_id"]
+    if isinstance(row.get("occurred_at"), datetime):
+        safe["occurred_at"] = row["occurred_at"]
     if safe:
         safe["evidence_ref"] = f"event:{row['event_id']}"
     return safe

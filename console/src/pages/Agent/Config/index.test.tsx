@@ -1,14 +1,19 @@
 import React from "react";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   openDistributeModal: vi.fn(),
   closeDistributeModal: vi.fn(),
   fetchConfig: vi.fn(),
   handleSave: vi.fn(),
-  handleLanguageChange: vi.fn(),
-  handleTimezoneChange: vi.fn(),
+  scope: { tenant_id: "alice", source_id: "bank" },
+  loadModelData: vi.fn(),
+}));
+
+vi.mock("@/stores/providerModelStore", () => ({
+  useProviderModelStore: (selector: (state: { loadModelData: typeof mocks.loadModelData }) => unknown) =>
+    selector(mocks),
 }));
 
 vi.mock("@agentscope-ai/design", () => {
@@ -55,20 +60,15 @@ vi.mock("./useAgentConfig.tsx", () => ({
     loading: false,
     saving: false,
     error: null,
-    language: "zh",
-    savingLang: false,
-    timezone: "UTC",
-    savingTimezone: false,
     fetchConfig: mocks.fetchConfig,
     handleSave: mocks.handleSave,
-    handleLanguageChange: mocks.handleLanguageChange,
-    handleTimezoneChange: mocks.handleTimezoneChange,
     distributeModalOpen: false,
     currentConfigGroup: "",
     currentConfigGroupLabel: "",
     openDistributeModal: mocks.openDistributeModal,
     closeDistributeModal: mocks.closeDistributeModal,
     canDistribute: true,
+    syncContext: mocks.scope,
   }),
 }));
 
@@ -86,7 +86,16 @@ vi.mock("./components", () => {
     LlmRetryCard: card("LLM 重试配置"),
     QueryRetryCard: card("Query 重试配置"),
     LlmRateLimiterCard: card("LLM 限流配置"),
-    ContextCompactCard: card("上下文压缩配置"),
+    ContextCompactCard: ({
+      extra,
+      maxInputLength,
+    }: { extra?: React.ReactNode; maxInputLength: number }) => (
+      <section>
+        <h2>上下文压缩配置</h2>
+        <span data-testid="context-length-preview">{maxInputLength}</span>
+        {extra}
+      </section>
+    ),
     ToolResultCompactCard: card("工具结果压缩配置"),
     MemorySummaryCard: card("记忆摘要配置"),
     EmbeddingConfigCard: card("Embedding 配置"),
@@ -96,7 +105,74 @@ vi.mock("./components", () => {
 
 import AgentConfigPage from "./index";
 
+function modelData(maxInputLength?: number) {
+  return {
+    providers: [
+      {
+        id: "provider-1",
+        model_configs: { "model-1": { max_input_length: maxInputLength } },
+      },
+    ],
+    activeModels: {
+      active_llm: { provider_id: "provider-1", model: "model-1" },
+    },
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.scope = { tenant_id: "alice", source_id: "bank" };
+  mocks.loadModelData.mockResolvedValue(modelData());
+});
+
+afterEach(cleanup);
+
 describe("AgentConfigPage", () => {
+  it("uses the selected model input length for context threshold previews", async () => {
+    mocks.loadModelData.mockResolvedValue(modelData(64_000));
+
+    render(<AgentConfigPage />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("context-length-preview").textContent).toBe(
+        "64000",
+      ),
+    );
+  });
+
+  it("uses 131072 when the active model has no configured input limit", async () => {
+    await act(async () => {
+      render(<AgentConfigPage />);
+    });
+
+    expect(screen.getByTestId("context-length-preview").textContent).toBe(
+      "131072",
+    );
+  });
+
+  it("keeps the current source's context length when an earlier request finishes later", async () => {
+    let resolveEarlier!: (value: ReturnType<typeof modelData>) => void;
+    mocks.loadModelData
+      .mockImplementationOnce(
+        () => new Promise((resolve) => { resolveEarlier = resolve; }),
+      )
+      .mockResolvedValueOnce(modelData(96_000));
+
+    const { rerender } = render(<AgentConfigPage />);
+    mocks.scope = { tenant_id: "alice", source_id: "other" };
+    rerender(<AgentConfigPage />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("context-length-preview").textContent).toBe(
+        "96000",
+      ),
+    );
+    await act(async () => resolveEarlier(modelData(64_000)));
+    expect(screen.getByTestId("context-length-preview").textContent).toBe(
+      "96000",
+    );
+  });
+
   it("does not render embedding or tool result compaction configuration entries", () => {
     render(<AgentConfigPage />);
 

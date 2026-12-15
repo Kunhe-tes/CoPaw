@@ -17,7 +17,7 @@ vi.mock("@/api/authHeaders", () => ({
 beforeEach(() => request.mockReset());
 afterEach(cleanup);
 
-it("loads input first, mounts long content only when expanded, and loads output on demand", async () => {
+it("loads the latest user input in structured mode and loads output on demand", async () => {
   const longText = "x".repeat(100000);
   request
     .mockResolvedValueOnce({
@@ -34,13 +34,9 @@ it("loads input first, mounts long content only when expanded, and loads output 
         result: { content: [{ type: "text", text: "answer" }] },
       },
     });
-  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
-  const message = await screen.findByText("1. 用户消息");
-  expect(document.querySelector("pre")).toBeNull();
-  fireEvent.click(message);
-  await waitFor(() =>
-    expect(document.querySelector("pre")?.textContent).toContain(longText),
-  );
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" structured />);
+  expect(await screen.findByText("用户消息")).toBeInTheDocument();
+  expect(document.querySelector("pre")?.textContent).toContain(longText);
   fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
   expect(await screen.findByText("部分输出")).toBeInTheDocument();
   expect(request).toHaveBeenCalledTimes(2);
@@ -61,7 +57,7 @@ it("ignores a late response after switching direction", async () => {
       status: "available",
       payload: { result: { content: [] } },
     });
-  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" structured />);
   fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
   expect(await screen.findByText("模型返回空内容")).toBeInTheDocument();
   resolveInput({
@@ -69,7 +65,7 @@ it("ignores a late response after switching direction", async () => {
     payload: { messages: [{ role: "old", content: "stale" }] },
   });
   await waitFor(() =>
-    expect(screen.queryByText(/stale|1\. old/)).not.toBeInTheDocument(),
+    expect(screen.queryByText("stale")).not.toBeInTheDocument(),
   );
 });
 
@@ -82,8 +78,10 @@ it("shows unsupported provider state and raw request messages", async () => {
       },
     })
     .mockResolvedValueOnce({ status: "not_saved", capture: "unsupported" });
-  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
-  expect(await screen.findByText("1. 系统指令")).toBeInTheDocument();
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" structured />);
+  expect(
+    await screen.findByText("系统提示与历史上下文 · 1 条"),
+  ).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
   expect(
     await screen.findByText("Provider 正文采集暂不可用"),
@@ -95,7 +93,7 @@ it("explains why a model snapshot is missing", async () => {
     status: "not_saved",
     reason: "capture_dropped",
   });
-  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" structured />);
   expect(
     await screen.findByText("未留存 · 正文采集已丢弃（队列或写入失败）"),
   ).toBeInTheDocument();
@@ -119,7 +117,7 @@ it("shows media positions and reports missing or inaccessible originals", async 
   const fetchMock = vi
     .spyOn(globalThis, "fetch")
     .mockResolvedValueOnce(new Response("missing", { status: 404 }));
-  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" structured />);
   expect(
     await screen.findByText(/图片.*\[0\].content\[0\]/),
   ).toBeInTheDocument();
@@ -140,8 +138,8 @@ it("keeps input available when only the output snapshot is missing", async () =>
       payload: { messages: [{ role: "user", content: "input" }] },
     })
     .mockResolvedValueOnce({ status: "not_saved", reason: "snapshot_missing" });
-  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
-  expect(await screen.findByText("1. 用户消息")).toBeInTheDocument();
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" structured />);
+  expect(await screen.findByText("用户消息")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /输\s*出/ }));
   expect(
     await screen.findByText("未留存 · 已尝试写入，但未读到快照"),
@@ -176,12 +174,12 @@ it("renders Provider output from choices and retains the complete snapshot in ra
         },
       },
     });
-  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" structured />);
   fireEvent.click(screen.getByRole("button", { name: "输出" }));
   expect(await screen.findByText("模型回复")).toBeInTheDocument();
-  expect(screen.getByText("lookup")).toBeInTheDocument();
+  expect(screen.getByText("lookup · 已请求")).toBeInTheDocument();
   expect(screen.getByText("Usage")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "原始" }));
+  fireEvent.click(screen.getByRole("button", { name: "查看原始数据" }));
   expect(
     screen.getByText(/"boundary": "model.request_attempt"/),
   ).toBeInTheDocument();
@@ -189,25 +187,97 @@ it("renders Provider output from choices and retains the complete snapshot in ra
 });
 
 it("keeps tool message identifiers visible beside message content", async () => {
-  request.mockResolvedValueOnce({
-    status: "available",
-    payload: {
-      messages: [
-        {
-          role: "tool",
-          name: "lookup",
-          tool_call_id: "call-42",
-          content: "found",
+  request
+    .mockResolvedValueOnce({ status: "available", payload: { kwargs: {} } })
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: {
+        result: {
+          choices: [
+            {
+              message: {
+                role: "tool",
+                name: "lookup",
+                tool_call_id: "call-42",
+                content: "found",
+              },
+            },
+          ],
         },
-      ],
-    },
-  });
-  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
-  const toolMessage = await screen.findByText("1. 工具结果");
-  expect(toolMessage).toBeInTheDocument();
-  fireEvent.click(toolMessage);
+      },
+    });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" structured />);
+  fireEvent.click(screen.getByRole("button", { name: "输出" }));
   expect(await screen.findByText("found")).toBeInTheDocument();
+  expect(screen.getByText("lookup")).toBeInTheDocument();
   expect(screen.getByText("tool_call_id")).toBeInTheDocument();
   expect(screen.getByText("call-42")).toBeInTheDocument();
-  expect(screen.getByText("lookup")).toBeInTheDocument();
+});
+
+it("keeps the waterfall default in raw mode", async () => {
+  request.mockResolvedValueOnce({
+    status: "available",
+    payload: { messages: [{ role: "user", content: "question" }] },
+  });
+  render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
+  expect(await screen.findByText(/"messages"/)).toBeInTheDocument();
+  expect(screen.queryByText("用户消息")).not.toBeInTheDocument();
+});
+
+it("shows the latest user message, groups older history, and labels thinking and tool requests", async () => {
+  request
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: {
+        messages: [
+          { role: "system", content: "system prompt" },
+          { role: "user", content: "older question" },
+          { role: "assistant", content: "older answer" },
+          { role: "user", content: "latest question" },
+        ],
+      },
+    })
+    .mockResolvedValueOnce({
+      status: "available",
+      payload: {
+        result: {
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "answer",
+                reasoning_content: "private reasoning",
+                tool_calls: [
+                  { function: { name: "choice_tool", arguments: "{}" } },
+                ],
+              },
+            },
+          ],
+          tool_calls: [
+            {
+              function: {
+                name: "top_level_tool",
+                arguments: JSON.stringify({ id: 1 }),
+              },
+            },
+          ],
+        },
+      },
+    });
+  render(
+    <ModelIO
+      runId="run"
+      spanId="span"
+      sourceKey="source"
+      structured
+      showBothDirections
+    />,
+  );
+  expect(await screen.findByText("latest question")).toBeInTheDocument();
+  expect(screen.getByText("系统提示与历史上下文 · 3 条")).toBeInTheDocument();
+  expect(screen.queryByText("system prompt")).not.toBeInTheDocument();
+  expect(screen.getByText("思考过程（Thinking）")).toBeInTheDocument();
+  expect(screen.queryByText("private reasoning")).not.toBeInTheDocument();
+  expect(screen.getByText("choice_tool · 已请求")).toBeInTheDocument();
+  expect(screen.getByText("top_level_tool · 已请求")).toBeInTheDocument();
 });
