@@ -17,11 +17,12 @@ import { ChevronDown, RotateCw } from "lucide-react";
 import cx from "classnames";
 import DOMPurify from "dompurify";
 import styles from "../index.module.less";
+import { taskCategoryIcon } from "../mock/data";
 import { Icon } from "../components/Icon";
 import { CustomerSchemePreview } from "../components/CustomerSchemePreview";
 import { CustomerMetrics } from "../components/CustomerMetrics";
 import { CustomerScenes } from "../components/CustomerScenes";
-import { buildCustomerGroups } from "./customerGroups";
+import { buildCustomerGroups, sortCustomersByAum } from "./customerGroups";
 import { CustomerListSkeleton } from "./CustomerListSkeleton";
 import skeletonStyles from "./CustomerListSkeleton.module.less";
 import { ContactStatusFilter } from "./ContactStatusFilter";
@@ -59,16 +60,6 @@ function labelOptionsOf(customers: Customer[]): string[] {
 }
 
 export type TaskPageKind = "today" | "pending" | "done";
-
-/** 任务树大类图标（对应 Icon 组件的命名） */
-const CATEGORY_ICONS: Record<string, string> = {
-  保险: "shield",
-  贷款: "bank",
-  存款: "safe",
-  理财: "money",
-  基金: "pie",
-  代发: "user",
-};
 
 /** 树节点来源标签的配色：复用重点标签的既有色板 */
 function sourceTagClass(source: string) {
@@ -439,12 +430,8 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
   );
   const groups = useMemo(() => {
     const grouped = buildCustomerGroups(list, isBiz);
-    if (page === "today") {
-      for (const group of grouped) {
-        group.customers.sort(
-          (a, b) => Number(a.touched === 1) - Number(b.touched === 1),
-        );
-      }
+    for (const group of grouped) {
+      sortCustomersByAum(group.customers, page === "today");
     }
     return grouped;
   }, [list, isBiz, page]);
@@ -768,7 +755,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
           {menuGroups.map((g) => (
             <details className={styles.treeGroup} key={g.category} open>
               <summary>
-                <Icon name={CATEGORY_ICONS[g.category] ?? "layer"} />
+                <Icon name={taskCategoryIcon(g.category)} />
                 {g.category}
                 <Icon name="up" className={styles.arrow} />
               </summary>

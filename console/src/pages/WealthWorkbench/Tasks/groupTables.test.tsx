@@ -263,6 +263,89 @@ describe("经营分类独立表格", () => {
     expect(screen.queryByText("第二场景客户")).not.toBeInTheDocument();
   });
 
+  it("客户经营清单组内按 AUM 数值降序，同额沿用触达顺序，缺失和非法值排最后", () => {
+    const template = state.customers[0];
+    state.customers = [
+      { name: "缺失", value: undefined },
+      { name: "小额", value: "99.9" },
+      { name: "大额已触达", value: "736136.17", touched: 1 },
+      { name: "无效", value: "未提供" },
+      { name: "零值", value: "0" },
+      { name: "大额未触达", value: "736136.17" },
+      { name: "另一组", value: "900000" },
+    ].map(({ name, value, touched }) => ({
+      ...template,
+      id: name,
+      name,
+      touched: touched ?? 0,
+      groupFields: name === "另一组" ? [] : template.groupFields,
+      dynamicFields:
+        value === undefined
+          ? [{ name: "other", label: "AUM", value: "999999" }]
+          : [{ name: "AUM", label: "资产", value }],
+    }));
+    const original = state.customers.map((customer) => customer.name);
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    const names = (table: HTMLElement) =>
+      within(table)
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => within(row).getAllByRole("cell")[0].textContent);
+    expect(screen.getAllByRole("table").map(names)).toEqual([
+      ["大额未触达", "大额已触达", "小额", "零值", "缺失", "无效"],
+      ["另一组"],
+    ]);
+    expect(state.customers.map((customer) => customer.name)).toEqual(original);
+    fireEvent.click(screen.getByRole("button", { name: "客户视角" }));
+    expect(names(screen.getByRole("table"))).toEqual([
+      "另一组",
+      "大额未触达",
+      "大额已触达",
+      "小额",
+      "零值",
+      "缺失",
+      "无效",
+    ]);
+  });
+
+  it.each(["pending", "done"] as const)(
+    "%s 按 AUM 降序，同额及没有 AUM 时保持接口顺序",
+    (page) => {
+      const customers = state.customers.map((customer, index) => ({
+        ...customer,
+        done: page === "done",
+        touched: index === 1 ? 1 : 0,
+      }));
+      state.pendingCustomers = state.doneCustomers = customers;
+      const table = () => (
+        <MemoryRouter>
+          <Tasks page={page} />
+        </MemoryRouter>
+      );
+      const { rerender } = render(table());
+      const names = () =>
+        screen
+          .getAllByRole("row")
+          .slice(1)
+          .map((row) => within(row).getAllByRole("cell")[0].textContent);
+      expect(names()).toEqual(["客户0", "客户1", "客户2"]);
+      state.pendingCustomers = state.doneCustomers = customers.map(
+        (customer, index) => ({
+          ...customer,
+          dynamicFields: [
+            { name: "AUM", label: "资产", value: index === 0 ? "9" : "100.50" },
+          ],
+        }),
+      );
+      rerender(table());
+      expect(names()).toEqual(["客户1", "客户2", "客户0"]);
+    },
+  );
+
   it("今日任务各分类内待处理优先，同状态保持原顺序，不改变分类和缓存顺序", () => {
     const template = state.customers[0];
     state.customers = [
