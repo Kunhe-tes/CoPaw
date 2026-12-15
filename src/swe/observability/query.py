@@ -1582,6 +1582,88 @@ class _ConversationEvidenceLoader:
         return result
 
 
+async def _conversation_question_message(
+    question_id: Any,
+    question_reference: dict[str, Any] | None,
+    continuation: Any,
+    loader: _ConversationEvidenceLoader,
+) -> dict[str, Any]:
+    if continuation is not None:
+        return {
+            "message_id": question_id,
+            "role": "user",
+            "status": "already_returned",
+            "message": None,
+        }
+    if question_reference is None:
+        return {
+            "message_id": question_id,
+            "role": "user",
+            "status": "not_recorded",
+            "message": None,
+        }
+    return await loader.load(question_reference)
+
+
+def _conversation_answer_identity(
+    reference: dict[str, Any],
+) -> tuple[Any, ...]:
+    return (
+        reference.get("message_id"),
+        reference.get("occurrence_id"),
+        reference.get("reference_id"),
+    )
+
+
+def _conversation_answer_sort_key(
+    item: dict[str, Any],
+) -> tuple[str, str, Any]:
+    return (
+        str(
+            (item.get("message") or {}).get("timestamp")
+            or item.get("occurred_at")
+            or "",
+        ),
+        str(item.get("message_id") or ""),
+        (
+            item.get("occurrence_id")
+            if type(item.get("occurrence_id")) is int
+            else -1
+        ),
+    )
+
+
+async def _conversation_answer_messages(
+    references: list[dict[str, Any]],
+    loader: _ConversationEvidenceLoader,
+) -> list[dict[str, Any]]:
+    answers = []
+    seen_answers = set()
+    for reference in references:
+        identity = _conversation_answer_identity(reference)
+        if identity in seen_answers:
+            continue
+        seen_answers.add(identity)
+        answers.append(await loader.load(reference))
+    answers.sort(key=_conversation_answer_sort_key)
+    return answers
+
+
+def _conversation_next_cursor(
+    has_more: bool,
+    references: list[dict[str, Any]],
+    authority: dict[str, Any],
+) -> str | None:
+    if not has_more or not references:
+        return None
+    last_reference = references[-1]
+    occurred_at = last_reference.get("occurred_at")
+    event_id = last_reference.get("event_id")
+    if isinstance(occurred_at, datetime) and isinstance(event_id, str):
+        return _encode_cursor(occurred_at, event_id, authority)
+    return None
+
+
 async def _conversation_response(
     request: Request,
     run_id: str,
@@ -1625,56 +1707,14 @@ async def _conversation_response(
         chunk_authority,
         evidence_continuation,
     )
-    if continuation is not None:
-        question = {
-            "message_id": question_id,
-            "role": "user",
-            "status": "already_returned",
-            "message": None,
-        }
-    elif question_reference is None:
-        question = {
-            "message_id": question_id,
-            "role": "user",
-            "status": "not_recorded",
-            "message": None,
-        }
-    else:
-        question = await loader.load(question_reference)
-    answers = []
-    seen_answers = set()
-    for reference in answer_references:
-        identity = (
-            reference.get("message_id"),
-            reference.get("occurrence_id"),
-            reference.get("reference_id"),
-        )
-        if identity in seen_answers:
-            continue
-        seen_answers.add(identity)
-        answers.append(await loader.load(reference))
-    answers.sort(
-        key=lambda item: (
-            str(
-                (item.get("message") or {}).get("timestamp")
-                or item.get("occurred_at")
-                or "",
-            ),
-            str(item.get("message_id") or ""),
-            (
-                item.get("occurrence_id")
-                if type(item.get("occurrence_id")) is int
-                else -1
-            ),
-        ),
+    question = await _conversation_question_message(
+        question_id,
+        question_reference,
+        continuation,
+        loader,
     )
-    next_cursor = None
-    if has_more and references:
-        last_reference = references[-1]
-        occurred_at = last_reference.get("occurred_at")
-        event_id = last_reference.get("event_id")
-        if isinstance(occurred_at, datetime) and isinstance(event_id, str):
-            next_cursor = _encode_cursor(occurred_at, event_id, authority)
+    answers = await _conversation_answer_messages(answer_references, loader)
+    next_cursor = _conversation_next_cursor(has_more, references, authority)
     response = ConversationResponse(
         scope="attempt" if attempt_id is not None else "run",
         attempt_id=attempt_id,
