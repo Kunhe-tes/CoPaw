@@ -830,7 +830,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
         <div className={styles.sectionHead}>
           <div className={styles.headingWithHint}>
             <h2>{title}</h2>
-            {page === "today" && !isInsurance && targetCount != null && (
+            {page === "today" && !isInsurance && (targetCount ?? 0) > 0 && (
               <small>
                 客户名单保持{targetCount}
                 人，当日电访多少，次日补齐同等数量新客户

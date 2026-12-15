@@ -230,6 +230,22 @@ describe("今日任务加载", () => {
     },
   );
 
+  it("今日任务两个视角在目标为零时隐藏补齐提示，保留汇总零值", () => {
+    state.todayCounts = { ...state.todayCounts!, targetCusCount: 0 };
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    for (const name of ["经营视角", "客户视角"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(screen.queryByText(/客户名单保持/)).not.toBeInTheDocument();
+      expect(screen.getByText(/目标客户/).querySelector("b")).toHaveTextContent(
+        /^0$/,
+      );
+    }
+  });
+
   it("空名单显示所选场景执行时间，切换场景与刷新保留对应技能", () => {
     state.plans = [
       {
