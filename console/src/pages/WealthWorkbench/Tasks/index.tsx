@@ -79,6 +79,12 @@ function sourceTagClass(source: string) {
     : "";
 }
 
+function TaskSourceTag({ source }: { source: string }) {
+  return (
+    <span className={cx(styles.tag, sourceTagClass(source))}>{source}</span>
+  );
+}
+
 function OpportunityHtml({ value }: { value: string }) {
   const html = DOMPurify.sanitize(value, {
     ALLOWED_ATTR: [],
@@ -636,6 +642,10 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
         : selected?.reasonName;
     openDialog({
       title: page === "pending" ? "移出待触达名单" : "移出客户清单",
+      titleHint:
+        page === "today"
+          ? "客户本次移出后，30天内不再纳入推荐客户清单"
+          : undefined,
       body: (
         <RemoveCustomerForm
           customerName={c.name}
@@ -706,6 +716,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
     });
   };
 
+  const targetCount = loading ? null : counts?.targetCusCount;
   const title = isInsurance
     ? "保险核心跟踪"
     : page === "pending"
@@ -772,6 +783,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                   aria-pressed={isInsurance}
                   onClick={() => setInsuranceSelected(true)}
                 >
+                  <TaskSourceTag source="我的关注" />
                   <span className={styles.treeSkillName}>保险核心跟踪</span>
                 </button>
               )}
@@ -799,9 +811,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                       setSelectedSceneId(n.sceneId);
                     }}
                   >
-                    <span className={cx(styles.tag, sourceTagClass(n.source))}>
-                      {n.source}
-                    </span>
+                    <TaskSourceTag source={n.source} />
                     <span className={styles.treeSkillName}>{n.sceneName}</span>
                   </button>
                 </Tooltip>
@@ -818,7 +828,15 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
 
       <section className={`${styles.panel} ${styles.taskPanel}`}>
         <div className={styles.sectionHead}>
-          <h2>{title}</h2>
+          <div className={styles.headingWithHint}>
+            <h2>{title}</h2>
+            {page === "today" && !isInsurance && targetCount != null && (
+              <small>
+                客户名单保持{targetCount}
+                人，当日电访多少，次日补齐同等数量新客户
+              </small>
+            )}
+          </div>
           {page === "today" ? (
             !isInsurance && (
               <div className={styles.switch} aria-label="任务视角">
@@ -904,8 +922,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                 </h3>
                 <div className={styles.summaryMetrics}>
                   <span>
-                    目标客户{" "}
-                    <b>{loading ? "--" : counts?.targetCusCount ?? "--"}</b> 人
+                    目标客户 <b>{targetCount ?? "--"}</b> 人
                   </span>
                   <span>
                     今日已触达{" "}
@@ -1200,7 +1217,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                 {!doneView && (
                                   <td className={styles.schemeCol}>
                                     <button
-                                      className={styles.link}
+                                      className={`${styles.btn} ${styles.primary} ${styles.schemeButton}`}
                                       onClick={() => showScheme(c)}
                                     >
                                       查看经营方案

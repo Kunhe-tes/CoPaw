@@ -821,6 +821,11 @@ describe("移除客户", () => {
       expect(initial.title).toBe(
         page === "pending" ? "移出待触达名单" : "移出客户清单",
       );
+      expect(initial.titleHint).toBe(
+        page === "today"
+          ? "客户本次移出后，30天内不再纳入推荐客户清单"
+          : undefined,
+      );
       expect(initial.buttons[1].disabled).toBe(true);
 
       const { unmount } = render(initial.body);
