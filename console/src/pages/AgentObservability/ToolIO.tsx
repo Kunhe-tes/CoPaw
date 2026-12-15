@@ -7,11 +7,17 @@ export default function ToolIO({
   spanId,
   sourceKey,
   summary,
+  active,
+  refreshKey,
+  structured,
 }: {
   runId: string;
   spanId: string;
   sourceKey: string;
   summary?: React.ComponentProps<typeof SnapshotViewer>["summary"];
+  active?: boolean;
+  refreshKey?: number;
+  structured?: boolean;
 }) {
   return (
     <SnapshotViewer
@@ -21,6 +27,10 @@ export default function ToolIO({
       )}/spans/${encodeURIComponent(spanId)}/tool-io`}
       kind="工具"
       summary={summary}
+      active={active}
+      refreshKey={refreshKey}
+      cacheScope={sourceKey}
+      structured={structured}
     >
       {(value, direction) => (
         <div className={styles.stack} key={direction}>
