@@ -23,6 +23,19 @@ type Result = {
   payload?: Record<string, unknown>;
 };
 
+const inFlightRequests = new Map<string, Promise<Result>>();
+
+function requestSnapshot(key: string, url: string) {
+  const existing = inFlightRequests.get(key);
+  if (existing) return existing;
+  const pending = request<Result>(url).catch(() => ({ status: "unavailable" }));
+  inFlightRequests.set(key, pending);
+  void pending.finally(() => {
+    if (inFlightRequests.get(key) === pending) inFlightRequests.delete(key);
+  });
+  return pending;
+}
+
 const reasons: Record<string, string> = {
   write_pending: "正文仍在等待写入",
   adapter_unsupported: "Provider 正文采集暂不可用",
@@ -97,40 +110,57 @@ export default function SnapshotViewer({
   endpoint,
   kind,
   summary = [],
+  active: enabled = true,
+  refreshKey = 0,
+  cacheScope = "",
+  structured = false,
   children,
 }: {
   endpoint: string;
   kind: "模型" | "工具";
   summary?: Summary;
+  active?: boolean;
+  refreshKey?: number;
+  cacheScope?: string;
+  structured?: boolean;
   children: (value: unknown, direction: Direction) => ReactNode;
 }) {
   const [direction, setDirection] = useState<Direction>("input");
-  const raw = true;
+  const [raw, setRaw] = useState(!structured);
   const [wrap, setWrap] = useState(true);
   const [expanded, setExpanded] = useState(false);
-  const [retry, setRetry] = useState(0);
+  const [retries, setRetries] = useState<Record<Direction, number>>({
+    input: 0,
+    output: 0,
+  });
   const url = `${endpoint}?direction=${direction}`;
-  const [loaded, setLoaded] = useState<{
-    url: string;
-    retry: number;
-    result: Result;
-  }>();
+  const retry = retries[direction];
+  const [loaded, setLoaded] = useState<
+    Partial<
+      Record<Direction, { retry: number; refreshKey: number; result: Result }>
+    >
+  >({});
+  const directionLoad = loaded[direction];
   const result =
-    loaded?.url === url && loaded.retry === retry ? loaded.result : undefined;
+    directionLoad?.retry === retry && directionLoad.refreshKey === refreshKey
+      ? directionLoad.result
+      : undefined;
   useEffect(() => {
-    let active = true;
-    request<Result>(url)
-      .then(
-        (value) => value,
-        () => ({ status: "unavailable" }),
-      )
-      .then((result) => {
-        if (active) setLoaded({ url, retry, result });
-      });
+    if (!enabled || result) return;
+    let mounted = true;
+    const requestKey = JSON.stringify([cacheScope, url, retry, refreshKey]);
+    void requestSnapshot(requestKey, url).then((result) => {
+      if (mounted) {
+        setLoaded((current) => ({
+          ...current,
+          [direction]: { retry, refreshKey, result },
+        }));
+      }
+    });
     return () => {
-      active = false;
+      mounted = false;
     };
-  }, [url, retry]);
+  }, [cacheScope, direction, enabled, refreshKey, result, retry, url]);
 
   const [container] = useState(() => document.createElement("div"));
   const body = useRef<HTMLDivElement>(null);
@@ -171,6 +201,7 @@ export default function SnapshotViewer({
   }, [expanded, changeSize]);
 
   const value = kind === "工具" ? result?.payload?.payload : result?.payload;
+  const [copyFeedback, setCopyFeedback] = useState("");
   const title = `${kind}输入输出`;
   const content = (
     <section className={styles.viewer} aria-label={title}>
@@ -197,6 +228,33 @@ export default function SnapshotViewer({
             </button>
           ))}
         </div>
+        {structured && result?.status === "available" && (
+          <>
+            {!raw && (
+              <Button
+                size="small"
+                icon={<Copy size={14} />}
+                onClick={async () => {
+                  const text = JSON.stringify(value, null, 2);
+                  try {
+                    setCopyFeedback(
+                      text && (await copyToClipboard(text))
+                        ? "已复制正文"
+                        : "复制失败",
+                    );
+                  } catch {
+                    setCopyFeedback("复制失败");
+                  }
+                }}
+              >
+                复制
+              </Button>
+            )}
+            <Button size="small" onClick={() => setRaw((current) => !current)}>
+              {raw ? "可视化" : "查看原始数据"}
+            </Button>
+          </>
+        )}
         {!expanded && (
           <Button
             ref={expandButton}
@@ -208,6 +266,7 @@ export default function SnapshotViewer({
           </Button>
         )}
       </div>
+      {copyFeedback && <span role="status">{copyFeedback}</span>}
       <div
         ref={body}
         className={styles.body}
@@ -226,7 +285,15 @@ export default function SnapshotViewer({
             {statusText(result)}
             {(result.status === "unavailable" ||
               result.status === "pending") && (
-              <Button size="small" onClick={() => setRetry((n) => n + 1)}>
+              <Button
+                size="small"
+                onClick={() =>
+                  setRetries((current) => ({
+                    ...current,
+                    [direction]: current[direction] + 1,
+                  }))
+                }
+              >
                 {result.status === "pending" ? "刷新" : "重试"}
               </Button>
             )}
