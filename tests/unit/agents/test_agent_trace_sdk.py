@@ -86,6 +86,7 @@ def test_reasoning_uses_chat_traced_with_structured_output_capture() -> None:
 
     assert config["request_model_factory"](agent, None) == "model-1"
     assert config["provider_name_factory"](agent, None) == "provider-1"
+    assert config["input_arguments_factory"](agent, None) == {}
     output = config["output_arguments_factory"](
         Msg(name="Friday", role="assistant", content="model output"),
     )
