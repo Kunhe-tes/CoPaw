@@ -35,7 +35,11 @@ def target():
 
 
 @pytest.mark.asyncio
-async def test_manual_retry_queues_after_failure():
+@pytest.mark.parametrize(
+    ("error_type", "confirmation"),
+    [(None, None), ("HTTP", None), ("report_dispatch_outcome_unknown", 2)],
+)
+async def test_manual_retry_queues_after_failure(error_type, confirmation):
     from scheduler.app.services.cron.report_pool.retry import (
         retry_report_pool_tasks,
     )
@@ -44,6 +48,7 @@ async def test_manual_retry_queues_after_failure():
         {
             "id": 2,
             "status": "failed",
+            "error_type": error_type,
             "attempt": 3,
             "enqueue_id": 1,
             "source_id": "RMASSIST",
@@ -54,11 +59,16 @@ async def test_manual_retry_queues_after_failure():
             "bbk": "110",
             "custuid": "C1",
             "cust_name": "C*",
+            "factory_trace_id": "TRACE",
             "job_level": 1,
             "enqueue_time": None,
         },
     )
-    result = await retry_report_pool_tasks(tx, [target()])
+    result = await retry_report_pool_tasks(
+        tx,
+        [target()],
+        confirmed_report_task_id=confirmation,
+    )
     assert result == {"queued": 1, "skipped": 0, "reasons": {}}
     assert tx.inserts[0][1][-2:] == (4, tx.inserts[0][1][-1])
 
@@ -69,7 +79,7 @@ async def test_manual_retry_skips_inflight_and_non_failed():
         retry_report_pool_tasks,
     )
 
-    inflight = FakeTx({"status": "failed", "attempt": 1}, {"id": 8})
+    inflight = FakeTx({"id": 2, "status": "failed", "attempt": 1}, {"id": 8})
     result = await retry_report_pool_tasks(inflight, [target()])
     assert result["reasons"] == {"attempt_in_progress": 1}
 
@@ -79,28 +89,19 @@ async def test_manual_retry_skips_inflight_and_non_failed():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("confirmation", [None, 6, 7])
-async def test_manual_retry_requires_confirmation_for_the_current_unknown_attempt(
+@pytest.mark.parametrize("confirmation", [None, 6])
+async def test_manual_retry_requires_confirmation_for_unknown_handoff(
     confirmation,
 ):
-    from scheduler.app.services.cron.report_pool.dispatcher import (
-        OUTCOME_UNKNOWN,
-    )
     from scheduler.app.services.cron.report_pool.retry import (
         retry_report_pool_tasks,
     )
 
     tx = FakeTx(
         {
-            **target(),
             "id": 7,
             "status": "failed",
-            "error_type": OUTCOME_UNKNOWN,
-            "attempt": 2,
-            "enqueue_id": 1,
-            "bbk": "110",
-            "job_level": 0,
-            "enqueue_time": None,
+            "error_type": "report_dispatch_outcome_unknown",
         },
     )
     result = await retry_report_pool_tasks(
@@ -108,14 +109,8 @@ async def test_manual_retry_requires_confirmation_for_the_current_unknown_attemp
         [target()],
         confirmed_report_task_id=confirmation,
     )
-    if confirmation == 7:
-        assert result["queued"] == 1
-        assert len(tx.inserts) == 1
-    else:
-        assert result["reasons"] == {
-            "dispatch_outcome_confirmation_required": 1,
-        }
-        assert tx.inserts == []
+    assert result["reasons"] == {"dispatch_outcome_confirmation_required": 1}
+    assert tx.inserts == []
 
 
 class AutoRetryTx:
@@ -124,7 +119,7 @@ class AutoRetryTx:
         self.inserted = []
 
     async def fetch_one(self, query, params):
-        if "WHERE id=%s FOR UPDATE" in query:
+        if "FOR UPDATE" in query:
             return self.row
         if "id>%s" in query:
             return None
@@ -187,6 +182,7 @@ async def test_auto_retry_creates_next_queued_attempt_after_backoff():
         "custuid": "C1",
         "bbk": "110",
         "cust_name": None,
+        "factory_trace_id": "TRACE",
         "job_level": 0,
         "enqueue_time": None,
     }
@@ -223,9 +219,20 @@ async def test_auto_retry_scan_skips_exhausted_and_uncertain_rows_before_limit()
                 (2, 1, "exhausted", finished, None, 2),
                 (3, 1, "exhausted", finished, None, 3),
                 (4, 2, "uncertain", finished, OUTCOME_UNKNOWN, 1),
+                (0, 4, "non-prompt", finished, None, 1),
                 (5, 3, "eligible", finished, None, 1),
             ],
         )
+        connection.executescript("""
+            CREATE TABLE swe_cron_subtasks (trace_id, task_id, task_type, custuid, skill_id, status, error_type);
+            ALTER TABLE swe_cron_report_pool_tasks ADD COLUMN task_id;
+            ALTER TABLE swe_cron_report_pool_tasks ADD COLUMN factory_trace_id;
+            UPDATE swe_cron_report_pool_tasks SET task_id=id, factory_trace_id='TRACE';
+            INSERT INTO swe_cron_subtasks
+            SELECT trace_id, task_id, 'plan', custuid, skill_id, 'FAIL', 'Prompt'
+            FROM swe_cron_report_pool_tasks;
+            UPDATE swe_cron_subtasks SET error_type='HTTP' WHERE trace_id='non-prompt';
+        """)
         eligible = dict(
             connection.execute(
                 "SELECT * FROM swe_cron_report_pool_tasks WHERE id=5",

@@ -78,6 +78,38 @@ def _target(body, *, cust_uid: str, skill_id: str) -> dict:
     }
 
 
+async def _report_job_level(tx, body: ReportPoolEnqueueRequest) -> int:
+    params = (body.job_id, body.sap_id, body.source_id)
+    definitions = await tx.fetch_all(
+        "SELECT agent_id,parent_job_id,parent_tenant_id,parent_source_id,"
+        "parent_agent_id FROM swe_cron_jobs_v2 "
+        "WHERE job_id=%s AND tenant_id=%s AND source_id=%s "
+        "AND management_owner='scheduler' AND deleted_at IS NULL LIMIT 2",
+        params,
+    )
+    if len(definitions) > 1:
+        return 0
+    agent_filter = ""
+    if definitions:
+        definition = definitions[0]
+        agent_filter = " AND agent_id=%s"
+        if definition["parent_job_id"]:
+            params = (
+                definition["parent_job_id"],
+                definition["parent_tenant_id"],
+                definition["parent_source_id"],
+                definition["parent_agent_id"],
+            )
+        else:
+            params = (*params, definition["agent_id"])
+    state = await tx.fetch_one(
+        "SELECT batch_follow_level FROM swe_cron_job_states "
+        "WHERE job_id=%s AND tenant_id=%s AND source_id=%s" + agent_filter,
+        params,
+    )
+    return int((state or {}).get("batch_follow_level") or 0)
+
+
 @router.post("/retry", response_model=ReportPoolRetryResponse)
 async def retry_report_pool(
     body: ReportPoolRetryRequest,
@@ -207,12 +239,7 @@ async def enqueue_report_pool(
                         skipped=existing["skipped_count"],
                     )
 
-            state = await tx.fetch_one(
-                "SELECT batch_follow_level FROM swe_cron_job_states "
-                "WHERE job_id=%s AND tenant_id=%s AND source_id=%s",
-                (body.job_id, body.sap_id, body.source_id),
-            )
-            job_level = int((state or {}).get("batch_follow_level") or 0)
+            job_level = await _report_job_level(tx, body)
             enqueue_id = await tx.execute_with_lastrowid(
                 "INSERT INTO swe_cron_report_pool_enqueues "
                 "(request_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,"
@@ -240,13 +267,13 @@ async def enqueue_report_pool(
                     now,
                 ),
             )
-            for customer in customers:
-                await tx.execute(
-                    "INSERT INTO swe_cron_report_pool_tasks "
-                    "(enqueue_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,"
-                    "custuid,cust_name,factory_trace_id,job_level,enqueue_time,"
-                    "status,retry_kind,not_before_at) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued','auto',%s)",
+            await tx.execute_many(
+                "INSERT INTO swe_cron_report_pool_tasks "
+                "(enqueue_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,"
+                "custuid,cust_name,factory_trace_id,job_level,enqueue_time,"
+                "status,retry_kind,not_before_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued','auto',%s)",
+                [
                     (
                         enqueue_id,
                         body.source_id,
@@ -261,8 +288,10 @@ async def enqueue_report_pool(
                         job_level,
                         now,
                         now,
-                    ),
-                )
+                    )
+                    for customer in customers
+                ],
+            )
     except Exception as exc:
         if "duplicate" in str(exc).lower() and body.request_id:
             existing = await db.fetch_one(

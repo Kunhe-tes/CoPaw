@@ -6,6 +6,15 @@ from datetime import datetime
 from ..managed.storage import transaction
 from .dispatcher import OUTCOME_UNKNOWN
 
+PROMPT_SUBTASK = (
+    "EXISTS (SELECT 1 FROM swe_cron_subtasks p "
+    "WHERE p.trace_id=failed.trace_id AND p.task_id=failed.task_id "
+    "AND p.task_type='plan' AND p.custuid=failed.custuid "
+    "AND (p.skill_id=failed.skill_id OR p.skill_id IS NULL) "
+    "AND p.status IN ('FAIL','PART_SUC','TIMEOUT') "
+    "AND INSTR(LOWER(COALESCE(p.error_type,'')),'prompt')>0)"
+)
+
 
 def _reason(reasons: dict[str, int], name: str) -> None:
     reasons[name] = reasons.get(name, 0) + 1
@@ -15,7 +24,7 @@ async def _retry_one(
     tx,
     target: dict,
     now: datetime,
-    confirmed_report_task_id,
+    confirmed_report_task_id: int | None,
 ) -> str:
     where = (
         "sap_id=%s AND source_id=%s AND trace_id=%s AND job_id=%s "
@@ -38,8 +47,7 @@ async def _retry_one(
     if latest is None or latest["status"] != "failed":
         return "latest_not_failed"
     if latest.get("error_type") == OUTCOME_UNKNOWN and (
-        confirmed_report_task_id is None
-        or confirmed_report_task_id != latest["id"]
+        confirmed_report_task_id != latest["id"]
     ):
         return "dispatch_outcome_confirmation_required"
     in_flight = await tx.fetch_one(
@@ -101,6 +109,7 @@ async def enqueue_due_auto_retries(db, *, limit: int = 100) -> int:
         "SELECT failed.* FROM swe_cron_report_pool_tasks failed "
         "WHERE failed.status='failed' "
         "AND COALESCE(failed.error_type,'')<>%s "
+        f"AND {PROMPT_SUBTASK} "
         "AND failed.finished_at<=DATE_SUB(%s, INTERVAL 5 MINUTE) "
         "AND (SELECT COUNT(*) FROM swe_cron_report_pool_tasks attempts "
         "WHERE attempts.enqueue_id=failed.enqueue_id "
@@ -117,7 +126,8 @@ async def enqueue_due_auto_retries(db, *, limit: int = 100) -> int:
     for candidate in rows:
         async with transaction(db) as tx:
             latest = await tx.fetch_one(
-                "SELECT * FROM swe_cron_report_pool_tasks WHERE id=%s FOR UPDATE",
+                "SELECT failed.* FROM swe_cron_report_pool_tasks failed "
+                f"WHERE failed.id=%s AND {PROMPT_SUBTASK} FOR UPDATE",
                 (candidate["id"],),
             )
             if (

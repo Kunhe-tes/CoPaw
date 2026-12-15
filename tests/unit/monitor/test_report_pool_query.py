@@ -3,6 +3,9 @@ import pytest
 
 
 class FakeDb:
+    def __init__(self, latest_status):
+        self.latest_status = latest_status
+
     async def fetch_all(self, query, params):
         if "swe_marketplace_skills" in query:
             assert params == ("SRC", "SK1")
@@ -14,7 +17,10 @@ class FakeDb:
                 "custuid": "C1",
                 "cust_name": "张*",
                 "skill_id": "SK1",
-                "status": "success",
+                "status": self.latest_status,
+                "error_type": (
+                    "HTTP" if self.latest_status == "failed" else None
+                ),
                 "attempt": 2,
                 "error_reason": None,
                 "started_at": None,
@@ -79,21 +85,26 @@ class StatusDb:
 
 
 @pytest.mark.asyncio
-async def test_report_query_aggregates_latest_and_history():
+@pytest.mark.parametrize("latest_status", ["success", "failed"])
+async def test_report_query_aggregates_latest_and_history(latest_status):
     from monitor.app.services.cron.report_pool_query import (
         ReportPoolQueryService,
     )
 
-    result = await ReportPoolQueryService(FakeDb()).reports(
+    result = await ReportPoolQueryService(FakeDb(latest_status)).reports(
         sap_id="SAP1",
         source_id="SRC",
         trace_id="TR1",
         job_id="JOB1",
     )
     item = result["items"][0]
-    assert item["status"] == "success"
+    assert item["status"] == latest_status
+    assert item["retryable"] == (latest_status == "failed")
     assert item["retry_count"] == 1
-    assert item["report_url"].startswith("/console/reportView?")
+    if latest_status == "success":
+        assert item["report_url"].startswith("/console/reportView?")
+    else:
+        assert item["report_url"] is None
     assert item["history"][1]["status"] == "failed"
 
 

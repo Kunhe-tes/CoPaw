@@ -44,6 +44,14 @@ export default function ReportPoolHistory({
                 ] ?? entry.status,
             },
             {
+              title: "错误类型",
+              dataIndex: "error_type",
+              ellipsis: true,
+              render: (value: string | null) => (
+                <Tooltip title={value}>{value || "-"}</Tooltip>
+              ),
+            },
+            {
               title: "失败详情",
               dataIndex: "error_reason",
               ellipsis: true,

@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 import asyncio
 import sqlite3
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -31,7 +33,9 @@ class FakeDb:
     async def execute(self, *args):
         return await self.tx.execute(*args)
 
-    async def fetch_all(self, *_args):
+    async def fetch_all(self, query, params=None):
+        if "LIMIT %s FOR UPDATE" in query:
+            return [self.tx.row] if self.tx.row else []
         return self.rows
 
     def acquire(self):
@@ -85,7 +89,6 @@ class CapacityGate:
 async def test_dispatch_claims_and_marks_running():
     from scheduler.app.services.cron.report_pool.dispatcher import (
         ReportPoolDispatcher,
-        ReportPoolScope,
     )
 
     db = FakeDb(
@@ -100,7 +103,7 @@ async def test_dispatch_claims_and_marks_running():
     )
     gate = CapacityGate()
     result = await ReportPoolDispatcher(db, Client(), gate).dispatch_one(
-        ReportPoolScope("SAP", "SRC"),
+        "SRC",
     )
     assert result["status"] == "running"
     assert any("status='running'" in query for query, _ in db.tx.updates)
@@ -111,7 +114,6 @@ async def test_dispatch_claims_and_marks_running():
 async def test_dispatch_does_not_claim_when_capacity_is_full():
     from scheduler.app.services.cron.report_pool.dispatcher import (
         ReportPoolDispatcher,
-        ReportPoolScope,
     )
 
     db = FakeDb(
@@ -127,13 +129,13 @@ async def test_dispatch_does_not_claim_when_capacity_is_full():
         db,
         Client(),
         CapacityGate(0),
-    ).dispatch_one(ReportPoolScope("SAP", "SRC"))
+    ).dispatch_one("SRC")
     assert result is None
     assert db.tx.updates == []
 
 
 @pytest.mark.asyncio
-async def test_worker_dispatches_multiple_claims_for_one_manager_concurrently(
+async def test_worker_dispatches_multiple_claims_in_one_source_concurrently(
     monkeypatch,
 ):
     from scheduler.app.services.cron.report_pool.worker import ReportPoolWorker
@@ -143,10 +145,13 @@ async def test_worker_dispatches_multiple_claims_for_one_manager_concurrently(
         "http://report.example",
     )
     db = FakeDb(None)
-    db.rows = [{"sap_id": "SAP", "source_id": "SRC"}]
+    db.rows = [{"source_id": "SRC"}]
     worker = ReportPoolWorker(db)
-    claim = AsyncMock(side_effect=[{"id": 1}, {"id": 2}, None])
-    monkeypatch.setattr(worker.dispatcher, "claim_one", claim)
+    permit = SimpleNamespace(policy={"effective_workers": 3})
+    prepare = AsyncMock(return_value=permit)
+    monkeypatch.setattr(worker.dispatcher, "prepare_capacity", prepare)
+    claim = AsyncMock(return_value=[{"id": 1}, {"id": 2}])
+    monkeypatch.setattr(worker.dispatcher, "claim_batch", claim)
     both_started = asyncio.Event()
     release = asyncio.Event()
     started = []
@@ -163,10 +168,73 @@ async def test_worker_dispatches_multiple_claims_for_one_manager_concurrently(
         assert await worker._submit_due(asyncio.Event(), deliveries) == 2
         await asyncio.wait_for(both_started.wait(), timeout=1)
         assert set(started) == {1, 2}
-        assert claim.await_count == 3
+        prepare.assert_awaited_once_with("SRC")
+        claim.assert_awaited_once_with("SRC", capacity_permit=permit)
     finally:
         release.set()
         await asyncio.gather(*deliveries)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("updated", [2, 1])
+async def test_claim_batch_reserves_available_capacity_atomically(
+    monkeypatch,
+    updated,
+):
+    from scheduler.app.services.cron.report_pool.dispatcher import (
+        ReportPoolDispatcher,
+    )
+
+    db = FakeDb(None)
+    gate = CapacityGate(2)
+    lock = AsyncMock(return_value=True)
+    available = AsyncMock(return_value=2)
+    fetch = AsyncMock(return_value=[{"id": 8}, {"id": 3}])
+    update = AsyncMock(return_value=updated)
+    transaction_events = []
+
+    @asynccontextmanager
+    async def capture_transaction():
+        transaction_events.append("begin")
+        try:
+            yield
+        except BaseException:
+            transaction_events.append("rollback")
+            raise
+        transaction_events.append("commit")
+
+    monkeypatch.setattr(db, "transaction", capture_transaction)
+    monkeypatch.setattr(gate, "lock", lock)
+    monkeypatch.setattr(gate, "available", available)
+    monkeypatch.setattr(db, "fetch_all", fetch)
+    monkeypatch.setattr(db, "execute", update)
+    dispatcher = ReportPoolDispatcher(db, Client(), gate)
+
+    if updated == 2:
+        claimed = await dispatcher.claim_batch("SRC")
+        assert [row["id"] for row in claimed] == [8, 3]
+        token = update.await_args.args[1][2]
+        assert all(row["dispatch_token"] == token for row in claimed)
+        assert transaction_events == ["begin", "commit"]
+    else:
+        with pytest.raises(
+            RuntimeError,
+            match="report_pool_incomplete_batch_claim",
+        ):
+            await dispatcher.claim_batch("SRC")
+        assert transaction_events == ["begin", "rollback"]
+
+    lock.assert_awaited_once()
+    available.assert_awaited_once()
+    fetch.assert_awaited_once()
+    select_sql, select_params = fetch.await_args.args
+    assert "ORDER BY job_level DESC, enqueue_time ASC, id ASC" in select_sql
+    assert select_params[0] == "SRC"
+    assert select_params[-1] == 2
+    update.assert_awaited_once()
+    update_sql, update_params = update.await_args.args
+    assert "WHERE id IN (%s, %s) AND status='queued'" in update_sql
+    assert update_params[3:] == (8, 3)
 
 
 @pytest.mark.asyncio
@@ -178,22 +246,30 @@ async def test_worker_waits_only_after_a_scan_without_claims(monkeypatch):
         "http://report.example",
     )
     worker = report_worker.ReportPoolWorker(FakeDb(None))
-    submit = AsyncMock(side_effect=[1, 0])
+    submit = AsyncMock(side_effect=[1, 0, 0, 0])
     maintain = AsyncMock()
     monkeypatch.setattr(worker, "_submit_due", submit)
     monkeypatch.setattr(worker, "_maintain_queue", maintain)
-    monkeypatch.setattr(report_worker, "monotonic", lambda: 1)
+    now = 0
+    monkeypatch.setattr(report_worker, "monotonic", lambda: now)
     stop = asyncio.Event()
 
     async def wait_for(waiter, timeout):
-        assert submit.await_count == 2
-        assert timeout == 2
-        stop.set()
-        await waiter
+        nonlocal now
+        assert submit.await_count == now + 2
+        assert timeout == 1
+        assert maintain.await_count == 1 + now // 2
+        if now == 2:
+            stop.set()
+            await waiter
+            return
+        now += timeout
+        waiter.close()
+        raise asyncio.TimeoutError
 
     monkeypatch.setattr(report_worker.asyncio, "wait_for", wait_for)
     await worker._scan_until_stopped(stop, set())
-    maintain.assert_awaited_once()
+    assert maintain.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -249,7 +325,6 @@ async def test_read_timeout_is_recorded_as_unknown_outcome():
     from scheduler.app.services.cron.report_pool.dispatcher import (
         OUTCOME_UNKNOWN,
         ReportPoolDispatcher,
-        ReportPoolScope,
     )
 
     class ClientWithTimeout:
@@ -271,7 +346,7 @@ async def test_read_timeout_is_recorded_as_unknown_outcome():
         ClientWithTimeout(),
         CapacityGate(),
     ).dispatch_one(
-        ReportPoolScope("SAP", "SRC"),
+        "SRC",
     )
 
     assert result["status"] == "failed"

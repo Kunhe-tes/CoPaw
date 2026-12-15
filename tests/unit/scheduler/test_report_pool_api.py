@@ -101,6 +101,51 @@ def test_unique_customers_counts_duplicate_customer_ids():
     assert duplicated == 1
 
 
+@pytest.mark.asyncio
+async def test_enqueue_inserts_unique_customers_in_one_batch(monkeypatch):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from scheduler.app.routers import report_pool
+
+    tx = AsyncMock()
+    tx.fetch_all.return_value = [
+        {
+            "agent_id": "child-agent",
+            "parent_job_id": "parent-job",
+            "parent_tenant_id": "parent-sap",
+            "parent_source_id": "source-1",
+            "parent_agent_id": "parent-agent",
+        },
+    ]
+    tx.fetch_one.side_effect = [None, {"batch_follow_level": 2}]
+    tx.execute_with_lastrowid.return_value = 42
+
+    @asynccontextmanager
+    async def transaction(_db):
+        yield tx
+
+    monkeypatch.setattr(report_pool, "transaction", transaction)
+    body = make_request(
+        [{"custUid": "C1"}, {"custUid": "C1"}, {"custUid": "C2"}],
+    )
+    result = await report_pool.enqueue_report_pool(body, object())
+
+    assert (result.accepted, result.duplicated) == (2, 1)
+    assert tx.fetch_one.await_args.args[1] == (
+        "parent-job",
+        "parent-sap",
+        "source-1",
+        "parent-agent",
+    )
+    tx.execute_many.assert_awaited_once()
+    sql, rows = tx.execute_many.await_args.args
+    assert "INSERT INTO swe_cron_report_pool_tasks" in sql
+    assert [row[7] for row in rows] == ["C1", "C2"]
+    assert all(row[3] == "job-1" and row[10] == 2 for row in rows)
+    assert all(row[0] == 42 and len(row) == sql.count("%s") for row in rows)
+
+
 def test_batch_retry_accepts_batch_identity():
     request = ReportPoolBatchRetryRequest.model_validate(
         {"sourceId": "SRC", "sapId": "SAP1", "batchId": "B1"},

@@ -10,6 +10,7 @@ class ReportPoolHistoryItem(BaseModel):
     attempt: int
     status: str
     error_reason: str | None = None
+    error_type: str | None = None
     report_url: str | None = None
 
 
@@ -22,6 +23,7 @@ class ReportPoolItem(BaseModel):
     status: str
     attempt: int
     retry_count: int
+    retryable: bool = False
     error_type: str | None = None
     error_reason: str | None = None
     started_at: datetime | None = None

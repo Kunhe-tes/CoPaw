@@ -160,6 +160,7 @@ export interface ReportPoolReport {
     | "skipped";
   attempt: number;
   retry_count: number;
+  retryable?: boolean;
   error_type?: string | null;
   error_reason: string | null;
   report_url: string | null;
@@ -169,6 +170,7 @@ export interface ReportPoolReport {
     attempt: number;
     status: string;
     error_reason: string | null;
+    error_type?: string | null;
     report_url: string | null;
   }[];
 }

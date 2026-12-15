@@ -56,12 +56,14 @@ class ReportPoolQueryService:
             clauses.append("skill_id=%s")
             params.append(skill_id)
         rows = await self.db.fetch_all(
-            "SELECT t.id,t.custuid,t.cust_name,t.skill_id,t.status,t.attempt,t.error_type,t.error_reason,"
+            "SELECT t.id,t.custuid,t.cust_name,t.skill_id,t.status,t.attempt,"
+            "COALESCE(NULLIF(p.error_type,''),t.error_type) AS error_type,"
+            "COALESCE(NULLIF(p.error_reason,''),t.error_reason) AS error_reason,"
             "t.started_at,t.finished_at,COALESCE(t.template_id,p.template_id) AS template_id,"
             "COALESCE(t.result_id,p.result_id) AS result_id,t.sap_id,t.bbk,t.source_id "
             "FROM swe_cron_report_pool_tasks t LEFT JOIN swe_cron_subtasks p "
             "ON p.trace_id=t.trace_id AND p.task_id=t.task_id "
-            "AND p.task_type='plan' AND p.status='SUC' AND p.custuid=t.custuid "
+            "AND p.task_type='plan' AND p.custuid=t.custuid "
             "AND (p.skill_id=t.skill_id OR p.skill_id IS NULL) "
             "WHERE " + " AND ".join("t." + clause for clause in clauses) + " "
             "ORDER BY custuid,skill_id,id DESC",
@@ -90,6 +92,7 @@ class ReportPoolQueryService:
                     "retry_count": max(0, len(history) - 1),
                     "error_type": latest.get("error_type"),
                     "error_reason": latest.get("error_reason"),
+                    "retryable": latest["status"] == "failed",
                     "started_at": latest.get("started_at"),
                     "finished_at": latest.get("finished_at"),
                     "report_url": _report_url(latest),
@@ -98,6 +101,7 @@ class ReportPoolQueryService:
                             "attempt": row["attempt"],
                             "status": row["status"],
                             "error_reason": row.get("error_reason"),
+                            "error_type": row.get("error_type"),
                             "report_url": _report_url(row),
                         }
                         for row in history

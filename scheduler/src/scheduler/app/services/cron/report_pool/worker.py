@@ -4,22 +4,21 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from collections import deque
 from time import monotonic
 
 from .....config.constant import REPORT_POOL_EXTERNAL_BASE_URL_ENV
 from ..managed.capacity import ManagedCapacityGate
 from ..scheduling_service import get_cron_scheduling_service
-from .dispatcher import ReportPoolDispatcher, ReportPoolScope
+from .dispatcher import ReportPoolDispatcher
 from .external_client import ReportPoolExternalClient
 from .retry import enqueue_due_auto_retries
 
 logger = logging.getLogger(__name__)
-CLAIMS_PER_SCAN = 100
+MAINTENANCE_INTERVAL_SECONDS = 2
 
 
 class ReportPoolWorker:
-    def __init__(self, db, *, interval_seconds: float = 2) -> None:
+    def __init__(self, db, *, interval_seconds: float = 1) -> None:
         self.db = db
         self.interval_seconds = interval_seconds
         self.dispatcher = ReportPoolDispatcher(
@@ -53,7 +52,9 @@ class ReportPoolWorker:
         while not stop_event.is_set():
             if monotonic() >= next_maintenance_at:
                 await self._maintain_queue()
-                next_maintenance_at = monotonic() + self.interval_seconds
+                next_maintenance_at = (
+                    monotonic() + MAINTENANCE_INTERVAL_SECONDS
+                )
             if await self._submit_due(stop_event, deliveries):
                 continue
             try:
@@ -73,35 +74,48 @@ class ReportPoolWorker:
 
     async def _submit_due(self, stop_event, deliveries):
         rows = await self.db.fetch_all(
-            "SELECT DISTINCT sap_id, source_id "
-            "FROM swe_cron_report_pool_tasks "
+            "SELECT DISTINCT source_id FROM swe_cron_report_pool_tasks "
             "WHERE status='queued' "
             "AND (not_before_at IS NULL OR not_before_at<=NOW())",
         )
-        scopes = deque(
-            ReportPoolScope(row["sap_id"], row["source_id"]) for row in rows
-        )
-        budget = max(CLAIMS_PER_SCAN, len(scopes))
         submitted = 0
-        while scopes and submitted < budget and not stop_event.is_set():
-            scope = scopes.popleft()
+        for row in rows:
+            if stop_event.is_set():
+                break
+            source_id = row["source_id"]
             try:
-                row = await self.dispatcher.claim_one(scope)
+                submitted += await self._submit_source(source_id, deliveries)
             except Exception:
-                logger.exception(
-                    "报告池领取失败 sap_id=%s source_id=%s",
-                    scope.sap_id,
-                    scope.source_id,
-                )
-                continue
-            if row is None:
-                continue
+                logger.exception("报告池领取失败 source_id=%s", source_id)
+        return submitted
+
+    async def _submit_source(self, source_id, deliveries):
+        started = monotonic()
+        permit = await self.dispatcher.prepare_capacity(source_id)
+        if permit is None:
+            logger.info(
+                "report_pool_dispatch_scan source_id=%s result=lease_unavailable",
+                source_id,
+            )
+            return 0
+        rows = await self.dispatcher.claim_batch(
+            source_id,
+            capacity_permit=permit,
+        )
+        for row in rows:
             task = asyncio.create_task(self._deliver(row))
             deliveries.add(task)
             task.add_done_callback(deliveries.discard)
-            submitted += 1
-            scopes.append(scope)
-        return submitted
+        logger.info(
+            "report_pool_dispatch_scan source_id=%s effective_workers=%s "
+            "claimed=%s inflight=%s elapsed_ms=%s",
+            source_id,
+            permit.policy["effective_workers"],
+            len(rows),
+            len(deliveries),
+            int((monotonic() - started) * 1000),
+        )
+        return len(rows)
 
     async def _deliver(self, row):
         try:
