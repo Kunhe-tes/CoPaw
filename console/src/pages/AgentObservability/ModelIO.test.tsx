@@ -220,7 +220,7 @@ it("keeps the waterfall default in raw mode", async () => {
     payload: { messages: [{ role: "user", content: "question" }] },
   });
   render(<ModelIO runId="run" spanId="span" sourceKey="source" />);
-  expect(await screen.findByText(/\"messages\"/)).toBeInTheDocument();
+  expect(await screen.findByText(/"messages"/)).toBeInTheDocument();
   expect(screen.queryByText("用户消息")).not.toBeInTheDocument();
 });
 

@@ -76,6 +76,6 @@ it("keeps the waterfall default in raw mode", async () => {
     payload: { payload: { command: "pwd" } },
   });
   render(<ToolIO runId="run" spanId="span" sourceKey="source" />);
-  expect(await screen.findByText(/\"command\"/)).toBeInTheDocument();
+  expect(await screen.findByText(/"command"/)).toBeInTheDocument();
   expect(screen.queryByText("command")).not.toBeInTheDocument();
 });
