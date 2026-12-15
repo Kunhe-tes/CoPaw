@@ -820,7 +820,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
         aria-label="Worker 池类型"
         value={workerView}
         options={[
-          { label: "模型池", value: "model" },
+          {
+            label: source === "RMASSIST" ? "客户列表池" : "模型池",
+            value: "model",
+          },
           { label: "个人报告池", value: "report" },
         ]}
         onChange={(value) => setWorkerView(value as "model" | "report")}

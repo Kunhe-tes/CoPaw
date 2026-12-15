@@ -24,11 +24,11 @@
   min-width: 0;
 }
 
-.reportSummaryGrid {
+.reportPoolGrid {
+  --worker-panels-height: 600px;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 12px;
 }
 
 .reportSkillSummary {
@@ -42,12 +42,6 @@
   overflow-wrap: anywhere;
   height: auto;
   text-align: left;
-}
-
-.reportSkillScope {
-  color: var(--ant-color-text-secondary, #64748b);
-  font-size: 12px;
-  margin-bottom: 8px;
 }
 
 .completedCounts {
@@ -279,11 +273,8 @@
   .subtaskSummary.subtaskSummary {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-  .workerGrid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .reportSummaryGrid {
+  .workerGrid,
+  .reportPoolGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 

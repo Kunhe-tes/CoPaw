@@ -422,7 +422,7 @@ function ModelConfiguration({
                 label:
                   item.provider_id === "report_pool"
                     ? `个人报告池 · ${item.provider_id} / ${item.model_id}`
-                    : `模型池 · ${item.provider_id} / ${item.model_id}`,
+                    : `${source === "RMASSIST" ? "客户列表池" : "模型池"} · ${item.provider_id} / ${item.model_id}`,
               }))}
               onChange={setSelected}
               disabled={Boolean(editing)}

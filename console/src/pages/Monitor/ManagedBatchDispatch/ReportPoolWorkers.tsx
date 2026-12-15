@@ -367,10 +367,7 @@ export default function ReportPoolWorkers({
   const skillName = (id: string) => value?.skill_names?.[id] || id;
   return (
     <>
-      <div className={workerStyles.reportSkillScope}>
-        当前渠道 · 按所选区间的入队时间统计 · 每份报告取最新尝试
-      </div>
-      <section className={workerStyles.reportSummaryGrid}>
+      <section className={workerStyles.reportPoolGrid}>
         <ReportPoolSummary
           title="按技能统计"
           groupTitle="技能名称"
@@ -389,8 +386,6 @@ export default function ReportPoolWorkers({
           items={[]}
           emptyText="主任务统计待接口接入"
         />
-      </section>
-      <section className={workerStyles.workerGrid}>
         <article className={`${styles.panel} ${workerStyles.reportOccupants}`}>
           <div
             className={`${styles.panelHeader} ${workerStyles.reportOccupantsHeader}`}

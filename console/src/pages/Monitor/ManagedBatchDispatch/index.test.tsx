@@ -89,6 +89,9 @@ it("RMASSIST 渠道默认展示个人报告池", async () => {
   api.reportPoolWorkers.mockResolvedValue({ occupants: [], total: 0 });
   render(<ManagedBatchDispatchPage />);
   expect(await screen.findByText("报告池变动")).toBeVisible();
+  expect(screen.getByText("客户列表池")).toBeVisible();
+  expect(screen.queryByText("模型池")).toBeNull();
+  expect(screen.queryByText(/每份报告取最新尝试/)).toBeNull();
   await waitFor(() =>
     expect(api.reportPoolWorkers).toHaveBeenCalledWith(
       "RMASSIST",
