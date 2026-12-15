@@ -548,8 +548,12 @@ function ObservabilityView({
               <Alert showIcon type="warning" message="Run 正在等待审批" />
             )}
             <AttemptView
+              key={`${detail.run.run_id}:${scope}`}
               runId={detail.run.run_id}
               chatKey={detail.run.chat_key}
+              rootQuestionKey={detail.run.root_question_key}
+              tenantKey={detail.run.tenant_key}
+              agentKey={detail.run.agent_key}
               attempts={detail.attempts}
               sourceKey={scope}
               exceptionRequest={exceptionRequest}

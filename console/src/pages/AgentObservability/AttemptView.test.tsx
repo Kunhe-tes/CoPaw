@@ -9,6 +9,9 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import AttemptView from "./AttemptView";
 import { MemoryRouter } from "react-router-dom";
+vi.mock("@/components/agentscope-chat", () => ({
+  Markdown: ({ content }: { content: string }) => <div>{content}</div>,
+}));
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../../api/request", () => ({ request }));
 class Observer {
