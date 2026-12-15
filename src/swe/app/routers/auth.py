@@ -19,6 +19,7 @@ from ..crons.auth_state import (
     save_user_info_from_access_token,
     sync_identity_envs_from_cookie,
 )
+from ..crons.auth_repository import CronAuthRepositoryUnavailable
 from ..auth import (
     authenticate,
     has_registered_users,
@@ -165,12 +166,18 @@ async def configure_cron_auth(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     workspace = await get_agent_for_request(request)
-    await save_user_info_from_access_token(
-        access_token,
-        cookie_header=cookie_header,
-        tenant_id=workspace.tenant_id,
-        workspace_dir=workspace.workspace_dir,
-    )
+    try:
+        await save_user_info_from_access_token(
+            access_token,
+            cookie_header=cookie_header,
+            tenant_id=workspace.tenant_id,
+            workspace_dir=workspace.workspace_dir,
+        )
+    except CronAuthRepositoryUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="cron auth storage unavailable",
+        ) from None
 
     # 追加用户身份信息到PROFILE.md
     append_user_profile_from_cookie(cookie_header, workspace.workspace_dir)
@@ -185,10 +192,16 @@ async def configure_cron_auth(
             status_code=500,
             detail=f"failed to sync identity envs: {exc}",
         ) from exc
-    snapshot = get_auth_snapshot(
-        tenant_id=workspace.tenant_id,
-        workspace_dir=workspace.workspace_dir,
-    )
+    try:
+        snapshot = await get_auth_snapshot(
+            tenant_id=workspace.tenant_id,
+            workspace_dir=workspace.workspace_dir,
+        )
+    except CronAuthRepositoryUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="cron auth storage unavailable",
+        ) from None
 
     return {
         "configured": snapshot.configured,
@@ -217,6 +230,11 @@ async def refresh_cron_auth_token(
         )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CronAuthRepositoryUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="cron auth storage unavailable",
+        ) from None
 
     if (
         not resolved.token
@@ -240,7 +258,7 @@ async def refresh_cron_auth_token(
 
 @router.post("/cron-auth/cleanup")
 async def cleanup_cron_auth(req: CronAuthCleanupRequest):
-    """手动清理非指定来源租户的 cron 授权状态文件。"""
+    """手动清理数据库中非指定来源的 cron 授权状态。"""
     keep_source_id = req.keep_source_id.strip()
     try:
         result = await cleanup_cron_auth_except_source(
@@ -250,6 +268,11 @@ async def cleanup_cron_auth(req: CronAuthCleanupRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except CronAuthRepositoryUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="cron auth storage unavailable",
+        ) from None
 
     return {
         "dry_run": result.dry_run,

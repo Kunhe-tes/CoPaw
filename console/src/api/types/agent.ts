@@ -86,7 +86,6 @@ export interface AgentsRunningConfig {
   llm_acquire_timeout: number;
   llm_chat_acquire_timeout: number | null;
   llm_cron_acquire_timeout: number | null;
-  max_input_length: number;
   history_max_length: number;
   context_compact: ContextCompactConfig;
   tool_result_compact: ToolResultCompactConfig;

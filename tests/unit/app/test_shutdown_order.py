@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from swe.app import _app as app_module
-from swe.app.crons import auth_mirror
+from swe.app.crons import auth_storage
 from swe.observability import emitter
 from swe.security import skill_scanner
 
@@ -83,7 +83,7 @@ async def test_shutdown_drains_emitter_after_producers(monkeypatch):
         MagicMock(),
     )
     monkeypatch.setattr(
-        auth_mirror,
+        auth_storage,
         "set_cron_auth_repository",
         MagicMock(),
     )

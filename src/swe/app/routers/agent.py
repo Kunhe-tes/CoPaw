@@ -629,7 +629,6 @@ async def put_system_prompt_files(
 CONFIG_GROUP_FIELDS: Dict[str, List[str]] = {
     "react_agent": [
         "max_iters",
-        "max_input_length",
         "memory_manager_backend",
     ],
     "llm_retry": [

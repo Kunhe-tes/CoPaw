@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import json
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -9,12 +10,66 @@ import pytest
 from fastapi import HTTPException
 
 from swe.app.crons import auth_state
+from swe.app.crons.auth_repository import STATE_FIELDS, _scope_metadata
 from swe.app.routers import auth as auth_router
 from swe.config.context import encode_scope_id
 
 
 @pytest.fixture
-def workspace_dir(tmp_path, monkeypatch):
+def memory_repository(monkeypatch):
+    class MemoryRepository:
+        def __init__(self):
+            self.states = {}
+
+        async def get(self, scope_id):
+            state = self.states.get(scope_id)
+            if state is None:
+                return None
+            row = state.model_dump()
+            row["user_info"] = json.dumps(state.user_info)
+            return row
+
+        async def upsert(self, scope_id, state):
+            self.states[scope_id] = state.model_copy(deep=True)
+
+        async def delete(self, scope_id):
+            self.states.pop(scope_id, None)
+
+        async def list_rows(self, after, limit):
+            scopes = sorted(
+                scope
+                for scope in self.states
+                if after is None or scope.encode() > after.encode()
+            )[:limit]
+            rows = []
+            for scope in scopes:
+                state = self.states[scope]
+                row = state.model_dump()
+                row["storage_scope_id"] = scope
+                tenant_id, source_id = _scope_metadata(scope)
+                row["tenant_id"] = tenant_id
+                row["source_id"] = source_id
+                row["user_info"] = json.dumps(state.user_info)
+                rows.append(row)
+            return rows
+
+        @staticmethod
+        def state_from_row(row):
+            values = {key: row[key] for key in STATE_FIELDS}
+            values["user_info"] = json.loads(values["user_info"])
+            return auth_state.CronAuthState.model_validate(values)
+
+    repository = MemoryRepository()
+    monkeypatch.setattr(
+        auth_state,
+        "get_cron_auth_repository",
+        lambda: repository,
+    )
+    return repository
+
+
+@pytest.fixture
+def workspace_dir(tmp_path, monkeypatch, memory_repository):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     monkeypatch.setattr(
@@ -25,28 +80,11 @@ def workspace_dir(tmp_path, monkeypatch):
     return workspace
 
 
-def test_get_cron_auth_file_path_uses_tenant_secret_dir(
-    tmp_path,
-    monkeypatch,
-):
-    tenant_dir = tmp_path / "tenant-a"
-    tenant_secret = tenant_dir / ".secret"
-
-    monkeypatch.setattr(
-        auth_state,
-        "get_tenant_secrets_dir",
-        lambda _tenant: tenant_secret,
-    )
-
-    assert auth_state.get_cron_auth_file_path(tenant_id="tenant-a") == (
-        tenant_secret / auth_state.CRON_AUTH_FILE_NAME
-    )
-
-
 @pytest.mark.asyncio
-async def test_save_cron_auth_state_uses_tenant_secret_dir_even_with_workspace_dir(
+async def test_save_cron_auth_state_uses_database_scope_for_tenant(
     tmp_path,
     monkeypatch,
+    memory_repository,
 ):
     tenant_secret = tmp_path / "tenant-a" / ".secret"
     workspace_dir = tmp_path / "tenant-a" / "workspaces" / "default"
@@ -57,18 +95,19 @@ async def test_save_cron_auth_state_uses_tenant_secret_dir_even_with_workspace_d
         lambda _tenant: tenant_secret,
     )
 
-    path = await auth_state.save_cron_auth_state(
+    await auth_state.save_cron_auth_state(
         auth_state.CronAuthState(user_info={"id": 1}),
         tenant_id="tenant-a",
         workspace_dir=workspace_dir,
     )
 
-    assert path == tenant_secret / auth_state.CRON_AUTH_FILE_NAME
-    assert path.is_file()
+    assert memory_repository.states["tenant-a"].user_info == {"id": 1}
 
 
 @pytest.mark.asyncio
-async def test_cleanup_cron_auth_except_source_keeps_rmassist_only(tmp_path):
+async def test_cleanup_cron_auth_except_source_keeps_rmassist_only(
+    memory_repository,
+):
     keep_scope = encode_scope_id("tenant-a", "RMASSIST")
     force_delete_scope = encode_scope_id("tenant-force", "RMASSIST")
     delete_scope = encode_scope_id("tenant-b", "PORTAL")
@@ -82,17 +121,12 @@ async def test_cleanup_cron_auth_except_source_keeps_rmassist_only(tmp_path):
         legacy_keep,
         raw_tenant,
     ):
-        secret_dir = tmp_path / tenant_id / ".secret"
-        secret_dir.mkdir(parents=True)
-        (secret_dir / auth_state.CRON_AUTH_FILE_NAME).write_text(
-            "{}",
-            encoding="utf-8",
+        memory_repository.states[tenant_id] = auth_state.CronAuthState(
+            user_info={"id": tenant_id},
         )
-    (tmp_path / "tenant-without-auth").mkdir()
 
     result = await auth_state.cleanup_cron_auth_except_source(
         force_delete_tenant_ids=["tenant-force"],
-        working_dir=tmp_path,
     )
 
     assert set(result.deleted_tenant_ids) == {
@@ -100,55 +134,31 @@ async def test_cleanup_cron_auth_except_source_keeps_rmassist_only(tmp_path):
         force_delete_scope,
         raw_tenant,
     }
-    assert set(result.deleted_dirs) == {
-        str(tmp_path / delete_scope),
-        str(tmp_path / force_delete_scope),
-        str(tmp_path / raw_tenant),
-    }
+    assert result.deleted_dirs == []
     assert result.forced_deleted_tenant_ids == [force_delete_scope]
     assert set(result.kept_tenant_ids) == {legacy_keep, keep_scope}
-    assert set(result.missing_tenant_ids) == {"tenant-without-auth"}
-    assert (
-        tmp_path / keep_scope / ".secret" / auth_state.CRON_AUTH_FILE_NAME
-    ).is_file()
-    assert (
-        tmp_path / legacy_keep / ".secret" / auth_state.CRON_AUTH_FILE_NAME
-    ).is_file()
-    assert not (
-        tmp_path
-        / force_delete_scope
-        / ".secret"
-        / auth_state.CRON_AUTH_FILE_NAME
-    ).exists()
-    assert not (
-        tmp_path / delete_scope / ".secret" / auth_state.CRON_AUTH_FILE_NAME
-    ).exists()
-    assert not (
-        tmp_path / raw_tenant / ".secret" / auth_state.CRON_AUTH_FILE_NAME
-    ).exists()
+    assert result.missing_tenant_ids == []
+    assert set(memory_repository.states) == {keep_scope, legacy_keep}
 
 
 @pytest.mark.asyncio
 async def test_cleanup_cron_auth_except_source_dry_run_does_not_delete(
-    tmp_path,
+    memory_repository,
 ):
     delete_scope = encode_scope_id("tenant-b", "PORTAL")
-    auth_path = (
-        tmp_path / delete_scope / ".secret" / auth_state.CRON_AUTH_FILE_NAME
+    memory_repository.states[delete_scope] = auth_state.CronAuthState(
+        user_info={"id": 1},
     )
-    auth_path.parent.mkdir(parents=True)
-    auth_path.write_text("{}", encoding="utf-8")
 
     result = await auth_state.cleanup_cron_auth_except_source(
-        working_dir=tmp_path,
         dry_run=True,
     )
 
     assert result.dry_run is True
     assert result.deleted_tenant_ids == [delete_scope]
-    assert result.deleted_dirs == [str(tmp_path / delete_scope)]
+    assert result.deleted_dirs == []
     assert result.forced_deleted_tenant_ids == []
-    assert auth_path.is_file()
+    assert delete_scope in memory_repository.states
 
 
 def test_merge_auth_token_into_cookie_uses_token_when_cookie_is_empty():
@@ -253,7 +263,7 @@ async def test_issue_auth_token_persists_plain_auth_token(
     monkeypatch.setattr(auth_state, "get_auth_token", fake_get_auth_token)
 
     resolved = await auth_state.issue_auth_token(workspace_dir=workspace_dir)
-    state = auth_state.load_cron_auth_state(workspace_dir=workspace_dir)
+    state = await auth_state.load_cron_auth_state(workspace_dir=workspace_dir)
 
     assert captured["user_info"] == {"value": "access-1"}
     assert resolved.token == "plain-auth-token"
@@ -393,11 +403,13 @@ async def test_configure_cron_auth_always_refreshes_user_info(monkeypatch):
     monkeypatch.setattr(
         auth_router,
         "get_auth_snapshot",
-        lambda **kwargs: auth_state.CronAuthSnapshot(
-            configured=True,
-            user_info_expires_at=None,
-            auth_token_expires_at=None,
-            has_auth_token=False,
+        AsyncMock(
+            return_value=auth_state.CronAuthSnapshot(
+                configured=True,
+                user_info_expires_at=None,
+                auth_token_expires_at=None,
+                has_auth_token=False,
+            ),
         ),
     )
 
@@ -440,11 +452,13 @@ async def test_configure_cron_auth_returns_refreshed_status(monkeypatch):
     monkeypatch.setattr(
         auth_router,
         "get_auth_snapshot",
-        lambda **kwargs: auth_state.CronAuthSnapshot(
-            configured=True,
-            user_info_expires_at=None,
-            auth_token_expires_at=None,
-            has_auth_token=False,
+        AsyncMock(
+            return_value=auth_state.CronAuthSnapshot(
+                configured=True,
+                user_info_expires_at=None,
+                auth_token_expires_at=None,
+                has_auth_token=False,
+            ),
         ),
     )
     monkeypatch.setattr(

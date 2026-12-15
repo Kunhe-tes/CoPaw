@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import secrets
-from pathlib import Path
 
 import click
 
-from ..app.crons.auth_state import CRON_AUTH_FILE_NAME, prefetch_auth_token
+from ..app.crons.auth_state import prefetch_auth_token
+from ..app.crons.auth_storage import get_cron_auth_repository
+from ..app.crons.auth_repository import CronAuthRepositoryUnavailable
 from ..app.auth import (
     _hash_password,
     _load_auth_data,
@@ -20,7 +20,6 @@ from ..config.context import (
     resolve_request_effective_tenant_id,
 )
 from ..config.utils import get_tenant_secrets_dir
-from ..constant import WORKING_DIR
 from ..envs.store import load_envs, save_envs
 
 CRON_AUTH_TOKEN_ENV_KEY = "token"
@@ -32,29 +31,20 @@ def auth_group() -> None:
     """Manage web authentication."""
 
 
-def _has_configured_cron_user_info(auth_path: Path) -> bool:
-    try:
-        with open(auth_path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError, TypeError):
-        return False
-    return isinstance(data, dict) and bool(data.get("user_info"))
-
-
-def _discover_cron_auth_tenant_ids() -> list[str]:
+async def _discover_cron_auth_tenant_ids() -> list[str]:
+    repository = get_cron_auth_repository()
     tenant_ids: list[str] = []
-    if not WORKING_DIR.is_dir():
-        return tenant_ids
-    for tenant_dir in sorted(
-        WORKING_DIR.iterdir(),
-        key=lambda item: item.name,
-    ):
-        if not tenant_dir.is_dir() or tenant_dir.name.startswith("."):
-            continue
-        auth_path = tenant_dir / ".secret" / CRON_AUTH_FILE_NAME
-        if auth_path.is_file() and _has_configured_cron_user_info(auth_path):
-            tenant_ids.append(tenant_dir.name)
-    return tenant_ids
+    after = None
+    while True:
+        rows = await repository.list_rows(after, 200)
+        tenant_ids.extend(
+            row["storage_scope_id"]
+            for row in rows
+            if repository.state_from_row(row).user_info
+        )
+        if len(rows) < 200:
+            return tenant_ids
+        after = rows[-1]["storage_scope_id"]
 
 
 async def _sync_cron_auth_to_envs(tenant_id: str | None) -> tuple[str, str]:
@@ -104,24 +94,29 @@ def refresh_token_cmd(
         else get_current_effective_tenant_id()
     )
     tenant_ids = (
-        [effective_tenant_id]
-        if effective_tenant_id is not None
-        else (_discover_cron_auth_tenant_ids())
+        [effective_tenant_id] if effective_tenant_id is not None else None
     )
-    if not tenant_ids:
-        raise click.ClickException(
-            "cron auth user_info is not configured; "
-            "configure cron auth first.",
-        )
-
     asyncio.run(_refresh_tokens(tenant_ids))
 
 
-async def _refresh_tokens(tenant_ids: list[str | None]) -> None:
-    from ..app.crons.auth_mirror import cli_cron_auth_mirror
+async def _refresh_tokens(tenant_ids: list[str | None] | None) -> None:
+    from ..app.crons.auth_storage import cli_cron_auth_repository
 
-    async with cli_cron_auth_mirror():
-        await _sync_tenant_tokens(tenant_ids)
+    try:
+        async with cli_cron_auth_repository():
+            targets = tenant_ids
+            if targets is None:
+                targets = await _discover_cron_auth_tenant_ids()
+            if not targets:
+                raise click.ClickException(
+                    "cron auth user_info is not configured; "
+                    "configure cron auth first.",
+                )
+            await _sync_tenant_tokens(targets)
+    except CronAuthRepositoryUnavailable as exc:
+        raise click.ClickException(str(exc)) from exc
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
 
 
 async def _sync_tenant_tokens(tenant_ids: list[str | None]) -> None:

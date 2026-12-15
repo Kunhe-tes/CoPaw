@@ -4,17 +4,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Coroutine, Mapping, TypeVar
+from typing import Any, Mapping
 
 from pydantic import BaseModel, Field
 from fastapi import HTTPException
-from .auth_mirror import mirror_delete, mirror_upsert
+from .auth_storage import get_cron_auth_repository
 from ...agents.memory.agent_md_manager import AgentMdManager
-from ...constant import WORKING_DIR
 from ...config.context import decode_scope_id
 from ...config.utils import get_tenant_secrets_dir
 from ...envs.store import load_envs, save_envs
@@ -24,9 +22,6 @@ from ...utils.tools import (
 )
 
 logger = logging.getLogger(__name__)
-_T = TypeVar("_T")
-
-CRON_AUTH_FILE_NAME = "cron_auth.json"
 DEFAULT_USER_INFO_TTL = timedelta(days=7)
 DEFAULT_AUTH_TOKEN_TTL = timedelta(hours=2)
 USER_INFO_REFRESH_MARGIN = timedelta(days=5)
@@ -93,18 +88,6 @@ def ensure_utc(dt: datetime | None) -> datetime | None:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
-
-
-def _chmod_best_effort(path: Path, mode: int) -> None:
-    try:
-        os.chmod(path, mode)
-    except OSError:
-        pass
-
-
-def _prepare_secret_parent(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _chmod_best_effort(path.parent, 0o700)
 
 
 def _iter_cookie_pairs(cookie_header: str) -> list[tuple[str, str]]:
@@ -217,15 +200,6 @@ def merge_auth_token_into_cookie(
     return "; ".join(merged_parts)
 
 
-def get_cron_auth_file_path(
-    *,
-    tenant_id: str | None = None,
-    workspace_dir: str | Path | None = None,
-) -> Path:
-    _ = workspace_dir
-    return get_tenant_secrets_dir(tenant_id) / CRON_AUTH_FILE_NAME
-
-
 def _scope_from_tenant_dir_name(
     tenant_dir_name: str,
 ) -> tuple[str | None, str | None]:
@@ -239,11 +213,6 @@ def _scope_from_tenant_dir_name(
     if tenant_dir_name.startswith(legacy_prefix):
         return None, tenant_dir_name[len(legacy_prefix) :] or None
     return None, None
-
-
-def _source_id_from_tenant_dir_name(tenant_dir_name: str) -> str | None:
-    _tenant_id, source_id = _scope_from_tenant_dir_name(tenant_dir_name)
-    return source_id
 
 
 def _matches_force_delete_tenant(
@@ -266,7 +235,7 @@ async def cleanup_cron_auth_except_source(
     working_dir: str | Path | None = None,
     dry_run: bool = False,
 ) -> CronAuthCleanupResult:
-    """删除非指定来源租户目录下的 cron 授权状态文件。"""
+    """删除数据库中非指定来源的 cron 授权状态。"""
     keep_source_id = keep_source_id.strip()
     if not keep_source_id:
         raise ValueError("keep_source_id is required")
@@ -276,8 +245,16 @@ async def cleanup_cron_auth_except_source(
         if tenant_id.strip()
     }
 
-    base_dir = Path(working_dir) if working_dir is not None else WORKING_DIR
-    candidates = await asyncio.to_thread(_scan_cron_auth_cleanup, base_dir)
+    _ = working_dir
+    repository = get_cron_auth_repository()
+    rows = []
+    after = None
+    while True:
+        page = await repository.list_rows(after, 200)
+        rows.extend(page)
+        if len(page) < 200:
+            break
+        after = page[-1]["storage_scope_id"]
 
     deleted_tenant_ids: list[str] = []
     deleted_dirs: list[str] = []
@@ -285,28 +262,25 @@ async def cleanup_cron_auth_except_source(
     kept_tenant_ids: list[str] = []
     missing_tenant_ids: list[str] = []
 
-    for tenant_dir, auth_path, has_auth_file in candidates:
-        if not has_auth_file:
-            missing_tenant_ids.append(tenant_dir.name)
-            continue
-
+    for row in rows:
+        scope_id = row["storage_scope_id"]
+        tenant_id = row.get("tenant_id")
+        source_id = row.get("source_id")
+        if source_id is None:
+            tenant_id, source_id = _scope_from_tenant_dir_name(scope_id)
         force_delete = _matches_force_delete_tenant(
-            tenant_dir.name,
+            scope_id,
             force_delete_tenants,
         )
-        if (
-            _source_id_from_tenant_dir_name(tenant_dir.name) == keep_source_id
-            and not force_delete
-        ):
-            kept_tenant_ids.append(tenant_dir.name)
+        if source_id == keep_source_id and not force_delete:
+            kept_tenant_ids.append(scope_id)
             continue
 
         if not dry_run:
-            await _await_cron_auth_mutation(_delete_and_mirror(auth_path))
-        deleted_tenant_ids.append(tenant_dir.name)
-        deleted_dirs.append(str(tenant_dir))
+            await repository.delete(scope_id)
+        deleted_tenant_ids.append(scope_id)
         if force_delete:
-            forced_deleted_tenant_ids.append(tenant_dir.name)
+            forced_deleted_tenant_ids.append(scope_id)
 
     return CronAuthCleanupResult(
         deleted_tenant_ids=deleted_tenant_ids,
@@ -318,65 +292,21 @@ async def cleanup_cron_auth_except_source(
     )
 
 
-def _scan_cron_auth_cleanup(
-    base_dir: Path,
-) -> list[tuple[Path, Path, bool]]:
-    if not base_dir.exists():
-        return []
-    candidates = []
-    for tenant_dir in sorted(base_dir.iterdir(), key=lambda item: item.name):
-        if not tenant_dir.is_dir() or tenant_dir.name.startswith("."):
-            continue
-        auth_path = tenant_dir / ".secret" / CRON_AUTH_FILE_NAME
-        candidates.append((tenant_dir, auth_path, auth_path.is_file()))
-    return candidates
+def _storage_scope_id(tenant_id: str | None) -> str:
+    return get_tenant_secrets_dir(tenant_id).parent.name
 
 
-def load_cron_auth_state(
+async def load_cron_auth_state(
     *,
     tenant_id: str | None = None,
     workspace_dir: str | Path | None = None,
 ) -> CronAuthState:
-    path = get_cron_auth_file_path(
-        tenant_id=tenant_id,
-        workspace_dir=workspace_dir,
-    )
-    logger.info(f"load_cron_auth_state workspace_dir: {path}")
-    if not path.is_file():
+    _ = workspace_dir
+    repository = get_cron_auth_repository()
+    row = await repository.get(_storage_scope_id(tenant_id))
+    if row is None:
         return CronAuthState()
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        return CronAuthState.model_validate(data)
-    except (OSError, ValueError, TypeError) as exc:
-        logger.warning(
-            "Failed to load cron auth state from %s: %s",
-            path,
-            exc,
-        )
-        return CronAuthState(last_error=f"load_failed: {exc}")
-
-
-def _save_cron_auth_file(
-    state: CronAuthState,
-    *,
-    tenant_id: str | None = None,
-    workspace_dir: str | Path | None = None,
-) -> Path:
-    path = get_cron_auth_file_path(
-        tenant_id=tenant_id,
-        workspace_dir=workspace_dir,
-    )
-    _prepare_secret_parent(path)
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(
-            state.model_dump(mode="json", exclude_none=True),
-            fh,
-            ensure_ascii=False,
-            indent=2,
-        )
-    _chmod_best_effort(path, 0o600)
-    return path
+    return repository.state_from_row(row)
 
 
 async def save_cron_auth_state(
@@ -384,53 +314,12 @@ async def save_cron_auth_state(
     *,
     tenant_id: str | None = None,
     workspace_dir: str | Path | None = None,
-) -> Path:
-    return await _await_cron_auth_mutation(
-        _save_and_mirror(
-            state.model_copy(deep=True),
-            tenant_id=tenant_id,
-            workspace_dir=workspace_dir,
-        ),
+) -> None:
+    _ = workspace_dir
+    await get_cron_auth_repository().upsert(
+        _storage_scope_id(tenant_id),
+        state.model_copy(deep=True),
     )
-
-
-async def _save_and_mirror(
-    snapshot: CronAuthState,
-    *,
-    tenant_id: str | None,
-    workspace_dir: str | Path | None,
-) -> Path:
-    path = await asyncio.to_thread(
-        _save_cron_auth_file,
-        snapshot,
-        tenant_id=tenant_id,
-        workspace_dir=workspace_dir,
-    )
-    await mirror_upsert(path.parent.parent.name, snapshot)
-    return path
-
-
-async def _delete_and_mirror(path: Path) -> None:
-    await asyncio.to_thread(path.unlink)
-    await mirror_delete(path.parent.parent.name)
-
-
-async def _await_cron_auth_mutation(work: Coroutine[Any, Any, _T]) -> _T:
-    """Own a started file mutation and its mirror through caller cancellation."""
-    task = asyncio.create_task(work)
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
-        except Exception:
-            break
-    if cancelled:
-        if not task.cancelled():
-            task.exception()
-        raise asyncio.CancelledError
-    return task.result()
 
 
 def _parse_expire_time(raw: Any, default_ttl: timedelta) -> datetime:
@@ -495,8 +384,7 @@ async def save_user_info_from_access_token(
 ) -> CronAuthState:
     payload = await asyncio.to_thread(get_user_info, access_token)
     user_info, expires_at = _normalize_user_info_payload(payload)
-    state = await asyncio.to_thread(
-        load_cron_auth_state,
+    state = await load_cron_auth_state(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
@@ -524,8 +412,7 @@ async def ensure_user_info_from_access_token(
     workspace_dir: str | Path | None = None,
     min_remaining: timedelta = USER_INFO_REFRESH_MARGIN,
 ) -> CronUserInfoEnsureResult:
-    state = await asyncio.to_thread(
-        load_cron_auth_state,
+    state = await load_cron_auth_state(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
@@ -558,12 +445,12 @@ async def ensure_user_info_from_access_token(
     )
 
 
-def require_valid_user_info(
+async def require_valid_user_info(
     *,
     tenant_id: str | None = None,
     workspace_dir: str | Path | None = None,
 ) -> CronAuthState:
-    state = load_cron_auth_state(
+    state = await load_cron_auth_state(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
@@ -574,13 +461,13 @@ def require_valid_user_info(
     return state
 
 
-def refresh_user_info_if_needed(
+async def refresh_user_info_if_needed(
     *,
     tenant_id: str | None = None,
     workspace_dir: str | Path | None = None,
     min_remaining: timedelta = USER_INFO_REFRESH_MARGIN,
 ) -> CronAuthState:
-    return require_valid_user_info(
+    return await require_valid_user_info(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
@@ -602,8 +489,7 @@ async def issue_auth_token(
     tenant_id: str | None = None,
     workspace_dir: str | Path | None = None,
 ) -> ResolvedAuthToken:
-    state = await asyncio.to_thread(
-        require_valid_user_info,
+    state = await require_valid_user_info(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
@@ -640,8 +526,7 @@ async def prefetch_auth_token(
     tenant_id: str | None = None,
     workspace_dir: str | Path | None = None,
 ) -> ResolvedAuthToken:
-    state = await asyncio.to_thread(
-        load_cron_auth_state,
+    state = await load_cron_auth_state(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
@@ -670,8 +555,7 @@ async def prefetch_auth_token(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
-    state = await asyncio.to_thread(
-        load_cron_auth_state,
+    state = await load_cron_auth_state(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
@@ -690,8 +574,7 @@ async def resolve_auth_token_for_execution(
     tenant_id: str | None = None,
     workspace_dir: str | Path | None = None,
 ) -> ResolvedAuthToken:
-    state = await asyncio.to_thread(
-        load_cron_auth_state,
+    state = await load_cron_auth_state(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )
@@ -724,12 +607,12 @@ async def resolve_auth_token_for_execution(
     )
 
 
-def get_auth_snapshot(
+async def get_auth_snapshot(
     *,
     tenant_id: str | None = None,
     workspace_dir: str | Path | None = None,
 ) -> CronAuthSnapshot:
-    state = load_cron_auth_state(
+    state = await load_cron_auth_state(
         tenant_id=tenant_id,
         workspace_dir=workspace_dir,
     )

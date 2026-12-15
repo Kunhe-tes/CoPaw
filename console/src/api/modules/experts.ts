@@ -9,7 +9,7 @@ export interface ExpertPayload {
   mcps: string[] | null;
   tools: Record<string, unknown>;
   model: { provider: string; id: string } | null;
-  budget: Record<string, number>;
+  budget: { max_turns: number; timeout_ms: number };
 }
 
 export interface AgentOwnedExpertMetadata {
@@ -28,6 +28,7 @@ export interface ExpertDefinition {
   description: string;
   instruction: string;
   trigger_keywords: string[];
+  budget: { max_turns: number; timeout_ms: number };
   agent_owned: AgentOwnedExpertMetadata | null;
 }
 

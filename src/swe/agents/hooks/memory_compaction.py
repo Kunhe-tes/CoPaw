@@ -557,6 +557,13 @@ class MemoryCompactionHook:
                 tenant_id=getattr(self.memory_manager, "tenant_id", None),
             )
             running_config = agent_config.running
+            runtime_config = getattr(agent, "_agent_config", None)
+            if runtime_config is not None:
+                running_config = running_config.model_copy(
+                    update={
+                        "max_input_length": runtime_config.running.max_input_length,
+                    },
+                )
             token_counter = get_swe_token_counter(agent_config)
             memory = agent.memory
 

@@ -71,10 +71,6 @@ def _effective_budget(
 ) -> BudgetConfig:
     return BudgetConfig(
         max_turns=min(definition_budget.max_turns, spec_budget.max_turns),
-        max_tool_calls=min(
-            definition_budget.max_tool_calls,
-            spec_budget.max_tool_calls,
-        ),
         timeout_ms=min(definition_budget.timeout_ms, spec_budget.timeout_ms),
     )
 

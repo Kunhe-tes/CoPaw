@@ -13,6 +13,8 @@ from agentscope.message import Msg, TextBlock
 
 from ..config.config import load_agent_config
 from ..constant import DEBUG_HISTORY_FILE, MAX_LOAD_HISTORY_COUNT
+from ..runtime_workers import run_runtime_state_work
+from .model_factory import active_model_input_limit
 
 if TYPE_CHECKING:
     from .memory import BaseMemoryManager
@@ -67,6 +69,7 @@ class CommandHandler(ConversationCommandHandlerMixin):
         memory_manager: "BaseMemoryManager | None" = None,
         enable_memory_manager: bool = True,
         request_context: dict | None = None,
+        model_input_length: int | None = None,
     ):
         """Initialize command handler.
 
@@ -82,6 +85,7 @@ class CommandHandler(ConversationCommandHandlerMixin):
         self.memory_manager = memory_manager
         self._enable_memory_manager = enable_memory_manager
         self._request_context = dict(request_context or {})
+        self._model_input_length = model_input_length
 
     def _get_agent_config(self):
         """Get hot-reloaded agent config.
@@ -288,8 +292,14 @@ class CommandHandler(ConversationCommandHandlerMixin):
         """Process /history command."""
         agent_config = self._get_agent_config()
         running_config = agent_config.running
+        max_input_length = self._model_input_length
+        if max_input_length is None:
+            max_input_length = await run_runtime_state_work(
+                active_model_input_limit,
+                getattr(self.memory_manager, "tenant_id", None),
+            )
         history_str = await self.memory.get_history_str(
-            max_input_length=running_config.max_input_length,
+            max_input_length=max_input_length,
         )
 
         # Truncate if too long

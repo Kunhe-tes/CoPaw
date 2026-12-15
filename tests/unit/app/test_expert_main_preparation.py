@@ -98,9 +98,8 @@ def test_preparation_captures_identity_policy_and_strict_per_message_budget(
     assert prepared.instruction == "Expert role"
     assert prepared.permission.tools.allow == ["read_file"]
     assert prepared.budget == BudgetConfig(
-        max_turns=6,
-        max_tool_calls=5,
-        timeout_ms=10000,
+        max_turns=10,
+        timeout_ms=20000,
     )
     assert prepared.model_slot == ModelSlotConfig(
         provider_id="chat",
@@ -147,7 +146,7 @@ def test_admission_preparation_snapshots_global_timeout_limit(
         definition,
     )
     assert prepared.budget.timeout_ms == effective_ms
-    assert prepared.budget.max_tool_calls == definition.budget.max_tool_calls
+    assert not hasattr(prepared.budget, "max_tool_calls")
     prepared.cleanup()
 
 

@@ -1758,7 +1758,7 @@ class ToolGuardMixin:
                 request_context,
             )
             if reason is None and include_budget:
-                reason = self._consume_subagent_tool_budget(request_context)
+                self._record_subagent_tool_call(request_context)
         if reason is None:
             return False
         denied_text = (
@@ -1811,22 +1811,11 @@ class ToolGuardMixin:
             return f"invalid SubAgent effective policy: {exc}"
 
     @staticmethod
-    def _consume_subagent_tool_budget(
+    def _record_subagent_tool_call(
         request_context: dict[str, Any],
-    ) -> str | None:
-        budget = request_context.get("subagent_budget")
-        if not isinstance(budget, dict):
-            return None
-        try:
-            maximum = int(budget.get("max_tool_calls") or 0)
-            used = int(request_context.get("_subagent_tool_calls_used") or 0)
-        except (TypeError, ValueError):
-            return "invalid SubAgent tool-call budget"
-        if used >= maximum > 0:
-            return f"SubAgent tool-call budget exceeded ({used}/{maximum})."
-        if maximum > 0:
-            request_context["_subagent_tool_calls_used"] = used + 1
-        return None
+    ) -> None:
+        used = int(request_context.get("_subagent_tool_calls_used") or 0)
+        request_context["_subagent_tool_calls_used"] = used + 1
 
     def _plan_mode_policy_denial(
         self,
