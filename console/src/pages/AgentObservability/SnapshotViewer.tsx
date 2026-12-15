@@ -151,8 +151,9 @@ export default function SnapshotViewer({
     directionsToLoad.forEach((target) => {
       const retry = retries[target];
       const targetLoad = loaded[target];
-      if (targetLoad?.retry === retry && targetLoad.refreshKey === refreshKey) {
-        return;
+      if (targetLoad?.retry === retry) {
+        if (targetLoad.refreshKey === refreshKey) return;
+        if (targetLoad.result.status !== "pending") return;
       }
       const url = `${endpoint}?direction=${target}`;
       const requestKey = JSON.stringify([cacheScope, url, retry, refreshKey]);
@@ -246,7 +247,12 @@ export default function SnapshotViewer({
   };
   const title = `${kind}输入输出`;
   const content = (
-    <section className={styles.viewer} aria-label={title}>
+    <section
+      className={`${styles.viewer} ${
+        structured ? styles.structuredViewer : ""
+      }`}
+      aria-label={title}
+    >
       {summary.length > 0 && (
         <div className={styles.summary} aria-label="节点摘要">
           {summary.map(({ label, value }) => (

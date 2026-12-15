@@ -114,11 +114,11 @@ it("retries only the selected direction and refreshes on request", async () => {
 it("refreshes the selected snapshot and shows typed tool parameters", async () => {
   request
     .mockResolvedValueOnce({
-      status: "available",
+      status: "pending",
       payload: { payload: { command: "pwd", enabled: false } },
     })
     .mockResolvedValueOnce({
-      status: "available",
+      status: "pending",
       payload: { payload: [{ name: "file-a", size: 1 }] },
     })
     .mockResolvedValueOnce({
@@ -154,8 +154,9 @@ it("refreshes the selected snapshot and shows typed tool parameters", async () =
     refreshKey: 0,
   };
   const { rerender } = render(<StepDetails {...props} />);
-  expect(await screen.findByText("command")).toBeInTheDocument();
-  expect(screen.getByText("boolean")).toBeInTheDocument();
+  const pendingStates = await screen.findAllByRole("status");
+  expect(pendingStates).toHaveLength(2);
+  pendingStates.forEach((state) => expect(state).toHaveTextContent("待写入"));
   expect(await screen.findByText("工具输出")).toBeInTheDocument();
   expect(request).toHaveBeenCalledTimes(2);
   rerender(<StepDetails {...props} refreshKey={1} />);
@@ -204,7 +205,7 @@ it("deduplicates concurrent reads and keeps retry snapshots when switching", asy
     </>,
   );
   await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
-  expect(await screen.findAllByText("1. 用户消息")).toHaveLength(2);
+  expect(await screen.findAllByText("用户消息")).toHaveLength(2);
   const pickers = screen.getAllByRole("combobox", { name: "模型请求轮次" });
   fireEvent.change(pickers[0], { target: { value: "request-1" } });
   await waitFor(() => expect(request).toHaveBeenCalledTimes(4));
