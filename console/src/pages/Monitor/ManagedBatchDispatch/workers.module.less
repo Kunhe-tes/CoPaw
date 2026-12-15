@@ -24,8 +24,14 @@
   min-width: 0;
 }
 
-.reportSkillSummary {
+.reportSummaryGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
   margin-bottom: 12px;
+}
+
+.reportSkillSummary {
   min-width: 0;
 }
 
@@ -41,6 +47,21 @@
 .reportSkillScope {
   color: var(--ant-color-text-secondary, #64748b);
   font-size: 12px;
+  margin-bottom: 8px;
+}
+
+.completedCounts {
+  color: #101828;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+
+  span:first-child {
+    color: #067647;
+  }
+
+  span:last-child {
+    color: #b42318;
+  }
 }
 
 .reportOccupantsHeader,
@@ -103,6 +124,12 @@
 
 .policyPanel {
   margin-top: 12px;
+}
+
+.reportRetryTag {
+  height: 22px;
+  padding: 0 6px;
+  font-size: 12px;
 }
 
 .policyToolbar {
@@ -253,6 +280,10 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .workerGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .reportSummaryGrid {
     grid-template-columns: minmax(0, 1fr);
   }
 

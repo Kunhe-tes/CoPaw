@@ -2,12 +2,12 @@ import { useCallback, useState } from "react";
 import {
   Alert,
   Button,
-  Empty,
+  Input,
+  Modal,
   Popconfirm,
-  Spin,
+  Select,
   Space,
   Table,
-  Tag,
   message,
 } from "antd";
 import type { ColumnsType } from "antd/es/table";
@@ -17,36 +17,27 @@ import {
 } from "@/api/modules/managedBatchBoard";
 import { useBoardResource } from "./useBoardResource";
 import { timeText } from "./format";
+import { ReportPoolStatus, reportPoolStatusLabels } from "./reportPoolStatus";
+import ReportPoolHistory from "./ReportPoolHistory";
 
 type Props = {
   source: string;
   sapId: string;
   traceId: string;
   jobId: string;
+  onClose: () => void;
   onQueued?: () => void;
 };
 
-const statusLabels: Record<ReportPoolReport["status"], string> = {
-  queued: "排队中",
-  dispatching: "派发中",
-  running: "执行中",
-  success: "已完成",
-  failed: "失败",
-  skipped: "已跳过",
-};
 const unknownHandoff = (item: ReportPoolReport) =>
   item.error_type === "report_dispatch_outcome_unknown";
 
 const columns = (
   onRetry: (item: ReportPoolReport) => void,
   retrying: boolean,
+  onHistory: (item: ReportPoolReport) => void,
 ): ColumnsType<ReportPoolReport> => [
-  {
-    title: "客户",
-    dataIndex: "cust_nm",
-    render: (value) => value || "—",
-  },
-  { title: "custUid", dataIndex: "custuid", ellipsis: true },
+  { title: "客户UID", dataIndex: "custuid", ellipsis: true },
   {
     title: "技能",
     ellipsis: true,
@@ -55,23 +46,39 @@ const columns = (
   {
     title: "状态",
     dataIndex: "status",
-    render: (value: ReportPoolReport["status"]) => (
-      <Tag
-        color={
-          value === "success"
-            ? "success"
-            : value === "failed"
-            ? "error"
-            : "processing"
-        }
-      >
-        {statusLabels[value]}
-      </Tag>
+    render: (_, item) => (
+      <ReportPoolStatus
+        status={item.status}
+        errorType={item.error_type}
+        errorReason={item.error_reason}
+      />
     ),
   },
-  { title: "尝试次数", dataIndex: "attempt" },
-  { title: "重试次数", dataIndex: "retry_count" },
-  { title: "开始时间", dataIndex: "started_at", render: timeText },
+  {
+    title: "重试次数",
+    render: (_, item) =>
+      item.retry_count > 0 ? (
+        <Button type="link" size="small" onClick={() => onHistory(item)}>
+          {item.retry_count}
+        </Button>
+      ) : (
+        item.retry_count
+      ),
+  },
+  {
+    title: "开始时间",
+    dataIndex: "started_at",
+    render: timeText,
+    sorter: (a, b) =>
+      timeText(a.started_at).localeCompare(timeText(b.started_at)),
+  },
+  {
+    title: "结束时间",
+    dataIndex: "finished_at",
+    render: timeText,
+    sorter: (a, b) =>
+      timeText(a.finished_at).localeCompare(timeText(b.finished_at)),
+  },
   {
     title: "操作",
     render: (_, item) =>
@@ -104,10 +111,16 @@ export default function ReportPoolDetails({
   sapId,
   traceId,
   jobId,
+  onClose,
   onQueued,
 }: Props) {
   const [retrying, setRetrying] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [customer, setCustomer] = useState("");
+  const [status, setStatus] = useState<ReportPoolReport["status"]>();
+  const [history, setHistory] = useState<ReportPoolReport>();
   const retry = useCallback(
     async (item: ReportPoolReport) => {
       setRetrying(true);
@@ -183,51 +196,106 @@ export default function ReportPoolDetails({
       setRetrying(false);
     }
   }, [resource.value, source, sapId, traceId, jobId, onQueued]);
-  if (resource.loading) return <Spin aria-label="加载报告状态" />;
-  if (resource.error)
-    return <Alert type="error" showIcon message="报告状态加载失败，请重试" />;
-  if (!resource.value?.items.length) return <Empty description="暂无报告" />;
+  const items = resource.value?.items ?? [];
+  const canRetry = !retrying && items.some((item) => item.status === "failed");
+  const visibleItems = items.filter(
+    (item) =>
+      (!status ||
+        item.status === status ||
+        (status === "running" && item.status === "dispatching")) &&
+      item.custuid.toLowerCase().includes(customer.trim().toLowerCase()),
+  );
   return (
-    <>
-      <Space style={{ marginBottom: 8 }}>
-        <Button
-          onClick={() => void retryAllFailed()}
-          disabled={
-            retrying ||
-            !resource.value.items.some((item) => item.status === "failed")
-          }
-          loading={retrying}
+    <Modal
+      open
+      title={
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+            marginRight: 32,
+          }}
         >
-          重试所有失败报告
-        </Button>
+          <span>个人报告 · {sapId}</span>
+          <Popconfirm
+            title="重试所有失败报告？"
+            description="应用于当前客户经理、本次执行下所有失败报告，覆盖全部分页。"
+            disabled={!canRetry}
+            onConfirm={retryAllFailed}
+          >
+            <Button disabled={!canRetry} loading={retrying}>
+              重试所有失败报告
+            </Button>
+          </Popconfirm>
+        </div>
+      }
+      footer={null}
+      width={980}
+      onCancel={onClose}
+    >
+      {resource.error && (
+        <Alert type="error" showIcon message="报告状态加载失败，请重试" />
+      )}
+      <Space wrap style={{ marginBottom: 8 }}>
+        <Select
+          aria-label="按状态筛选报告"
+          placeholder="全部状态"
+          style={{ width: 140 }}
+          allowClear
+          value={status}
+          options={(
+            Object.keys(reportPoolStatusLabels) as ReportPoolReport["status"][]
+          )
+            .filter((value) => value !== "dispatching")
+            .map((value) => ({ value, label: reportPoolStatusLabels[value] }))}
+          onChange={(value) => {
+            setStatus(value);
+            setPage(1);
+          }}
+        />
+        <Input
+          aria-label="按客户UID筛选报告"
+          placeholder="客户UID"
+          allowClear
+          value={customer}
+          onChange={(event) => {
+            setCustomer(event.target.value);
+            setPage(1);
+          }}
+        />
       </Space>
       <Table<ReportPoolReport>
         size="small"
+        loading={resource.loading}
         rowKey={(item) => `${item.custuid}:${item.skill_id}`}
-        columns={columns((item) => void retry(item), retrying)}
-        dataSource={resource.value.items}
-        expandable={{
-          rowExpandable: (item) => item.history.length > 1,
-          expandedRowRender: (item) => (
-            <Table
-              size="small"
-              rowKey="attempt"
-              pagination={false}
-              dataSource={item.history.slice(1)}
-              columns={[
-                { title: "往期尝试", dataIndex: "attempt" },
-                {
-                  title: "状态",
-                  render: (_, entry) =>
-                    statusLabels[entry.status as ReportPoolReport["status"]],
-                },
-                { title: "失败原因", dataIndex: "error_reason" },
-              ]}
-            />
-          ),
+        columns={columns((item) => void retry(item), retrying, setHistory)}
+        dataSource={visibleItems}
+        locale={{ emptyText: "暂无报告" }}
+        pagination={{
+          current: page,
+          pageSize,
+          showSizeChanger: true,
+          pageSizeOptions: [10, 20, 50, 100],
         }}
-        pagination={false}
+        onChange={(pagination, _, __, extra) => {
+          const nextSize = pagination.pageSize ?? 20;
+          setPage(
+            extra.action === "sort" || nextSize !== pageSize
+              ? 1
+              : pagination.current ?? 1,
+          );
+          setPageSize(nextSize);
+        }}
       />
-    </>
+      {history && (
+        <ReportPoolHistory
+          customer={history.custuid}
+          entries={history.history}
+          onClose={() => setHistory(undefined)}
+        />
+      )}
+    </Modal>
   );
 }

@@ -17,6 +17,8 @@ const api = vi.hoisted(() => ({
   tempControl: vi.fn(),
   detail: vi.fn(),
   workers: vi.fn(),
+  workerPolicy: vi.fn(),
+  reportPoolWorkers: vi.fn(),
   workerOccupants: vi.fn(),
   attemptSubtasks: vi.fn(),
   previewWorkerCleanup: vi.fn(),
@@ -51,6 +53,7 @@ vi.mock("echarts-for-react", () => ({
 }));
 beforeEach(() => {
   vi.clearAllMocks();
+  api.workerPolicy.mockRejectedValue(new Error("worker_policy_not_found"));
   api.workerOccupants.mockResolvedValue({
     total: 0,
     page: 1,
@@ -59,6 +62,7 @@ beforeEach(() => {
     items: [],
   });
   context.manager = true;
+  context.source = "bank";
   api.batches.mockResolvedValue({
     items: [],
     total: 0,
@@ -79,6 +83,20 @@ beforeEach(() => {
   });
 });
 afterEach(cleanup);
+
+it("RMASSIST 渠道默认展示个人报告池", async () => {
+  context.source = "RMASSIST";
+  api.reportPoolWorkers.mockResolvedValue({ occupants: [], total: 0 });
+  render(<ManagedBatchDispatchPage />);
+  expect(await screen.findByText("报告池变动")).toBeVisible();
+  await waitFor(() =>
+    expect(api.reportPoolWorkers).toHaveBeenCalledWith(
+      "RMASSIST",
+      expect.any(Object),
+      expect.any(AbortSignal),
+    ),
+  );
+});
 
 it("临时任务批次可以点击并加载详情", async () => {
   const first = {
@@ -201,7 +219,7 @@ it("看板顶部不按子任务状态筛选", async () => {
 it("非管理员不加载跨用户看板数据", () => {
   context.manager = false;
   render(<ManagedBatchDispatchPage />);
-  expect(screen.getByText("仅管理员可访问批调度看板（新）")).toBeTruthy();
+  expect(screen.getByText("仅管理员可访问批调度看板")).toBeTruthy();
   expect(api.batches).not.toHaveBeenCalled();
   expect(api.workers).not.toHaveBeenCalled();
   expect(api.workerOccupants).not.toHaveBeenCalled();
@@ -402,8 +420,11 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   const model = within(row).getByText("provider / model");
   expect(model.parentElement).toContainElement(within(row).getByText("parent"));
   expect(model.nextElementSibling).toBe(within(row).getByText("计划 -"));
-  expect(within(row).getByText("成功 2 个")).toBeInTheDocument();
-  expect(within(row).getByText("失败 1 个")).toBeInTheDocument();
+  expect(within(row).getByText("已完成")).toBeInTheDocument();
+  expect(within(row).getByTitle("成功数量 / 失败数量 / 总数")).toHaveTextContent(
+    "2/1/4",
+  );
+  expect(within(row).queryByRole("progressbar")).toBeNull();
   expect(within(row).getByText("跳过／取消 1 个")).toBeInTheDocument();
 });
 
@@ -480,7 +501,8 @@ it("等待依赖的批次只显示一个主状态，下次检查时间单独展�
   expect(row.getByText("等待依赖")).toBeVisible();
   expect(row.queryByText("等待处理")).toBeNull();
   expect(row.getByTitle(/^下次检查 /)).toHaveTextContent(/下次 \d\d:\d\d:\d\d/);
-  expect(row.getByText("0/3")).toBeVisible();
+  expect(row.getByTitle("成功数量 / 失败数量 / 总数")).toHaveTextContent("-/0/3");
+  expect(row.queryByRole("progressbar")).toBeNull();
 });
 
 it("运行中批次只提示入口暂停，不误称已入队任务暂停", async () => {

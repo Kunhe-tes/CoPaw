@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import ReportPoolWorkers from "./ReportPoolWorkers";
@@ -12,6 +13,7 @@ const api = vi.hoisted(() => ({
   reportPoolWorkers: vi.fn(),
   reportPoolWorkerHistory: vi.fn(),
   reportPoolSkillTasks: vi.fn(),
+  reportPoolReports: vi.fn(),
 }));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
@@ -23,9 +25,6 @@ const timeRange = {
   start: "2026-12-13T00:00:00Z",
   end: "2026-12-13T03:00:00Z",
 };
-vi.mock("./WorkerPolicyPanel", () => ({
-  default: () => <div>报告池策略</div>,
-}));
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
@@ -58,6 +57,7 @@ it("点击技能打开任务明细并按页请求", async () => {
     1,
     { start_time: timeRange.start, end_time: timeRange.end },
     expect.any(AbortSignal),
+    20,
   );
   fireEvent.click(await screen.findByTitle("2"));
   await waitFor(() =>
@@ -67,11 +67,12 @@ it("点击技能打开任务明细并按页请求", async () => {
       2,
       { start_time: timeRange.start, end_time: timeRange.end },
       expect.any(AbortSignal),
+      20,
     ),
   );
 });
 
-it("展示报告池占用、容量调整和策略入口", async () => {
+it("展示报告池占用和容量调整", async () => {
   api.reportPoolWorkers.mockResolvedValue({
     occupants: [
       {
@@ -85,7 +86,7 @@ it("展示报告池占用、容量调整和策略入口", async () => {
         cust_name: "张*",
         status: "running",
         retry_kind: "auto",
-        attempt: 1,
+        attempt: 2,
         enqueue_time: "2026-12-13T01:00:00Z",
         not_before_at: null,
         started_at: null,
@@ -118,9 +119,9 @@ it("展示报告池占用、容量调整和策略入口", async () => {
       created_at: "2026-12-13T01:00:00Z",
     },
     capacity_events: [],
-    capacity_events_total: 0,
+    capacity_events_total: 9,
     capacity_page: 1,
-    capacity_page_size: 20,
+    capacity_page_size: 8,
     policy: {
       source_id: "SRC",
       provider_id: "report_pool",
@@ -136,13 +137,67 @@ it("展示报告池占用、容量调整和策略入口", async () => {
   render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
 
   expect(await screen.findByText("当前报告池占用（1）")).toBeVisible();
-  expect(screen.getByText("张*")).toBeVisible();
-  expect(screen.getByText("执行中")).toBeVisible();
+  expect(screen.queryByText("张*")).toBeNull();
+  expect(screen.getByRole("columnheader", { name: "任务ID" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "C1" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "SAP1" })).toBeVisible();
+  expect(screen.getByText("进行中")).toBeVisible();
+  api.reportPoolReports.mockResolvedValue({
+    items: [
+      {
+        report_task_id: 1,
+        history: [
+          { attempt: 2, status: "running" },
+          { attempt: 1, status: "failed", error_reason: "首次报告失败" },
+        ],
+      },
+    ],
+  });
+  fireEvent.click(screen.getByRole("button", { name: "重试1" }));
+  expect(await screen.findByText("首次报告失败")).toBeInTheDocument();
+  expect(api.reportPoolReports).toHaveBeenCalledWith(
+    "SRC",
+    {
+      sapId: "SAP1",
+      traceId: "TR1",
+      jobId: "JOB1",
+      custUid: "C1",
+      skillId: "SK1",
+    },
+    expect.any(AbortSignal),
+  );
+  fireEvent.click(
+    within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }),
+  );
   expect(screen.getByText("2 / 4")).toBeVisible();
-  expect(screen.getByText("报告池策略")).toBeVisible();
   expect(screen.getAllByText("经营方案").length).toBeGreaterThan(0);
-  expect(screen.getByRole("columnheader", { name: "已结束" })).toBeVisible();
-  expect(screen.getByRole("cell", { name: "7" })).toBeVisible();
+  const skillSummary = within(
+    screen.getByRole("heading", { name: "按技能统计" }).closest("article")!,
+  );
+  expect(
+    skillSummary.getByRole("columnheader", { name: "已完成" }),
+  ).toBeVisible();
+  expect(skillSummary.getByTitle("成功数 / 失败数 / 总数")).toHaveTextContent(
+    "3/4/7",
+  );
+  const taskSummary = within(
+    screen.getByRole("heading", { name: "按任务统计" }).closest("article")!,
+  );
+  expect(
+    taskSummary.getByRole("columnheader", { name: "主任务ID" }),
+  ).toBeVisible();
+  expect(taskSummary.getByText("主任务统计待接口接入")).toBeVisible();
+  expect(screen.getByText("区间内调整记录（9 条）")).toBeVisible();
+  fireEvent.click(
+    within(screen.getByLabelText("报告池容量历史分页")).getByTitle("2"),
+  );
+  await waitFor(() =>
+    expect(api.reportPoolWorkers).toHaveBeenLastCalledWith(
+      "SRC",
+      expect.objectContaining({ capacity_page: 2, capacity_page_size: 8 }),
+      expect.any(AbortSignal),
+    ),
+  );
   expect(api.reportPoolWorkerHistory).not.toHaveBeenCalled();
   api.reportPoolWorkerHistory.mockResolvedValue({
     source_id: "SRC",

@@ -79,7 +79,7 @@ export default function WorkerStrategyCatalog({
     } catch (error) {
       const code = error instanceof Error ? error.message : "";
       if (code === "worker_strategy_in_use") {
-        message.error("策略正在被模型配置引用，请先解除引用再删除。");
+        message.error("策略正在被池配置引用，请先解除引用再删除。");
       } else if (code === "worker_strategy_revision_conflict") {
         message.error("策略已被修改，请核对最新版本后重试。");
         reload();
@@ -202,7 +202,7 @@ export default function WorkerStrategyCatalog({
           onCancel={() => setEditor(undefined)}
         >
           <p className={styles.policyNotice}>
-            调度策略供各渠道的模型配置使用。
+            调度策略供各渠道的池配置使用。
           </p>
           <WorkerStrategyForm
             saving={saving}

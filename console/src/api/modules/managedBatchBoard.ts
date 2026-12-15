@@ -204,6 +204,7 @@ export type ReportPoolBatchRetryRequest =
   | { sourceId: string; sapId: string; traceId: string; jobId: string };
 export interface ReportPoolWorkerOccupant {
   id: number;
+  task_id?: string | null;
   sap_id: string;
   source_id: string;
   job_id: string;
@@ -800,11 +801,12 @@ export const managedBatchBoard = {
     page: number,
     range: { start_time: string; end_time: string },
     signal?: AbortSignal,
+    pageSize = 20,
   ) =>
     call<{ items: ReportPoolSkillTask[]; total: number }>(
       source,
       `${MONITOR}/report-pool/skill-tasks`,
-      { skillId, page, page_size: 20, ...range },
+      { skillId, page, page_size: pageSize, ...range },
       signal,
     ),
   skipReportPoolSkillTasks: (

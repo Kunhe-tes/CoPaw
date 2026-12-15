@@ -128,7 +128,7 @@ it("当前批次可按异步子任务状态查询成员", async () => {
   );
 });
 
-it("按当前成员页展示个人报告状态", async () => {
+it("RMASSIST 将客户列表和个人报告状态展示在同一列", async () => {
   const batch = {
     batch_id: "report-batch",
     job_id: "parent",
@@ -147,6 +147,7 @@ it("按当前成员页展示个人报告状态", async () => {
         trace_id: "TRACE1",
         job_name: "客户经营任务",
         status: "success",
+        settled_status: "success",
         business_attempt: 1,
         dispatch_priority: {},
       },
@@ -160,9 +161,25 @@ it("按当前成员页展示个人报告状态", async () => {
       { sapId: "SAP1", traceId: "TRACE1", jobId: "JOB1", status: "failed" },
     ],
   });
+  api.reportPoolReports.mockResolvedValueOnce({
+    items: [
+      {
+        report_task_id: 1,
+        custuid: "CUSTOMER-1",
+        cust_nm: "隐藏客户名",
+        skill_id: "SKILL-1",
+        status: "failed",
+        retry_count: 1,
+        history: [
+          { attempt: 2, status: "failed", error_reason: "最新失败" },
+          { attempt: 1, status: "failed", error_reason: "首次失败" },
+        ],
+      },
+    ],
+  });
   render(
     <BatchDetail
-      source="bank"
+      source="RMASSIST"
       actor="manager"
       batch={batch}
       refresh={0}
@@ -171,16 +188,27 @@ it("按当前成员页展示个人报告状态", async () => {
   );
   const reportTag = await screen.findByRole(
     "button",
-    { name: "个人报告详情：有失败" },
+    { name: "个人报告详情：个人报告失败" },
     { timeout: 5000 },
   );
   expect(
     screen.queryByRole("button", { name: "详情" }),
   ).toBeNull();
+  const statusCell = within(reportTag.closest("td")!);
+  expect(statusCell.getByText("客户列表成功")).toHaveClass("ant-tag-success");
+  expect(
+    statusCell.getByRole("button", { name: "查看成员 SAP1 的客户列表" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "个人报告" })).toBeNull();
   fireEvent.click(reportTag);
   expect(await screen.findByText("个人报告 · SAP1")).toBeInTheDocument();
+  const row = (await screen.findByText("CUSTOMER-1")).closest("tr")!;
+  expect(screen.queryByText("隐藏客户名")).toBeNull();
+  fireEvent.click(within(row).getByRole("button", { name: "1" }));
+  expect(await screen.findByText("历史请求记录 · CUSTOMER-1")).toBeInTheDocument();
+  expect(screen.getByText("首次失败")).toBeInTheDocument();
   expect(api.reportPoolStatuses).toHaveBeenCalledWith(
-    "bank",
+    "RMASSIST",
     [{ sapId: "SAP1", traceId: "TRACE1", jobId: "JOB1" }],
     expect.any(AbortSignal),
   );
@@ -462,6 +490,7 @@ it("异步子任务失败单独显示红色标签，不把主执行成功当作�
         member_order: 0,
         job_id: "child",
         job_name: "异步报告",
+        trace_id: "TRACE2",
         member_role: "child",
         business_attempt: 1,
         status: "success",
@@ -482,6 +511,7 @@ it("异步子任务失败单独显示红色标签，不把主执行成功当作�
   );
   expect(await screen.findByText("子任务失败")).toHaveClass("ant-tag-error");
   expect(screen.getByText("主执行成功")).toHaveClass("ant-tag-success");
+  expect(api.reportPoolStatuses).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -608,14 +638,16 @@ it("父任务模型和错误说明沿用旧版展示，不展示Owner或优先JS
   expect(
     screen.getByRole("button", { name: "重试次数 2，查看尝试历史" }),
   ).toBeInTheDocument();
-  expect(screen.getByText("Network,Prompt")).toBeInTheDocument();
+  expect(screen.queryByRole("columnheader", { name: "子任务错误" })).toBeNull();
   expect(screen.getByText("子任务 -")).toBeInTheDocument();
   expect(screen.queryByText(/次投递|业务尝试/)).toBeNull();
   expect(
     screen.getByText("frozen-provider / frozen-model"),
   ).toBeInTheDocument();
   expect(screen.queryByText(/Owner/)).toBeNull();
-  expect(screen.getByText("子任务执行失败: 报告生成失败")).toBeInTheDocument();
+  expect(
+    screen.getByText("子任务执行失败: 报告生成失败").closest("td"),
+  ).toContainElement(screen.getByText("子任务：Network,Prompt"));
   expect(screen.queryByText(/\{"basis"/)).toBeNull();
   fireEvent.mouseOver(screen.getByLabelText("批内顺位 1，查看优先详情"));
   expect(
@@ -634,7 +666,7 @@ it.each(["completed", "failed"])(
       status: "running",
     } as ManagedBatch;
     api.detail.mockResolvedValue({
-      batch: { ...batch, status },
+      batch: { ...batch, status, finished_at: "2026-12-15 09:00:00" },
       members: [],
       member_total: 0,
       events: [],
@@ -649,7 +681,8 @@ it.each(["completed", "failed"])(
         onQueued={() => {}}
       />,
     );
-    await screen.findByText(status === "completed" ? "已完成" : "失败");
+    await screen.findByText("完成 2026-12-15 09:00:00");
+    expect(screen.queryByText(status === "completed" ? "已完成" : "失败")).toBeNull();
     expect(
       screen.queryByRole("button", { name: "暂停本批" }),
     ).not.toBeInTheDocument();

@@ -15,7 +15,7 @@ interface Props {
   value?: number;
 }
 
-function FailureDetails({ source, filters, value }: Omit<Props, "refresh">) {
+function FailureDetails({ source, filters }: Pick<Props, "source" | "filters">) {
   const [retry, setRetry] = useState(0);
   const load = useCallback(
     (signal: AbortSignal) => {
@@ -49,11 +49,6 @@ function FailureDetails({ source, filters, value }: Omit<Props, "refresh">) {
         </span>
       </header>
       <div className={styles.failureBody}>
-        {data.total !== value && (
-          <p className={styles.hint}>
-            失败数量已变化，明细按本次查询展示。可刷新看板。
-          </p>
-        )}
         {data.groups.length === 0 && <p>当前筛选范围暂无失败任务</p>}
         {data.groups.map((group) => {
           const types = group.error_types;
@@ -64,22 +59,19 @@ function FailureDetails({ source, filters, value }: Omit<Props, "refresh">) {
                 <strong>{group.count}</strong>
               </div>
               {types?.length ? (
-                <>
-                  <div className={styles.typeHeading}>错误类型</div>
-                  <ul className={styles.typeGrid} aria-label="子任务失败类型">
-                    {types.map((item) => (
-                      <li key={item.error_type ?? ""}>
-                        <span>
-                          {item.error_type
-                            ?.split(",")
-                            .map((type) => type.trim())
-                            .join(" + ") || "未记录类型"}
-                        </span>
-                        <strong>{item.count}</strong>
-                      </li>
-                    ))}
-                  </ul>
-                </>
+                <ul className={styles.typeGrid} aria-label="子任务失败类型">
+                  {types.map((item) => (
+                    <li key={item.error_type ?? ""}>
+                      <span>
+                        {item.error_type
+                          ?.split(",")
+                          .map((type) => type.trim())
+                          .join(" + ") || "未记录类型"}
+                      </span>
+                      <strong>{item.count}</strong>
+                    </li>
+                  ))}
+                </ul>
               ) : (
                 group.details.length > 0 && (
                   <ul className={styles.failureReasons}>
@@ -118,11 +110,7 @@ function FailureCount(props: Props) {
       }}
       content={
         requested ? (
-          <FailureDetails
-            source={props.source}
-            filters={props.filters}
-            value={props.value}
-          />
+          <FailureDetails source={props.source} filters={props.filters} />
         ) : (
           "加载失败明细…"
         )

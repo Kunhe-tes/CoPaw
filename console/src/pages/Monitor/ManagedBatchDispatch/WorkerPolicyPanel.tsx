@@ -37,6 +37,10 @@ import StrategyDetails from "./WorkerStrategyDetails";
 
 type Draft = Omit<WorkerPolicyUpdate, "revision">;
 type StrategyChoice = { value: string; label: string };
+type PoolOption = Pick<
+  CronDispatchPolicyItem,
+  "provider_id" | "model_id" | "enabled"
+>;
 type StrategyFieldPath =
   | "default_strategy_id"
   | ["strategy_schedule", number, "strategy_id"];
@@ -324,14 +328,12 @@ function ModelConfiguration({
   source,
   loading,
   catalogRevision,
-  targetLabel,
   onSaved,
 }: {
-  policies: CronDispatchPolicyItem[];
+  policies: PoolOption[];
   source: string;
   loading: boolean;
   catalogRevision: number;
-  targetLabel: string;
   onSaved?: () => void;
 }) {
   const [selected, setSelected] = useState("");
@@ -339,7 +341,7 @@ function ModelConfiguration({
   const [saving, setSaving] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState<string>();
-  const keyOf = (policy: CronDispatchPolicyItem) =>
+  const keyOf = (policy: PoolOption) =>
     JSON.stringify([policy.provider_id, policy.model_id]);
   const policy =
     policies.find((item) => keyOf(item) === selected) ?? policies[0];
@@ -399,7 +401,7 @@ function ModelConfiguration({
         <Alert
           type="error"
           showIcon
-          message={`${targetLabel}配置加载失败`}
+          message="池配置加载失败"
           action={
             <Button size="small" onClick={reload}>
               重试
@@ -407,17 +409,20 @@ function ModelConfiguration({
           }
         />
       )}
-      {!policy && !loading && <Empty description={`暂无${targetLabel}配置`} />}
+      {!policy && !loading && <Empty description="暂无池配置" />}
       {policy && (
         <div className={workerStyles.policyToolbar}>
           <Space wrap>
             <Select
-              aria-label={`选择${targetLabel}`}
+              aria-label="选择池"
               className={workerStyles.policyPicker}
               value={keyOf(policy)}
               options={policies.map((item) => ({
                 value: keyOf(item),
-                label: item.provider_id + " / " + item.model_id,
+                label:
+                  item.provider_id === "report_pool"
+                    ? `个人报告池 · ${item.provider_id} / ${item.model_id}`
+                    : `模型池 · ${item.provider_id} / ${item.model_id}`,
               }))}
               onChange={setSelected}
               disabled={Boolean(editing)}
@@ -434,7 +439,7 @@ function ModelConfiguration({
                 setEditing(settings);
               }}
             >
-              编辑{targetLabel}配置
+              编辑池配置
             </Button>
           )}
         </div>
@@ -502,33 +507,27 @@ export default function WorkerPolicyPanel({
   policies,
   loading,
   source,
-  targetLabel = "模型",
   onSaved,
 }: {
-  policies: CronDispatchPolicyItem[];
+  policies: PoolOption[];
   loading: boolean;
   source: string;
-  targetLabel?: string;
   onSaved?: () => void;
 }) {
   const [catalogRevision, setCatalogRevision] = useState(0);
   return (
     <article className={`${styles.panel} ${workerStyles.policyPanel}`}>
-      <div className={styles.panelHeader}>
-        <h2>{targetLabel}策略</h2>
-      </div>
       <Tabs
         items={[
           {
             key: "models",
-            label: `${targetLabel}配置`,
+            label: "池配置",
             children: (
               <ModelConfiguration
                 policies={policies}
                 loading={loading}
                 source={source}
                 catalogRevision={catalogRevision}
-                targetLabel={targetLabel}
                 onSaved={onSaved}
               />
             ),

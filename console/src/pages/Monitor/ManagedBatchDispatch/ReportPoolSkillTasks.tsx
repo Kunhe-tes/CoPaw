@@ -6,15 +6,7 @@ import {
 } from "../../../api/modules/managedBatchBoard";
 import { timeText } from "./format";
 import { useBoardResource } from "./useBoardResource";
-
-const statuses: Record<ReportPoolSkillTask["status"], string> = {
-  queued: "排队中",
-  dispatching: "派发中",
-  running: "执行中",
-  success: "已完成",
-  failed: "失败",
-  skipped: "已跳过",
-};
+import { ReportPoolStatus } from "./reportPoolStatus";
 
 export default function ReportPoolSkillTasks({
   source,
@@ -34,6 +26,7 @@ export default function ReportPoolSkillTasks({
   onSkipped: () => void;
 }) {
   const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
   const [revision, setRevision] = useState(0);
   const [skipping, setSkipping] = useState(false);
   const load = useCallback(
@@ -45,9 +38,10 @@ export default function ReportPoolSkillTasks({
         page,
         { start_time: start, end_time: end },
         signal,
+        pageSize,
       );
     },
-    [source, skillId, page, start, end, revision],
+    [source, skillId, page, pageSize, start, end, revision],
   );
   const tasks = useBoardResource(load);
   const skipQueued = async () => {
@@ -72,20 +66,35 @@ export default function ReportPoolSkillTasks({
   return (
     <Modal
       open
-      title={`${skillName} · 报告任务`}
+      title={
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            flexWrap: "wrap",
+            gap: 8,
+            marginRight: 32,
+          }}
+        >
+          <span>{skillName} · 报告任务</span>
+          <Popconfirm
+            title="跳过该技能下所有排队任务？"
+            description="此操作覆盖当前渠道、所选时间范围内的所有分页。"
+            onConfirm={skipQueued}
+          >
+            <Button
+              danger
+              loading={skipping}
+              disabled={tasks.loading || !!tasks.error}
+            >
+              跳过全部排队任务
+            </Button>
+          </Popconfirm>
+        </div>
+      }
       width={980}
       onCancel={onClose}
-      footer={
-        <Popconfirm
-          title="跳过该技能下所有排队任务？"
-          description="此操作覆盖当前渠道、所选时间范围内的所有分页。"
-          onConfirm={skipQueued}
-        >
-          <Button danger loading={skipping} disabled={tasks.loading}>
-            跳过全部排队任务
-          </Button>
-        </Popconfirm>
-      }
+      footer={null}
     >
       {tasks.error && (
         <Alert type="error" showIcon message="技能任务查询失败" />
@@ -98,26 +107,30 @@ export default function ReportPoolSkillTasks({
         scroll={{ x: 780 }}
         pagination={{
           current: page,
-          pageSize: 20,
-          total: tasks.value?.total || 0,
-          showSizeChanger: false,
-          onChange: setPage,
+          pageSize,
+          total: tasks.value?.total ?? 0,
+          showSizeChanger: true,
+          pageSizeOptions: [10, 20, 50, 100],
+          onChange: (nextPage, nextSize) => {
+            setPage(nextSize === pageSize ? nextPage : 1);
+            setPageSize(nextSize);
+          },
         }}
         columns={[
-          {
-            title: "客户",
-            dataIndex: "cust_name",
-            render: (value) => value || "—",
-          },
-          { title: "custUid", dataIndex: "custuid", ellipsis: true },
-          { title: "客户经理", dataIndex: "sap_id", ellipsis: true },
+          { title: "客户UID", dataIndex: "custuid", ellipsis: true },
+          { title: "客户经理UID", dataIndex: "sap_id", ellipsis: true },
           {
             title: "状态",
             dataIndex: "status",
-            render: (value: ReportPoolSkillTask["status"]) => statuses[value],
+            render: (status: ReportPoolSkillTask["status"]) => (
+              <ReportPoolStatus status={status} />
+            ),
           },
-          { title: "尝试次数", dataIndex: "attempt" },
-          { title: "入队时间", dataIndex: "enqueue_time", render: timeText },
+          {
+            title: "重试次数",
+            render: (_, item) => Math.max(0, item.attempt - 1),
+          },
+          { title: "开始时间", dataIndex: "started_at", render: timeText },
           { title: "结束时间", dataIndex: "finished_at", render: timeText },
         ]}
       />

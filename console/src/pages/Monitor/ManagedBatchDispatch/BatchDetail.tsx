@@ -6,7 +6,6 @@ import {
   Space,
   message,
   Input,
-  Modal,
   Pagination,
   Popconfirm,
   Select,
@@ -27,13 +26,7 @@ import {
   type ReportPoolMemberStatus,
 } from "../../../api/modules/managedBatchBoard";
 import styles from "../CronBatchDispatch/index.module.less";
-import {
-  batchStatusTag,
-  labels,
-  statusTag,
-  settledStatusTag,
-  timeText,
-} from "./format";
+import { labels, statusTag, settledStatusTag, timeText } from "./format";
 import hoverStyles from "./hoverDetails.module.less";
 import detailTriggerStyles from "./memberSubtasks.module.less";
 import { useBoardResource } from "./useBoardResource";
@@ -44,6 +37,8 @@ import MemberAttempts from "./MemberAttempts";
 import MemberSubtasks from "./MemberSubtasks";
 import { getBbkDisplayName } from "../../../constants/bbk";
 import ReportPoolDetails from "./ReportPoolDetails";
+
+const REPORT_POOL_SOURCE = "RMASSIST";
 
 function ReportPoolCell({
   source,
@@ -59,18 +54,18 @@ function ReportPoolCell({
   error: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  if (!member.trace_id) return <Tag>无报告</Tag>;
+  if (!member.trace_id) return <Tag>无个人报告</Tag>;
   const statusLabel: Record<ReportPoolMemberStatus, string> = {
-    no_report: "无报告",
-    skipped: "已跳过",
-    running: "进行中",
-    failed: "有失败",
-    success: "已完成",
+    no_report: "无个人报告",
+    skipped: "个人报告已跳过",
+    running: "个人报告进行中",
+    failed: "个人报告失败",
+    success: "个人报告成功",
   };
   const label = loading
-    ? "查询中"
+    ? "个人报告查询中"
     : error
-    ? "查询失败"
+    ? "个人报告查询失败"
     : status
     ? statusLabel[status]
     : "—";
@@ -97,23 +92,15 @@ function ReportPoolCell({
           {label}
         </Tag>
       </button>
-      <Modal
-        title={`个人报告 · ${member.tenant_id}`}
-        open={open}
-        footer={null}
-        width={980}
-        destroyOnHidden
-        onCancel={() => setOpen(false)}
-      >
-        {open && (
-          <ReportPoolDetails
-            source={source}
-            sapId={member.tenant_id}
-            traceId={member.trace_id}
-            jobId={member.job_id}
-          />
-        )}
-      </Modal>
+      {open && (
+        <ReportPoolDetails
+          source={source}
+          sapId={member.tenant_id}
+          traceId={member.trace_id}
+          jobId={member.job_id}
+          onClose={() => setOpen(false)}
+        />
+      )}
     </>
   );
 }
@@ -220,17 +207,25 @@ const memberColumns = (
     ),
   },
   {
-    title: "状态 / 子任务",
+    title: source === REPORT_POOL_SOURCE ? "状态 / 客户列表" : "状态 / 子任务",
     width: 132,
     render: (_, item) => {
-      const subtaskStatus = settledStatusTag(item.status, item.settled_status);
+      const showReports = source === REPORT_POOL_SOURCE;
+      const subtaskLabel = showReports ? "客户列表" : "子任务";
+      const subtaskStatus = settledStatusTag(
+        item.status,
+        item.settled_status,
+        subtaskLabel,
+      );
       return (
         <>
           {statusTag(item.status)}
           <div>
             {item.settled_status || item.status === "success" ? (
               <MemberSubtasks
-                label={`查看成员 ${item.tenant_id} 的子任务列表`}
+                label={`查看成员 ${item.tenant_id} 的${
+                  showReports ? "客户列表" : "子任务列表"
+                }`}
                 target={{
                   source,
                   batchId,
@@ -244,6 +239,19 @@ const memberColumns = (
               subtaskStatus
             )}
           </div>
+          {showReports && (
+            <div>
+              <ReportPoolCell
+                source={source}
+                member={item}
+                status={reportStatuses.get(
+                  JSON.stringify([item.tenant_id, item.trace_id, item.job_id]),
+                )}
+                loading={reportStatusesLoading}
+                error={reportStatusesError}
+              />
+            </div>
+          )}
         </>
       );
     },
@@ -288,45 +296,25 @@ const memberColumns = (
         ["error", "dispatch_failed"].includes(item.status) ||
         item.settled_status === "error";
       const message = failed
-        ? item.error_message ||
-          item.settled_error_code ||
-          item.error_code ||
-          "-"
-        : "-";
+        ? item.error_message || item.settled_error_code || item.error_code
+        : undefined;
+      const subtaskError = item.error_type;
       return (
-        <Tooltip title={message}>
-          <span className={styles.errorText}>{message}</span>
-        </Tooltip>
+        <>
+          {message && (
+            <Tooltip title={message}>
+              <span className={styles.errorText}>{message}</span>
+            </Tooltip>
+          )}
+          {subtaskError && (
+            <Tooltip title={`子任务：${subtaskError}`}>
+              <span className={styles.errorText}>子任务：{subtaskError}</span>
+            </Tooltip>
+          )}
+          {!message && !subtaskError && "-"}
+        </>
       );
     },
-  },
-  {
-    title: "子任务错误",
-    dataIndex: "error_type",
-    width: 112,
-    ellipsis: true,
-    render: (value: string | null | undefined) => (
-      <Tooltip title={value ?? "-"}>{value ?? "-"}</Tooltip>
-    ),
-  },
-  {
-    title: "个人报告",
-    width: 150,
-    render: (_, item) => (
-      <ReportPoolCell
-        source={source}
-        member={item}
-        status={
-          item.trace_id
-            ? reportStatuses.get(
-                JSON.stringify([item.tenant_id, item.trace_id, item.job_id]),
-              )
-            : "no_report"
-        }
-        loading={reportStatusesLoading}
-        error={reportStatusesError}
-      />
-    ),
   },
 ];
 
@@ -414,6 +402,7 @@ export default function BatchDetail({
   const memberTargets = data?.members ?? EMPTY_MEMBERS;
   const loadReportStatuses = useCallback(
     (signal: AbortSignal) => {
+      if (source !== REPORT_POOL_SOURCE) return Promise.resolve({ items: [] });
       const items = memberTargets
         .filter((item) => item.trace_id)
         .map((item) => ({
@@ -489,7 +478,6 @@ export default function BatchDetail({
           </p>
         </div>
         <Space wrap>
-          {batchStatusTag(current)}
           {current.member_count > 0 && (
             <Popconfirm
               title="重试整批失败报告？"
@@ -684,7 +672,7 @@ export default function BatchDetail({
                   )}
                   dataSource={data?.members || []}
                   pagination={false}
-                  scroll={{ x: 1172, y: 332 }}
+                  scroll={{ x: 1060, y: 332 }}
                   expandable={{
                     expandedRowRender: (item) => (
                       <div>
@@ -774,7 +762,6 @@ export default function BatchDetail({
                     ))}
                   </div>
                 </Spin>
-                <small>仅展示实际记录事件；升级前缺失的事件不会补造。</small>
                 <nav
                   aria-label="新版事件分页"
                   className={styles.detailPagination}
