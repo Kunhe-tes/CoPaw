@@ -73,8 +73,14 @@ export function DialogHost() {
               <Icon name="close" />
             </button>
             {hasTitle && (
-              <div className={styles.dialogHead}>
+              <div
+                className={cx(
+                  styles.dialogHead,
+                  dialog.titleHint && styles.headingWithHint,
+                )}
+              >
                 <h2>{dialog.title}</h2>
+                {dialog.titleHint && <small>{dialog.titleHint}</small>}
               </div>
             )}
             <div

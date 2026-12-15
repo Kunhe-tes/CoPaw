@@ -709,7 +709,7 @@ export function InsuranceTracking({
                     <td className={styles.scheme}>
                       <button
                         type="button"
-                        className={workbenchStyles.link}
+                        className={`${workbenchStyles.btn} ${workbenchStyles.primary} ${workbenchStyles.schemeButton}`}
                         onClick={() => onShowScheme(customer)}
                       >
                         查看经营方案

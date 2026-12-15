@@ -316,6 +316,25 @@ describe("WealthWorkbench api", () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
+  it("经营名单重复的 AUM 指标按 filedName 合并并保留小数", async () => {
+    const aum = {
+      filedName: "AUM",
+      filedNameCn: "AUM",
+      filedValue: "736136.17",
+    };
+    mockRequest.mockResolvedValueOnce({
+      items: [{ ...NAME_LIST_FIXTURE[0], fieldList: [aum, aum] }],
+    });
+    const { customers } = await api.fetchTodayCustomers(
+      [TASK],
+      "10086",
+      "business",
+    );
+    expect(customers[0].dynamicFields).toEqual([
+      { name: "AUM", label: "AUM", value: "736136.17" },
+    ]);
+  });
+
   it("动态字段按技能配置排序，只展示客户自己的值，保留组合分组及触达状态", async () => {
     const response = {
       items: [
@@ -438,6 +457,27 @@ describe("WealthWorkbench api", () => {
     ).resolves.toEqual({
       items: [],
     });
+  });
+
+  it.each([
+    ["customer_segment", "客群", "users"],
+    ["personal_loan", "个贷", "bank"],
+    ["asset_allocation", "资配", "pie"],
+  ])("按 %s 查询场景并显示%s分类", async (category, label, icon) => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse(
+        JSON.stringify({
+          code: "200",
+          data: [{ skillId: "scene-1", senceName: "测试场景", category }],
+        }),
+      ),
+    );
+    await expect(api.fetchScenesByCategory(category)).resolves.toMatchObject([
+      { category: label, categoryCode: category, icon },
+    ]);
+    expect(
+      JSON.parse(String(vi.mocked(fetch).mock.lastCall?.[1]?.body)),
+    ).toMatchObject({ category });
   });
 
   it("场景通过统一 request POST，传分行与分类并映射外部 data 数组", async () => {

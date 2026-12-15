@@ -14,7 +14,7 @@ import { resolveRole, type WealthRole } from "./permissions";
 import { getWorkbenchContext, isOperationsMode } from "./operations";
 import { throwIfRequestAborted } from "./abortSignal";
 // import { Base64 } from "js-base64";
-import { SCENE_CATEGORIES } from "./mock/data";
+import { sceneCategoryByCode } from "./mock/data";
 import { DEFAULT_SCHEDULE, WORKDAYS } from "./utils";
 import { defaultMonitoring } from "./monitoring";
 import type {
@@ -48,7 +48,7 @@ interface PlanSceneView {
   sceneId: string;
   sceneName: string;
   category: string;
-  categoryLabel: string;
+  categoryLabel?: string | null;
   itemId?: string | null;
   direction?: string | null;
   custNum?: number | null;
@@ -117,28 +117,15 @@ interface SceneSkillListResponse {
 // 视图 → 展示模型映射
 // ---------------------------------------------------------------------------
 
-/** 大类英文 code → 场景图标（原型图标集） */
-const CATEGORY_ICON: Record<string, string> = {
-  insurance: "shield",
-  loan: "bank",
-  deposit: "safe",
-  finance: "chart",
-  fund: "pie",
-  payroll: "money",
-};
-
-const CATEGORY_LABEL: Record<string, string> = Object.fromEntries(
-  SCENE_CATEGORIES.map((c) => [c.code, c.label]),
-);
-
 function mapScene(item: SceneSkillItem): Scene {
+  const category = sceneCategoryByCode(item.category);
   return {
     id: item.skillId,
     itemId: item.itemId,
     name: item.senceName,
-    category: CATEGORY_LABEL[item.category] ?? item.category,
+    category: category?.label ?? item.category,
     categoryCode: item.category,
-    icon: CATEGORY_ICON[item.category] ?? "layer",
+    icon: category?.icon ?? "layer",
     desc: item.senceDesc ?? "",
     source: item.skillBbkLabel ?? "",
     cronExample: item.cronExample,
@@ -154,7 +141,10 @@ function mapSceneItem(scene: PlanSceneView): PlanItem {
   return {
     id: scene.sceneId,
     sceneName: scene.sceneName,
-    categoryLabel: scene.categoryLabel,
+    categoryLabel:
+      scene.categoryLabel?.trim() ||
+      sceneCategoryByCode(scene.category)?.label ||
+      "其他",
     categoryCode: scene.category,
     itemId: scene.itemId,
     cronExample: scene.cronExample,

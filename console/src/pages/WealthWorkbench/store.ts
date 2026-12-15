@@ -68,6 +68,7 @@ export interface DialogButton {
 export interface DialogState {
   /** 弹窗标题；传空串或省略时不渲染标题头部（如经营方案 iframe 预览） */
   title?: string;
+  titleHint?: string;
   body: ReactNode;
   buttons: DialogButton[];
   /** 宽弹窗（工作任务详情日历表） */
