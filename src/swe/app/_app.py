@@ -815,6 +815,10 @@ async def _shutdown_lifespan_resources(
     from .crons.auth_storage import set_cron_auth_repository
 
     try:
+        auth_refresh_task = getattr(app.state, "cron_auth_refresh_task", None)
+        if auth_refresh_task is not None and not auth_refresh_task.done():
+            auth_refresh_task.cancel()
+            await asyncio.gather(auth_refresh_task, return_exceptions=True)
         auth_migration_tasks = getattr(
             app.state,
             "cron_auth_migration_tasks",

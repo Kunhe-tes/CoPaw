@@ -510,6 +510,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
     @staticmethod
     def _should_skip_auth(request: Request) -> bool:
         """Return ``True`` when the request does not require auth."""
+        if (
+            request.method == "POST"
+            and request.url.path == "/api/internal/cron/auth/refresh-tokens"
+        ):
+            # The endpoint checks the direct scheduler connection itself.
+            return True
         if not is_auth_enabled() or not has_registered_users():
             return True
 
