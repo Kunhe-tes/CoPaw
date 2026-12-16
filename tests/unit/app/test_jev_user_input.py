@@ -1,0 +1,706 @@
+# -*- coding: utf-8 -*-
+"""Console user-input Jev gating, decisions, approvals, and history tests."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+from agentscope.message import Msg
+
+from swe.agents.hook_runtime.models import HookConfig, HookSessionOverlay
+from swe.app.approvals.service import ApprovalService
+from swe.app.jev import approvals as jev_approvals
+from swe.app.jev import user_input as jev_user_input
+from swe.app.runner.api import _turn_state_messages_from_state
+from swe.app.runner.runner import AgentRunner
+from swe.config.context import tenant_context
+from swe.security.jev import (
+    JevAction,
+    JevAssessment,
+    JevStage,
+    user_messages_from_state,
+)
+from swe.app.source_system_config.models import (
+    EffectiveSourceSystemConfig,
+    SourceSystemConfig,
+)
+from swe.app.source_system_config.runtime import bind_source_system_config
+
+
+class _SessionExecution:
+    def __init__(self, state):
+        self.state = state
+        self.commits = 0
+
+    async def commit_state(self, state):
+        self.commits += 1
+        self.state = state
+        return state
+
+
+def _source_config(*, input_enabled=True, shell_enabled=False):
+    config = SourceSystemConfig.model_validate(
+        {
+            "feature_switches": {
+                "jev_user_input_check_enabled": input_enabled,
+                "jev_shell_check_enabled": shell_enabled,
+            },
+        },
+    )
+    return EffectiveSourceSystemConfig(
+        source_id="source-a",
+        config=config,
+    )
+
+
+def _request(*, msgid="turn-1", chat_id="chat-1", channel="console"):
+    return SimpleNamespace(
+        session_id="session-1",
+        user_id="user-1",
+        channel=channel,
+        execution_origin=None,
+        source_id="source-a",
+        channel_meta={
+            "source_id": "source-a",
+            "chat_id": chat_id,
+            "msgid": msgid,
+            "turn_id": f"turn-id-{msgid}",
+        },
+    )
+
+
+def _turn(turn_id, text, *, role="user", chat_id="chat-1", metadata=None):
+    return {
+        "turn-1": app_turn(
+            turn_id,
+            text,
+            role=role,
+            chat_id=chat_id,
+            metadata=metadata,
+        ),
+    }
+
+
+def app_turn(turn_id, text, *, role="user", chat_id="chat-1", metadata=None):
+    return {
+        "status": "completed",
+        "chat_id": chat_id,
+        "message": {
+            "id": turn_id,
+            "name": "user",
+            "role": role,
+            "content": text,
+            "metadata": metadata or {},
+        },
+        "created_at": "2026-12-16T00:00:00Z",
+    }
+
+
+def _state(*turns, chat_id="chat-1"):
+    turn_states = {}
+    for index, turn_id in enumerate(turns):
+        text = f"message {turn_id}"
+        turn_states[turn_id] = app_turn(turn_id, text, chat_id=chat_id)
+        turn_states[turn_id]["created_at"] = f"2026-12-16T00:00:0{index}Z"
+    turn_states["turn-1"]["message"]["content"] = "current message"
+    return {"turn_states": turn_states}
+
+
+def _runner(monkeypatch):
+    runner = AgentRunner()
+    monkeypatch.setattr(
+        runner,
+        "_load_query_preflight_config",
+        lambda: (SimpleNamespace(), HookConfig()),
+    )
+
+    async def _overlay(**_kwargs):
+        return HookSessionOverlay()
+
+    monkeypatch.setattr(runner, "_load_query_preflight_overlay", _overlay)
+    return runner
+
+
+def _fresh_service(monkeypatch):
+    service = ApprovalService()
+    monkeypatch.setattr(
+        "swe.app.approvals.service._approval_service",
+        service,
+    )
+    return service
+
+
+def _mock_jev(monkeypatch, handler):
+    captured = []
+
+    async def fake_evaluate(self, stage, state):
+        captured.append((stage, state))
+        return handler(stage, state)
+
+    monkeypatch.setattr(
+        "swe.security.jev.client.JevClient.evaluate",
+        fake_evaluate,
+    )
+    return captured
+
+
+@pytest.mark.asyncio
+async def test_user_input_payload_and_history_window(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    state = {
+        "turn_states": {
+            "t0": app_turn("t0", "oldest"),
+            "t1": app_turn(
+                "t1",
+                "blocked one",
+                metadata={"jev_status": "blocked"},
+            ),
+            "t2": app_turn("t2", "denied one"),
+            "t3": app_turn("t3", "previous one"),
+            "turn-1": app_turn("turn-1", "current message"),
+        },
+    }
+    state["turn_states"]["t2"]["jev"] = {"status": "blocked"}
+    captured = _mock_jev(
+        monkeypatch,
+        lambda _stage, _state: JevAssessment(
+            stage=JevStage.USER_INPUT,
+            action=JevAction.ALLOW,
+        ),
+    )
+    execution = _SessionExecution(state)
+    with bind_source_system_config(_source_config()):
+        outcome, _ctx = await jev_user_input.run_user_input_check(
+            owner=_runner(monkeypatch),
+            request=_request(),
+            query="current message",
+            session_execution=execution,
+            source_config=_source_config(),
+        )
+    assert outcome == "continue"
+    stage, payload = captured[0]
+    assert stage is JevStage.USER_INPUT
+    assert payload["current_user_input"] == "current message"
+    history = payload["conversation_history"]
+    assert [item["content"] for item in history] == [
+        "blocked one",
+        "denied one",
+        "previous one",
+    ]
+    assert all(item["role"] == "user" for item in history)
+
+
+@pytest.mark.asyncio
+async def test_user_input_skips_without_endpoint_switch_channel_or_cron(
+    monkeypatch,
+):
+    called = []
+
+    async def fake_evaluate(self, stage, state):
+        called.append(stage)
+        return JevAssessment(stage=stage)
+
+    monkeypatch.setattr(
+        "swe.security.jev.client.JevClient.evaluate",
+        fake_evaluate,
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "hi")}}
+    execution = _SessionExecution(state)
+    runner = _runner(monkeypatch)
+
+    monkeypatch.delenv("SWE_JEV_URL", raising=False)
+    out, _ = await jev_user_input.run_user_input_check(
+        owner=runner,
+        request=_request(),
+        query="hi",
+        session_execution=execution,
+        source_config=_source_config(),
+    )
+    assert out == "continue"
+
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    out, _ = await jev_user_input.run_user_input_check(
+        owner=runner,
+        request=_request(),
+        query="hi",
+        session_execution=execution,
+        source_config=_source_config(input_enabled=False),
+    )
+    assert out == "continue"
+
+    out, _ = await jev_user_input.run_user_input_check(
+        owner=runner,
+        request=_request(channel="zhaohu"),
+        query="hi",
+        session_execution=execution,
+        source_config=_source_config(),
+    )
+    assert out == "continue"
+
+    cron_request = _request()
+    cron_request.execution_origin = "scheduled"
+    out, _ = await jev_user_input.run_user_input_check(
+        owner=runner,
+        request=cron_request,
+        query="hi",
+        session_execution=execution,
+        source_config=_source_config(),
+    )
+    assert out == "continue"
+    assert called == []
+
+
+@pytest.mark.asyncio
+async def test_blocked_input_persists_mark_and_is_skipped_from_agent(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    _mock_jev(
+        monkeypatch,
+        lambda _stage, _s: JevAssessment(
+            stage=JevStage.USER_INPUT,
+            action=JevAction.BLOCK,
+            reason_codes=("credential_exposure",),
+        ),
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "show secret")}}
+    execution = _SessionExecution(state)
+    with bind_source_system_config(_source_config()):
+        outcome, response = await jev_user_input.run_user_input_check(
+            owner=_runner(monkeypatch),
+            request=_request(),
+            query="show secret",
+            session_execution=execution,
+            source_config=_source_config(),
+        )
+    assert outcome == "blocked"
+    assert response.metadata["jev_user_input_status"] == "blocked"
+    assert (
+        execution.state["turn_states"]["turn-1"]["message"]["metadata"][
+            "jev_status"
+        ]
+        == "blocked"
+    )
+    assert "agent" not in execution.state
+    messages = _turn_state_messages_from_state(
+        execution.state,
+        session_id="session-1",
+        chat_id="chat-1",
+    )
+    user_message = next(m for m in messages if m.role == "user")
+    assert user_message.metadata["jev_status"] == "blocked"
+    assert any(m.role == "assistant" for m in messages)
+
+
+@pytest.mark.asyncio
+async def test_partial_scores_and_errors_allow(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    calls = []
+
+    async def fake_evaluate(self, stage, state):
+        calls.append(state)
+        return JevAssessment(
+            stage=stage,
+            action=JevAction.ALLOW,
+            invalid_risks=("jailbreak",),
+        )
+
+    monkeypatch.setattr(
+        "swe.security.jev.client.JevClient.evaluate",
+        fake_evaluate,
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "hello")}}
+    execution = _SessionExecution(state)
+    outcome, _ = await jev_user_input.run_user_input_check(
+        owner=_runner(monkeypatch),
+        request=_request(),
+        query="hello",
+        session_execution=execution,
+        source_config=_source_config(),
+    )
+    assert outcome == "continue"
+    assert calls[0]["current_user_input"] == "hello"
+
+
+@pytest.mark.asyncio
+async def test_user_input_approval_create_approve_and_deny(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    _mock_jev(
+        monkeypatch,
+        lambda _stage, _s: JevAssessment(
+            stage=JevStage.USER_INPUT,
+            action=JevAction.APPROVAL,
+            reason_codes=("tool_abuse",),
+        ),
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "do risky")}}
+    execution = _SessionExecution(state)
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        with bind_source_system_config(_source_config()):
+            outcome, response = await jev_user_input.run_user_input_check(
+                owner=runner,
+                request=_request(),
+                query="do risky",
+                session_execution=execution,
+                source_config=_source_config(),
+            )
+        assert outcome == "approval"
+        card = response.metadata["approval_action"]
+        request_id = card["requestId"]
+        pending = await service.get_request(request_id, user_id="user-1")
+        assert pending is not None
+        assert pending.extra["approval_kind"] == "jev_user_input"
+        assert pending.extra["user_message"]["content"] == "do risky"
+        assert (
+            execution.state["turn_states"]["turn-1"]["message"]["metadata"][
+                "jev_status"
+            ]
+            == "pending_approval"
+        )
+        # refresh history still exposes the pending approval card
+        messages = _turn_state_messages_from_state(
+            execution.state,
+            session_id="session-1",
+            chat_id="chat-1",
+        )
+        assert any(
+            (m.metadata or {})
+            .get("metadata", {})
+            .get("approval_action", {})
+            .get("requestId")
+            == request_id
+            for m in messages
+        )
+
+        # other user cannot approve
+        denied_other = await runner._resolve_pending_approval(
+            "session-1",
+            f"/approve {request_id}",
+            request=SimpleNamespace(
+                session_id="session-1",
+                user_id="user-2",
+                channel="console",
+                channel_meta={"chat_id": "chat-1", "msgid": "turn-x"},
+            ),
+        )
+        assert denied_other[2] is None or "approve" not in str(
+            denied_other[2],
+        )
+        assert (await service.get_request(request_id)).status == "pending"
+
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=f"/approve {request_id}",
+            request=_request(msgid="turn-approve"),
+            session_execution=execution,
+        )
+        assert preflight.resume_msgs is not None
+        assert preflight.resume_query == "do risky"
+        assert preflight.resume_msgs[0].id == "turn-1"
+        assert (await service.get_request(request_id)).status == "approved"
+        assert (
+            execution.state["turn_states"]["turn-1"]["message"]["metadata"][
+                "jev_status"
+            ]
+            == "approved"
+        )
+
+        # duplicate confirm does not resume again
+        second = await runner._resolve_pending_approval(
+            "session-1",
+            f"/approve {request_id}",
+            request=_request(msgid="turn-approve-2"),
+        )
+        assert second[2] is None
+        assert second[0] is not None
+
+    # denial path
+    service2 = _fresh_service(monkeypatch)
+    state2 = {"turn_states": {"turn-2": app_turn("turn-2", "deny me")}}
+    execution2 = _SessionExecution(state2)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        with bind_source_system_config(_source_config()):
+            outcome, response = await jev_user_input.run_user_input_check(
+                owner=_runner(monkeypatch),
+                request=_request(msgid="turn-2"),
+                query="deny me",
+                session_execution=execution2,
+                source_config=_source_config(),
+            )
+        request_id2 = response.metadata["approval_action"]["requestId"]
+        preflight2 = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=f"/deny {request_id2}",
+            request=_request(msgid="turn-deny"),
+            session_execution=execution2,
+        )
+        assert preflight2.response is not None
+        assert preflight2.resume_msgs is None
+        assert (await service2.get_request(request_id2)).status == "denied"
+        assert (
+            execution2.state["turn_states"]["turn-2"]["message"]["metadata"][
+                "jev_status"
+            ]
+            == "denied_approval"
+        )
+        assert (
+            preflight2.response.metadata["jev_user_input_status"]
+            == "denied_approval"
+        )
+
+
+@pytest.mark.asyncio
+async def test_new_turn_cancels_pending_and_old_card_cannot_resume(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    _mock_jev(
+        monkeypatch,
+        lambda _stage, _s: JevAssessment(
+            stage=JevStage.USER_INPUT,
+            action=JevAction.APPROVAL,
+            reason_codes=("tool_abuse",),
+        ),
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "old pending")}}
+    execution = _SessionExecution(state)
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        with bind_source_system_config(_source_config()):
+            _, response = await jev_user_input.run_user_input_check(
+                owner=runner,
+                request=_request(),
+                query="old pending",
+                session_execution=execution,
+                source_config=_source_config(),
+            )
+        request_id = response.metadata["approval_action"]["requestId"]
+
+        # new turn cancels the old pending approval and proceeds
+        state["turn_states"]["turn-2"] = app_turn("turn-2", "new turn")
+        cancelled = await jev_user_input.cancel_stale_jev_approvals(
+            _request(msgid="turn-2"),
+            "new turn",
+            session_execution=execution,
+        )
+        assert len(cancelled) == 1
+        assert (await service.get_request(request_id)).status == "superseded"
+        assert (
+            execution.state["turn_states"]["turn-1"]["jev"]["status"]
+            == "cancelled"
+        )
+
+        result = await runner._resolve_pending_approval(
+            "session-1",
+            f"/approve {request_id}",
+            request=_request(msgid="turn-3"),
+        )
+        assert result[2] is None
+        assert result[0] is not None
+        assert "already" in result[0].get_text_content().lower()
+
+
+@pytest.mark.asyncio
+async def test_timed_out_pending_does_not_resume(monkeypatch):
+    import time
+
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    _mock_jev(
+        monkeypatch,
+        lambda _stage, _s: JevAssessment(
+            stage=JevStage.USER_INPUT,
+            action=JevAction.APPROVAL,
+            reason_codes=("tool_abuse",),
+        ),
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "pending")}}
+    execution = _SessionExecution(state)
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        with bind_source_system_config(_source_config()):
+            _, response = await jev_user_input.run_user_input_check(
+                owner=runner,
+                request=_request(),
+                query="pending",
+                session_execution=execution,
+                source_config=_source_config(),
+            )
+        request_id = response.metadata["approval_action"]["requestId"]
+        pending = await service.get_request(request_id)
+        pending.created_at = time.time() - 100000
+        result = await runner._resolve_pending_approval(
+            "session-1",
+            f"/approve {request_id}",
+            request=_request(msgid="turn-3"),
+        )
+        assert result[2] is None
+        assert result[0] is not None
+        assert (await service.get_request(request_id)).status == "timeout"
+
+
+@pytest.mark.asyncio
+async def test_shell_approval_and_denial_resolution(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    from swe.security.tool_guard.models import ToolGuardResult
+
+    tool_call = {
+        "id": "call-1",
+        "name": "execute_shell_command",
+        "input": {"command": "rm -rf build", "cwd": "/workspace/proj"},
+    }
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "jev_shell",
+                "tool_call": tool_call,
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_input": "run the build",
+                "current_turn_id": "turn-1",
+            },
+        )
+        state = {
+            "turn_states": {
+                "t0": app_turn("t0", "older 1"),
+                "t1": app_turn("t1", "older 2"),
+                "turn-1": app_turn("turn-1", "run the build"),
+            },
+        }
+        execution = _SessionExecution(state)
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=f"/approve {pending.request_id}",
+            request=_request(msgid="turn-approve"),
+            session_execution=execution,
+        )
+        assert preflight.approved_tool_call is not None
+        replay = preflight.approved_tool_call["_approval_replay"]
+        assert replay["approval_kind"] == "jev_shell"
+        assert replay["tool_input"] == tool_call["input"]
+        assert replay["user_input"] == "run the build"
+        assert replay["current_turn_id"] == "turn-1"
+        assert preflight.jev_context["current_user_input"] == "run the build"
+        assert preflight.jev_context["previous_user_messages"] == [
+            "older 1",
+            "older 2",
+        ]
+        assert (await service.get_request(pending.request_id)).status == (
+            "approved"
+        )
+
+        # denied shell approval resumes with a rejection marker
+        pending2 = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "jev_shell",
+                "tool_call": tool_call,
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_input": "run the build",
+                "current_turn_id": "turn-1",
+            },
+        )
+        state2 = {
+            "turn_states": {
+                "t0": app_turn("t0", "older 1"),
+                "turn-1": app_turn("turn-1", "run the build"),
+            },
+        }
+        execution2 = _SessionExecution(state2)
+        preflight2 = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=f"/deny {pending2.request_id}",
+            request=_request(msgid="turn-deny"),
+            session_execution=execution2,
+        )
+        assert preflight2.resume_msgs is not None
+        assert preflight2.resume_msgs[0].metadata["swe_internal_follow_up"]
+        assert preflight2.resume_query == "run the build"
+        assert preflight2.jev_resume["kind"] == "shell_rejected"
+        assert preflight2.jev_resume["request_id"] == pending2.request_id
+        assert preflight2.jev_resume["tool_call"] == tool_call
+        assert preflight2.approved_tool_call is None
+        assert preflight2.jev_context["current_user_input"] == "run the build"
+        assert preflight2.jev_context["previous_user_messages"] == [
+            "older 1",
+        ]
+        assert (await service.get_request(pending2.request_id)).status == (
+            "denied"
+        )
+
+
+@pytest.mark.asyncio
+async def test_new_turn_cancel_only_cancels_jev_approvals(monkeypatch):
+    service = _fresh_service(monkeypatch)
+    from swe.security.tool_guard.models import ToolGuardResult
+
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        jev_pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "jev_shell",
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+            },
+        )
+        guard_pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "tool_guard",
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+            },
+        )
+        cancelled = await jev_user_input.cancel_stale_jev_approvals(
+            _request(msgid="turn-2"),
+            "new message",
+        )
+        assert [pending.request_id for pending in cancelled] == [
+            jev_pending.request_id,
+        ]
+        assert (await service.get_request(jev_pending.request_id)).status == (
+            "superseded"
+        )
+        assert (
+            await service.get_request(guard_pending.request_id)
+        ).status == "pending"

@@ -673,12 +673,12 @@ def _approval_replay_metadata(record) -> dict[str, Any] | None:
     if not isinstance(record.extra, dict):
         return None
     approval_kind = record.extra.get("approval_kind", "tool_guard")
-    if approval_kind != "hook_pre_tool_use":
+    if approval_kind not in {"hook_pre_tool_use", "jev_shell"}:
         return None
     tool_call = record.extra.get("tool_call")
     if not isinstance(tool_call, dict):
         return None
-    return {
+    replay = {
         "request_id": record.request_id,
         "approval_kind": approval_kind,
         "tool_call_id": tool_call.get("id", ""),
@@ -688,6 +688,26 @@ def _approval_replay_metadata(record) -> dict[str, Any] | None:
             record.extra.get("hook_ask_handler_ids") or [],
         ),
     }
+    if approval_kind == "jev_shell":
+        replay["user_input"] = record.extra.get("user_input") or ""
+        replay["current_turn_id"] = (
+            record.extra.get("current_turn_id")
+            or record.extra.get("msgid")
+            or ""
+        )
+    return replay
+
+
+def _jev_turn_id(extra: dict[str, Any]) -> str:
+    msgid = extra.get("msgid")
+    if isinstance(msgid, str) and msgid:
+        return msgid
+    message = extra.get("user_message")
+    if isinstance(message, dict):
+        value = message.get("id")
+        if isinstance(value, str) and value:
+            return value
+    return ""
 
 
 def _approved_tool_call_from_record(record) -> dict[str, Any] | None:
@@ -3495,7 +3515,8 @@ class AgentRunner(Runner):
                 request is None
                 or getattr(request, "user_id", None) == completed.user_id
             )
-            and completed.status in {"approved", "denied", "timeout"}
+            and completed.status
+            in {"approved", "denied", "timeout", "superseded"}
         ):
             return None
         from swe.observability import runner_lifecycle
@@ -3505,11 +3526,12 @@ class AgentRunner(Runner):
             completed.status,
             False,
         )
-        await svc.resolve_request_once(
-            request_id,
-            ApprovalDecision(completed.status),
-            user_id=user_id,
-        )
+        if completed.status in {"approved", "denied", "timeout"}:
+            await svc.resolve_request_once(
+                request_id,
+                ApprovalDecision(completed.status),
+                user_id=user_id,
+            )
         return self._already_resolved_approval(completed), True, None
 
     def _report_approval_resolution(
@@ -3601,6 +3623,24 @@ class AgentRunner(Runner):
             )
             return self._already_resolved_approval(pending), True, None
         await self._discard_pending_expert_main_approval(pending, request)
+        extra = pending.extra if isinstance(pending.extra, dict) else {}
+        if extra.get("approval_kind") == "jev_user_input":
+            from ..jev import approvals as jev_approvals
+
+            msg = jev_approvals.build_user_input_denied_msg()
+            metadata = dict(getattr(msg, "metadata", None) or {})
+            metadata["jev_turn_id"] = _jev_turn_id(extra)
+            msg.metadata = metadata
+            msg.content = [
+                TextBlock(
+                    type="text",
+                    text=(
+                        f"⏰ 用户输入审批超时（{int(elapsed)}s），"
+                        "已拒绝执行。"
+                    ),
+                ),
+            ]
+            return msg, True, None
         return (
             _build_denial_response_msg(
                 pending,
@@ -3637,6 +3677,111 @@ class AgentRunner(Runner):
             None,
         )
 
+    async def _resolve_jev_approval_decision(
+        self,
+        svc: Any,
+        pending: Any,
+        normalized: str,
+        user_id: str | None,
+        transition_callback,
+        report_resolution,
+    ) -> tuple[Msg | None, bool, dict[str, Any] | None]:
+        from ..jev import approvals as jev_approvals
+        from ...security.jev import message_text
+
+        extra = pending.extra if isinstance(pending.extra, dict) else {}
+        kind = extra.get("approval_kind")
+        if _is_approval(normalized):
+            resolved, changed = await svc.resolve_request_once(
+                pending.request_id,
+                ApprovalDecision.APPROVED,
+                on_transition=transition_callback("approved", None),
+                user_id=user_id,
+            )
+            if not changed:
+                report_resolution(
+                    resolved.status if resolved else "unresolved",
+                    False,
+                )
+                return self._already_resolved_approval(pending), True, None
+            record = resolved or pending
+            record_extra = (
+                record.extra if isinstance(record.extra, dict) else extra
+            )
+            if kind == jev_approvals.APPROVAL_KIND_USER_INPUT:
+                message = record_extra.get("user_message")
+                query = record_extra.get("user_input")
+                if not isinstance(query, str) or not query:
+                    query = (
+                        message_text(message)
+                        if isinstance(message, dict)
+                        else ""
+                    )
+                turn_id = _jev_turn_id(record_extra)
+                return (
+                    None,
+                    True,
+                    {
+                        jev_approvals.JEV_RESUME_USER_INPUT_KEY: {
+                            "query": query,
+                            "msgid": turn_id,
+                            "message": (
+                                message if isinstance(message, dict) else {}
+                            ),
+                        },
+                    },
+                )
+            return None, True, _approved_tool_call_from_record(record)
+
+        resolved, changed = await svc.resolve_request_once(
+            pending.request_id,
+            ApprovalDecision.DENIED,
+            on_transition=transition_callback("denied", "rejected"),
+            user_id=user_id,
+        )
+        if not changed:
+            report_resolution(
+                resolved.status if resolved else "unresolved",
+                False,
+            )
+            return self._already_resolved_approval(pending), True, None
+        record = resolved or pending
+        if kind == jev_approvals.APPROVAL_KIND_USER_INPUT:
+            msg = jev_approvals.build_user_input_denied_msg()
+            metadata = dict(getattr(msg, "metadata", None) or {})
+            metadata["jev_turn_id"] = _jev_turn_id(extra)
+            msg.metadata = metadata
+            return msg, True, None
+        if kind == jev_approvals.APPROVAL_KIND_SHELL:
+            tool_call = extra.get("tool_call")
+            return (
+                None,
+                True,
+                {
+                    jev_approvals.JEV_RESUME_SHELL_REJECTED_KEY: {
+                        "request_id": record.request_id,
+                        "tool_call": (
+                            tool_call if isinstance(tool_call, dict) else {}
+                        ),
+                        "user_input": extra.get("user_input") or "",
+                        "current_turn_id": (
+                            extra.get("current_turn_id")
+                            or extra.get("msgid")
+                            or ""
+                        ),
+                    },
+                },
+            )
+        return (
+            _build_denial_response_msg(
+                pending,
+                f"❌ Tool `{pending.tool_name}` denied.\n"
+                f"工具 `{pending.tool_name}` 已拒绝执行。",
+            ),
+            True,
+            None,
+        )
+
     async def _resolve_approval_decision(
         self,
         svc: Any,
@@ -3647,6 +3792,19 @@ class AgentRunner(Runner):
         transition_callback,
         report_resolution,
     ) -> tuple[Msg | None, bool, dict[str, Any] | None]:
+        extra = pending.extra if isinstance(pending.extra, dict) else {}
+        if extra.get("approval_kind") in {
+            "jev_user_input",
+            "jev_shell",
+        }:
+            return await self._resolve_jev_approval_decision(
+                svc,
+                pending,
+                normalized,
+                user_id,
+                transition_callback,
+                report_resolution,
+            )
         if _is_approval(normalized):
             resolved, changed = await svc.resolve_request_once(
                 pending.request_id,
@@ -4498,6 +4656,8 @@ class AgentRunner(Runner):
         auth_token: str | None,
         approved_tool_call: dict[str, Any] | None,
         current_user_text: str = "",
+        jev_context: dict[str, Any] | None = None,
+        jev_resume: dict[str, Any] | None = None,
         workspace_skill_snapshot: Any | None = None,
         prepared_request_memory: Any = _REQUEST_MEMORY_NOT_PREPARED,
         prepared_model_config: Any | None = None,
@@ -4518,6 +4678,8 @@ class AgentRunner(Runner):
                     "auth_token": auth_token,
                     "approved_tool_call": approved_tool_call,
                     "current_user_text": current_user_text,
+                    "jev_context": jev_context,
+                    "jev_resume": jev_resume,
                 },
             )
         request_context = prepared_request_context
@@ -4594,6 +4756,7 @@ class AgentRunner(Runner):
             request_details=request_details,
             hook_overlay=hook_overlay,
         )
+        self._attach_jev_request_context(request_context, values)
         channel_meta = getattr(request, "channel_meta", None) or {}
         lease = self._get_expert_main_execution(request)
         if lease is not None:
@@ -4660,6 +4823,18 @@ class AgentRunner(Runner):
                 ensure_ascii=False,
             )
         return request_context
+
+    @staticmethod
+    def _attach_jev_request_context(
+        request_context: dict[str, Any],
+        values: dict[str, Any],
+    ) -> None:
+        jev_context = values.get("jev_context")
+        if isinstance(jev_context, dict):
+            request_context["jev_context"] = jev_context
+        jev_resume = values.get("jev_resume")
+        if isinstance(jev_resume, dict):
+            request_context["jev_resume"] = jev_resume
 
     def _apply_expert_main_query_context(
         self,

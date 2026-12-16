@@ -2880,6 +2880,7 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
             return msg
 
         # Normal message processing
+        await self.apply_jev_resume_before_reply()
         logger.info("SWEAgent.reply: max_iters=%s", self.max_iters)
 
         if hasattr(self.memory, "_long_term_memory"):

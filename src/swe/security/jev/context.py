@@ -83,7 +83,9 @@ def user_messages_from_state(
     turn_states = state.get("turn_states")
     if isinstance(turn_states, dict):
         indexed = list(enumerate(turn_states.items()))
-        indexed.sort(key=lambda item: _turn_order(item[0], item[1]))
+        indexed.sort(
+            key=lambda item: _turn_order(item[0], item[1][1]),
+        )
         for _, (turn_id, turn) in indexed:
             if not isinstance(turn, dict):
                 continue

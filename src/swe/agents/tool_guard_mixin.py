@@ -2034,6 +2034,19 @@ class ToolGuardMixin:
             )
             return None
 
+        jev_status = await self._apply_jev_shell_check(
+            tool_call,
+            tool_name,
+            tool_input,
+        )
+        if jev_status is not None:
+            self._observe_guard_decision(
+                tool_call,
+                jev_status,
+                reason_code="jev_shell",
+            )
+            return None
+
         await self._notify_skill_detector_tool_call(
             tool_name,
             tool_input,
@@ -2092,6 +2105,108 @@ class ToolGuardMixin:
             tool_name,
             tool_input,
             span_id,
+        )
+
+    def _consume_jev_shell_replay(
+        self,
+        tool_call: dict[str, Any],
+        tool_name: str,
+        tool_input: dict[str, Any],
+    ) -> bool:
+        replay = getattr(self, "_tool_guard_replay_approval", None)
+        if not isinstance(replay, dict):
+            return False
+        if replay.get("approval_kind") != "jev_shell":
+            return False
+        self._tool_guard_replay_approval = None
+        from ..app.jev import shell as jev_shell
+
+        return jev_shell.consume_approved_replay(
+            replay,
+            tool_call=tool_call,
+            tool_name=tool_name,
+            tool_input=tool_input,
+        )
+
+    async def _apply_jev_shell_check(
+        self,
+        tool_call: dict[str, Any],
+        tool_name: str,
+        tool_input: dict[str, Any],
+    ) -> str | None:
+        """Run the Jev shell check before a shell process starts.
+
+        Returns ``None`` to continue, or a guard status when the call was
+        blocked or paused for approval.
+        """
+        from ..app.jev import shell as jev_shell
+
+        if not jev_shell.is_shell_tool(tool_name):
+            return None
+        if self._consume_jev_shell_replay(tool_call, tool_name, tool_input):
+            await self._cleanup_tool_guard_denied_messages(
+                include_denial_response=False,
+            )
+            return None
+        request_context = getattr(self, "_request_context", {}) or {}
+        evaluation = await jev_shell.evaluate_shell(
+            request_context,
+            memory_content=getattr(self.memory, "content", []),
+            tool_input=tool_input,
+        )
+        if evaluation is None:
+            return None
+        command, working_directory, assessment = evaluation
+        from ..security.jev import JevAction, JevStage
+        from ..app.jev import approvals as jev_approvals
+
+        if assessment.action is JevAction.ALLOW:
+            return None
+        if assessment.action is JevAction.BLOCK:
+            blocked_msg = jev_shell.build_shell_blocked_msg(
+                tool_call,
+                assessment=assessment,
+            )
+            await self.print(blocked_msg, True)
+            await self.memory.add(blocked_msg)
+            return "rejected"
+        guard_result = jev_approvals.build_jev_guard_result(
+            JevStage.SHELL,
+            assessment,
+            tool_name=tool_name,
+        )
+        extra_updates = jev_shell.shell_approval_extra(
+            request_context=request_context,
+            command=command,
+            working_directory=working_directory,
+            assessment=assessment,
+        )
+        await self._acting_with_approval(
+            tool_call,
+            tool_name,
+            guard_result,
+            approval_kind=jev_approvals.APPROVAL_KIND_SHELL,
+            extra_updates=extra_updates,
+        )
+        return "waiting_approval"
+
+    async def apply_jev_resume_before_reply(self) -> None:
+        """Apply a deferred Jev shell rejection before the next reply turn."""
+        request_context = getattr(self, "_request_context", {}) or {}
+        resume = request_context.pop("jev_resume", None)
+        if not isinstance(resume, dict):
+            return
+        if resume.get("kind") != "shell_rejected":
+            return
+        from ..app.jev import shell as jev_shell
+
+        tool_call = resume.get("tool_call")
+        if not isinstance(tool_call, dict):
+            tool_call = {}
+        await jev_shell.apply_shell_rejection_to_memory(
+            self.memory,
+            request_id=str(resume.get("request_id") or ""),
+            tool_call=tool_call,
         )
 
     def _guard_decision_status(self, action: Any) -> str:
@@ -2751,6 +2866,7 @@ class ToolGuardMixin:
         *,
         approval_kind: str = _APPROVAL_KIND_TOOL_GUARD,
         hook_ask_handler_ids: list[str] | None = None,
+        extra_updates: dict[str, Any] | None = None,
     ) -> dict | None:
         """Deny the tool call and record a pending approval."""
         channel = str(self._request_context.get("channel") or "")
@@ -2761,6 +2877,8 @@ class ToolGuardMixin:
             hook_ask_handler_ids,
             original_msg,
         )
+        if isinstance(extra_updates, dict):
+            extra.update(extra_updates)
         session_id = str(
             self._request_context.get("session_id") or "",
         )
@@ -3034,6 +3152,12 @@ class ToolGuardMixin:
     @staticmethod
     def _guardian_trigger_hint(guardians: list[str]) -> tuple[str, str]:
         """Return (trigger_label, settings_hint) for the guardian(s)."""
+        if "jev" in guardians:
+            return (
+                "Jev 安全判定",
+                "💡 Triggered by Jev safety assessment\n"
+                "💡 触发 Jev 安全判定（在系统特性配置中管理开关）",
+            )
         has_file = "file_path_tool_guardian" in guardians
         has_tool = "rule_based_tool_guardian" in guardians
         if has_file and has_tool:

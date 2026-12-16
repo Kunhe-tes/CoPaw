@@ -460,6 +460,51 @@ def _turn_state_to_message(
     )
 
 
+def _turn_state_jev_notice_message(
+    turn_id: object,
+    turn_state: object,
+) -> ChatMessage | None:
+    """Build the synthetic assistant notice for a Jev user-input outcome."""
+    if not isinstance(turn_state, dict):
+        return None
+    jev = turn_state.get("jev")
+    if not isinstance(jev, dict):
+        return None
+    status = jev.get("status")
+    action = jev.get("approval_action")
+    notice = jev.get("notice")
+    text = notice.get("text") if isinstance(notice, dict) else None
+    notice_id = f"{turn_id}:jev"
+    if status == "pending_approval" and isinstance(action, dict):
+        metadata: dict[str, Any] = {
+            "original_id": notice_id,
+            "metadata": {"approval_action": dict(action)},
+        }
+        content_text = (
+            text if isinstance(text, str) and text else "用户输入等待审批。"
+        )
+    elif isinstance(text, str) and text:
+        metadata = {
+            "original_id": notice_id,
+            "metadata": {"jev_notice": status},
+        }
+        content_text = text
+    else:
+        return None
+    message = turn_state.get("message")
+    timestamp = message.get("timestamp") if isinstance(message, dict) else None
+    return ChatMessage.model_validate(
+        {
+            "id": notice_id,
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": content_text}],
+            "metadata": metadata,
+            "timestamp": timestamp or turn_state.get("created_at"),
+        },
+    )
+
+
 def _turn_state_messages_from_state(
     state: dict,
     *,
@@ -479,6 +524,9 @@ def _turn_state_messages_from_state(
         )
         if message is not None:
             messages.append(message)
+        notice = _turn_state_jev_notice_message(turn_id, turn_state)
+        if notice is not None:
+            messages.append(notice)
     return messages
 
 
