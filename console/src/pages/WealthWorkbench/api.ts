@@ -14,7 +14,7 @@ import { resolveRole, type WealthRole } from "./permissions";
 import { getWorkbenchContext, isOperationsMode } from "./operations";
 import { throwIfRequestAborted } from "./abortSignal";
 // import { Base64 } from "js-base64";
-import { SCENE_CATEGORIES } from "./mock/data";
+import { sceneCategoryByCode } from "./mock/data";
 import { DEFAULT_SCHEDULE, WORKDAYS } from "./utils";
 import { defaultMonitoring } from "./monitoring";
 import type {
@@ -48,7 +48,7 @@ interface PlanSceneView {
   sceneId: string;
   sceneName: string;
   category: string;
-  categoryLabel: string;
+  categoryLabel?: string | null;
   itemId?: string | null;
   direction?: string | null;
   custNum?: number | null;
@@ -117,28 +117,15 @@ interface SceneSkillListResponse {
 // 视图 → 展示模型映射
 // ---------------------------------------------------------------------------
 
-/** 大类英文 code → 场景图标（原型图标集） */
-const CATEGORY_ICON: Record<string, string> = {
-  insurance: "shield",
-  loan: "bank",
-  deposit: "safe",
-  finance: "chart",
-  fund: "pie",
-  payroll: "money",
-};
-
-const CATEGORY_LABEL: Record<string, string> = Object.fromEntries(
-  SCENE_CATEGORIES.map((c) => [c.code, c.label]),
-);
-
 function mapScene(item: SceneSkillItem): Scene {
+  const category = sceneCategoryByCode(item.category);
   return {
     id: item.skillId,
     itemId: item.itemId,
     name: item.senceName,
-    category: CATEGORY_LABEL[item.category] ?? item.category,
+    category: category?.label ?? item.category,
     categoryCode: item.category,
-    icon: CATEGORY_ICON[item.category] ?? "layer",
+    icon: category?.icon ?? "layer",
     desc: item.senceDesc ?? "",
     source: item.skillBbkLabel ?? "",
     cronExample: item.cronExample,
@@ -154,7 +141,10 @@ function mapSceneItem(scene: PlanSceneView): PlanItem {
   return {
     id: scene.sceneId,
     sceneName: scene.sceneName,
-    categoryLabel: scene.categoryLabel,
+    categoryLabel:
+      scene.categoryLabel?.trim() ||
+      sceneCategoryByCode(scene.category)?.label ||
+      "其他",
     categoryCode: scene.category,
     itemId: scene.itemId,
     cronExample: scene.cronExample,
@@ -631,7 +621,6 @@ export async function fetchTodayCustomers(
     return fetchCustomerViewCustomers(uniqueTasks, sapId, {
       ...options,
       touched: TOUCHED_ALL,
-      expandMergedInsurance: true,
     });
   }
   const groups = await Promise.all(
@@ -715,23 +704,17 @@ export async function fetchDoneCustomers(
 }
 
 /**
- * 客户视角名单：按当天技能数组一次查询，映射外部聚合的 data.list。
+ * 聚合名单按当天技能数组一次查询，涵盖今日任务的客户视角、待触达和已完成。
  * 重点标签列按命中技能所属规划的创建角色展示；不在今日任务树中的
  * 技能无法关联本地规划来源，因此不产生标签。
  */
 async function fetchCustomerViewCustomers(
   tasks: TodayTaskRef[],
   sapId?: string,
-  opts: NameListRequestOptions & {
-    touched?: number;
-    done?: boolean;
-    expandMergedInsurance?: boolean;
-  } = {},
+  opts: NameListRequestOptions & { touched?: number; done?: boolean } = {},
 ): Promise<CustomerListResult> {
   const sceneBySkill = new Map(tasks.map((t) => [t.skillId, t]));
-  const mergedInsurance = opts.expandMergedInsurance
-    ? sceneBySkill.get(MERGED_INSURANCE_SKILL_ID)
-    : undefined;
+  const mergedInsurance = sceneBySkill.get(MERGED_INSURANCE_SKILL_ID);
   let skills: NameListSkillInput[] = tasks;
   if (mergedInsurance) {
     // 独立场景出现时保留其规划配置；仅通过合并场景命中的技能沿用合并场景的展示信息。

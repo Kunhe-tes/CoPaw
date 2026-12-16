@@ -47,14 +47,27 @@ export function batchStatusTag(
   }
   return statusTag(batch.status);
 }
-export function settledStatusTag(status: string, settled: string | null) {
-  if (settled === "success") return <Tag color="success">子任务成功</Tag>;
-  if (settled === "error") return <Tag color="error">子任务失败</Tag>;
-  if (!settled && status === "success")
-    return <Tag color="processing">等待子任务完成</Tag>;
+export function settledStatusTag(
+  status: string,
+  settled: string | null,
+  label: "子任务" | "客户列表" = "子任务",
+) {
+  if (label === "客户列表" && status !== "success")
+    return <Tag>客户列表状态未确认</Tag>;
+  if (settled === "success") return <Tag color="success">{label}成功</Tag>;
+  if (settled === "error") return <Tag color="error">{label}失败</Tag>;
+  if (!settled && status === "success") {
+    return (
+      <Tag color="processing">
+        {label === "客户列表" ? "客户列表进行中" : "等待子任务完成"}
+      </Tag>
+    );
+  }
   return (
     <Tag>
-      {settled ? `子任务：${labels[settled] || settled}` : "子任务状态未确认"}
+      {settled
+        ? `${label}：${labels[settled] || settled}`
+        : `${label}状态未确认`}
     </Tag>
   );
 }

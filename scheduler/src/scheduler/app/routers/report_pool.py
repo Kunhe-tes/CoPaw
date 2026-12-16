@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -13,13 +13,30 @@ from .managed_cron import caller_identity
 from ..database.connection import get_db_connection
 from ..models.report_pool import (
     ReportPoolBatchRetryRequest,
+    ReportPoolCancelResponse,
     ReportPoolEnqueueRequest,
     ReportPoolEnqueueResponse,
+    ReportPoolRerunRequest,
     ReportPoolRetryRequest,
     ReportPoolRetryResponse,
+    ReportPoolScopeRequest,
+    ReportPoolSkipResponse,
+    ReportPoolTaskSkipRequest,
 )
 from ..services.cron.managed.storage import transaction
-from ..services.cron.report_pool.retry import retry_report_pool_tasks
+from ..services.cron.report_pool.operations import (
+    ReportPoolScope,
+    beijing_naive,
+    cancel_unfinished,
+    rerun_batch,
+    rerun_single,
+    retry_failed_batch,
+    skip_task,
+)
+from ..services.cron.report_pool.retry import (
+    dedupe_targets,
+    retry_report_pool_tasks,
+)
 
 router = APIRouter(
     prefix="/scheduler/cron/report-pool",
@@ -39,15 +56,7 @@ async def skip_queued_skill_tasks(
         raise HTTPException(403, "cron_batch_manager_required")
     clauses = ["source_id=%s", "skill_id=%s", "status='queued'"]
     params: list[object] = [caller.source_id, skill_id]
-    beijing = timezone(timedelta(hours=8))
-    bounds = [
-        (
-            value.astimezone(beijing).replace(tzinfo=None)
-            if value is not None and value.tzinfo is not None
-            else value
-        )
-        for value in (start_time, end_time)
-    ]
+    bounds = [beijing_naive(value) for value in (start_time, end_time)]
     start, end = bounds
     if start is not None and end is not None and start > end:
         raise HTTPException(400, "invalid_cron_time_range")
@@ -68,7 +77,7 @@ async def skip_queued_skill_tasks(
 
 
 def _target(body, *, cust_uid: str, skill_id: str) -> dict:
-    return {
+    target = {
         "source_id": body.source_id,
         "sap_id": body.sap_id,
         "trace_id": body.trace_id,
@@ -76,6 +85,42 @@ def _target(body, *, cust_uid: str, skill_id: str) -> dict:
         "custuid": cust_uid,
         "skill_id": skill_id,
     }
+    expected = getattr(body, "expected_report_task_id", None)
+    if expected is not None:
+        target["expected_report_task_id"] = expected
+    return target
+
+
+async def _report_job_level(tx, body: ReportPoolEnqueueRequest) -> int:
+    params = (body.job_id, body.sap_id, body.source_id)
+    definitions = await tx.fetch_all(
+        "SELECT agent_id,parent_job_id,parent_tenant_id,parent_source_id,"
+        "parent_agent_id FROM swe_cron_jobs_v2 "
+        "WHERE job_id=%s AND tenant_id=%s AND source_id=%s "
+        "AND management_owner='scheduler' AND deleted_at IS NULL LIMIT 2",
+        params,
+    )
+    if len(definitions) > 1:
+        return 0
+    agent_filter = ""
+    if definitions:
+        definition = definitions[0]
+        agent_filter = " AND agent_id=%s"
+        if definition["parent_job_id"]:
+            params = (
+                definition["parent_job_id"],
+                definition["parent_tenant_id"],
+                definition["parent_source_id"],
+                definition["parent_agent_id"],
+            )
+        else:
+            params = (*params, definition["agent_id"])
+    state = await tx.fetch_one(
+        "SELECT batch_follow_level FROM swe_cron_job_states "
+        "WHERE job_id=%s AND tenant_id=%s AND source_id=%s" + agent_filter,
+        params,
+    )
+    return int((state or {}).get("batch_follow_level") or 0)
 
 
 @router.post("/retry", response_model=ReportPoolRetryResponse)
@@ -158,9 +203,119 @@ async def retry_report_pool_batch(
                     )
                     for row in rows
                 ]
-            result = await retry_report_pool_tasks(tx, targets)
+            # `/retry-batch` 保持兼容；同一谱系目标只执行一次，避免重复计数。
+            result = await retry_report_pool_tasks(tx, dedupe_targets(targets))
     except HTTPException:
         raise
+    except Exception as exc:
+        raise HTTPException(503, "report_pool_storage_unavailable") from exc
+    return ReportPoolRetryResponse.model_validate(result)
+
+
+def _require_manager(caller) -> None:
+    if not caller.is_manager:
+        raise HTTPException(403, "cron_batch_manager_required")
+
+
+def _require_source(caller, source_id: str) -> None:
+    if caller.source_id != source_id:
+        raise HTTPException(403, "report_pool_source_forbidden")
+
+
+def _scope_from_body(body: ReportPoolScopeRequest) -> ReportPoolScope:
+    start = beijing_naive(body.start_time)
+    end = beijing_naive(body.end_time)
+    if start is not None and end is not None and start > end:
+        raise HTTPException(400, "invalid_cron_time_range")
+    return ReportPoolScope(
+        source_id=body.source_id,
+        scope=body.scope,
+        sap_id=body.sap_id,
+        trace_id=body.trace_id,
+        job_id=body.job_id,
+        skill_id=body.skill_id,
+        main_job_id=body.main_job_id,
+        start_time=start,
+        end_time=end,
+    )
+
+
+@router.post("/rerun", response_model=ReportPoolRetryResponse)
+async def rerun_report_pool(
+    body: ReportPoolRerunRequest,
+    caller=Depends(caller_identity),
+    db=Depends(get_db_connection),
+) -> ReportPoolRetryResponse:
+    _require_manager(caller)
+    _require_source(caller, body.source_id)
+    try:
+        result = await rerun_single(
+            db,
+            _target(body, cust_uid=body.cust_uid, skill_id=body.skill_id),
+        )
+    except Exception as exc:
+        raise HTTPException(503, "report_pool_storage_unavailable") from exc
+    return ReportPoolRetryResponse.model_validate(result)
+
+
+@router.post("/rerun-batch", response_model=ReportPoolRetryResponse)
+async def rerun_report_pool_batch(
+    body: ReportPoolScopeRequest,
+    caller=Depends(caller_identity),
+    db=Depends(get_db_connection),
+) -> ReportPoolRetryResponse:
+    _require_manager(caller)
+    _require_source(caller, body.source_id)
+    scope = _scope_from_body(body)
+    try:
+        result = await rerun_batch(db, scope)
+    except Exception as exc:
+        raise HTTPException(503, "report_pool_storage_unavailable") from exc
+    return ReportPoolRetryResponse.model_validate(result)
+
+
+@router.post("/tasks/skip", response_model=ReportPoolSkipResponse)
+async def skip_report_pool_task(
+    body: ReportPoolTaskSkipRequest,
+    caller=Depends(caller_identity),
+    db=Depends(get_db_connection),
+) -> ReportPoolSkipResponse:
+    _require_manager(caller)
+    _require_source(caller, body.source_id)
+    try:
+        result = await skip_task(db, body.source_id, body.report_task_id)
+    except Exception as exc:
+        raise HTTPException(503, "report_pool_storage_unavailable") from exc
+    return ReportPoolSkipResponse.model_validate(result)
+
+
+@router.post("/cancel-unfinished", response_model=ReportPoolCancelResponse)
+async def cancel_unfinished_report_pool(
+    body: ReportPoolScopeRequest,
+    caller=Depends(caller_identity),
+    db=Depends(get_db_connection),
+) -> ReportPoolCancelResponse:
+    _require_manager(caller)
+    _require_source(caller, body.source_id)
+    scope = _scope_from_body(body)
+    try:
+        result = await cancel_unfinished(db, scope)
+    except Exception as exc:
+        raise HTTPException(503, "report_pool_storage_unavailable") from exc
+    return ReportPoolCancelResponse.model_validate(result)
+
+
+@router.post("/retry-failed-batch", response_model=ReportPoolRetryResponse)
+async def retry_failed_report_pool_batch(
+    body: ReportPoolScopeRequest,
+    caller=Depends(caller_identity),
+    db=Depends(get_db_connection),
+) -> ReportPoolRetryResponse:
+    _require_manager(caller)
+    _require_source(caller, body.source_id)
+    scope = _scope_from_body(body)
+    try:
+        result = await retry_failed_batch(db, scope)
     except Exception as exc:
         raise HTTPException(503, "report_pool_storage_unavailable") from exc
     return ReportPoolRetryResponse.model_validate(result)
@@ -207,12 +362,7 @@ async def enqueue_report_pool(
                         skipped=existing["skipped_count"],
                     )
 
-            state = await tx.fetch_one(
-                "SELECT batch_follow_level FROM swe_cron_job_states "
-                "WHERE job_id=%s AND tenant_id=%s AND source_id=%s",
-                (body.job_id, body.sap_id, body.source_id),
-            )
-            job_level = int((state or {}).get("batch_follow_level") or 0)
+            job_level = await _report_job_level(tx, body)
             enqueue_id = await tx.execute_with_lastrowid(
                 "INSERT INTO swe_cron_report_pool_enqueues "
                 "(request_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,"
@@ -240,13 +390,13 @@ async def enqueue_report_pool(
                     now,
                 ),
             )
-            for customer in customers:
-                await tx.execute(
-                    "INSERT INTO swe_cron_report_pool_tasks "
-                    "(enqueue_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,"
-                    "custuid,cust_name,factory_trace_id,job_level,enqueue_time,"
-                    "status,retry_kind,not_before_at) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued','auto',%s)",
+            await tx.execute_many(
+                "INSERT INTO swe_cron_report_pool_tasks "
+                "(enqueue_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,"
+                "custuid,cust_name,factory_trace_id,job_level,enqueue_time,"
+                "status,retry_kind,not_before_at) "
+                "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'queued','auto',%s)",
+                [
                     (
                         enqueue_id,
                         body.source_id,
@@ -261,8 +411,10 @@ async def enqueue_report_pool(
                         job_level,
                         now,
                         now,
-                    ),
-                )
+                    )
+                    for customer in customers
+                ],
+            )
     except Exception as exc:
         if "duplicate" in str(exc).lower() and body.request_id:
             existing = await db.fetch_one(

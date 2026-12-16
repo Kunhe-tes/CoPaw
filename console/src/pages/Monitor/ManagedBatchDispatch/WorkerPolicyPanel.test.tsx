@@ -82,7 +82,30 @@ beforeEach(() => {
   api.saveWorkerPolicy.mockResolvedValue(undefined);
 });
 
-it("模型配置直接展示生效策略和时段，并在原页签编辑与预览策略", async () => {
+it("同一个池配置下拉列表可选择模型池和个人报告池", async () => {
+  render(
+    <WorkerPolicyPanel
+      policies={[
+        policy,
+        { ...policy, provider_id: "report_pool", model_id: "default" },
+      ]}
+      loading={false}
+      source="bank"
+    />,
+  );
+  expect(screen.getByText("模型池 · provider / model")).toBeVisible();
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "选择池" }));
+  fireEvent.click(await screen.findByText("个人报告池 · report_pool / default"));
+  await waitFor(() =>
+    expect(api.workerPolicy).toHaveBeenLastCalledWith(
+      "bank",
+      { provider_id: "report_pool", model_id: "default" },
+      expect.any(AbortSignal),
+    ),
+  );
+});
+
+it("池配置直接展示生效策略和时段，并在原页签编辑与预览策略", async () => {
   const onSaved = vi.fn();
   render(
     <WorkerPolicyPanel
@@ -97,7 +120,7 @@ it("模型配置直接展示生效策略和时段，并在原页签编辑与预�
   expect(screen.getByText("[0%, 2%)")).toBeInTheDocument();
   expect(screen.getByText("23:00")).toBeInTheDocument();
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "编辑模型配置" }));
+  fireEvent.click(screen.getByRole("button", { name: "编辑池配置" }));
   const end = await screen.findByLabelText("时段 1 结束");
   expect(end).toHaveValue("01:00");
   fireEvent.change(end, { target: { value: "02:30" } });
@@ -150,7 +173,7 @@ it("调度策略页签可添加、修改和删除策略，同时保留模型配�
   render(
     <WorkerPolicyPanel policies={[policy]} loading={false} source="bank" />,
   );
-  fireEvent.click(await screen.findByRole("button", { name: "编辑模型配置" }));
+  fireEvent.click(await screen.findByRole("button", { name: "编辑池配置" }));
   fireEvent.change(await screen.findByLabelText("时段 1 结束"), {
     target: { value: "02:30" },
   });
@@ -198,7 +221,7 @@ it("调度策略页签可添加、修改和删除策略，同时保留模型配�
       }),
     ),
   );
-  fireEvent.click(screen.getByRole("tab", { name: "模型配置" }));
+  fireEvent.click(screen.getByRole("tab", { name: "池配置" }));
   expect(await screen.findByLabelText("时段 1 结束")).toHaveValue("02:30");
   expect(api.saveWorkerPolicy).not.toHaveBeenCalled();
 }, 55000);

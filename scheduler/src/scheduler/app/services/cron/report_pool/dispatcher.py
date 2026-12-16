@@ -18,12 +18,20 @@ OUTCOME_UNKNOWN = "report_dispatch_outcome_unknown"
 UNKNOWN_REASON = "外部报告受理结果未知，确认原任务状态后可人工重试"
 HANDOFF_TIMEOUT = 60
 CLAIM_TIMEOUT = timedelta(minutes=5)
+SCAN_CLAIMED = "claimed"
+SCAN_CAPACITY_FULL = "capacity_full"
+SCAN_NO_DUE = "no_due"
+SCAN_LEASE_UNAVAILABLE = "lease_unavailable"
 
 
 @dataclass(frozen=True)
-class ReportPoolScope:
-    sap_id: str
-    source_id: str
+class ClaimBatchOutcome:
+    """一次渠道领取扫描的结果，用于区分补位可观测的四种分支。"""
+
+    rows: list
+    outcome: str
+    available: int = 0
+    claimed: int = 0
 
 
 class ReportPoolDispatcher:
@@ -39,40 +47,102 @@ class ReportPoolDispatcher:
         self.client = client
         self.capacity_gate = capacity_gate
 
-    async def claim_one(self, scope: ReportPoolScope):
-        now = datetime.now()
-        permit = await self.capacity_gate.prepare(
+    async def prepare_capacity(self, source_id: str):
+        return await self.capacity_gate.prepare(
             {
-                "source_id": scope.source_id,
+                "source_id": source_id,
                 "provider_id": "report_pool",
                 "model_id": "default",
             },
         )
+
+    async def claim_batch(
+        self,
+        source_id: str,
+        *,
+        capacity_permit=None,
+        limit: int | None = None,
+    ):
+        outcome = await self.claim_batch_result(
+            source_id,
+            capacity_permit=capacity_permit,
+            limit=limit,
+        )
+        return outcome.rows
+
+    async def claim_batch_result(
+        self,
+        source_id: str,
+        *,
+        capacity_permit=None,
+        limit: int | None = None,
+    ) -> ClaimBatchOutcome:
+        """按渠道剩余额度批量领取，并返回可观测的扫描结果。"""
+        permit = capacity_permit
         if permit is None:
-            return None
+            permit = await self.prepare_capacity(source_id)
+        if permit is None:
+            return ClaimBatchOutcome(
+                rows=[],
+                outcome=SCAN_LEASE_UNAVAILABLE,
+            )
         async with transaction(self.db) as tx:
             if not await self.capacity_gate.lock(tx, permit):
-                return None
-            row = await tx.fetch_one(
+                return ClaimBatchOutcome(
+                    rows=[],
+                    outcome=SCAN_LEASE_UNAVAILABLE,
+                )
+            # Report pool capacity is shared by source and has no run ID to exclude.
+            available = await self.capacity_gate.available(tx, permit, {})
+            if limit is not None:
+                available = min(available, limit)
+            now = datetime.now()
+            if available <= 0:
+                # 额度已满时再区分是否真有到期排队，供补位观测：
+                # capacity_full=有到期排队但剩余额度 0；no_due=没有到期排队。
+                due = await tx.fetch_one(
+                    "SELECT id FROM swe_cron_report_pool_tasks "
+                    "WHERE source_id=%s AND status='queued' "
+                    "AND (not_before_at IS NULL OR not_before_at<=%s) LIMIT 1",
+                    (source_id, now),
+                )
+                return ClaimBatchOutcome(
+                    rows=[],
+                    outcome=SCAN_CAPACITY_FULL if due else SCAN_NO_DUE,
+                )
+            rows = await tx.fetch_all(
                 "SELECT * FROM swe_cron_report_pool_tasks "
-                "WHERE sap_id=%s AND source_id=%s AND status='queued' "
+                "WHERE source_id=%s AND status='queued' "
                 "AND (not_before_at IS NULL OR not_before_at<=%s) "
                 "ORDER BY job_level DESC, enqueue_time ASC, id ASC "
-                "LIMIT 1 FOR UPDATE",
-                (scope.sap_id, scope.source_id, now),
+                "LIMIT %s FOR UPDATE",
+                (source_id, now, available),
             )
-            if row is None:
-                return None
-            if await self.capacity_gate.available(tx, permit, row) <= 0:
-                return None
+            if not rows:
+                return ClaimBatchOutcome(
+                    rows=[],
+                    outcome=SCAN_NO_DUE,
+                    available=available,
+                )
+            ids = tuple(row["id"] for row in rows)
+            placeholders = ", ".join(["%s"] * len(ids))
+            # Dispatch ownership is checked by row ID and token together.
             token = uuid4().hex
             changed = await tx.execute(
                 "UPDATE swe_cron_report_pool_tasks SET status='dispatching', "
                 "started_at=%s, updated_at=%s, dispatch_token=%s, error_type=NULL "
-                "WHERE id=%s AND status='queued'",
-                (now, now, token, row["id"]),
+                f"WHERE id IN ({placeholders}) AND status='queued'",
+                (now, now, token, *ids),
             )
-            return {**row, "dispatch_token": token} if changed else None
+            if changed != len(rows):
+                raise RuntimeError("report_pool_incomplete_batch_claim")
+            claimed_rows = [{**row, "dispatch_token": token} for row in rows]
+            return ClaimBatchOutcome(
+                rows=claimed_rows,
+                outcome=SCAN_CLAIMED,
+                available=available,
+                claimed=len(claimed_rows),
+            )
 
     async def recover_stale_claims(self) -> None:
         now = datetime.now()
@@ -93,11 +163,11 @@ class ReportPoolDispatcher:
             (now, cutoff),
         )
 
-    async def dispatch_one(self, scope: ReportPoolScope):
-        row = await self.claim_one(scope)
-        if row is None:
+    async def dispatch_one(self, source_id: str):
+        rows = await self.claim_batch(source_id, limit=1)
+        if not rows:
             return None
-        return await self.dispatch_claimed(row)
+        return await self.dispatch_claimed(rows[0])
 
     async def dispatch_claimed(self, row):
         identity = (row["id"], row["dispatch_token"])

@@ -223,6 +223,18 @@
     gap: 9px;
     align-items: center;
   }
+  .headingWithHint {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+
+    small {
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+  }
   .subtle {
     color: var(--text);
   }
@@ -328,7 +340,6 @@
     min-height: 100vh;
   }
   .page {
-    max-width: 1760px;
     margin: auto;
   }
   .panel {

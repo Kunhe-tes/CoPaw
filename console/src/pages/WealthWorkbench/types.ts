@@ -33,7 +33,7 @@ export interface Scene {
   name: string;
   /** 产品大类中文名：保险 / 贷款 / 存款 / 理财 / 基金 / 代发 */
   category: string;
-  /** 产品大类英文 code：insurance / loan / deposit / finance / fund / payroll */
+  /** 产品大类英文 code，已知分类见 SCENE_CATEGORIES */
   categoryCode: string;
   icon: string;
   desc: string;
