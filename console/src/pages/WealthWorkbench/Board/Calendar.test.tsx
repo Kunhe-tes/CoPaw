@@ -150,9 +150,10 @@ describe("Calendar", () => {
       }
       if (dimension === "week") {
         expect(
-          screen.getAllByText("高净值客户经营，理财到期提醒"),
+          screen.getAllByText("经营场景：高净值客户经营，理财到期提醒"),
         ).toHaveLength(2);
-        expect(screen.getAllByText("创建人：张三")).toHaveLength(2);
+        expect(screen.getAllByText("创建人")).toHaveLength(2);
+        expect(screen.getAllByText("张三")).toHaveLength(2);
         expect(within(events[0]).queryByText(PLAN.source)).toBeNull();
         expect(screen.queryByLabelText("2 个技能")).toBeNull();
       } else {
@@ -161,8 +162,7 @@ describe("Calendar", () => {
           expect(count).toHaveTextContent("2");
         }
         expect(screen.queryByText(/^经营场景：/)).toBeNull();
-        expect(screen.queryByText("创建人：张三")).toBeNull();
-        expect(events[0]).not.toHaveTextContent(/位目标客户|项任务/);
+        expect(events[0]).not.toHaveTextContent(/创建人|目标客户|已生成任务/);
       }
       fireEvent.mouseEnter(events[0]);
       const tooltip = await screen.findByRole("tooltip");

@@ -183,11 +183,10 @@
     box-shadow: 0 2px 6px #173f7720;
   }
   .calendarEventScenes {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
     overflow: hidden;
-    overflow-wrap: anywhere;
     margin-top: 4px;
     font-size: 12px;
     line-height: 1.5;
@@ -219,44 +218,40 @@
   }
   .calendarGrid.week {
     min-width: 1120px;
-    .calendarEvent {
-      strong {
-        font-size: 13px;
-        font-weight: 600;
-      }
-      small {
-        display: block;
-        margin-top: 2px;
-        font-size: 11px;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
+    .calendarEvent strong {
+      font-size: 14px;
+      font-weight: 600;
     }
     .calendarFrequency {
       max-width: 40%;
       padding: 0;
       background: transparent;
-      font-size: 11px;
+      font-size: 12px;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
     }
   }
-  .calendarCounts {
-    display: block;
-    margin-top: 6px;
-    font-size: 12px;
-    line-height: 19px;
+  .calendarPlanDetails {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 6px;
+    margin-top: 8px;
+    font-size: 13px;
+    line-height: 23px;
     font-variant-numeric: tabular-nums;
-    > span {
-      display: block;
+    > span:nth-child(even) {
+      text-align: right;
       overflow-wrap: anywhere;
     }
     b {
-      font-size: 13px;
       font-weight: 600;
     }
+  }
+  .calendarCreator {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .calendarPublishFailed {
     color: #b42318;
@@ -268,17 +263,7 @@
   .calendarPublishStatus {
     display: block;
     margin-top: 4px;
-    font-size: 11px;
-    &::before {
-      content: "";
-      display: inline-block;
-      vertical-align: middle;
-      margin-right: 4px;
-      width: 5px;
-      height: 5px;
-      border-radius: 50%;
-      background: currentColor;
-    }
+    font-size: 12px;
     min-height: 24px;
     line-height: 24px;
   }

@@ -304,8 +304,8 @@ describe("Board", () => {
       const event = screen.getByRole("button", {
         name: "统计一致性规划，2 个技能，点击查看详情",
       });
-      expect(event).toHaveTextContent("共 -- 位目标客户");
-      expect(event).toHaveTextContent("已生成 -- 项任务");
+      expect(event).toHaveTextContent("目标客户-- 位");
+      expect(event).toHaveTextContent("已生成任务-- 项");
       const stats =
         state === "unavailable"
           ? null
@@ -321,8 +321,8 @@ describe("Board", () => {
       const customers =
         state === "success" ? "20" : state === "zero" ? "0" : "--";
       const tasks = state === "success" ? "7" : state === "zero" ? "0" : "--";
-      expect(event).toHaveTextContent(`共 ${customers} 位目标客户`);
-      expect(event).toHaveTextContent(`已生成 ${tasks} 项任务`);
+      expect(event).toHaveTextContent(`目标客户${customers} 位`);
+      expect(event).toHaveTextContent(`已生成任务${tasks} 项`);
       fireEvent.click(screen.getByRole("button", { name: "列表模式" }));
       const row = within(screen.getByRole("article"));
       if (state === "unavailable" || state === "missing") {
