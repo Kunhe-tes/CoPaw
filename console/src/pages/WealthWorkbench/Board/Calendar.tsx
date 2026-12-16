@@ -264,15 +264,20 @@ export function Calendar({
                           {dimension === "week" && (
                             <>
                               <span className={styles.calendarEventScenes}>
-                                {sceneNames}
+                                经营场景：{sceneNames}
                               </span>
-                              <small>创建人：{planCreator(p)}</small>
-                              <span className={styles.calendarCounts}>
+                              <span className={styles.calendarPlanDetails}>
+                                <span>目标客户</span>
                                 <span>
-                                  共 <b>{stat?.customers ?? "--"}</b> 位目标客户
+                                  <b>{stat?.customers ?? "--"}</b> 位
                                 </span>
+                                <span>已生成任务</span>
                                 <span>
-                                  已生成 <b>{stat?.tasks ?? "--"}</b> 项任务
+                                  <b>{stat?.tasks ?? "--"}</b> 项
+                                </span>
+                                <span>创建人</span>
+                                <span className={styles.calendarCreator}>
+                                  {planCreator(p)}
                                 </span>
                               </span>
                               <span
