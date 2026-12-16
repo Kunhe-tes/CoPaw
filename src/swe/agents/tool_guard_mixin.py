@@ -2161,6 +2161,8 @@ class ToolGuardMixin:
             request_context,
             memory_content=getattr(self.memory, "content", []),
             tool_input=tool_input,
+            tool_name=tool_name,
+            tool_call_id=str(tool_call.get("id") or ""),
         )
         if evaluation is None:
             return None

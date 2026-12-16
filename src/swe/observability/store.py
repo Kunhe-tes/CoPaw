@@ -1678,6 +1678,7 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
                 f"tool_{direction}_es_doc_id",
             ) or metadata.get(f"tool_{direction}_es_doc_id")
     if span_type in {"Tool", "Guard"}:
+        _add_jev_span_metadata(result, metadata)
         _add_tool_span_metadata(result, metadata, span_type)
         return result
 
@@ -1692,6 +1693,52 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
     if projected:
         result["subagent"] = projected
     return result
+
+
+def _split_metadata_tokens(value: Any) -> list[str]:
+    if not isinstance(value, str) or not value:
+        return []
+    return [item for item in value.split(",") if item]
+
+
+def _add_jev_span_metadata(
+    result: dict[str, Any],
+    metadata: dict[str, Any],
+) -> None:
+    stage = metadata.get("jev_stage")
+    action = metadata.get("jev_action")
+    if not isinstance(stage, str) and not isinstance(action, str):
+        return
+    summary: dict[str, Any] = {}
+    if isinstance(stage, str) and stage:
+        summary["stage"] = stage
+    if isinstance(action, str) and action:
+        summary["action"] = action
+    if metadata.get("jev_failed") is True:
+        summary["failed"] = True
+    if metadata.get("jev_skipped") is True:
+        summary["skipped"] = True
+    reason_codes = _split_metadata_tokens(metadata.get("jev_reason_codes"))
+    if reason_codes:
+        summary["reason_codes"] = reason_codes
+    invalid_risks = _split_metadata_tokens(metadata.get("jev_invalid_risks"))
+    if invalid_risks:
+        summary["invalid_risks"] = invalid_risks
+    raw_scores = metadata.get("jev_scores")
+    if isinstance(raw_scores, str) and raw_scores:
+        scores: dict[str, float] = {}
+        for item in raw_scores.split(","):
+            risk, separator, value = item.partition(":")
+            if not separator or not risk:
+                continue
+            try:
+                scores[risk] = float(value)
+            except ValueError:
+                continue
+        if scores:
+            summary["scores"] = scores
+    if summary:
+        result["jev"] = summary
 
 
 def _add_hook_span_metadata(

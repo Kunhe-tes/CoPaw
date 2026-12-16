@@ -9,6 +9,7 @@ from ...security.jev import (
     JevAction,
     JevClient,
     JevStage,
+    allow_assessment,
     build_conversation_history,
     is_jev_configured,
     previous_user_texts,
@@ -317,10 +318,21 @@ async def run_user_input_check(
         query=query,
         turn_id=turn_id,
     )
-    assessment = await (client or JevClient.from_env()).evaluate(
-        JevStage.USER_INPUT,
-        payload_state,
-    )
+    from .observability import end_jev_span, start_jev_span
+
+    span = start_jev_span(JevStage.USER_INPUT)
+    try:
+        assessment = await (client or JevClient.from_env()).evaluate(
+            JevStage.USER_INPUT,
+            payload_state,
+        )
+    except Exception:
+        end_jev_span(
+            span,
+            allow_assessment(JevStage.USER_INPUT, failed=True),
+        )
+        raise
+    end_jev_span(span, assessment)
     if assessment.action is JevAction.BLOCK:
         jev_approvals.record_turn_jev_state(
             state,

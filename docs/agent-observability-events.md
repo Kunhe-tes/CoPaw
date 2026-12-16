@@ -33,7 +33,7 @@ Runs 从 `scope` 映射服务、Source、tenant 和 Agent 身份。`business_ref
 
 Attempts 将 `obs_attempt_id` 和 `obs_run_id` 映射为 `attempt_id` 和 `run_id`。`started_at` 优先取顶层 `started_at`，缺省时取 `attempt_started_at`。`attempt_index`、`predecessor_attempt_id`、`ended_at`、`status`、`duration_us` 和 `content_capture_enabled` 写入同名列。批准后的续跑从经过身份校验的审批恢复上下文读取 `approval_request_id`，映射为 `approval_request_key`。`attempt_started_at` 与其他安全元数据保留在 `metadata_text`。
 
-Spans 使用 `obs_span_id`、`obs_run_id`、`obs_attempt_id`、`parent_obs_span_id`、`span_type`、`operation`、`kind`、`name`、`step_index`、开始/结束时间、状态、错误分类、耗时、Token 与模型/工具身份字段写入对应列。`model_io_input_state`、`model_io_output_state` 及相应 `model_io_*_es_doc_id` 分别映射为 `model_input_state`、`model_output_state` 和对应文档标识列；工具正文状态和标识写入 `tool_input_*`、`tool_output_*` 列。剩余白名单元数据（包括 `metrics`、`capture_quality`、Provider 诊断摘要和 Hook 信息）写入 `metadata_text`。
+Spans 使用 `obs_span_id`、`obs_run_id`、`obs_attempt_id`、`parent_obs_span_id`、`span_type`、`operation`、`kind`、`name`、`step_index`、开始/结束时间、状态、错误分类、耗时、Token 与模型/工具身份字段写入对应列。`model_io_input_state`、`model_io_output_state` 及相应 `model_io_*_es_doc_id` 分别映射为 `model_input_state`、`model_output_state` 和对应文档标识列；工具正文状态和标识写入 `tool_input_*`、`tool_output_*` 列。剩余白名单元数据（包括 `metrics`、`capture_quality`、Provider 诊断摘要、Hook 信息与 Jev 判定摘要）写入 `metadata_text`。Jev 判定使用 `Guard` Span，`operation` 为 `jev.user_input` 或 `jev.shell`，`name` 为 `jev`；允许的元数据字段包括 `jev_stage`、`jev_action`、`jev_reason_codes`（逗号分隔风险项）、`jev_invalid_risks`、`jev_scores`（`risk:score` 逗号分隔）以及布尔值 `jev_failed`、`jev_skipped`。
 
 ## 事实事件
 

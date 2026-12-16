@@ -15,6 +15,7 @@ from ...agents.tool_failure import (
 from ...security.jev import (
     JevClient,
     JevStage,
+    allow_assessment,
     build_conversation_history,
     is_jev_configured,
     memory_user_texts,
@@ -147,6 +148,8 @@ async def evaluate_shell(
     *,
     memory_content: Any,
     tool_input: Any,
+    tool_name: str | None = None,
+    tool_call_id: str | None = None,
     client: JevClient | None = None,
 ) -> tuple[str, str, Any] | None:
     """Evaluate one shell tool call.
@@ -167,10 +170,25 @@ async def evaluate_shell(
         command=command,
         working_directory=working_directory,
     )
-    assessment = await (client or JevClient.from_env()).evaluate(
+    from .observability import end_jev_span, start_jev_span
+
+    span = start_jev_span(
         JevStage.SHELL,
-        state,
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
     )
+    try:
+        assessment = await (client or JevClient.from_env()).evaluate(
+            JevStage.SHELL,
+            state,
+        )
+    except Exception:
+        end_jev_span(
+            span,
+            allow_assessment(JevStage.SHELL, failed=True),
+        )
+        raise
+    end_jev_span(span, assessment)
     return command, working_directory, assessment
 
 
