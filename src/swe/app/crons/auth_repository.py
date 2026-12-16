@@ -213,13 +213,13 @@ class CronAuthRepository:
         limit: int,
         expires_before: datetime,
     ) -> list[bytes]:
-        """Select only tokens missing expiry or expiring before a UTC cutoff."""
+        """Select non-empty tokens expiring before a UTC cutoff."""
         if limit < 1:
             raise ValueError("limit must be positive")
         where = (
-            " WHERE (`auth_token` IS NULL OR `auth_token` = '' "
-            "OR `auth_token_expires_at` IS NULL "
-            "OR `auth_token_expires_at` <= %s)"
+            " WHERE `auth_token` IS NOT NULL AND `auth_token` <> '' "
+            "AND `auth_token_expires_at` IS NOT NULL "
+            "AND `auth_token_expires_at` <= %s"
         )
         params: tuple = (expires_before, limit)
         if after_scope_id is not None:
