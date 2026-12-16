@@ -829,6 +829,27 @@ async def _select_pending_approval(
     return await svc.get_pending_by_session(session_id, user_id=user_id)
 
 
+def _approval_chat_mismatch(pending: Any, request: Any | None) -> bool:
+    extra = getattr(pending, "extra", None)
+    if not isinstance(extra, dict):
+        return False
+    if extra.get("approval_kind") not in {
+        "jev_user_input",
+        "jev_shell",
+    }:
+        return False
+    pending_chat = extra.get("chat_id")
+    meta = getattr(request, "channel_meta", None)
+    request_chat = meta.get("chat_id") if isinstance(meta, dict) else None
+    return bool(
+        isinstance(pending_chat, str)
+        and pending_chat
+        and isinstance(request_chat, str)
+        and request_chat
+        and pending_chat != request_chat,
+    )
+
+
 def _load_tenant_hook_config(tenant_id: str | None) -> HookConfig:
     try:
         from ...config.utils import get_tenant_config_path, load_config
@@ -3432,6 +3453,8 @@ class AgentRunner(Runner):
                 request=request,
             )
             return replay if replay is not None else (None, False, None)
+        if _approval_chat_mismatch(pending, request):
+            return self._already_resolved_approval(pending), True, None
 
         from swe.observability import runner_lifecycle
 

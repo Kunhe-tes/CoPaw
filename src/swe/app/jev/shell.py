@@ -199,6 +199,16 @@ def shell_approval_extra(
 ) -> dict[str, Any]:
     """Build extra approval metadata for a Jev shell approval."""
     jev_context = _request_context_jev(request_context)
+    current_user_input = (
+        jev_context.get("current_user_input")
+        or request_context.get("current_user_text")
+        or ""
+    )
+    current_turn_id = (
+        jev_context.get("current_turn_id")
+        or request_context.get("msgid")
+        or ""
+    )
     return {
         "jev": {
             "stage": JevStage.SHELL.value,
@@ -207,8 +217,8 @@ def shell_approval_extra(
             "command": command,
             "working_directory": working_directory,
         },
-        "user_input": str(jev_context.get("current_user_input") or ""),
-        "current_turn_id": str(jev_context.get("current_turn_id") or ""),
+        "user_input": str(current_user_input),
+        "current_turn_id": str(current_turn_id),
     }
 
 

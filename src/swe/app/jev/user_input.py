@@ -80,7 +80,7 @@ def should_check_user_input(
     """Return whether this query should be evaluated by Jev."""
     if not query or not query.strip():
         return False
-    if _is_command(query):
+    if _is_command(query) or _is_approval_or_denial(query):
         return False
     if getattr(request, "execution_origin", None) == "scheduled":
         return False

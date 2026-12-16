@@ -420,14 +420,16 @@ async def test_user_input_approval_create_approve_and_deny(monkeypatch):
 
     # denial path
     service2 = _fresh_service(monkeypatch)
-    state2 = {"turn_states": {"turn-2": app_turn("turn-2", "deny me")}}
+    state2 = {
+        "turn_states": {"turn-2": app_turn("turn-2", "please remove me")},
+    }
     execution2 = _SessionExecution(state2)
     with tenant_context(tenant_id="tenant-a", source_id="source-a"):
         with bind_source_system_config(_source_config()):
             outcome, response = await jev_user_input.run_user_input_check(
                 owner=_runner(monkeypatch),
                 request=_request(msgid="turn-2"),
-                query="deny me",
+                query="please remove me",
                 session_execution=execution2,
                 source_config=_source_config(),
             )
@@ -704,3 +706,82 @@ async def test_new_turn_cancel_only_cancels_jev_approvals(monkeypatch):
         assert (
             await service.get_request(guard_pending.request_id)
         ).status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_shell_context_history_includes_blocked_and_denied_messages(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    _fresh_service(monkeypatch)
+    state = {
+        "turn_states": {
+            "t0": app_turn("t0", "older one"),
+            "t1": app_turn(
+                "t1",
+                "blocked previous",
+                metadata={"jev_status": "blocked"},
+            ),
+            "t2": app_turn(
+                "t2",
+                "denied previous",
+                metadata={"jev_status": "denied_approval"},
+            ),
+            "turn-1": app_turn("turn-1", "current message"),
+        },
+    }
+    execution = _SessionExecution(state)
+    runner = _runner(monkeypatch)
+    with bind_source_system_config(
+        _source_config(input_enabled=False, shell_enabled=True),
+    ):
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query="current message",
+            request=_request(),
+            session_execution=execution,
+        )
+    assert preflight.jev_context["shell_check_enabled"] is True
+    assert preflight.jev_context["current_user_input"] == "current message"
+    assert preflight.jev_context["previous_user_messages"] == [
+        "blocked previous",
+        "denied previous",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_jev_approval_cannot_be_confirmed_from_another_chat(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    _mock_jev(
+        monkeypatch,
+        lambda _stage, _s: JevAssessment(
+            stage=JevStage.USER_INPUT,
+            action=JevAction.APPROVAL,
+            reason_codes=("tool_abuse",),
+        ),
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "pending")}}
+    execution = _SessionExecution(state)
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        with bind_source_system_config(_source_config()):
+            _, response = await jev_user_input.run_user_input_check(
+                owner=runner,
+                request=_request(),
+                query="pending",
+                session_execution=execution,
+                source_config=_source_config(),
+            )
+        request_id = response.metadata["approval_action"]["requestId"]
+        result = await runner._resolve_pending_approval(
+            "session-1",
+            f"/approve {request_id}",
+            request=_request(msgid="turn-x", chat_id="chat-2"),
+        )
+        assert result[2] is None
+        assert result[0] is not None
+        assert (await service.get_request(request_id)).status == "pending"
