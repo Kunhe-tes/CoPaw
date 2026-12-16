@@ -274,14 +274,8 @@ export function createSidebarNavigation(
           visible: visibility.showGovernanceDashboards,
         },
         {
-          key: "monitor-cron-batch-dispatch",
-          label: t("nav.monitorCronBatchDispatch", "批调度监控"),
-          icon: <SparkRefreshLine size={size} />,
-          visible: visibility.showGovernanceDashboards,
-        },
-        {
           key: "monitor-cron-batch-dispatch-new",
-          label: t("nav.monitorCronBatchDispatchNew", "批调度看板（新）"),
+          label: t("nav.monitorCronBatchDispatchNew", "批调度看板"),
           icon: <SparkRefreshLine size={size} />,
           visible: visibility.showGovernanceDashboards,
         },

@@ -423,7 +423,10 @@ class ManagedRecoveryWorker:
                     limit=page_size,
                     with_parent=scan.with_parent,
                 )
-                query_ms = _elapsed_ms(stage_started)
+                query_ms, with_parent = (
+                    _elapsed_ms(stage_started),
+                    scan.with_parent,
+                )
                 stage, stage_started = "page_claims", monotonic()
                 before = counts.copy()
                 page_result = await self._claim_scope_page(
@@ -442,6 +445,8 @@ class ManagedRecoveryWorker:
                     result=page_result,
                     page_size=page_size,
                     candidates=len(rows),
+                    configured_page_size=self.limit,
+                    parent_quota_filter=with_parent,
                     query_ms=query_ms,
                     claim_ms=_elapsed_ms(stage_started),
                     claimed=counts["claimed"] - before["claimed"],

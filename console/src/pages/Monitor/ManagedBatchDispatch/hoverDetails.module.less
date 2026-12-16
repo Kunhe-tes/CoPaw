@@ -19,6 +19,8 @@
   width: 480px;
   max-width: calc(100vw - 56px);
   max-height: min(500px, 66vh);
+  box-sizing: border-box;
+  padding-right: 8px;
   color: var(--console-management-text, #111827);
   font-size: 12px;
   line-height: 1.5;
@@ -102,11 +104,6 @@
   }
 }
 
-.typeHeading {
-  margin-top: 5px;
-  color: var(--console-management-text-secondary, #4b5563);
-}
-
 .typeGrid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -117,12 +114,6 @@
     background: var(--console-management-surface-subtle, #f7f9fc);
     border-radius: 6px;
   }
-}
-
-.hint {
-  color: #667085;
-  font-size: 11px;
-  margin: 0 0 8px;
 }
 
 .summaryFooter {

@@ -14,7 +14,6 @@ import type {
 import styles from "../CronBatchDispatch/index.module.less";
 import WorkerAdjustmentDetails from "./WorkerAdjustmentDetails";
 import workerStyles from "./workers.module.less";
-import WorkerPolicyPanel from "./WorkerPolicyPanel";
 import WorkerTrendDialog, { type WorkerTrendScope } from "./WorkerTrendDialog";
 
 const DEFAULT_PAGE_SIZE = 8;
@@ -168,14 +167,12 @@ export default function SharedWorkers({
   error,
   occupants,
   scope,
-  onPolicySaved,
 }: {
   value?: CronDispatchWorkersResponse | null;
   loading: boolean;
   error?: string;
   occupants?: ReactNode;
   scope: WorkerTrendScope;
-  onPolicySaved?: () => void;
 }) {
   const [firstRecord, setFirstRecord] = useState(0);
   const [pool, setPool] = useState<CronDispatchCapacityItem | null>(null);
@@ -237,12 +234,6 @@ export default function SharedWorkers({
           />
         )}
       </section>
-      <WorkerPolicyPanel
-        policies={value?.policies ?? []}
-        loading={loading}
-        source={scope.source}
-        onSaved={onPolicySaved}
-      />
     </>
   );
 }
