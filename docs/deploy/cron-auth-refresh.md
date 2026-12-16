@@ -30,8 +30,8 @@ curl -X POST http://127.0.0.1:8088/api/internal/cron/auth/refresh-tokens \
 即使该代理不会添加转发头。应用会拒绝带浏览器 Origin 或常见代理转发头的请求。
 
 `202 {"status":"accepted"}` 表示当前进程已接收，最终结果以 SWE 日志为准。
-同进程任务仍在执行时返回 `409`。多实例共用同一 MySQL 主库时，由 MySQL 命名锁
-保证同时只有一轮；未取得锁的实例会记录 `outcome=already_running`。
+接口不互斥：并发请求及多实例会各自启动扫描。每轮的 QPS 独立计算，
+并发轮次对签发服务的总速率会累加。条件写回会把并发修改计入 `conflicted`。
 
 任务按 `swe_cron_auth_states.storage_scope_id` 逐页扫描主键，再按原始主键读取
 当时的完整记录。跳过缺失或已过期的 `user_info`，其余符合 token 过期窗口的记录重新签发，

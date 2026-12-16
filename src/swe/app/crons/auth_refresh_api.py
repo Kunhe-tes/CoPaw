@@ -19,7 +19,6 @@ from .auth_state import _issue_token_for_state, _raise_if_user_info_expired
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/internal/cron/auth", tags=["internal-cron-auth"])
 _PAGE_SIZE = 200
-_LOCK_NAME = "cron_auth_refresh_all"
 _MIN_QPS = 0.1
 _MAX_QPS = 10
 
@@ -124,23 +123,22 @@ async def _sweep(
         datetime.now(timezone.utc) + timedelta(minutes=expires_within_minutes)
     ).replace(tzinfo=None)
     after = None
-    async with db.named_lock(_LOCK_NAME, timeout=0):
-        while True:
-            scope_ids = await repository.list_refresh_scope_ids(
-                after,
-                _PAGE_SIZE,
-                expires_before,
+    while True:
+        scope_ids = await repository.list_refresh_scope_ids(
+            after,
+            _PAGE_SIZE,
+            expires_before,
+        )
+        for scope_id in scope_ids:
+            await _refresh_row(
+                repository,
+                scope_id,
+                summary,
+                rate_limiter,
             )
-            for scope_id in scope_ids:
-                await _refresh_row(
-                    repository,
-                    scope_id,
-                    summary,
-                    rate_limiter,
-                )
-            if len(scope_ids) < _PAGE_SIZE:
-                return
-            after = scope_ids[-1]
+        if len(scope_ids) < _PAGE_SIZE:
+            return
+        after = scope_ids[-1]
 
 
 async def _run_sweep(
@@ -157,16 +155,11 @@ async def _run_sweep(
         outcome = "cancelled"
         raise
     except Exception as exc:
-        if isinstance(exc, TimeoutError) and str(exc) == (
-            f"Failed to acquire database lock: {_LOCK_NAME}"
-        ):
-            outcome = "already_running"
-        else:
-            outcome = "error"
-            logger.warning(
-                "Cron auth batch interrupted error=%s",
-                type(exc).__name__,
-            )
+        outcome = "error"
+        logger.warning(
+            "Cron auth batch interrupted error=%s",
+            type(exc).__name__,
+        )
     finally:
         logger.info(
             "Cron auth batch outcome=%s scanned=%d refreshed=%d skipped=%d "
@@ -220,12 +213,14 @@ async def refresh_tokens(
     if db is None or not db.is_connected:
         raise HTTPException(503, "cron_auth_database_unavailable")
 
-    task = getattr(request.app.state, "cron_auth_refresh_task", None)
-    if task is not None and not task.done():
-        raise HTTPException(409, "cron_auth_refresh_already_running")
-    request.app.state.cron_auth_refresh_task = asyncio.create_task(
+    tasks = getattr(request.app.state, "cron_auth_refresh_tasks", None)
+    if tasks is None:
+        tasks = request.app.state.cron_auth_refresh_tasks = set()
+    task = asyncio.create_task(
         _run_sweep(db, payload.expires_within_minutes, payload.qps),
         context=Context(),
         name="cron-auth-refresh",
     )
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
     return {"status": "accepted"}
