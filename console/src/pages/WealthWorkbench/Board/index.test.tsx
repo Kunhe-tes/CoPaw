@@ -304,7 +304,7 @@ describe("Board", () => {
       const event = screen.getByRole("button", {
         name: "统计一致性规划，2 个技能，点击查看详情",
       });
-      expect(event).toHaveTextContent("-- 位目标客户");
+      expect(event).toHaveTextContent("共 -- 位目标客户");
       expect(event).toHaveTextContent("已生成 -- 项任务");
       const stats =
         state === "unavailable"
@@ -321,7 +321,7 @@ describe("Board", () => {
       const customers =
         state === "success" ? "20" : state === "zero" ? "0" : "--";
       const tasks = state === "success" ? "7" : state === "zero" ? "0" : "--";
-      expect(event).toHaveTextContent(`${customers} 位目标客户`);
+      expect(event).toHaveTextContent(`共 ${customers} 位目标客户`);
       expect(event).toHaveTextContent(`已生成 ${tasks} 项任务`);
       fireEvent.click(screen.getByRole("button", { name: "列表模式" }));
       const row = within(screen.getByRole("article"));
@@ -388,10 +388,11 @@ describe("Board", () => {
         sources.includes(source) ? expect.anything() : null,
       );
     }
-    expect(screen.queryByText("行长 / 我的关注")).toEqual(
+    const legend = within(screen.getByRole("group", { name: "关注来源图例" }));
+    expect(legend.queryByText("行长 / 我的关注")).toEqual(
       role === "rm" ? expect.anything() : null,
     );
-    expect(screen.queryByText("行长关注")).toEqual(
+    expect(legend.queryByText("行长关注")).toEqual(
       role === "president" ? expect.anything() : null,
     );
     fireEvent.click(screen.getByRole("button", { name: "列表模式" }));

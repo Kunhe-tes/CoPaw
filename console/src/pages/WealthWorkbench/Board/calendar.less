@@ -182,12 +182,6 @@
   .calendarEvent:hover {
     box-shadow: 0 2px 6px #173f7720;
   }
-  .calendarEvent small {
-    display: block;
-    font-size: 11px;
-    margin-top: 3px;
-    opacity: 0.85;
-  }
   .calendarEventScenes {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -195,8 +189,8 @@
     overflow: hidden;
     overflow-wrap: anywhere;
     margin-top: 4px;
-    font-size: 11px;
-    line-height: 1.6;
+    font-size: 12px;
+    line-height: 1.5;
   }
   .calendarMore {
     border: 0;
@@ -217,18 +211,55 @@
   }
   .calendarGrid.week .calendarCell {
     min-height: 430px;
-    padding: 10px;
+    padding: 10px 6px;
   }
   .calendarGrid.week .calendarEvent {
     padding: 10px 8px;
     margin-top: 9px;
   }
-  .calendarGrid.week .calendarEvent strong {
-    font-size: 13px;
+  .calendarGrid.week {
+    min-width: 1120px;
+    .calendarEvent {
+      strong {
+        font-size: 13px;
+        font-weight: 600;
+      }
+      small {
+        display: block;
+        margin-top: 2px;
+        font-size: 11px;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+    }
+    .calendarFrequency {
+      max-width: 40%;
+      padding: 0;
+      background: transparent;
+      font-size: 11px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
   }
-  .calendarGrid.week .calendarEvent small {
-    margin-top: 5px;
-    line-height: 1.6;
+  .calendarCounts {
+    display: block;
+    margin-top: 6px;
+    font-size: 12px;
+    line-height: 19px;
+    font-variant-numeric: tabular-nums;
+    > span {
+      display: block;
+      overflow-wrap: anywhere;
+    }
+    b {
+      font-size: 13px;
+      font-weight: 600;
+    }
+  }
+  .calendarPublishFailed {
+    color: #b42318;
   }
   .calendarEventWrapper {
     position: relative;
@@ -236,11 +267,23 @@
   }
   .calendarPublishStatus {
     display: block;
+    margin-top: 4px;
+    font-size: 11px;
+    &::before {
+      content: "";
+      display: inline-block;
+      vertical-align: middle;
+      margin-right: 4px;
+      width: 5px;
+      height: 5px;
+      border-radius: 50%;
+      background: currentColor;
+    }
     min-height: 24px;
     line-height: 24px;
   }
   .calendarGrid.week .calendarEventWithAction .calendarPublishStatus {
-    padding-right: 72px;
+    padding-right: 64px;
   }
   .calendarGrid.month .calendarEventWithAction .calendarEventTitle {
     padding-right: 72px;
