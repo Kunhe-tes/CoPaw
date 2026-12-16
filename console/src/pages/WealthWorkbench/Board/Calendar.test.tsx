@@ -128,7 +128,7 @@ describe("Calendar", () => {
       render(
         <Calendar
           sources={["分行关注", "行长关注", "我的关注"]}
-          visible={[PLAN]}
+          visible={[{ ...PLAN, publishStatus: "published" }]}
           planStat={() => null}
           dimension={dimension}
           anchor="2026-09-14"
@@ -150,9 +150,10 @@ describe("Calendar", () => {
       }
       if (dimension === "week") {
         expect(
-          screen.getAllByText("经营场景：高净值客户经营，理财到期提醒"),
+          screen.getAllByText("高净值客户经营，理财到期提醒"),
         ).toHaveLength(2);
         expect(screen.getAllByText("创建人：张三")).toHaveLength(2);
+        expect(within(events[0]).queryByText(PLAN.source)).toBeNull();
         expect(screen.queryByLabelText("2 个技能")).toBeNull();
       } else {
         expect(screen.getAllByLabelText("2 个技能")).toHaveLength(2);
@@ -161,6 +162,7 @@ describe("Calendar", () => {
         }
         expect(screen.queryByText(/^经营场景：/)).toBeNull();
         expect(screen.queryByText("创建人：张三")).toBeNull();
+        expect(events[0]).not.toHaveTextContent(/位目标客户|项任务/);
       }
       fireEvent.mouseEnter(events[0]);
       const tooltip = await screen.findByRole("tooltip");
@@ -170,9 +172,14 @@ describe("Calendar", () => {
       expect(
         within(tooltip).getByText("经营场景：高净值客户经营，理财到期提醒"),
       ).toBeInTheDocument();
-      if (dimension === "month") {
-        expect(within(tooltip).getByText("创建人：张三")).toBeInTheDocument();
+      expect(within(tooltip).getByText("创建人：张三")).toBeInTheDocument();
+      if (dimension === "week") {
+        expect(
+          within(tooltip).getByText("关注来源：我的关注"),
+        ).toBeInTheDocument();
       }
+      expect(tooltip).toHaveTextContent(/发布状态：发布成功$/);
+      expect(tooltip).not.toHaveTextContent(/目标客户|项任务|点击查看详情/);
       fireEvent.click(events[0]);
       expect(onShowDetails).toHaveBeenCalledWith("2026-09-14", PLAN.id);
       fireEvent.click(events[1]);
