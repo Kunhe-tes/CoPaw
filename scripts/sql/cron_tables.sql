@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS `swe_cron_executions` (
     INDEX `idx_tenant_id` (`tenant_id`),
     INDEX `idx_status` (`status`),
     INDEX `idx_async_status` (`async_status`),
+    INDEX `idx_execution_async_candidates` (`status`, `async_status`),
     INDEX `idx_scheduled_time` (`scheduled_time`),
     INDEX `idx_actual_time` (`actual_time`),
     INDEX `idx_trace_id` (`trace_id`),
