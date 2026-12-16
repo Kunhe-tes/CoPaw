@@ -29,6 +29,7 @@ interface AnnotationToolbarProps {
 	/** 点击「保存」 */
 	onSave: () => void;
 	inModalAlone?: boolean;
+	editDisabled?: boolean;
 }
 
 /** 意见工具栏 */
@@ -38,10 +39,11 @@ export function AnnotationToolbar({
 	onToggleMode,
 	onRefresh,
 	onSave,
-	inModalAlone=false,
+	inModalAlone = false,
+	editDisabled = false,
 }: AnnotationToolbarProps) {
 	return (
-		<div className={inModalAlone?styles.annotationToolbarInModal:styles.annotationToolbar}>
+		<div className={inModalAlone ? styles.annotationToolbarInModal : styles.annotationToolbar}>
 			<div className={styles.annotationToolbarTipContent}>
 				{annotationMode ? (
 					<span className={styles.annotationToolbarTip}>
@@ -49,12 +51,18 @@ export function AnnotationToolbar({
 					</span>
 				) : (
 					<span className={styles.annotationToolbarTip}>
-						当前为报告查看模式，如果对报告内容有任何修改意见，可以
-						<span className={styles.optText} onClick={onToggleMode}>
-							<EditOutlined />
-							补充信息
-						</span>
-						，专家在线为您修订
+						{editDisabled ? (
+							<>当前为报告查看模式，报告内容加载中，完成后可补充信息</>
+						) : (
+							<>
+								当前为报告查看模式，如果对报告内容有任何修改意见，可以
+								<span className={styles.optText} onClick={onToggleMode}>
+									<EditOutlined />
+									补充信息
+								</span>
+								，专家在线为您修订
+							</>
+						)}
 					</span>
 				)}
 			</div>

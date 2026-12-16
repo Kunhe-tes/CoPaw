@@ -436,7 +436,7 @@ export function attachHtmlPreviewClickTracker(params: {
    * moduleResultList 为待在线生成的模块清单（needRerun=true 的模块需流式生成并回填） */
   triggerHtmlGeneration?: (
     payload: HtmlPreviewGenerateHtmlParams,
-    hideLoading: (show: boolean) => void
+    hideLoading: () => void
   ) => Promise<HtmlPreviewGenerateHtmlResult | null>;
 }): () => void {
   const doc = params.iframe.contentDocument;
@@ -634,8 +634,14 @@ export function attachHtmlPreviewClickTracker(params: {
 
     // 请求期间禁用点击元素并防止重复点击
     setLoadingState(clickedElement, true);
-    // 展示外层全局 loading（antd message），接口返回后关闭
-    const hideLoading = message.loading("正在为您生成报告，请稍候…", 0);
+    // 展示外层全局 loading（antd message），接口返回后关闭。
+    // 注意：message.loading 返回的是 MessageType（可调用函数 + PromiseLike），
+    // 关闭消息需直接调用该返回值（closeLoading()），不能当作 (show: boolean) => void 使用，
+    // 否则会误调用 message 实例本身并触发 "Cannot read properties of null (reading 'message')"。
+    const closeLoading = message.loading("正在为您生成报告，请稍候…", 0);
+    const hideLoading = () => {
+      closeLoading();
+    };
     // 是否已安排「延后打开嵌套预览」：为 true 时 loading 态交由延后的
     // setTimeout 解除，finally 中不再提前解除，以保持延后期间的加载状态
     let delayedOpenScheduled = false;

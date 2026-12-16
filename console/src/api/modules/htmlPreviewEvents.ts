@@ -94,7 +94,7 @@ export const htmlPreviewEventsApi = {
    */
   generateHtml: async (payload: {
     resultId: string;
-  }, hideLoading: (show: boolean) => void): Promise<{
+  }, hideLoading: () => void): Promise<{
     needsGeneration: boolean;
     /** 待在线生成的模块清单（needRerun=true 的模块需前端调用流式接口生成） */
     moduleResultList?: ModuleResultItem[];
@@ -111,7 +111,7 @@ export const htmlPreviewEventsApi = {
           body: JSON.stringify({ resultId: payload.resultId }),
         },
       );
-      hideLoading(false);
+      hideLoading();
       if (!response.ok) {
         return null;
       }
@@ -126,7 +126,7 @@ export const htmlPreviewEventsApi = {
         moduleResultList: result?.data?.moduleResultList ?? undefined,
       };
     } catch (error) {
-      hideLoading(false);
+      hideLoading();
       console.warn("Failed to trigger HTML generation:", error);
       return null;
     }
