@@ -2,7 +2,6 @@
 """Scheduled cron auth refresh through the internal HTTP endpoint."""
 
 import asyncio
-from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from importlib import import_module
 from threading import Event
@@ -43,11 +42,6 @@ class SweepDatabase(FakeDatabase):
         super().__init__()
         self.scan_started = asyncio.Event()
         self.resume_scan = asyncio.Event()
-
-    @asynccontextmanager
-    async def named_lock(self, name, timeout):
-        assert timeout == 0
-        yield
 
     async def fetch_all(self, query, params=None):
         self.scan_started.set()
@@ -185,13 +179,15 @@ async def test_single_request_scans_keys_then_reads_latest_row(
             assert response.status_code == 202
             assert response.json() == {"status": "accepted"}
             await asyncio.wait_for(db.scan_started.wait(), timeout=2)
-            assert (await client.post(_PATH, json=payload)).status_code == 409
             assert not issued
         finally:
             db.resume_scan.set()
-            task = getattr(app.state, "cron_auth_refresh_task", None)
-            if task is not None:
-                await asyncio.wait_for(task, timeout=2)
+            tasks = tuple(getattr(app.state, "cron_auth_refresh_tasks", ()))
+            if tasks:
+                await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True),
+                    timeout=2,
+                )
 
     assert (
         "outcome=completed scanned=7 refreshed=2 skipped=3 conflicted=1 failed=1"
@@ -275,7 +271,28 @@ async def test_remote_scheduler_can_trigger_without_headers(app, monkeypatch):
                 json={"expires_within_minutes": 60, "qps": 1},
             )
         ).status_code == 202
-    await asyncio.wait_for(app.state.cron_auth_refresh_task, timeout=2)
+    tasks = tuple(app.state.cron_auth_refresh_tasks)
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=2)
+
+
+@pytest.mark.asyncio
+async def test_overlapping_requests_start_independent_sweeps(app):
+    db = app.state.db_connection = SweepDatabase()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+    ) as client:
+        payload = {"expires_within_minutes": 60, "qps": 10}
+        first = await asyncio.wait_for(client.post(_PATH, json=payload), 2)
+        second = await asyncio.wait_for(client.post(_PATH, json=payload), 2)
+        assert first.status_code == second.status_code == 202
+        assert len(app.state.cron_auth_refresh_tasks) == 2
+        await asyncio.wait_for(db.scan_started.wait(), timeout=2)
+        db.resume_scan.set()
+        await asyncio.wait_for(
+            asyncio.gather(*tuple(app.state.cron_auth_refresh_tasks)),
+            timeout=2,
+        )
 
 
 @pytest.mark.asyncio
@@ -294,7 +311,7 @@ async def test_request_validates_expiry_window_and_qps(app):
             {"expires_within_minutes": 60, "qps": 10.1},
         ):
             assert (await client.post(_PATH, json=payload)).status_code == 422
-        assert not hasattr(app.state, "cron_auth_refresh_task")
+        assert not hasattr(app.state, "cron_auth_refresh_tasks")
 
 
 @pytest.mark.asyncio
@@ -314,18 +331,7 @@ async def test_shutdown_waits_for_active_issuer_before_closing_db(
         log_messages.append(message % args if args else message)
         original_info(message, *args, **kwargs)
 
-    class ShutdownDatabase(SweepDatabase):
-        lock_released = False
-
-        @asynccontextmanager
-        async def named_lock(self, name, timeout):
-            try:
-                yield
-            finally:
-                assert issuer_finished.is_set()
-                self.lock_released = True
-
-    db = app.state.db_connection = ShutdownDatabase()
+    db = app.state.db_connection = SweepDatabase()
     db.resume_scan.set()
     await CronAuthRepository(db).upsert(
         "a",
@@ -340,7 +346,7 @@ async def test_shutdown_waits_for_active_issuer_before_closing_db(
 
     async def close_resources(received_app, received_db):
         assert received_app is app
-        assert received_db is db and db.lock_released
+        assert received_db is db and issuer_finished.is_set()
 
     monkeypatch.setattr(auth_state, "get_auth_token", issue)
     monkeypatch.setattr(auth_refresh_api.logger, "info", capture_info)
@@ -367,11 +373,9 @@ async def test_shutdown_waits_for_active_issuer_before_closing_db(
         )
         await asyncio.sleep(0)  # Let shutdown request sweep cancellation.
         assert not shutdown.done()
-        assert not db.lock_released
     finally:
         release_issuer.set()
         if shutdown is not None:
             await asyncio.wait_for(shutdown, timeout=2)
-    assert db.lock_released
     assert db.rows[b"a"]["auth_token"] is None
     assert any("outcome=cancelled" in message for message in log_messages)
