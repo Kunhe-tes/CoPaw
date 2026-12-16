@@ -152,13 +152,14 @@ def _effective_history_exclude_id(
     *,
     turn_id: str,
     query: str,
+    chat_id: str | None = None,
 ) -> str:
-    if turn_id:
+    entries = user_messages_from_state(state, chat_id=chat_id)
+    if turn_id and any(entry.get("id") == turn_id for entry in entries):
         return turn_id
-    entries = user_messages_from_state(state)
     if entries and entries[-1].get("text") == query:
         return entries[-1].get("id", "")
-    return ""
+    return turn_id
 
 
 def build_jev_agent_context(
@@ -172,15 +173,17 @@ def build_jev_agent_context(
     """Build per-turn Jev context passed to the Agent for shell checks."""
     effective_turn_id = turn_id or _current_turn_id(request)
     current = query or ""
+    meta = _channel_meta(request)
+    chat_id = str(meta.get("chat_id") or "") or None
     exclude_id = _effective_history_exclude_id(
         state,
         turn_id=effective_turn_id,
         query=current,
+        chat_id=chat_id,
     )
-    meta = _channel_meta(request)
     previous = previous_user_texts(
         state,
-        chat_id=str(meta.get("chat_id") or "") or None,
+        chat_id=chat_id,
         exclude_id=exclude_id or None,
         limit=2,
     )
@@ -221,14 +224,16 @@ def _build_user_input_state(
     turn_id: str,
 ) -> dict[str, Any]:
     meta = _channel_meta(request)
+    chat_id = str(meta.get("chat_id") or "") or None
     exclude_id = _effective_history_exclude_id(
         state,
         turn_id=turn_id,
         query=query,
+        chat_id=chat_id,
     )
     previous = previous_user_texts(
         state,
-        chat_id=str(meta.get("chat_id") or "") or None,
+        chat_id=chat_id,
         exclude_id=exclude_id or None,
         limit=3,
     )
