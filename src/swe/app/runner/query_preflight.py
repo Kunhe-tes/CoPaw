@@ -24,23 +24,46 @@ async def _apply_jev_response_state(
         return
     status = metadata.get("jev_user_input_status")
     turn_id = metadata.get("jev_turn_id")
-    if status not in {"denied_approval"} or not isinstance(turn_id, str):
+    shell_expired = metadata.get("jev_shell_expired") is True
+    if not shell_expired and (
+        status not in {"denied_approval"} or not isinstance(turn_id, str)
+    ):
         return
-    from ..jev.approvals import record_turn_jev_state
-
     try:
         state = session_execution.state
     except Exception:
         return
     if not isinstance(state, dict):
         return
-    record_turn_jev_state(
-        state,
-        turn_id,
-        status=str(status),
-        notice_text="该用户输入未获批准，本轮已结束。",
-    )
-    await session_execution.commit_state(state)
+    changed = False
+    if shell_expired:
+        from ..jev.shell import apply_shell_rejection_to_state
+
+        tool_call = metadata.get("jev_shell_tool_call")
+        apply_shell_rejection_to_state(
+            state,
+            request_id=str(metadata.get("jev_shell_request_id") or ""),
+            tool_call=tool_call if isinstance(tool_call, dict) else {},
+            detail="Shell 调用审批已超时，本次调用未执行。",
+        )
+        changed = True
+    else:
+        from ..jev.approvals import record_turn_jev_state
+
+        notice_text = metadata.get("jev_notice_text")
+        record_turn_jev_state(
+            state,
+            turn_id,
+            status=str(status),
+            notice_text=(
+                notice_text
+                if isinstance(notice_text, str) and notice_text
+                else "该用户输入未获批准，本轮已结束。"
+            ),
+        )
+        changed = True
+    if changed:
+        await session_execution.commit_state(state)
 
 
 def _jev_resume_from_record(approved_tool_call: Any) -> dict[str, Any] | None:
@@ -193,15 +216,19 @@ async def _resolve_approval_phase(
             approval_response,
             session_execution,
         )
+        response_meta = approval_response.metadata or {}
+        cleanup_denied = not response_meta.get(
+            "approval_already_resolved",
+            False,
+        )
+        if response_meta.get("jev_user_input_status") or response_meta.get(
+            "jev_shell_expired",
+        ):
+            cleanup_denied = False
         return (
             _QueryPreflight(
                 response=approval_response,
-                cleanup_denied_memory=not (
-                    approval_response.metadata or {}
-                ).get(
-                    "approval_already_resolved",
-                    False,
-                ),
+                cleanup_denied_memory=cleanup_denied,
                 approval_consumed=approval_consumed,
                 approved_tool_call=approved_tool_call,
             ),

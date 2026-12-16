@@ -270,20 +270,26 @@ def _is_approval_placeholder(block: Any, tool_call_id: str) -> bool:
     )
 
 
+def _message_field(msg: Any, key: str) -> Any:
+    if isinstance(msg, dict):
+        return msg.get(key)
+    return getattr(msg, key, None)
+
+
 def _entry_is_approval_artifact(
     msg: Any,
     *,
     tool_call_id: str,
     request_id: str,
 ) -> bool:
-    metadata = getattr(msg, "metadata", None)
+    metadata = _message_field(msg, "metadata")
     if isinstance(metadata, dict):
         action = metadata.get("approval_action")
         if isinstance(action, dict):
             action_id = str(action.get("requestId") or "")
             if request_id and action_id == request_id:
                 return True
-    content = getattr(msg, "content", None)
+    content = _message_field(msg, "content")
     if isinstance(content, list):
         if any(
             _is_approval_placeholder(block, tool_call_id) for block in content
@@ -298,18 +304,12 @@ def _strip_denied_mark(marks: Any) -> Any:
     return marks
 
 
-async def apply_shell_rejection_to_memory(
-    memory: Any,
+def _filtered_memory_entries(
+    content: list[Any],
     *,
+    tool_call_id: str,
     request_id: str,
-    tool_call: dict[str, Any],
-) -> bool:
-    """Replace pending approval artifacts with a rejection tool result."""
-    content = getattr(memory, "content", None)
-    if not isinstance(content, list):
-        return False
-    tool_call_id = str(tool_call.get("id") or "")
-    tool_name = str(tool_call.get("name") or "")
+) -> tuple[list[Any], bool]:
     kept: list[Any] = []
     changed = False
     for entry in content:
@@ -339,21 +339,98 @@ async def apply_shell_rejection_to_memory(
                 ]
             )
         kept.append(entry)
-    if changed:
-        memory.content = kept
+    return kept, changed
 
+
+def _build_rejection_msg(
+    tool_call: dict[str, Any],
+    *,
+    detail: str = _SHELL_REJECTED_TEXT,
+) -> Msg:
     block = build_failed_tool_result_block(
-        tool_call_id=tool_call_id,
-        tool_name=tool_name,
+        tool_call_id=str(tool_call.get("id") or ""),
+        tool_name=str(tool_call.get("name") or ""),
         error_type="approval_rejected",
-        detail=_SHELL_REJECTED_TEXT,
+        detail=detail,
         governance_status="rejected",
     )
     msg = Msg("system", [ToolResultBlock(**block)], "system")
     attach_tool_governance_message_metadata(
         msg,
-        tool_call_id=tool_call_id,
+        tool_call_id=str(tool_call.get("id") or ""),
         governance_status="rejected",
     )
-    await memory.add(msg)
+    return msg
+
+
+async def apply_shell_rejection_to_memory(
+    memory: Any,
+    *,
+    request_id: str,
+    tool_call: dict[str, Any],
+) -> bool:
+    """Replace pending approval artifacts with a rejection tool result."""
+    content = getattr(memory, "content", None)
+    if not isinstance(content, list):
+        return False
+    tool_call_id = str(tool_call.get("id") or "")
+    kept, changed = _filtered_memory_entries(
+        content,
+        tool_call_id=tool_call_id,
+        request_id=request_id,
+    )
+    if changed:
+        memory.content = kept
+    await memory.add(_build_rejection_msg(tool_call))
     return True
+
+
+def apply_shell_rejection_to_state(
+    state: dict[str, Any],
+    *,
+    request_id: str,
+    tool_call: dict[str, Any],
+    detail: str,
+) -> None:
+    """Replace one pending shell approval artifact in persisted memory."""
+    agent_state = state.get("agent")
+    if not isinstance(agent_state, dict):
+        return
+    memory = agent_state.get("memory")
+    if not isinstance(memory, dict):
+        return
+    content = memory.get("content")
+    if not isinstance(content, list):
+        return
+    content, changed = _filtered_memory_entries(
+        content,
+        tool_call_id=str(tool_call.get("id") or ""),
+        request_id=request_id,
+    )
+    if not changed:
+        return
+    rejection = _build_rejection_msg(tool_call, detail=detail)
+    content.append([rejection.to_dict(), []])
+    memory["content"] = content
+
+
+def apply_shell_cancellation_to_state(
+    state: dict[str, Any],
+    cancelled: list[Any],
+) -> None:
+    """Remove canceled shell approval artifacts from persisted Agent memory."""
+    for pending in cancelled:
+        extra = getattr(pending, "extra", None)
+        if not isinstance(extra, dict):
+            continue
+        if extra.get("approval_kind") != jev_approvals.APPROVAL_KIND_SHELL:
+            continue
+        tool_call = extra.get("tool_call")
+        if not isinstance(tool_call, dict):
+            continue
+        apply_shell_rejection_to_state(
+            state,
+            request_id=str(getattr(pending, "request_id", "") or ""),
+            tool_call=tool_call,
+            detail="Shell 调用审批已取消，本次调用未执行。",
+        )

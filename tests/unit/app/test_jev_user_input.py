@@ -386,9 +386,7 @@ async def test_user_input_approval_create_approve_and_deny(monkeypatch):
                 channel_meta={"chat_id": "chat-1", "msgid": "turn-x"},
             ),
         )
-        assert denied_other[2] is None or "approve" not in str(
-            denied_other[2],
-        )
+        assert denied_other == (None, False, None)
         assert (await service.get_request(request_id)).status == "pending"
 
         preflight = await runner._prepare_query_preflight(
@@ -443,6 +441,7 @@ async def test_user_input_approval_create_approve_and_deny(monkeypatch):
         )
         assert preflight2.response is not None
         assert preflight2.resume_msgs is None
+        assert preflight2.cleanup_denied_memory is False
         assert (await service2.get_request(request_id2)).status == "denied"
         assert (
             execution2.state["turn_states"]["turn-2"]["message"]["metadata"][
@@ -537,14 +536,22 @@ async def test_timed_out_pending_does_not_resume(monkeypatch):
         request_id = response.metadata["approval_action"]["requestId"]
         pending = await service.get_request(request_id)
         pending.created_at = time.time() - 100000
-        result = await runner._resolve_pending_approval(
-            "session-1",
-            f"/approve {request_id}",
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=f"/approve {request_id}",
             request=_request(msgid="turn-3"),
+            session_execution=execution,
         )
-        assert result[2] is None
-        assert result[0] is not None
+        assert preflight.resume_msgs is None
+        assert preflight.approved_tool_call is None
+        assert preflight.response is not None
+        assert preflight.cleanup_denied_memory is False
+        assert "超时" in preflight.response.metadata["jev_notice_text"]
         assert (await service.get_request(request_id)).status == "timeout"
+        turn = execution.state["turn_states"]["turn-1"]
+        assert turn["message"]["metadata"]["jev_status"] == "denied_approval"
+        assert "超时" in turn["jev"]["notice"]["text"]
 
 
 @pytest.mark.asyncio
@@ -785,3 +792,167 @@ async def test_jev_approval_cannot_be_confirmed_from_another_chat(
         assert result[2] is None
         assert result[0] is not None
         assert (await service.get_request(request_id)).status == "pending"
+
+
+def test_jev_switches_default_off_for_new_sources():
+    from swe.app.source_system_config.registry import (
+        build_default_source_system_config_payload,
+        is_jev_shell_check_enabled,
+        is_jev_user_input_check_enabled,
+    )
+
+    defaults = build_default_source_system_config_payload()
+    switches = defaults["feature_switches"]
+    assert switches["jev_user_input_check_enabled"] is False
+    assert switches["jev_shell_check_enabled"] is False
+    assert is_jev_user_input_check_enabled(None) is False
+    assert is_jev_user_input_check_enabled({}) is False
+    assert is_jev_shell_check_enabled(None) is False
+    assert is_jev_shell_check_enabled({}) is False
+    assert (
+        is_jev_user_input_check_enabled(
+            {"feature_switches": {"jev_user_input_check_enabled": True}},
+        )
+        is True
+    )
+    assert (
+        is_jev_shell_check_enabled(
+            {"feature_switches": {"jev_shell_check_enabled": True}},
+        )
+        is True
+    )
+    from swe.app.source_system_config.registry import (
+        prune_registered_default_overrides,
+    )
+    from swe.app.source_system_config.runtime import (
+        is_jev_shell_check_enabled as runtime_shell_enabled,
+        is_jev_user_input_check_enabled as runtime_input_enabled,
+    )
+
+    explicit = {
+        "feature_switches": {
+            "jev_user_input_check_enabled": True,
+            "jev_shell_check_enabled": False,
+        },
+    }
+    merged = SourceSystemConfig.model_validate(explicit).merged_with_defaults()
+    assert (
+        merged.as_dict()["feature_switches"]["jev_user_input_check_enabled"]
+        is True
+    )
+    assert (
+        merged.as_dict()["feature_switches"]["jev_shell_check_enabled"]
+        is False
+    )
+    assert prune_registered_default_overrides(explicit) == {
+        "feature_switches": {"jev_user_input_check_enabled": True},
+    }
+    with bind_source_system_config(
+        EffectiveSourceSystemConfig(
+            source_id="source-x",
+            config=SourceSystemConfig.model_validate(explicit),
+        ),
+    ):
+        assert runtime_input_enabled() is True
+        assert runtime_shell_enabled() is False
+
+
+@pytest.mark.asyncio
+async def test_timed_out_shell_approval_cleans_pending_artifacts(monkeypatch):
+    import time
+
+    from swe.security.tool_guard.models import (
+        TOOL_GUARD_DENIED_MARK,
+        ToolGuardResult,
+    )
+
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    tool_call = {
+        "id": "call-1",
+        "name": "execute_shell_command",
+        "input": {"command": "rm -rf build"},
+    }
+    pending_msg = Msg(
+        "system",
+        [
+            {
+                "type": "tool_result",
+                "id": "call-1",
+                "name": "execute_shell_command",
+                "output": {
+                    "isError": True,
+                    "error_type": "approval_required",
+                    "content": [{"type": "text", "text": "needs approval"}],
+                },
+            },
+        ],
+        "system",
+    )
+    waiting_msg = Msg(
+        "Friday",
+        "waiting",
+        "assistant",
+        metadata={
+            "approval_action": {
+                "requestId": "approval-1",
+                "toolName": "execute_shell_command",
+            },
+        },
+    )
+    state = {
+        "turn_states": {"turn-1": app_turn("turn-1", "run build")},
+        "agent": {
+            "memory": {
+                "content": [
+                    [pending_msg.to_dict(), [TOOL_GUARD_DENIED_MARK]],
+                    [waiting_msg.to_dict(), []],
+                ],
+            },
+        },
+    }
+    execution = _SessionExecution(state)
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "jev_shell",
+                "tool_call": tool_call,
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_input": "run build",
+                "current_turn_id": "turn-1",
+            },
+        )
+        waiting_msg.metadata["approval_action"][
+            "requestId"
+        ] = pending.request_id
+        state["agent"]["memory"]["content"][1][0] = waiting_msg.to_dict()
+        pending.created_at = time.time() - 100000
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=f"/approve {pending.request_id}",
+            request=_request(msgid="turn-3"),
+            session_execution=execution,
+        )
+        assert preflight.response is not None
+        assert preflight.resume_msgs is None
+        assert preflight.approved_tool_call is None
+        assert preflight.cleanup_denied_memory is False
+        assert (await service.get_request(pending.request_id)).status == (
+            "timeout"
+        )
+    entries = execution.state["agent"]["memory"]["content"]
+    assert len(entries) == 1
+    block = entries[0][0]["content"][0]
+    assert block["output"]["error_type"] == "approval_rejected"
+    assert "超时" in block["output"]["content"][0]["text"]

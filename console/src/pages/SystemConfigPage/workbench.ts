@@ -47,6 +47,8 @@ const CAPABILITIES: CapabilityDefinition[] = [
       ["feature_switches", "chat_task_progress_enabled"],
       ["feature_switches", "normal_mode_plan_interaction_tools_enabled"],
       ["feature_switches", "expert_as_main_enabled"],
+      ["feature_switches", "jev_user_input_check_enabled"],
+      ["feature_switches", "jev_shell_check_enabled"],
       ["system_prompt_injections"],
     ],
     summary: (config) => {

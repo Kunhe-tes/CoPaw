@@ -3650,31 +3650,35 @@ class AgentRunner(Runner):
         if extra.get("approval_kind") == "jev_user_input":
             from ..jev import approvals as jev_approvals
 
+            timeout_text = (
+                f"⏰ 用户输入审批超时（{int(elapsed)}s），已拒绝执行。"
+            )
             msg = jev_approvals.build_user_input_denied_msg()
             metadata = dict(getattr(msg, "metadata", None) or {})
             metadata["jev_turn_id"] = _jev_turn_id(extra)
+            metadata["jev_notice_text"] = timeout_text
             msg.metadata = metadata
             msg.content = [
-                TextBlock(
-                    type="text",
-                    text=(
-                        f"⏰ 用户输入审批超时（{int(elapsed)}s），"
-                        "已拒绝执行。"
-                    ),
-                ),
+                TextBlock(type="text", text=timeout_text),
             ]
             return msg, True, None
-        return (
-            _build_denial_response_msg(
-                pending,
-                f"⏰ Tool `{pending.tool_name}` approval "
-                f"timed out ({int(elapsed)}s) — denied.\n"
-                f"工具 `{pending.tool_name}` 审批超时"
-                f"（{int(elapsed)}s），已拒绝执行。",
-            ),
-            True,
-            None,
+        timeout_msg = _build_denial_response_msg(
+            pending,
+            f"⏰ Tool `{pending.tool_name}` approval "
+            f"timed out ({int(elapsed)}s) — denied.\n"
+            f"工具 `{pending.tool_name}` 审批超时"
+            f"（{int(elapsed)}s），已拒绝执行。",
         )
+        if extra.get("approval_kind") == "jev_shell":
+            tool_call = extra.get("tool_call")
+            timeout_meta = dict(getattr(timeout_msg, "metadata", None) or {})
+            timeout_meta["jev_shell_expired"] = True
+            timeout_meta["jev_shell_request_id"] = pending.request_id
+            timeout_meta["jev_shell_tool_call"] = (
+                tool_call if isinstance(tool_call, dict) else {}
+            )
+            timeout_msg.metadata = timeout_meta
+        return timeout_msg, True, None
 
     def _external_approval_conflict_response(
         self,
@@ -3773,6 +3777,7 @@ class AgentRunner(Runner):
             msg = jev_approvals.build_user_input_denied_msg()
             metadata = dict(getattr(msg, "metadata", None) or {})
             metadata["jev_turn_id"] = _jev_turn_id(extra)
+            metadata["jev_notice_text"] = "该用户输入未获批准，本轮已结束。"
             msg.metadata = metadata
             return msg, True, None
         if kind == jev_approvals.APPROVAL_KIND_SHELL:

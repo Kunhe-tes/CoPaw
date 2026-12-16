@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES } from "./registry";
+import { buildCapabilitySummaries } from "./workbench";
 
 describe("Jev system config switches", () => {
   it("registers two independent default-off switches", () => {
@@ -20,5 +21,18 @@ describe("Jev system config switches", () => {
       path: ["feature_switches", "jev_shell_check_enabled"],
     });
     expect(input).not.toBe(shell);
+  });
+
+  it("marks the conversation capability unsaved when a Jev switch changes", () => {
+    const summaries = buildCapabilitySummaries({
+      savedConfig: {},
+      draftConfig: {
+        feature_switches: { jev_user_input_check_enabled: true },
+      },
+      effectiveConfig: {},
+    });
+    expect(summaries.find((item) => item.id === "conversation")?.state).toBe(
+      "unsaved",
+    );
   });
 });

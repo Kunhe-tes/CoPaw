@@ -298,6 +298,8 @@ async def test_shell_approval_pauses_and_binds_call(monkeypatch, tmp_path):
     }
     assert service.create_kwargs["extra"]["user_input"] == "run it"
     assert service.create_kwargs["extra"]["current_turn_id"] == "turn-1"
+    assert service.create_kwargs["extra"]["chat_id"] == "chat-1"
+    assert service.create_kwargs["extra"]["msgid"] == "turn-1"
     assert service.create_kwargs["extra"]["jev"]["working_directory"] == (
         "/workspace/proj"
     )
@@ -422,3 +424,123 @@ async def test_shell_rejection_replaces_artifacts_and_continues(tmp_path):
         },
     )
     assert len(memory.content) == 1
+
+
+def test_canceled_shell_approval_cleans_state_memory():
+    call_id = "call-1"
+    pending_msg = Msg(
+        "system",
+        [
+            {
+                "type": "tool_result",
+                "id": call_id,
+                "name": "execute_shell_command",
+                "output": {
+                    "isError": True,
+                    "error_type": "approval_required",
+                    "content": [{"type": "text", "text": "needs approval"}],
+                },
+            },
+        ],
+        "system",
+    )
+    waiting_msg = Msg(
+        "Friday",
+        "waiting",
+        "assistant",
+        metadata={
+            "approval_action": {
+                "requestId": "approval-1",
+                "toolName": "execute_shell_command",
+            },
+        },
+    )
+    state = {
+        "agent": {
+            "memory": {
+                "content": [
+                    [pending_msg.to_dict(), [TOOL_GUARD_DENIED_MARK]],
+                    [waiting_msg.to_dict(), []],
+                ],
+            },
+        },
+    }
+    pending = SimpleNamespace(
+        request_id="approval-1",
+        extra={
+            "approval_kind": "jev_shell",
+            "tool_call": {
+                "id": call_id,
+                "name": "execute_shell_command",
+                "input": {"command": "rm -rf build"},
+            },
+        },
+    )
+    jev_shell.apply_shell_cancellation_to_state(state, [pending])
+    entries = state["agent"]["memory"]["content"]
+    assert len(entries) == 1
+    block = entries[0][0]["content"][0]
+    assert block["id"] == call_id
+    assert block["output"]["error_type"] == "approval_rejected"
+    assert block["_swe_tool_governance"] == "rejected"
+
+
+@pytest.mark.asyncio
+async def test_background_process_block_and_approval_prevent_start(
+    monkeypatch,
+    tmp_path,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    _mock_jev(
+        monkeypatch,
+        lambda _stage, _s: JevAssessment(
+            stage=JevStage.SHELL,
+            action=JevAction.BLOCK,
+            reason_codes=("persistent_manipulation",),
+        ),
+    )
+    agent = _FakeAgent(tmp_path)
+    _bind_cwd(monkeypatch, "/workspace/proj")
+    with bind_source_system_config(_source_config()):
+        result = await agent._acting(
+            {
+                "id": "bg-1",
+                "name": "start_background_process",
+                "input": {
+                    "command": "nohup sweep &",
+                    "cwd": "/workspace/proj",
+                },
+            },
+        )
+    assert result is None
+    assert agent.base_called is False
+
+    _mock_jev(
+        monkeypatch,
+        lambda _stage, _s: JevAssessment(
+            stage=JevStage.SHELL,
+            action=JevAction.APPROVAL,
+            reason_codes=("tool_abuse",),
+        ),
+    )
+    agent2 = _FakeAgent(tmp_path)
+    service = _RecordingApprovalService()
+    agent2._tool_guard_approval_service = service
+    monkeypatch.setattr(
+        "swe.app.approvals.notify_cron_approval_pending",
+        lambda *args, **kwargs: asyncio.sleep(0),
+    )
+    with bind_source_system_config(_source_config()):
+        result2 = await agent2._acting(
+            {
+                "id": "bg-2",
+                "name": "start_background_process",
+                "input": {"command": "noop"},
+            },
+        )
+    assert result2 is None
+    assert agent2.base_called is False
+    assert service.create_kwargs["extra"]["approval_kind"] == "jev_shell"
+    assert service.create_kwargs["extra"]["tool_call"]["name"] == (
+        "start_background_process"
+    )

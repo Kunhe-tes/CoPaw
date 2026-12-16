@@ -306,10 +306,12 @@ async def _stream_admitted_query(
     if denial is not None:
         yield denial, True
         return
-    if preflight.resume_msgs is not None:
-        msgs = preflight.resume_msgs
-    if preflight.resume_query is not None:
-        query = preflight.resume_query
+    resume_msgs = getattr(preflight, "resume_msgs", None)
+    if resume_msgs is not None:
+        msgs = resume_msgs
+    resume_query = getattr(preflight, "resume_query", None)
+    if resume_query is not None:
+        query = resume_query
 
     if not preflight.approval_consumed and is_command:
         trace_id = await owner._start_query_trace(request, msgs)

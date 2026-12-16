@@ -126,10 +126,13 @@ async def cancel_stale_jev_approvals(
         except Exception:
             state = None
         if isinstance(state, dict):
+            from .shell import apply_shell_cancellation_to_state
+
             jev_approvals.mark_cancelled_user_input_turn_states(
                 state,
                 cancelled,
             )
+            apply_shell_cancellation_to_state(state, cancelled)
             await session_execution.commit_state(state)
     return cancelled
 
@@ -395,6 +398,15 @@ def build_jev_agent_context_for_preflight(
     from ..source_system_config.registry import is_jev_shell_check_enabled
 
     state = _state_from_execution(session_execution)
+    if not query or _is_approval_or_denial(query):
+        meta = _channel_meta(request)
+        entries = user_messages_from_state(
+            state,
+            chat_id=str(meta.get("chat_id") or "") or None,
+        )
+        if entries:
+            query = entries[-1].get("text", "")
+            turn_id = turn_id or entries[-1].get("id")
     shell_enabled = bool(
         is_jev_shell_check_enabled(source_config) and is_jev_configured(),
     )
