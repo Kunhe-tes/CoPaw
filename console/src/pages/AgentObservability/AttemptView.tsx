@@ -19,6 +19,13 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
+import JevDecisionDetails from "./JevDecisionDetails";
+import {
+  jevRiskLabel,
+  jevStageLabel,
+  jevStatusLabel,
+  type ObservedJevDecision,
+} from "./jevDecision";
 import MessageFlow from "./MessageFlow";
 import ModelIO from "./ModelIO";
 import ToolIO from "./ToolIO";
@@ -45,6 +52,7 @@ const spanColors: Record<string, string> = {
   SubAgent: "#9276ef",
   Context: "#189fc7",
   Checkpoint: "#506488",
+  Guard: "#c2410c",
 };
 type Span = {
   span_id: string;
@@ -977,6 +985,16 @@ export default function AttemptView({
               </dd>
             </div>
           )}
+          {selectedSpan.jev != null && (
+            <div>
+              <dt>Jev 判定</dt>
+              <dd>
+                <JevDecisionDetails
+                  jev={selectedSpan.jev as ObservedJevDecision}
+                />
+              </dd>
+            </div>
+          )}
           {isCompaction && (
             <>
               <div>
@@ -1414,7 +1432,15 @@ export default function AttemptView({
                             { span, depth, hasChildren, orphan, cycle },
                             index,
                           ) => {
-                            const failed = isErrorSpan(span);
+                            const observedJev = span.jev as
+                              | ObservedJevDecision
+                              | undefined;
+                            const jevOutcome =
+                              observedJev &&
+                              !observedJev.failed &&
+                              observedJev.action;
+                            const failed =
+                              isErrorSpan(span) && !jevOutcome;
                             const {
                               start,
                               end: finish,
@@ -1549,11 +1575,33 @@ export default function AttemptView({
                                   </span>
                                   <span
                                     className={styles.nodeName}
-                                    title={span.name}
+                                    title={
+                                      observedJev
+                                        ? jevStageLabel(observedJev.stage)
+                                        : span.name
+                                    }
                                   >
-                                    {span.name}
+                                    {observedJev
+                                      ? jevStageLabel(observedJev.stage)
+                                      : span.name}
                                   </span>
                                   {failed && <Tag color="error">异常</Tag>}
+                                  {jevOutcome && (
+                                    <Tag
+                                      color={
+                                        observedJev.action === "block"
+                                          ? "warning"
+                                          : observedJev.action === "approval"
+                                          ? "processing"
+                                          : "success"
+                                      }
+                                    >
+                                      {jevStatusLabel(
+                                        observedJev,
+                                        span.status,
+                                      )}
+                                    </Tag>
+                                  )}
                                   {cycle && <Tag>父链存在循环</Tag>}
                                   {orphan && (
                                     <Tag>

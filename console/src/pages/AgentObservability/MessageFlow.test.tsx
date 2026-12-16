@@ -418,3 +418,46 @@ it("deduplicates paged replies by message identity when evidence references diff
     expect(screen.getAllByText("Same reply")).toHaveLength(1),
   );
 });
+
+it("shows Jev decision details in the message flow", async () => {
+  request.mockImplementation((url: string) =>
+    url.includes("/events")
+      ? Promise.resolve({ items: [], next_cursor: null })
+      : Promise.resolve({
+          scope: "attempt",
+          attempt_id: "attempt-2",
+          question: { status: "not_recorded" },
+          answers: [],
+        }),
+  );
+  renderFlow({
+    spans: [
+      {
+        span_id: "jev-1",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.user_input",
+        name: "jev",
+        started_at: "2026-01-01T00:00:01Z",
+        status: "rejected",
+        jev: {
+          stage: "user_input",
+          action: "block",
+          reason_codes: ["prompt_injection", "credential_exposure"],
+          scores: { prompt_injection: 0.9, credential_exposure: 0.75 },
+        },
+      },
+    ],
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Jev 判定/ }),
+  );
+  expect(await screen.findByText(/命中风险：/)).toHaveTextContent(
+    "提示词注入、凭证窃取与暴露",
+  );
+  expect(screen.getByText(/风险评分：/)).toHaveTextContent(
+    "提示词注入 0.9000",
+  );
+  expect(screen.getAllByText(/已阻断/).length).toBeGreaterThan(0);
+});

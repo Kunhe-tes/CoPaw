@@ -343,4 +343,30 @@ describe("aggregateMessageFlow", () => {
       "span:current",
     ]);
   });
+
+  it("promotes Jev Guard spans into inspectable guard steps", () => {
+    const steps = aggregateMessageFlow(
+      [
+        span({
+          span_id: "jev-1",
+          span_type: "Guard",
+          operation: "jev.user_input",
+          name: "jev",
+          status: "rejected",
+          started_at: "2026-01-01T00:00:01Z",
+          jev: {
+            stage: "user_input",
+            action: "block",
+            reason_codes: ["prompt_injection"],
+            scores: { prompt_injection: 0.9 },
+          },
+        }),
+      ],
+      [],
+    );
+    expect(steps).toHaveLength(1);
+    expect(steps[0].kind).toBe("guard");
+    expect(steps[0].primarySpan?.span_id).toBe("jev-1");
+    expect(steps[0].exceptionTargetSpanId).toBeUndefined();
+  });
 });

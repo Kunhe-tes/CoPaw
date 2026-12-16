@@ -1,4 +1,6 @@
 /** Span payload returned by the observability run span endpoints. */
+import type { ObservedJevDecision } from "./jevDecision";
+
 export type FlowSpan = {
   span_id: string;
   attempt_id: string | null;
@@ -17,6 +19,7 @@ export type FlowSpan = {
   tool_key?: string | null;
   subagent?: Record<string, unknown> | null;
   links?: FlowRelation[];
+  jev?: ObservedJevDecision | null;
   [key: string]: unknown;
 };
 
@@ -45,6 +48,7 @@ export type FlowRelation = {
 export type MessageFlowStepKind =
   | "model"
   | "tool"
+  | "guard"
   | "subagent"
   | "approval"
   | "exception";
@@ -68,6 +72,10 @@ const isRequestAttempt = (span: FlowSpan) =>
 
 const isToolExecution = (span: FlowSpan) =>
   span.span_type === "Tool" || Boolean(span.tool_key);
+
+const isJevGuard = (span: FlowSpan) =>
+  span.span_type === "Guard" &&
+  (Boolean(span.jev) || String(span.operation || "").startsWith("jev."));
 
 const isFailedSpan = (span: FlowSpan) =>
   span.has_error === true ||
@@ -238,6 +246,20 @@ export function aggregateMessageFlow(
           events: [],
           at: span.started_at,
           ...(isFailedSpan(span)
+            ? { exceptionTargetSpanId: span.span_id }
+            : {}),
+        });
+        return;
+      }
+      if (isJevGuard(span)) {
+        steps.push({
+          key: `span:${span.span_id}`,
+          kind: "guard",
+          primarySpan: span,
+          detailSpans: [],
+          events: [],
+          at: span.started_at,
+          ...(span.jev?.failed || span.status === "failed"
             ? { exceptionTargetSpanId: span.span_id }
             : {}),
         });
