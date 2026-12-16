@@ -496,6 +496,17 @@ async def issue_auth_token(
     if not state.user_info:
         raise ValueError("cron auth user_info is not configured")
 
+    resolved = await _issue_token_for_state(state)
+    await save_cron_auth_state(
+        state,
+        tenant_id=tenant_id,
+        workspace_dir=workspace_dir,
+    )
+    return resolved
+
+
+async def _issue_token_for_state(state: CronAuthState) -> ResolvedAuthToken:
+    """Issue a token and prepare the state for the caller to persist."""
     auth_token = _normalize_auth_token_payload(
         await asyncio.to_thread(get_auth_token, state.user_info),
     )
@@ -508,11 +519,6 @@ async def issue_auth_token(
     state.auth_token_expires_at = expires_at
     state.cookie_header = cookie_header
     state.last_error = None
-    await save_cron_auth_state(
-        state,
-        tenant_id=tenant_id,
-        workspace_dir=workspace_dir,
-    )
     return ResolvedAuthToken(
         token=auth_token,
         expires_at=expires_at,
