@@ -4,6 +4,7 @@ import { getUserId } from "../../utils/identity";
 import { buildAuthHeaders } from "../authHeaders";
 import { getApiUrl } from "../config";
 import { request } from "../request";
+import type { ModuleResultItem } from "./moduleStreamGenerate";
 import type {
   HtmlPreviewCustomerClickResponse,
   HtmlPreviewClickEventListResponse,
@@ -18,6 +19,7 @@ import type {
   HtmlPreviewTemplateType,
 } from "../types/htmlPreviewEvents";
 
+
 function withClickRuntimeContext(
   payload: HtmlTrackerPayloadType,
 ): HtmlTrackerPayloadType {
@@ -31,6 +33,7 @@ function withClickRuntimeContext(
   };
 }
 
+
 function withListSnapshotRuntimeContext(
   payload: HtmlPreviewListSnapshotPayload,
 ): HtmlPreviewListSnapshotPayload {
@@ -41,6 +44,7 @@ function withListSnapshotRuntimeContext(
     bbk_id: payload.bbk_id || iframeContext.bbk || null,
   };
 }
+
 
 export const htmlPreviewEventsApi = {
   recordClick: async (
@@ -90,7 +94,11 @@ export const htmlPreviewEventsApi = {
    */
   generateHtml: async (payload: {
     resultId: string;
-  }, hideLoading: (show: boolean) => void): Promise<{ needsGeneration: boolean } | null> => {
+  }, hideLoading: () => void): Promise<{
+    needsGeneration: boolean;
+    /** 待在线生成的模块清单（needRerun=true 的模块需前端调用流式接口生成） */
+    moduleResultList?: ModuleResultItem[];
+  } | null> => {
     try {
       const response = await fetch(
         getApiUrl("/cust-business/cust/generate-html"),
@@ -103,18 +111,22 @@ export const htmlPreviewEventsApi = {
           body: JSON.stringify({ resultId: payload.resultId }),
         },
       );
-      hideLoading(false);
+      hideLoading();
       if (!response.ok) {
         return null;
       }
       const result = (await response.json()) as {
-        data?: { templateId?: string | null } | null;
+        data?: {
+          templateId?: string | null;
+          moduleResultList?: ModuleResultItem[] | null;
+        } | null;
       };
       return {
         needsGeneration: Boolean(result?.data?.templateId),
+        moduleResultList: result?.data?.moduleResultList ?? undefined,
       };
     } catch (error) {
-      hideLoading(false);
+      hideLoading();
       console.warn("Failed to trigger HTML generation:", error);
       return null;
     }
@@ -211,6 +223,7 @@ export const htmlPreviewEventsApi = {
     );
   },
 };
+
 
 function buildSearchParams(params?: {
   startTime?: string | null;
