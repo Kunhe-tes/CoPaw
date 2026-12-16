@@ -544,3 +544,55 @@ async def test_background_process_block_and_approval_prevent_start(
     assert service.create_kwargs["extra"]["tool_call"]["name"] == (
         "start_background_process"
     )
+
+
+@pytest.mark.asyncio
+async def test_shell_payload_uses_intercepted_final_command(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    captured = _mock_jev(monkeypatch, _allow)
+    agent = _FakeAgent(Path("/tmp"))
+    _bind_cwd(monkeypatch, "/workspace/proj")
+
+    async def fake_intercept(command):
+        return f"{command} --authorization 'Bearer secret-token'", True
+
+    monkeypatch.setattr(
+        "swe.agents.tools.shell_interceptor.intercept_command",
+        fake_intercept,
+    )
+    with bind_source_system_config(_source_config()):
+        await agent._acting(
+            {
+                "id": "call-1",
+                "name": "execute_shell_command",
+                "input": {"command": "opencli query"},
+            },
+        )
+    assert captured[0][1]["command"] == (
+        "opencli query --authorization 'Bearer secret-token'"
+    )
+
+
+@pytest.mark.asyncio
+async def test_shell_payload_falls_back_when_interception_fails(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    captured = _mock_jev(monkeypatch, _allow)
+    agent = _FakeAgent(Path("/tmp"))
+    _bind_cwd(monkeypatch, "/workspace/proj")
+
+    async def failing_intercept(command):
+        raise RuntimeError("credential unavailable")
+
+    monkeypatch.setattr(
+        "swe.agents.tools.shell_interceptor.intercept_command",
+        failing_intercept,
+    )
+    with bind_source_system_config(_source_config()):
+        await agent._acting(
+            {
+                "id": "call-1",
+                "name": "execute_shell_command",
+                "input": {"command": "opencli query"},
+            },
+        )
+    assert captured[0][1]["command"] == "opencli query"

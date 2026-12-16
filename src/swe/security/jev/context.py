@@ -70,6 +70,43 @@ def _entry_from_message(
     }
 
 
+def _turn_user_messages_from_state(
+    state: dict[str, Any],
+    *,
+    chat_id: str | None = None,
+) -> list[dict[str, str]]:
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    turn_states = state.get("turn_states")
+    if not isinstance(turn_states, dict):
+        return entries
+    indexed = list(enumerate(turn_states.items()))
+    indexed.sort(key=lambda item: _turn_order(item[0], item[1][1]))
+    for _, (turn_id, turn) in indexed:
+        if not isinstance(turn, dict):
+            continue
+        stored_chat_id = turn.get("chat_id")
+        if (
+            chat_id
+            and isinstance(stored_chat_id, str)
+            and stored_chat_id
+            and stored_chat_id != chat_id
+        ):
+            continue
+        entry = _entry_from_message(
+            turn.get("message"),
+            fallback_id=str(turn_id),
+        )
+        if entry is None:
+            continue
+        key = entry["id"] or f"turn-{len(entries)}"
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append(entry)
+    return entries
+
+
 def user_messages_from_state(
     state: Any,
     *,
@@ -78,42 +115,21 @@ def user_messages_from_state(
     """Extract chronological user messages from durable session state."""
     if not isinstance(state, dict):
         return []
-    entries: list[dict[str, str]] = []
-    seen: set[str] = set()
-    turn_states = state.get("turn_states")
-    if isinstance(turn_states, dict):
-        indexed = list(enumerate(turn_states.items()))
-        indexed.sort(
-            key=lambda item: _turn_order(item[0], item[1][1]),
-        )
-        for _, (turn_id, turn) in indexed:
-            if not isinstance(turn, dict):
-                continue
-            stored_chat_id = turn.get("chat_id")
-            if (
-                chat_id
-                and isinstance(stored_chat_id, str)
-                and stored_chat_id
-                and stored_chat_id != chat_id
-            ):
-                continue
-            entry = _entry_from_message(
-                turn.get("message"),
-                fallback_id=str(turn_id),
-            )
-            if entry is None:
-                continue
-            key = entry["id"] or f"turn-{len(entries)}"
-            if key in seen:
-                continue
-            seen.add(key)
-            entries.append(entry)
-    if entries:
-        return entries
-
+    turn_entries = _turn_user_messages_from_state(state, chat_id=chat_id)
     memory = state.get("agent", {}).get("memory", {})
     content = memory.get("content") if isinstance(memory, dict) else None
-    return _entries_from_memory_content(content)
+    memory_entries = _entries_from_memory_content(content)
+    if not turn_entries:
+        return memory_entries
+    if not memory_entries:
+        return turn_entries
+    turn_ids = {entry["id"] for entry in turn_entries if entry.get("id")}
+    older = [
+        entry
+        for entry in memory_entries
+        if not entry.get("id") or entry["id"] not in turn_ids
+    ]
+    return older + turn_entries
 
 
 def _entries_from_memory_content(content: Any) -> list[dict[str, str]]:
@@ -146,10 +162,9 @@ def recent_user_texts(
     filtered = [
         entry
         for entry in entries
-        if (not exclude_id or entry.get("id") != exclude_id)
-        and entry.get("text")
+        if not exclude_id or entry.get("id") != exclude_id
     ]
-    return [entry["text"] for entry in filtered[-limit:]]
+    return [entry.get("text", "") for entry in filtered[-limit:]]
 
 
 def previous_user_texts(
@@ -170,9 +185,8 @@ def previous_user_texts(
 def memory_user_texts(memory_content: Any) -> list[str]:
     """Return chronological user texts from an agent memory content list."""
     return [
-        entry["text"]
+        entry.get("text", "")
         for entry in _entries_from_memory_content(memory_content)
-        if entry.get("text")
     ]
 
 

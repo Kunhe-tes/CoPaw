@@ -80,7 +80,7 @@ def should_check_user_input(
     """Return whether this query should be evaluated by Jev."""
     if not query or not query.strip():
         return False
-    if _is_command(query) or _is_approval_or_denial(query):
+    if _is_command(query):
         return False
     if getattr(request, "execution_origin", None) == "scheduled":
         return False
@@ -102,6 +102,31 @@ def should_check_user_input(
     return is_jev_user_input_check_enabled(source_config)
 
 
+async def _query_consumes_pending_approval(
+    request: Any,
+    query: str,
+) -> bool:
+    from ..approvals import get_approval_service
+    from ..runner.runner import _approval_request_id, _denial_request_id
+
+    normalized = query.strip().lower()
+    request_id = _approval_request_id(normalized) or _denial_request_id(
+        normalized,
+    )
+    session_id = str(getattr(request, "session_id", "") or "")
+    raw_user_id = getattr(request, "user_id", None)
+    user_id = None if raw_user_id is None else str(raw_user_id)
+    service = get_approval_service()
+    if request_id:
+        record = await service.get_request(request_id, user_id=user_id)
+        return record is not None and record.session_id == session_id
+    pending = await service.get_pending_by_session(
+        session_id,
+        user_id=user_id,
+    )
+    return pending is not None
+
+
 async def cancel_stale_jev_approvals(
     request: Any,
     query: str | None,
@@ -109,7 +134,12 @@ async def cancel_stale_jev_approvals(
     session_execution: Any = None,
 ) -> list[Any]:
     """Cancel Jev approvals when the same chat starts a new turn."""
-    if not query or _is_approval_or_denial(query):
+    if not query:
+        return []
+    if _is_approval_or_denial(query) and (
+        _is_command(query)
+        or await _query_consumes_pending_approval(request, query)
+    ):
         return []
     chat_id = str(_channel_meta(request).get("chat_id") or "")
     if not chat_id:
@@ -359,6 +389,9 @@ async def _create_user_input_pending(
         assessment,
         tool_name="用户输入检查",
     )
+    from ...observability.runner_lifecycle import approval_context_carrier
+
+    carrier = approval_context_carrier()
     extra = {
         **jev_approvals.request_identity_extra(
             request,
@@ -378,6 +411,8 @@ async def _create_user_input_pending(
             "scores": dict(assessment.scores),
         },
     }
+    if carrier is not None:
+        extra["agent_observability_context"] = carrier
     session_id = str(getattr(request, "session_id", "") or "")
     user_id = str(getattr(request, "user_id", "") or "")
     return await service.create_pending(

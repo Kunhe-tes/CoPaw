@@ -2013,14 +2013,7 @@ class ToolGuardMixin:
         hook_metadata = self._take_pre_tool_hook_metadata(
             str(tool_call.get("id") or ""),
         )
-        if hook_metadata is not None and hook_metadata.get("failed") is True:
-            # 失败放行的 Hook handler 没有短路工具，但仍需记录自身故障。
-            self._observe_guard_decision(
-                tool_call,
-                "failed",
-                reason_code="hook_failure",
-                hook=hook_metadata,
-            )
+        self._observe_failed_pre_tool_hook(tool_call, hook_metadata)
         if await self._acting_policy_denial(
             tool_call,
             tool_name,
@@ -2105,6 +2098,21 @@ class ToolGuardMixin:
             tool_name,
             tool_input,
             span_id,
+        )
+
+    def _observe_failed_pre_tool_hook(
+        self,
+        tool_call: dict[str, Any],
+        hook_metadata: dict[str, Any] | None,
+    ) -> None:
+        if hook_metadata is None or hook_metadata.get("failed") is not True:
+            return
+        # 失败放行的 Hook handler 没有短路工具，但仍需记录自身故障。
+        self._observe_guard_decision(
+            tool_call,
+            "failed",
+            reason_code="hook_failure",
+            hook=hook_metadata,
         )
 
     def _consume_jev_shell_replay(

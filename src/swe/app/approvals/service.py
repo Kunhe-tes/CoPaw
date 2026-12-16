@@ -767,7 +767,11 @@ class ApprovalService:
                 status=pending.status,
                 details={"chat_id": chat_id, "reason": "new_turn"},
             )
-            self._record_terminal_approval(pending, decision="superseded")
+            self._record_terminal_approval(
+                pending,
+                decision="superseded",
+                finish_run=True,
+            )
         return superseded
 
     async def consume_approval(

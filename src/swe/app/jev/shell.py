@@ -122,9 +122,7 @@ def build_shell_state(
             previous = texts[:-1][-2:]
     if not isinstance(previous, list):
         previous = []
-    previous_texts = [
-        text for text in previous if isinstance(text, str) and text
-    ][-2:]
+    previous_texts = [text for text in previous if isinstance(text, str)][-2:]
     return {
         "trusted_context": dict(_TRUSTED_CONTEXT),
         "conversation_history": build_conversation_history(previous_texts),
@@ -132,6 +130,16 @@ def build_shell_state(
         "command": command,
         "working_directory": working_directory,
     }
+
+
+async def _intercept_shell_command(command: str) -> str:
+    try:
+        from ...agents.tools.shell_interceptor import intercept_command
+
+        intercepted, _changed = await intercept_command(command)
+        return intercepted or command
+    except Exception:
+        return command
 
 
 async def evaluate_shell(
@@ -152,6 +160,7 @@ async def evaluate_shell(
     if invocation is None:
         return None
     command, working_directory = invocation
+    command = await _intercept_shell_command(command)
     state = build_shell_state(
         request_context,
         memory_content=memory_content,
