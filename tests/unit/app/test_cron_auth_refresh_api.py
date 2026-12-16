@@ -59,9 +59,9 @@ class SweepDatabase(FakeDatabase):
             for key, row in self.rows.items()
             if (after is None or key > after)
             and (
-                not row["auth_token"]
-                or row["auth_token_expires_at"] is None
-                or row["auth_token_expires_at"] <= expires_before
+                row["auth_token"]
+                and row["auth_token_expires_at"] is not None
+                and row["auth_token_expires_at"] <= expires_before
             )
         )
         rows = [{"storage_scope_id": key} for key in keys[:limit]]
@@ -135,7 +135,7 @@ async def test_single_request_scans_keys_then_reads_latest_row(
     repository = CronAuthRepository(db)
     monkeypatch.setattr(auth_refresh_api, "_PAGE_SIZE", 3)
 
-    for key in ("e", "c", "A", "d", "b", "f", "g", "h"):
+    for key in ("e", "c", "A", "d", "b", "f", "g", "h", "i"):
         expires = (
             datetime.now(timezone.utc) - timedelta(hours=1)
             if key == "f"
@@ -145,6 +145,11 @@ async def test_single_request_scans_keys_then_reads_latest_row(
             user_info={"key": key} if key not in {"g"} else {},
             user_info_expires_at=expires,
         )
+        if key not in {"h", "i"}:
+            state.auth_token = "old-token"
+            state.auth_token_expires_at = datetime.now(
+                timezone.utc,
+            ) + timedelta(minutes=30)
         if key == "h":
             state.auth_token = "still-valid"
             state.auth_token_expires_at = datetime.now(
@@ -221,7 +226,10 @@ async def test_single_request_scans_keys_then_reads_latest_row(
     ]
     assert len(page_queries) == 3
     assert all(
-        "auth_token_expires_at` <= %s" in sql for sql, _ in page_queries
+        "`auth_token` IS NOT NULL AND `auth_token` <> '' "
+        "AND `auth_token_expires_at` IS NOT NULL "
+        "AND `auth_token_expires_at` <= %s" in sql
+        for sql, _ in page_queries
     )
     assert [params[-1] for _, params in page_queries] == [3, 3, 3]
     assert issued == ["A", "b", "d", "e"]
@@ -346,9 +354,14 @@ async def test_shutdown_waits_for_active_issuer_before_closing_db(
 
     db = app.state.db_connection = SweepDatabase()
     db.resume_scan.set()
+    state = auth_state.CronAuthState(user_info={"key": "a"})
+    state.auth_token = "old-token"
+    state.auth_token_expires_at = datetime.now(timezone.utc) + timedelta(
+        minutes=30,
+    )
     await CronAuthRepository(db).upsert(
         "a",
-        auth_state.CronAuthState(user_info={"key": "a"}),
+        state,
     )
 
     def issue(user_info):
@@ -390,5 +403,5 @@ async def test_shutdown_waits_for_active_issuer_before_closing_db(
         release_issuer.set()
         if shutdown is not None:
             await asyncio.wait_for(shutdown, timeout=2)
-    assert db.rows[b"a"]["auth_token"] is None
+    assert db.rows[b"a"]["auth_token"] == "old-token"
     assert any("outcome=cancelled" in message for message in log_messages)
