@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_USER_INFO_TTL = timedelta(days=7)
 DEFAULT_AUTH_TOKEN_TTL = timedelta(hours=2)
 USER_INFO_REFRESH_MARGIN = timedelta(days=5)
-AUTH_TOKEN_REUSE_MIN_REMAINING = timedelta(minutes=30)
+AUTH_TOKEN_REUSE_MIN_REMAINING = timedelta(minutes=10)
 ACCESS_TOKEN_COOKIE_NAME = "com.cmb.dw.rtl.sso.token"
 IDENTITY_ENV_COOKIE_NAMES = {
     "bbkOrgId": ("com.cmb.dw.rtl.sso.vbbk", "vbbk"),

@@ -207,6 +207,32 @@ class CronAuthRepository:
         )
         return [bytes(row["storage_scope_id"]) for row in rows]
 
+    async def list_refresh_scope_ids(
+        self,
+        after_scope_id: bytes | None,
+        limit: int,
+        expires_before: datetime,
+    ) -> list[bytes]:
+        """Select only tokens missing expiry or expiring before a UTC cutoff."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        where = (
+            " WHERE (`auth_token` IS NULL OR `auth_token` = '' "
+            "OR `auth_token_expires_at` IS NULL "
+            "OR `auth_token_expires_at` <= %s)"
+        )
+        params: tuple = (expires_before, limit)
+        if after_scope_id is not None:
+            where += " AND `storage_scope_id` > %s"
+            params = (expires_before, after_scope_id, limit)
+        rows = await self._query(
+            "fetch_all",
+            f"SELECT `storage_scope_id` FROM `{TABLE_NAME}`{where} "
+            "ORDER BY `storage_scope_id` LIMIT %s",
+            params,
+        )
+        return [bytes(row["storage_scope_id"]) for row in rows]
+
     async def list_rows(
         self,
         after_scope_id: str | None,
