@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS swe_cron_job_states (
   PRIMARY KEY (tenant_id, source_id, agent_id, job_id),
   KEY idx_managed_state_ordinary_binding (ordinary_external_job_id),
   KEY idx_managed_state_batch_binding (batch_external_job_id),
-  KEY idx_managed_state_worker_ratio (source_id, batch_worker_ratio)
+  KEY idx_managed_state_worker_ratio (source_id, batch_worker_ratio),
+  KEY idx_managed_state_auto_pause (pause_reason, management_status, auto_paused_at, job_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
 COMMENT='定时任务管理及运行状态表，管理与执行分字段写入';
 
@@ -310,6 +311,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_managed_trigger_receipts (
   KEY idx_managed_trigger_job (tenant_id, source_id, agent_id, job_id, logical_fire_at),
   KEY idx_managed_trigger_batch (batch_id),
   KEY idx_managed_trigger_received (source_id, kind, status, created_at, batch_id),
+  KEY idx_managed_trigger_paused (source_id, kind, status, batch_paused, batch_id),
   KEY idx_managed_receipt_origin (source_id, origin, logical_fire_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
 COMMENT='Scheduler新版普通批入口的持久触发回执表';
