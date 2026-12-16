@@ -11,7 +11,6 @@ from ..managed.capacity import ManagedCapacityGate
 from ..scheduling_service import get_cron_scheduling_service
 from .dispatcher import ReportPoolDispatcher
 from .external_client import ReportPoolExternalClient
-from .retry import enqueue_due_auto_retries
 
 logger = logging.getLogger(__name__)
 MAINTENANCE_INTERVAL_SECONDS = 2
@@ -68,9 +67,8 @@ class ReportPoolWorker:
     async def _maintain_queue(self):
         try:
             await self.dispatcher.recover_stale_claims()
-            await enqueue_due_auto_retries(self.db)
         except Exception:
-            logger.exception("报告池自动重试扫描失败")
+            logger.exception("报告池过期领取恢复失败")
 
     async def _submit_due(self, stop_event, deliveries):
         rows = await self.db.fetch_all(

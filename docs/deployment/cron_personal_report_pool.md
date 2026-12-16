@@ -2,11 +2,13 @@
 
 Scheduler 按渠道共享并发额度。同一渠道先派发等级高的任务，同等级按入队时间和任务记录 ID 升序领取。在同一数据库事务内按可用额度批量领取并预占容量，提交后并发调用外部报告生成接口。派发中和执行中的任务都占用额度，派发失败或 Monitor 回填终态后释放额度。
 
-领取到任务后继续下一轮扫描。整轮未领取到任务时等待 1 秒再扫描。过期领取恢复和自动重试扫描仍每 2 秒检查一次。领取扫描日志 `report_pool_dispatch_scan` 区分 `result=lease_unavailable|capacity_full|no_due|claimed`；`capacity_full` 表示有到期排队但剩余额度为 0，`no_due` 表示无到期排队，`claimed` 附带 `available/claimed` 数量，不改变任务等级优先级、渠道并发上限与既有等待策略。
+领取到任务后继续下一轮扫描。整轮未领取到任务时等待 1 秒再扫描。每 2 秒检查一次过期领取。领取扫描日志 `report_pool_dispatch_scan` 区分 `result=lease_unavailable|capacity_full|no_due|claimed`。`capacity_full` 表示有到期排队但剩余额度为 0，`no_due` 表示无到期排队，`claimed` 附带 `available/claimed` 数量。
 
 自动重试只处理符合条件的 Prompt 类子任务失败，且受理结果未知的记录不参与自动重试。每个运行轮次最多自动重试 2 次（轮次内 `retry_kind IN ('auto','rerun')` 的行最多 3 行，含首行）；轮次起点取「谱系内最后一个 `rerun` 行 ID」与「最新 enqueue 的首行 ID」的较大值。手动重试不占自动重试额度，重跑（`rerun`）或外部再次入队开启新一轮。所有重试/重跑行的 `attempt` 取谱系最大 `attempt + 1`；自动/手动重试沿用最新行的 `enqueue_id` 与身份字段，重跑行沿用最新行的 `enqueue_id`、`enqueue_time`、`job_level`、`factory_trace_id`、`bbk`、`cust_name` 等字段。
 
-手动重试支持所有失败类型，派发结果未知时需先核实原任务状态，再单条确认重试（`confirmedReportTaskId`）；`/retry`、`/retry-batch` 保持既有入参与响应并兼容，批量重试目标按完整谱系身份去重。
+Monitor 结算符合条件的失败时，在同一事务追加 `queued` 记录并把 `not_before_at` 设为失败后 5 分钟。Monitor 的数据库账号需要对 `swe_cron_report_pool_tasks` 有 `INSERT` 权限。Scheduler 到期后通过常规领取派发。升级前已结算的失败记录不补建自动重试任务。
+
+同一谱系存在排队或执行中的尝试时，禁止手动重试，包含等待到期的自动重试。其他符合条件的失败可手动重试，派发结果未知时需先核实原任务状态，再单条确认重试（`confirmedReportTaskId`）。批量重试目标按完整谱系身份去重。
 
 ## 看板管理操作
 
