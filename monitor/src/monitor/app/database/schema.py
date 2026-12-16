@@ -199,6 +199,10 @@ CREATE TABLE IF NOT EXISTS swe_cron_executions (
     INDEX idx_actual_time (actual_time),
     INDEX idx_trace_id (trace_id),
     INDEX idx_notification_scan (notification_status, notification_due_at),
+    INDEX idx_notification_claim_due (
+        notification_status, status, async_status, need_notification,
+        notification_due_at
+    ),
     INDEX idx_notification_lock (notification_lock_owner, notification_locked_at),
     INDEX idx_execution_read (is_read, read_at),
     INDEX idx_cron_execution_dispatch (
