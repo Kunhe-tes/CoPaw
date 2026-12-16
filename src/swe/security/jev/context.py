@@ -1,0 +1,179 @@
+# -*- coding: utf-8 -*-
+"""Conversation-history extraction for Jev requests.
+
+History windows only include user messages. Messages marked as blocked or
+denied remain in the conversation state and therefore remain in the window.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Iterable
+
+
+def _content_text(content: Any) -> str:
+    """Extract user-visible text without trimming the original content."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+            continue
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "text":
+            value = block.get("text")
+            if isinstance(value, str) and value:
+                parts.append(value)
+    return "\n".join(parts)
+
+
+def message_text(message: Any) -> str:
+    """Return the raw text of an agentscope Msg or message dict."""
+    if message is None:
+        return ""
+    if isinstance(message, dict):
+        return _content_text(message.get("content"))
+    get_text = getattr(message, "get_text_content", None)
+    if callable(get_text):
+        text = get_text()
+        if isinstance(text, str):
+            return text
+    return _content_text(getattr(message, "content", ""))
+
+
+def _turn_order(index: int, turn: Any) -> tuple[int, int]:
+    order = turn.get("admission_order")
+    if isinstance(order, int) and not isinstance(order, bool):
+        return (order, index)
+    return (index, index)
+
+
+def _entry_from_message(
+    message: Any,
+    *,
+    fallback_id: str = "",
+) -> dict[str, str] | None:
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return None
+    text = _content_text(message.get("content"))
+    message_id = str(message.get("id") or fallback_id or "")
+    if not text and not message_id:
+        return None
+    timestamp = message.get("timestamp")
+    return {
+        "id": message_id,
+        "text": text,
+        "timestamp": str(timestamp) if timestamp else "",
+    }
+
+
+def user_messages_from_state(
+    state: Any,
+    *,
+    chat_id: str | None = None,
+) -> list[dict[str, str]]:
+    """Extract chronological user messages from durable session state."""
+    if not isinstance(state, dict):
+        return []
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    turn_states = state.get("turn_states")
+    if isinstance(turn_states, dict):
+        indexed = list(enumerate(turn_states.items()))
+        indexed.sort(key=lambda item: _turn_order(item[0], item[1]))
+        for _, (turn_id, turn) in indexed:
+            if not isinstance(turn, dict):
+                continue
+            stored_chat_id = turn.get("chat_id")
+            if (
+                chat_id
+                and isinstance(stored_chat_id, str)
+                and stored_chat_id
+                and stored_chat_id != chat_id
+            ):
+                continue
+            entry = _entry_from_message(
+                turn.get("message"),
+                fallback_id=str(turn_id),
+            )
+            if entry is None:
+                continue
+            key = entry["id"] or f"turn-{len(entries)}"
+            if key in seen:
+                continue
+            seen.add(key)
+            entries.append(entry)
+    if entries:
+        return entries
+
+    memory = state.get("agent", {}).get("memory", {})
+    content = memory.get("content") if isinstance(memory, dict) else None
+    return _entries_from_memory_content(content)
+
+
+def _entries_from_memory_content(content: Any) -> list[dict[str, str]]:
+    if not isinstance(content, (list, tuple)):
+        return []
+    entries: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in content:
+        message = item[0] if isinstance(item, (list, tuple)) and item else item
+        entry = _entry_from_message(message)
+        if entry is None:
+            continue
+        key = entry["id"] or f"memory-{len(entries)}"
+        if key in seen:
+            continue
+        seen.add(key)
+        entries.append(entry)
+    return entries
+
+
+def recent_user_texts(
+    entries: Iterable[dict[str, str]],
+    *,
+    exclude_id: str | None = None,
+    limit: int = 3,
+) -> list[str]:
+    """Return the last *limit* non-empty user messages, chronological."""
+    if limit <= 0:
+        return []
+    filtered = [
+        entry
+        for entry in entries
+        if (not exclude_id or entry.get("id") != exclude_id)
+        and entry.get("text")
+    ]
+    return [entry["text"] for entry in filtered[-limit:]]
+
+
+def previous_user_texts(
+    state: Any,
+    *,
+    chat_id: str | None,
+    exclude_id: str | None,
+    limit: int,
+) -> list[str]:
+    """Read previous user messages from session state."""
+    return recent_user_texts(
+        user_messages_from_state(state, chat_id=chat_id),
+        exclude_id=exclude_id,
+        limit=limit,
+    )
+
+
+def memory_user_texts(memory_content: Any) -> list[str]:
+    """Return chronological user texts from an agent memory content list."""
+    return [
+        entry["text"]
+        for entry in _entries_from_memory_content(memory_content)
+        if entry.get("text")
+    ]
+
+
+def build_conversation_history(texts: Iterable[str]) -> list[dict[str, str]]:
+    """Build the Jev conversation_history payload from user texts."""
+    return [{"role": "user", "content": text} for text in texts]

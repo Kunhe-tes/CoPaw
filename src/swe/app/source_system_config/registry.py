@@ -81,6 +81,18 @@ EXPERT_AS_MAIN_ENABLED_SWITCH = SourceSystemConfigSwitch(
     default_value=False,
     value_type="bool",
 )
+JEV_USER_INPUT_CHECK_ENABLED_SWITCH = SourceSystemConfigSwitch(
+    key="feature_switches.jev_user_input_check_enabled",
+    path=("feature_switches", "jev_user_input_check_enabled"),
+    default_value=False,
+    value_type="bool",
+)
+JEV_SHELL_CHECK_ENABLED_SWITCH = SourceSystemConfigSwitch(
+    key="feature_switches.jev_shell_check_enabled",
+    path=("feature_switches", "jev_shell_check_enabled"),
+    default_value=False,
+    value_type="bool",
+)
 
 TOOL_RESULT_COMPACT_ENABLED_SETTING = SourceSystemConfigSetting(
     key="tool_result_compact.enabled",
@@ -331,6 +343,8 @@ CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES: tuple[SourceSystemConfigSwitch, ...] = (
     NORMAL_MODE_PLAN_INTERACTION_TOOLS_ENABLED_SWITCH,
     SUBAGENT_EXPERT_DISCOVERY_ENABLED_SWITCH,
     EXPERT_AS_MAIN_ENABLED_SWITCH,
+    JEV_USER_INPUT_CHECK_ENABLED_SWITCH,
+    JEV_SHELL_CHECK_ENABLED_SWITCH,
     DATABASE_ACCESS_GUARD_ENABLED_SWITCH,
 )
 CURRENT_SOURCE_SYSTEM_CONFIG_SETTINGS: tuple[
@@ -343,6 +357,8 @@ CURRENT_SOURCE_SYSTEM_CONFIG_SETTINGS: tuple[
     NORMAL_MODE_PLAN_INTERACTION_TOOLS_ENABLED_SWITCH,
     SUBAGENT_EXPERT_DISCOVERY_ENABLED_SWITCH,
     EXPERT_AS_MAIN_ENABLED_SWITCH,
+    JEV_USER_INPUT_CHECK_ENABLED_SWITCH,
+    JEV_SHELL_CHECK_ENABLED_SWITCH,
     DATABASE_ACCESS_GUARD_ENABLED_SWITCH,
     TOOL_RESULT_COMPACT_ENABLED_SETTING,
     TOOL_RESULT_COMPACT_RECENT_N_SETTING,
@@ -541,6 +557,38 @@ def is_expert_as_main_enabled(config: Any | None) -> bool:
         value,
         default=False,
         strict=False,
+    )
+
+
+def _is_registered_switch_enabled(
+    config: Any | None,
+    setting: SourceSystemConfigSwitch,
+) -> bool:
+    """Read one registered boolean switch, defaulting to disabled."""
+    value = _get_nested_value(_normalize_config_payload(config), setting.path)
+    if value is _MISSING:
+        return bool(setting.default_value)
+    return _coerce_registered_boolean_value(
+        setting.key,
+        value,
+        default=bool(setting.default_value),
+        strict=False,
+    )
+
+
+def is_jev_user_input_check_enabled(config: Any | None) -> bool:
+    """Read the Jev user-input check switch, defaulting to disabled."""
+    return _is_registered_switch_enabled(
+        config,
+        JEV_USER_INPUT_CHECK_ENABLED_SWITCH,
+    )
+
+
+def is_jev_shell_check_enabled(config: Any | None) -> bool:
+    """Read the Jev shell-check switch, defaulting to disabled."""
+    return _is_registered_switch_enabled(
+        config,
+        JEV_SHELL_CHECK_ENABLED_SWITCH,
     )
 
 
