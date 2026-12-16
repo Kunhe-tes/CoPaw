@@ -956,3 +956,64 @@ async def test_timed_out_shell_approval_cleans_pending_artifacts(monkeypatch):
     block = entries[0][0]["content"][0]
     assert block["output"]["error_type"] == "approval_rejected"
     assert "超时" in block["output"]["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_shell_approval_cannot_be_confirmed_from_another_chat(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    from swe.security.tool_guard.models import ToolGuardResult
+
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "jev_shell",
+                "tool_call": {
+                    "id": "call-1",
+                    "name": "execute_shell_command",
+                    "input": {"command": "echo hi"},
+                },
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_input": "run it",
+                "current_turn_id": "turn-1",
+            },
+        )
+        state = {"turn_states": {"turn-1": app_turn("turn-1", "run it")}}
+        execution = _SessionExecution(state)
+        cross = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=f"/approve {pending.request_id}",
+            request=_request(msgid="turn-approve", chat_id="chat-2"),
+            session_execution=execution,
+        )
+        assert cross.approved_tool_call is None
+        assert cross.resume_msgs is None
+        assert cross.response is not None
+        assert (await service.get_request(pending.request_id)).status == (
+            "pending"
+        )
+        own = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=f"/approve {pending.request_id}",
+            request=_request(msgid="turn-approve", chat_id="chat-1"),
+            session_execution=execution,
+        )
+        assert own.approved_tool_call is not None
+        assert (
+            own.approved_tool_call["_approval_replay"]["approval_kind"]
+            == "jev_shell"
+        )
