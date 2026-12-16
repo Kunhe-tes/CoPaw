@@ -283,7 +283,7 @@ async def test_feedback_waits_for_async_and_counts_observed_completion_once(
 
 
 @pytest.mark.asyncio
-async def test_managed_only_scopes_are_visible_but_legacy_protocol_is_not(
+async def test_worker_scopes_require_scheduler_job_without_protocol_marker(
     execution_setup,
 ):
     from scheduler.app.services.cron.managed.feedback import (
@@ -306,7 +306,16 @@ async def test_managed_only_scopes_are_visible_but_legacy_protocol_is_not(
         "UPDATE swe_cron_execution_runs SET dispatch_meta_json='{}' WHERE execution_id=%s",
         (row["execution_id"],),
     )
-    assert await feedback.scopes(now_utc=utc_now()) == []
+    now = utc_now()
+    assert await feedback.scopes(now_utc=now) == scopes
+    assert await feedback.scopes(now_utc=now, source_ids=["bank"]) == scopes
+    assert await feedback.scopes(now_utc=now, source_ids=["another"]) == []
+    await db.execute("UPDATE swe_cron_jobs_v2 SET management_owner='legacy'")
+    assert await feedback.scopes(now_utc=now) == []
+    await db.execute(
+        "UPDATE swe_cron_jobs_v2 SET management_owner='scheduler', agent_id='different-agent'",
+    )
+    assert await feedback.scopes(now_utc=now) == []
 
 
 @pytest.mark.asyncio

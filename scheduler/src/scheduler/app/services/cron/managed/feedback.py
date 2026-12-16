@@ -6,11 +6,7 @@ from datetime import timedelta, timezone
 from .executions import RUN_TABLE
 from .operations import IDENTITY_FIELDS
 from .settlement import ExecutionSettlement, WORKER_RUN
-from .run_accounting import (
-    RUN_NOT_IN_PAUSED_BATCH_SQL,
-    occupied_run_sql,
-    text_run_sql,
-)
+from .run_accounting import occupied_run_sql, text_run_sql
 from .failure_policy import worker_history_join_sql, worker_model_failure_sql
 
 METRICS = (
@@ -26,7 +22,21 @@ DUE_RUN_SQL = (
     "(r.status IN ('queued','dispatch_failed') "
     "AND (r.not_before_at IS NULL OR r.not_before_at<=%s))"
 )
-PENDING_RUN_SQL = f"({DUE_RUN_SQL} AND {RUN_NOT_IN_PAUSED_BATCH_SQL})"
+POOL_RUN_SQL = (
+    f"r.kind NOT IN ('ordinary','manual') AND NOT ({text_run_sql('r')})"
+)
+
+
+def _paused_executions_cte(source_filter):
+    return (
+        "WITH paused_executions AS ("
+        "SELECT DISTINCT pm.source_id,pm.current_execution_id AS execution_id "
+        "FROM swe_cron_managed_trigger_receipts p "
+        "JOIN swe_cron_managed_batch_members pm "
+        "ON pm.batch_id=p.batch_id AND pm.source_id=p.source_id "
+        "WHERE p.kind='batch' AND p.status='accepted' AND p.batch_paused=1"
+        f"{source_filter}) "
+    )
 
 
 def _utc_text(value):
@@ -63,37 +73,28 @@ class ManagedCapacityFeedback:
         return await self.settlement.tick()
 
     async def scopes(self, *, now_utc, source_ids=None):
-        joins = " AND ".join(
-            f"r.{name}=d.{name} COLLATE utf8mb4_bin"
-            for name in IDENTITY_FIELDS
-        )
-        source_sql, params = "", [_utc_text(now_utc)]
-        if source_ids:
-            source_sql = (
-                " AND r.source_id IN ("
-                + ",".join("%s" for _ in source_ids)
-                + ")"
-            )
-            params.extend(source_ids)
+        joins = " AND ".join(f"r.{name}=d.{name}" for name in IDENTITY_FIELDS)
+        source_params = tuple(source_ids or ())
+        placeholders = ",".join("%s" for _ in source_params)
+        source_filter = f"source_id IN ({placeholders})"
+        paused_source = f" AND p.{source_filter}" if source_params else ""
+        run_source = f" AND r.{source_filter}" if source_params else ""
         model_scopes = await self.db.fetch_all(
-            "SELECT DISTINCT r.source_id,r.provider_id,r.model_id "
+            _paused_executions_cte(paused_source)
+            + "SELECT DISTINCT r.source_id,r.provider_id,r.model_id "
             f"FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {joins} "
-            f"WHERE d.management_owner='scheduler' AND {WORKER_RUN} "
-            f"AND ({PENDING_RUN_SQL} OR {occupied_run_sql('r')}) "
-            + source_sql
+            "LEFT JOIN paused_executions paused "
+            "ON paused.execution_id=r.execution_id AND paused.source_id=r.source_id "
+            f"WHERE d.management_owner='scheduler' AND {POOL_RUN_SQL} "
+            f"AND (({DUE_RUN_SQL} AND paused.execution_id IS NULL) "
+            f"OR {occupied_run_sql('r')})"
+            + run_source
             + " ORDER BY r.source_id,r.provider_id,r.model_id",
-            params,
+            (*source_params, _utc_text(now_utc), *source_params),
         )
         if not self.report_pool_enabled:
             return model_scopes
-        source_clause, source_params = "", ()
-        if source_ids:
-            source_clause = (
-                " AND source_id IN ("
-                + ",".join("%s" for _ in source_ids)
-                + ")"
-            )
-            source_params = tuple(source_ids)
+        source_clause = f" AND {source_filter}" if source_params else ""
         report_scopes = await self.db.fetch_all(
             "SELECT DISTINCT source_id,'report_pool' AS provider_id,"
             "'default' AS model_id FROM swe_cron_report_pool_tasks "
@@ -130,14 +131,8 @@ class ManagedCapacityFeedback:
         start, now = _utc_text(since), _utc_text(now_utc)
         paused_source_filter = " AND p.source_id=%s" if params else ""
         state = await self.db.fetch_one(
-            "WITH paused_executions AS ("
-            "SELECT DISTINCT pm.source_id,pm.current_execution_id AS execution_id "
-            "FROM swe_cron_managed_trigger_receipts p "
-            "JOIN swe_cron_managed_batch_members pm "
-            "ON pm.batch_id=p.batch_id AND pm.source_id=p.source_id "
-            "WHERE p.kind='batch' AND p.status='accepted' AND p.batch_paused=1"
-            f"{paused_source_filter}) "
-            f"SELECT SUM(CASE WHEN {DUE_RUN_SQL} AND paused.execution_id IS NULL "
+            _paused_executions_cte(paused_source_filter)
+            + f"SELECT SUM(CASE WHEN {DUE_RUN_SQL} AND paused.execution_id IS NULL "
             "THEN 1 ELSE 0 END) AS pending_count, "
             "SUM(CASE WHEN r.status='dispatching' THEN 1 ELSE 0 END) AS claimed_count, "
             "SUM(CASE WHEN r.status IN ('accepted','running') OR "
@@ -145,8 +140,7 @@ class ManagedCapacityFeedback:
             f"FROM {RUN_TABLE} r LEFT JOIN paused_executions paused "
             "ON paused.execution_id=r.execution_id AND paused.source_id=r.source_id "
             f"AND {DUE_RUN_SQL} "
-            "WHERE r.kind NOT IN ('ordinary','manual') "
-            f"AND NOT ({text_run_sql('r')}) "
+            f"WHERE {POOL_RUN_SQL} "
             f"AND (r.settled_status IS NULL OR r.settled_at>=%s){clause}",
             (*params[:1], now, now, start, *params),
         )
