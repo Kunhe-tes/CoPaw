@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """只根据已确认的共库收敛事实提供新队列容量反馈。"""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -13,6 +13,62 @@ from tests.unit.scheduler.test_managed_cron_settlement import (
 
 async def completed(execution_setup, async_status=None):
     return await settle_fixture(execution_setup, async_status, kind="batch")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_queue_snapshot_counts_batch_runs_and_excludes_paused_pending(
+    execution_setup,
+    scoped,
+):
+    from scheduler.app.services.cron.managed.feedback import (
+        ManagedCapacityFeedback,
+    )
+
+    db, _, _ = execution_setup
+    db.conn.executescript("""
+        INSERT INTO swe_cron_execution_runs
+            (execution_id,source_id,provider_id,model_id,kind,status,spec_json,
+             dispatch_meta_json,not_before_at)
+        VALUES
+            ('pending','bank','p','m','batch','queued','{}','{}',NULL),
+            ('paused','bank','p','m','batch','dispatch_failed','{}','{}',NULL),
+            ('claimed','bank','p','m','batch','dispatching','{}','{}',NULL),
+            ('running','bank','p','m','batch','success','{}','{}',NULL),
+            ('future','bank','p','m','batch','queued','{}','{}','2026-12-16 10:01:00'),
+            ('manual','bank','p','m','manual','queued','{}','{}',NULL),
+            ('text','bank','p','m','batch','queued','{"task_type":"text"}','{}',NULL),
+            ('other-model','bank','p','other','batch','queued','{}','{}',NULL);
+        INSERT INTO swe_cron_managed_trigger_receipts
+            (receipt_id,batch_id,source_id,kind,status,batch_paused)
+        VALUES ('r1','b1','bank','batch','accepted',1),
+               ('r2','b1','bank','batch','accepted',1),
+               ('r3','b2','other','batch','accepted',1);
+        INSERT INTO swe_cron_managed_batch_members
+            (batch_id,member_id,tenant_id,source_id,agent_id,job_id,
+             initial_execution_id,current_execution_id,business_attempt,
+             member_role,dispatch_order,version,created_at,updated_at)
+        VALUES ('b1','paused','tenant','bank','agent','j1','old','paused',2,'child',1,1,'now','now'),
+               ('b1','claimed','tenant','bank','agent','j2','claimed','claimed',1,'child',2,1,'now','now'),
+               ('b1','running','tenant','bank','agent','j3','running','running',1,'child',3,1,'now','now'),
+               ('b2','pending','tenant','other','agent','j4','pending','pending',1,'child',1,1,'now','now');
+    """)
+    now = datetime(2026, 12, 16, 10)
+    scope = {"source_id": "bank", "provider_id": "p", "model_id": "m"}
+    counts = await ManagedCapacityFeedback(db).summarize(
+        since=now - timedelta(minutes=5),
+        now_utc=now,
+        scope=scope if scoped else None,
+    )
+    assert (
+        counts["pending_count"],
+        counts["claimed_count"],
+        counts["running_count"],
+    ) == (
+        1 if scoped else 2,
+        1,
+        1,
+    )
 
 
 @pytest.mark.asyncio

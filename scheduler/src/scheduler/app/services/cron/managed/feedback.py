@@ -6,7 +6,11 @@ from datetime import timedelta, timezone
 from .executions import RUN_TABLE
 from .operations import IDENTITY_FIELDS
 from .settlement import ExecutionSettlement, WORKER_RUN
-from .run_accounting import RUN_NOT_IN_PAUSED_BATCH_SQL, occupied_run_sql
+from .run_accounting import (
+    RUN_NOT_IN_PAUSED_BATCH_SQL,
+    occupied_run_sql,
+    text_run_sql,
+)
 from .failure_policy import worker_history_join_sql, worker_model_failure_sql
 
 METRICS = (
@@ -18,11 +22,11 @@ METRICS = (
     "subtask_success_count",
     "subtask_failure_count",
 )
-PENDING_RUN_SQL = (
+DUE_RUN_SQL = (
     "(r.status IN ('queued','dispatch_failed') "
-    "AND (r.not_before_at IS NULL OR r.not_before_at<=%s) "
-    f"AND {RUN_NOT_IN_PAUSED_BATCH_SQL})"
+    "AND (r.not_before_at IS NULL OR r.not_before_at<=%s))"
 )
+PENDING_RUN_SQL = f"({DUE_RUN_SQL} AND {RUN_NOT_IN_PAUSED_BATCH_SQL})"
 
 
 def _utc_text(value):
@@ -124,14 +128,27 @@ class ManagedCapacityFeedback:
             )
         clause, params = _scope_filter(scope)
         start, now = _utc_text(since), _utc_text(now_utc)
+        paused_source_filter = " AND p.source_id=%s" if params else ""
         state = await self.db.fetch_one(
-            f"SELECT SUM(CASE WHEN {PENDING_RUN_SQL} THEN 1 ELSE 0 END) AS pending_count, "
+            "WITH paused_executions AS ("
+            "SELECT DISTINCT pm.source_id,pm.current_execution_id AS execution_id "
+            "FROM swe_cron_managed_trigger_receipts p "
+            "JOIN swe_cron_managed_batch_members pm "
+            "ON pm.batch_id=p.batch_id AND pm.source_id=p.source_id "
+            "WHERE p.kind='batch' AND p.status='accepted' AND p.batch_paused=1"
+            f"{paused_source_filter}) "
+            f"SELECT SUM(CASE WHEN {DUE_RUN_SQL} AND paused.execution_id IS NULL "
+            "THEN 1 ELSE 0 END) AS pending_count, "
             "SUM(CASE WHEN r.status='dispatching' THEN 1 ELSE 0 END) AS claimed_count, "
             "SUM(CASE WHEN r.status IN ('accepted','running') OR "
             "(r.status='success' AND r.settled_status IS NULL) THEN 1 ELSE 0 END) AS running_count "
-            f"FROM {RUN_TABLE} r WHERE {WORKER_RUN} "
+            f"FROM {RUN_TABLE} r LEFT JOIN paused_executions paused "
+            "ON paused.execution_id=r.execution_id AND paused.source_id=r.source_id "
+            f"AND {DUE_RUN_SQL} "
+            "WHERE r.kind NOT IN ('ordinary','manual') "
+            f"AND NOT ({text_run_sql('r')}) "
             f"AND (r.settled_status IS NULL OR r.settled_at>=%s){clause}",
-            (now, start, *params),
+            (*params[:1], now, now, start, *params),
         )
         model_failure = worker_model_failure_sql()
         main_sample = (
