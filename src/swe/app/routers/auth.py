@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from datetime import datetime
 
@@ -34,6 +35,8 @@ from ..auth import (
     update_credentials,
     verify_token,
 )
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -247,6 +250,7 @@ async def refresh_cron_auth_token(
             tenant_id=effective_tenant_id,
         )
     except ValueError as exc:
+        logger.info("Cron auth token cache miss reason=user_info_unavailable")
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except CronAuthRepositoryUnavailable:
         raise HTTPException(
@@ -259,11 +263,16 @@ async def refresh_cron_auth_token(
         or not resolved.cookie_header
         or not resolved.expires_at
     ):
+        logger.info("Cron auth token cache miss reason=not_configured")
         raise HTTPException(
             status_code=409,
             detail="cron auth is not configured",
         )
 
+    logger.info(
+        "Cron auth token cache %s",
+        "hit" if resolved.reused else "miss",
+    )
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     return CronAuthTokenResponse(

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -13,6 +13,21 @@ from swe.app.crons import auth_state
 from swe.app.crons.auth_repository import STATE_FIELDS, _scope_metadata
 from swe.app.routers import auth as auth_router
 from swe.config.context import encode_scope_id
+
+
+def test_auth_token_reuse_window_is_ten_minutes(monkeypatch):
+    now = datetime(2026, 12, 16, tzinfo=timezone.utc)
+    monkeypatch.setattr(auth_state, "utc_now", lambda: now)
+
+    def reusable(minutes_remaining):
+        state = auth_state.CronAuthState(
+            auth_token="cached",
+            auth_token_expires_at=now + timedelta(minutes=minutes_remaining),
+        )
+        return auth_state._is_auth_token_reusable(state)
+
+    assert not reusable(10)
+    assert reusable(11)
 
 
 @pytest.fixture
@@ -479,7 +494,11 @@ async def test_configure_cron_auth_returns_refreshed_status(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_refresh_cron_auth_token_returns_latest_credentials(monkeypatch):
+@pytest.mark.parametrize("reused", [False, True])
+async def test_refresh_cron_auth_token_returns_latest_credentials(
+    monkeypatch,
+    reused,
+):
     expires_at = auth_state.utc_now() + timedelta(hours=2)
     captured = {}
     monkeypatch.setattr(
@@ -495,7 +514,7 @@ async def test_refresh_cron_auth_token_returns_latest_credentials(monkeypatch):
         return auth_state.ResolvedAuthToken(
             token="latest-token",
             expires_at=expires_at,
-            reused=False,
+            reused=reused,
             cookie_header=("foo=bar; com.cmb.dw.rtl.sso.token=latest-token"),
         )
 
@@ -503,6 +522,14 @@ async def test_refresh_cron_auth_token_returns_latest_credentials(monkeypatch):
         auth_router,
         "resolve_auth_token_for_execution",
         fake_resolve_auth_token_for_execution,
+    )
+    cache_logs = []
+    monkeypatch.setattr(
+        auth_router.logger,
+        "info",
+        lambda message, *args: cache_logs.append(
+            message % args if args else message,
+        ),
     )
     response_headers = {}
     raw_response = SimpleNamespace(headers=response_headers)
@@ -526,8 +553,11 @@ async def test_refresh_cron_auth_token_returns_latest_credentials(monkeypatch):
         token="latest-token",
         cookie="foo=bar; com.cmb.dw.rtl.sso.token=latest-token",
         expires_at=expires_at,
-        reused=False,
+        reused=reused,
     )
+    assert cache_logs == [
+        f"Cron auth token cache {'hit' if reused else 'miss'}",
+    ]
     assert response_headers == {
         "Cache-Control": "no-store",
         "Pragma": "no-cache",
