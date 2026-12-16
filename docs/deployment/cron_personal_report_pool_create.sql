@@ -56,6 +56,8 @@ CREATE TABLE IF NOT EXISTS swe_cron_report_pool_tasks (
     KEY idx_report_pool_dispatch (sap_id, source_id, status, job_level, enqueue_time),
     KEY idx_report_pool_feedback_source (source_id, status, worker_feedback_used, finished_at),
     KEY idx_report_pool_source_queue (source_id, status, job_level DESC, enqueue_time, id),
+    KEY idx_report_pool_feedback_scope (status, worker_feedback_used, finished_at, source_id),
+    KEY idx_report_pool_running_task (status, trace_id, task_id),
     KEY idx_report_pool_trace (sap_id, source_id, trace_id, job_id, custuid, skill_id, id),
     KEY idx_report_pool_index (sap_id, index_synced, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人报告池执行尝试表';

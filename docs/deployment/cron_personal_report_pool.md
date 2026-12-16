@@ -45,7 +45,11 @@ ADD INDEX idx_report_pool_source_queue (source_id, status, job_level DESC, enque
 
 按渠道查询未使用的反馈样本时，已有库可执行 [渠道反馈索引升级 SQL](cron_report_pool_feedback_source_manual_upgrade.sql) 补齐 `idx_report_pool_feedback_source`。
 
+报告执行结算和终态补偿扫描使用 `idx_report_pool_running_task`。已有库通过 [运行任务索引升级 SQL](cron_report_pool_running_task_manual_upgrade.sql) 补齐，新库由首次建表 SQL 创建。
+
 上线前在 Scheduler 与 Monitor 共用的 MySQL 业务库中执行 [个人报告池首次建表 SQL](cron_personal_report_pool_create.sql)。执行前确认已有批调度策略表 `swe_cron_dispatch_model_worker_policy`。
+
+已有报告池通过 [容量反馈索引升级 SQL](cron_report_pool_feedback_scope_manual_upgrade.sql) 补齐 `idx_report_pool_feedback_scope`，新库由首次建表 SQL 创建。
 
 | 环境 | `SCHEDULER_REPORT_POOL_EXTERNAL_BASE_URL` |
 | --- | --- |
