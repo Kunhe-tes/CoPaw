@@ -236,12 +236,25 @@ async def test_single_request_scans_keys_then_reads_latest_row(
     ("peer", "headers"),
     [
         ("10.0.0.7", {}),
-        ("127.0.0.1", {"X-Forwarded-For": "127.0.0.1"}),
-        ("127.0.0.1", {"Origin": "http://example.test"}),
+        ("203.0.113.25", {"X-Forwarded-For": "127.0.0.1"}),
+        ("203.0.113.25", {"Origin": "http://example.test"}),
+        (
+            "203.0.113.25",
+            {
+                "Forwarded": "for=127.0.0.1",
+                "X-Forwarded-Host": "localhost",
+                "X-Forwarded-Proto": "https",
+            },
+        ),
     ],
 )
-async def test_request_rejects_non_scheduler_traffic(app, peer, headers):
+async def test_request_accepts_any_source_and_forwarding_headers(
+    app,
+    peer,
+    headers,
+):
     db = app.state.db_connection = SweepDatabase()
+    db.resume_scan.set()
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app, client=(peer, 12345)),
         base_url="http://test",
@@ -252,13 +265,13 @@ async def test_request_rejects_non_scheduler_traffic(app, peer, headers):
                 headers=headers,
                 json={"expires_within_minutes": 60, "qps": 1},
             )
-        ).status_code == 403
-    assert not db.calls
+        ).status_code == 202
+    tasks = tuple(app.state.cron_auth_refresh_tasks)
+    await asyncio.wait_for(asyncio.gather(*tasks), timeout=2)
 
 
 @pytest.mark.asyncio
-async def test_remote_scheduler_can_trigger_without_headers(app, monkeypatch):
-    monkeypatch.setenv("SWE_CRON_AUTH_REFRESH_ALLOWED_IPS", "10.0.0.7")
+async def test_remote_scheduler_can_trigger_without_headers(app):
     db = app.state.db_connection = SweepDatabase()
     db.resume_scan.set()
     async with httpx.AsyncClient(

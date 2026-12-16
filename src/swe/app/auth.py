@@ -514,7 +514,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
             request.method == "POST"
             and request.url.path == "/api/internal/cron/auth/refresh-tokens"
         ):
-            # The endpoint checks the direct scheduler connection itself.
+            # This internal trigger intentionally does not use bearer auth.
             return True
         if not is_auth_enabled() or not has_registered_users():
             return True

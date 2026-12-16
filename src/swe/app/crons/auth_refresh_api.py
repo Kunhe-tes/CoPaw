@@ -3,10 +3,8 @@
 
 import asyncio
 import logging
-import os
 from contextvars import Context
 from datetime import datetime, timedelta, timezone
-from ipaddress import ip_address
 from time import monotonic
 
 from fastapi import APIRouter, HTTPException, Request
@@ -174,41 +172,12 @@ async def _run_sweep(
         )
 
 
-def _is_direct_scheduler_request(request: Request) -> bool:
-    # An uncredentialed trigger belongs on a direct, private listener.
-    # Never admit browser or forwarded requests based on their claimed IP.
-    if request.client is None or any(
-        name in request.headers
-        for name in (
-            "origin",
-            "forwarded",
-            "x-forwarded-for",
-            "x-forwarded-host",
-            "x-forwarded-proto",
-        )
-    ):
-        return False
-    try:
-        address = ip_address(request.client.host)
-        configured = os.getenv("SWE_CRON_AUTH_REFRESH_ALLOWED_IPS", "")
-        allowed = {
-            ip_address(ip.strip())
-            for ip in configured.split(",")
-            if ip.strip()
-        }
-    except ValueError:
-        return False
-    return address.is_loopback or address in allowed
-
-
 @router.post("/refresh-tokens", status_code=202)
 async def refresh_tokens(
     request: Request,
     payload: RefreshRequest,
 ) -> dict[str, str]:
-    """Accept one background sweep from a direct scheduler connection."""
-    if not _is_direct_scheduler_request(request):
-        raise HTTPException(403, "cron_auth_scheduler_access_denied")
+    """Accept one unauthenticated request to start a background sweep."""
     db = getattr(request.app.state, "db_connection", None)
     if db is None or not db.is_connected:
         raise HTTPException(503, "cron_auth_database_unavailable")
