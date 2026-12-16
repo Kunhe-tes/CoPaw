@@ -21,6 +21,7 @@ Monitor 结算符合条件的失败时，在同一事务追加 `queued` 记录�
 | `POST /tasks/skip` | `sourceId/reportTaskId` | `{skipped, reasons}` | 仅当执行行仍为 `queued` 且属于当前渠道时置 `skipped` 并写 `finished_at/updated_at`；否则 `not_found`/`not_queued` |
 | `POST /cancel-unfinished` | 同 `rerun-batch` 的三种 scope | `{cancelled, skipped, reasons}` | 仅 `queued` 置 `skipped`；`dispatching/running` 不撤销，保留原状态并计入 `skipped`、原因 `in_flight_not_cancellable` |
 | `POST /retry-failed-batch` | 同 `rerun-batch` 的三种 scope | `{queued, skipped, reasons}` | 枚举最新失败谱系逐个执行成员级重试规则；受理结果未知计 `dispatch_outcome_confirmation_required`（不自动重放）、在途 `attempt_in_progress`、锁内已非失败 `latest_not_failed` |
+| `POST /pause` | `sourceId`、`paused`，可选 `skillId` | `{source_id, all_paused, skill_paused, paused}` | 不传 `skillId` 时暂停/恢复当前渠道全部技能（`skill_id='*'`）；传 `skillId` 时暂停/恢复该技能。暂停期间不领取该技能或渠道的排队任务，已在执行中的报告继续完成；恢复后排队任务继续派发 |
 
 技能/主任务范围先在范围内按 `enqueue_time` 过滤执行行，再按谱系取最新行。主任务归属解析与 Monitor 同口径：优先使用已确认批次关系（报告行 → `swe_cron_execution_runs` 完整身份 → `swe_cron_managed_batch_members` → `swe_cron_managed_trigger_receipts`，取回执 `job_id`），其次 `swe_cron_jobs_v2` 在 `(job_id, tenant_id, source_id)` 唯一且由 Scheduler 管理、未删除时取非空 `parent_job_id`，归属缺失或历史任务回退为报告行自身 `job_id`。
 
@@ -36,11 +37,13 @@ Monitor 结算符合条件的失败时，在同一事务追加 `queued` 记录�
 - 积压期间每分钟完成数与补位延迟、吞吐是否改善，批量预占后的补位间隔。
 - 1 秒等待下数据库查询频率与负载是否可接受，并确认仍保留渠道并发上限与任务等级优先级顺序。
 
-已有报告池表可以在部署前手工补充渠道队列索引。
+部署前在 Scheduler 与 Monitor 共用的 MySQL 业务库执行 [技能暂停控制表增量 SQL](cron_personal_report_pool_skill_pause_upgrade.sql)。暂停和领取共用渠道报告池租约行锁，领取在锁内读取暂停名单。整渠道暂停时跳过领取，按技能暂停时通过参数化 `NOT IN` 过滤。
+
+领取和满额探测显式指定 `idx_report_pool_source_queue`。用 `SHOW INDEX FROM swe_cron_report_pool_tasks` 核对定义，原五列索引执行[渠道队列索引升级 SQL](cron_report_pool_source_queue_manual_upgrade.sql)，缺少该索引时执行下方语句，已有六列索引时跳过。
 
 ```sql
 ALTER TABLE swe_cron_report_pool_tasks
-ADD INDEX idx_report_pool_source_queue (source_id, status, job_level DESC, enqueue_time, id);
+ADD INDEX idx_report_pool_source_queue (source_id, status, job_level DESC, enqueue_time, id, skill_id);
 ```
 
 按渠道查询未使用的反馈样本时，已有库可执行 [渠道反馈索引升级 SQL](cron_report_pool_feedback_source_manual_upgrade.sql) 补齐 `idx_report_pool_feedback_source`。

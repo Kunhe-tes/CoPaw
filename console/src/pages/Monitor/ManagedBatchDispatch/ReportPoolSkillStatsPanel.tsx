@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { managedBatchBoard } from "@/api/modules/managedBatchBoard";
 import { useBoardResource } from "./useBoardResource";
 import ReportPoolStatsTable from "./ReportPoolStatsTable";
+import ReportPoolPauseButton from "./ReportPoolPauseButton";
 import ReportPoolSkillTasks from "./ReportPoolSkillTasks";
 
 /** 按技能统计：仅依赖渠道与所选时间范围，刷新不影响其他三张表。 */
@@ -50,6 +51,9 @@ export default function ReportPoolSkillStatsPanel({
         items={items}
         loading={resource.loading}
         error={resource.error}
+        headerActions={
+          <ReportPoolPauseButton source={source} onChanged={reload} />
+        }
         refreshLabel="刷新技能统计"
         onRefresh={reload}
         onOpen={({ id, label }) => setDetailSkill({ id, name: label })}

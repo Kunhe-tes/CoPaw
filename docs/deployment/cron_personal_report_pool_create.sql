@@ -55,12 +55,20 @@ CREATE TABLE IF NOT EXISTS swe_cron_report_pool_tasks (
     UNIQUE KEY uk_report_pool_attempt (enqueue_id, custuid, attempt),
     KEY idx_report_pool_dispatch (sap_id, source_id, status, job_level, enqueue_time),
     KEY idx_report_pool_feedback_source (source_id, status, worker_feedback_used, finished_at),
-    KEY idx_report_pool_source_queue (source_id, status, job_level DESC, enqueue_time, id),
+    KEY idx_report_pool_source_queue (source_id, status, job_level DESC, enqueue_time, id, skill_id),
     KEY idx_report_pool_feedback_scope (status, worker_feedback_used, finished_at, source_id),
     KEY idx_report_pool_running_task (status, trace_id, task_id),
     KEY idx_report_pool_trace (sap_id, source_id, trace_id, job_id, custuid, skill_id, id),
     KEY idx_report_pool_index (sap_id, index_synced, status)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人报告池执行尝试表';
+
+CREATE TABLE IF NOT EXISTS swe_cron_report_pool_skill_pauses (
+    source_id VARCHAR(64) NOT NULL COMMENT '来源标识，用于区分报告池',
+    skill_id VARCHAR(64) NOT NULL COMMENT '技能标识；* 表示该渠道下全部技能',
+    paused_by VARCHAR(128) NOT NULL DEFAULT '' COMMENT '操作人标识',
+    paused_at DATETIME NOT NULL COMMENT '暂停时间',
+    PRIMARY KEY (source_id, skill_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='个人报告池技能维度暂停控制表';
 
 -- 仅登记 RMASSIST 的页面配置入口。默认策略和时段在页面中填写。
 INSERT IGNORE INTO swe_cron_dispatch_model_worker_policy

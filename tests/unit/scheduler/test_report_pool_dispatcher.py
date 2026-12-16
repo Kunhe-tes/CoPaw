@@ -199,7 +199,7 @@ async def test_claim_batch_reserves_available_capacity_atomically(
     gate = CapacityGate(2)
     lock = AsyncMock(return_value=True)
     available = AsyncMock(return_value=2)
-    fetch = AsyncMock(return_value=[{"id": 8}, {"id": 3}])
+    fetch = AsyncMock(side_effect=[[], [{"id": 8}, {"id": 3}]])
     update = AsyncMock(return_value=updated)
     transaction_events = []
 
@@ -236,9 +236,14 @@ async def test_claim_batch_reserves_available_capacity_atomically(
 
     lock.assert_awaited_once()
     available.assert_awaited_once()
-    fetch.assert_awaited_once()
+    assert fetch.await_count == 2
+    assert (
+        "swe_cron_report_pool_skill_pauses" in fetch.await_args_list[0].args[0]
+    )
     select_sql, select_params = fetch.await_args.args
     assert "ORDER BY job_level DESC, enqueue_time ASC, id ASC" in select_sql
+    assert "FORCE INDEX (idx_report_pool_source_queue)" in select_sql
+    assert "NOT IN" not in select_sql
     assert select_params[0] == "SRC"
     assert select_params[-1] == 2
     update.assert_awaited_once()
@@ -366,10 +371,13 @@ async def test_read_timeout_is_recorded_as_unknown_outcome():
 class ScanDb:
     """claim_batch_result 观测分支测试用轻量 DB。"""
 
-    def __init__(self, due_row=None, rows=None):
+    def __init__(self, due_row=None, rows=None, paused=()):
         self.due_row = due_row
         self.rows = rows or []
         self.fetch_all_calls = []
+        self.paused = paused
+        self.pause_reads = []
+        self.probes = []
         self.updates = []
 
     def transaction(self):
@@ -383,15 +391,43 @@ class ScanDb:
 
     async def fetch_one(self, query, params=None):
         assert "status='queued'" in query
+        self.probes.append((query, params))
         return self.due_row
 
     async def fetch_all(self, query, params=None):
+        if "swe_cron_report_pool_skill_pauses" in query:
+            self.pause_reads.append(params)
+            return [{"skill_id": skill} for skill in self.paused]
         self.fetch_all_calls.append((query, params))
         return self.rows
 
     async def execute(self, query, params=None):
         self.updates.append((query, params))
         return len(self.rows)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [0, 2])
+async def test_pause_list_filters_claims_and_capacity_probes(available):
+    from scheduler.app.services.cron.report_pool.dispatcher import (
+        ReportPoolDispatcher,
+    )
+
+    db = ScanDb(paused=("SK1", "SK'2"))
+    dispatcher = ReportPoolDispatcher(db, Client(), CapacityGate(available))
+    await dispatcher.claim_batch_result("SRC")
+    assert db.pause_reads == [("SRC",)]
+    [(sql, params)] = db.fetch_all_calls + db.probes
+    assert "FORCE INDEX (idx_report_pool_source_queue)" in sql
+    assert "t.skill_id NOT IN (%s,%s)" in sql
+    assert params[2:4] == db.paused
+
+    db.paused = ("SK1", "*")
+    outcome = await dispatcher.claim_batch_result("SRC")
+    assert outcome.outcome == "no_due"
+    assert len(db.pause_reads) == 2
+    assert len(db.fetch_all_calls + db.probes) == 1
+    assert not db.updates
 
 
 @pytest.mark.asyncio

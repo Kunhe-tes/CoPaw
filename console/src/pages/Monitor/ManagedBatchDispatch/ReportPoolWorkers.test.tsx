@@ -19,6 +19,8 @@ const api = vi.hoisted(() => ({
   reportPoolSkillReports: vi.fn(),
   reportPoolJobReports: vi.fn(),
   reportPoolReportHistory: vi.fn(),
+  reportPoolPauseStatus: vi.fn(),
+  setReportPoolPaused: vi.fn(),
   reportPoolWorkers: vi.fn(),
   reportPoolReports: vi.fn(),
   retryReportPool: vi.fn(),
@@ -92,19 +94,18 @@ beforeEach(() => {
     skill_names: { SK1: "经营方案" },
     skills: ["SK1"],
   });
-  api.reportPoolJobStats.mockResolvedValue({
+  api.reportPoolPauseStatus.mockResolvedValue({
     source_id: "SRC",
-    job_stats: [
-      {
-        main_job_id: "MAIN1",
-        queued: 1,
-        in_progress: 2,
-        success: 3,
-        failed: 4,
-        skipped: 5,
-      },
-    ],
+    all_paused: false,
+    skill_paused: false,
+    paused: false,
   });
+  api.setReportPoolPaused.mockImplementation(async (_source, body) => ({
+    source_id: "SRC",
+    all_paused: !body.skillId && body.paused,
+    skill_paused: body.skillId ? body.paused : false,
+    paused: body.paused,
+  }));
   api.reportPoolOccupants.mockResolvedValue({
     source_id: "SRC",
     occupants: [],
@@ -155,16 +156,11 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-it("四张表首次进入各自独立加载，刷新按钮只重载对应表", async () => {
+it("三张表首次进入各自独立加载，主任务统计固定展示且不请求接口", async () => {
   render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
 
   await waitFor(() => {
     expect(api.reportPoolSkillStats).toHaveBeenCalledWith(
-      "SRC",
-      range,
-      expect.any(AbortSignal),
-    );
-    expect(api.reportPoolJobStats).toHaveBeenCalledWith(
       "SRC",
       range,
       expect.any(AbortSignal),
@@ -180,6 +176,7 @@ it("四张表首次进入各自独立加载，刷新按钮只重载对应表", a
       expect.any(AbortSignal),
     );
   });
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolWorkers).not.toHaveBeenCalled();
   expect(api.reportPoolReports).not.toHaveBeenCalled();
 
@@ -197,11 +194,8 @@ it("四张表首次进入各自独立加载，刷新按钮只重载对应表", a
   const jobCard = screen
     .getByRole("heading", { name: "按任务统计" })
     .closest("article")!;
-  await within(jobCard).findByRole("button", { name: "MAIN1" });
-  expect(
-    within(jobCard).getByTitle("成功数 / 失败数 / 总数"),
-  ).toHaveTextContent("3/4/7");
-  expect(jobCard).not.toHaveTextContent("待接口接入");
+  await within(jobCard).findByText("主任务统计待接口接入");
+  expect(jobCard).toHaveTextContent("主任务统计待接口接入");
   expect(
     within(jobCard).getByRole("columnheader", { name: "已跳过" }),
   ).toBeInTheDocument();
@@ -212,13 +206,13 @@ it("四张表首次进入各自独立加载，刷新按钮只重载对应表", a
     expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2),
   );
   await within(skillCard).findByText("经营方案");
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(1);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolOccupants).toHaveBeenCalledTimes(1);
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(1);
 
   fireEvent.click(screen.getByRole("button", { name: /刷新主任务统计/ }));
-  await waitFor(() => expect(api.reportPoolJobStats).toHaveBeenCalledTimes(2));
-  await within(jobCard).findByRole("button", { name: "MAIN1" });
+  await within(jobCard).findByText("主任务统计待接口接入");
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2);
   expect(api.reportPoolOccupants).toHaveBeenCalledTimes(1);
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(1);
@@ -227,7 +221,7 @@ it("四张表首次进入各自独立加载，刷新按钮只重载对应表", a
   await waitFor(() => expect(api.reportPoolOccupants).toHaveBeenCalledTimes(2));
   await screen.findByText("暂无派发或执行中的报告");
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2);
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(2);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("button", { name: /刷新报告池变动/ })).toBeNull();
 }, 30000);
@@ -245,7 +239,7 @@ it("时间范围变化只重载统计与容量，技能筛选与分页只影响�
   const { rerender } = render(
     <ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />,
   );
-  await screen.findByRole("button", { name: "MAIN1" });
+  await screen.findByText("主任务统计待接口接入");
   await screen.findByText("经营方案");
 
   const nextRange = {
@@ -255,11 +249,6 @@ it("时间范围变化只重载统计与容量，技能筛选与分页只影响�
   rerender(<ReportPoolWorkers source="SRC" refresh={0} {...nextRange} />);
   await waitFor(() => {
     expect(api.reportPoolSkillStats).toHaveBeenLastCalledWith(
-      "SRC",
-      { start_time: nextRange.start, end_time: nextRange.end },
-      expect.any(AbortSignal),
-    );
-    expect(api.reportPoolJobStats).toHaveBeenLastCalledWith(
       "SRC",
       { start_time: nextRange.start, end_time: nextRange.end },
       expect.any(AbortSignal),
@@ -276,7 +265,7 @@ it("时间范围变化只重载统计与容量，技能筛选与分页只影响�
     );
   });
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2);
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(2);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(2);
   // 占用不依赖时间范围，不因区间变化重新请求
   expect(api.reportPoolOccupants).toHaveBeenCalledTimes(1);
@@ -291,7 +280,7 @@ it("时间范围变化只重载统计与容量，技能筛选与分页只影响�
     ),
   );
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2);
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(2);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(2);
 
   fireEvent.click(await screen.findByTitle("2"));
@@ -311,25 +300,20 @@ it("时间范围变化只重载统计与容量，技能筛选与分页只影响�
     ),
   );
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2);
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(2);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(2);
 }, 30000);
 
-it("切换渠道时四张表分别按新渠道重新加载", async () => {
+it("切换渠道时三张表分别按新渠道重新加载，主任务统计固定展示", async () => {
   const { rerender } = render(
     <ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />,
   );
-  await screen.findByRole("button", { name: "MAIN1" });
+  await screen.findByText("主任务统计待接口接入");
   await screen.findByText("经营方案");
 
   rerender(<ReportPoolWorkers source="SRC2" refresh={0} {...timeRange} />);
   await waitFor(() => {
     expect(api.reportPoolSkillStats).toHaveBeenLastCalledWith(
-      "SRC2",
-      range,
-      expect.any(AbortSignal),
-    );
-    expect(api.reportPoolJobStats).toHaveBeenLastCalledWith(
       "SRC2",
       range,
       expect.any(AbortSignal),
@@ -346,12 +330,12 @@ it("切换渠道时四张表分别按新渠道重新加载", async () => {
     );
   });
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2);
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(2);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolOccupants).toHaveBeenCalledTimes(2);
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(2);
 }, 30000);
 
-it("技能统计与主任务统计分别打开对应维度详情", async () => {
+it("技能统计打开对应维度详情，主任务统计固定展示不请求详情", async () => {
   render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
   const skillButton = await screen.findByRole("button", { name: "经营方案" });
   fireEvent.click(skillButton);
@@ -376,33 +360,94 @@ it("技能统计与主任务统计分别打开对应维度详情", async () => {
     expect(screen.queryByText("经营方案 · 报告任务")).toBeNull(),
   );
 
-  const jobButton = await screen.findByRole("button", { name: "MAIN1" });
-  fireEvent.click(jobButton);
-  await waitFor(() =>
-    expect(api.reportPoolJobReports).toHaveBeenCalledWith(
-      "SRC",
-      expect.objectContaining({
-        mainJobId: "MAIN1",
-        startTime: timeRange.start,
-        endTime: timeRange.end,
-        sortBy: "finished_at",
-        sortOrder: "desc",
-        page: 1,
-        pageSize: 20,
-      }),
-      expect.any(AbortSignal),
-    ),
-  );
-  expect(await screen.findByText("主任务报告 · MAIN1")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
-  await waitFor(() =>
-    expect(screen.queryByText("主任务报告 · MAIN1")).toBeNull(),
-  );
-  // 关闭主任务详情后仅刷新主任务统计
-  await waitFor(() => expect(api.reportPoolJobStats).toHaveBeenCalledTimes(2));
+  expect(await screen.findByText("主任务统计待接口接入")).toBeInTheDocument();
+  expect(api.reportPoolJobReports).not.toHaveBeenCalled();
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(1);
   expect(api.reportPoolOccupants).toHaveBeenCalledTimes(1);
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(1);
+}, 30000);
+
+it("按技能统计列表标识已暂停技能", async () => {
+  api.reportPoolSkillStats.mockResolvedValue({
+    source_id: "SRC",
+    skill_stats: [
+      {
+        skill_id: "SK1",
+        queued: 1,
+        in_progress: 0,
+        success: 0,
+        failed: 0,
+        skipped: 0,
+        paused: true,
+      },
+      {
+        skill_id: "SK2",
+        queued: 0,
+        in_progress: 0,
+        success: 1,
+        failed: 0,
+        skipped: 0,
+        paused: false,
+      },
+    ],
+    skill_names: { SK1: "经营方案", SK2: "技能二" },
+    skills: ["SK1", "SK2"],
+  });
+  render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
+  const pausedRow = (
+    await screen.findByRole("button", { name: "经营方案" })
+  ).closest("tr")!;
+  expect(within(pausedRow).getByText("已暂停")).toBeInTheDocument();
+  const activeRow = screen
+    .getByRole("button", { name: "技能二" })
+    .closest("tr")!;
+  expect(within(activeRow).queryByText("已暂停")).toBeNull();
+}, 20000);
+
+it("技能详情暂停按钮提供二次确认并可恢复该技能", async () => {
+  let skillPaused = false;
+  api.reportPoolPauseStatus.mockImplementation(async (_source, skillId) => ({
+    source_id: "SRC",
+    all_paused: false,
+    skill_paused: Boolean(skillId) && skillPaused,
+    paused: Boolean(skillId) && skillPaused,
+  }));
+  api.setReportPoolPaused.mockImplementation(async (_source, body) => {
+    skillPaused = body.paused;
+    return {
+      source_id: "SRC",
+      all_paused: false,
+      skill_paused: true,
+      paused: body.paused,
+    };
+  });
+  render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
+  fireEvent.click(await screen.findByRole("button", { name: "经营方案" }));
+  const pause = (await screen.findByText("暂停该技能")).closest("button")!;
+  await waitFor(() => expect(pause).not.toHaveClass("ant-btn-loading"));
+  expect(pause).toHaveClass("ant-btn-dangerous");
+  fireEvent.click(pause);
+  expect(
+    await screen.findByText("暂停技能「经营方案」下的所有个人报告？"),
+  ).toBeInTheDocument();
+  expect(api.setReportPoolPaused).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "确认暂停" }));
+  await waitFor(() =>
+    expect(api.setReportPoolPaused).toHaveBeenCalledWith("SRC", {
+      sourceId: "SRC",
+      paused: true,
+      skillId: "SK1",
+    }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "恢复该技能" }));
+  await waitFor(() =>
+    expect(api.setReportPoolPaused).toHaveBeenLastCalledWith("SRC", {
+      sourceId: "SRC",
+      paused: false,
+      skillId: "SK1",
+    }),
+  );
 }, 30000);
 
 it("占用表展示真实子任务ID，重试入口查询历史接口并高亮占用尝试", async () => {
@@ -598,7 +643,7 @@ it("报告池变动独立分页并保留运行趋势弹窗", async () => {
     ),
   );
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(1);
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(1);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolOccupants).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("button", { name: "运行趋势" })).toBeNull();
 
@@ -614,32 +659,30 @@ it("报告池变动独立分页并保留运行趋势弹窗", async () => {
   );
 }, 30000);
 
-it("四表空态独立展示", async () => {
+it("技能统计空态与占用、容量空态独立展示", async () => {
   api.reportPoolSkillStats.mockResolvedValue({
     source_id: "SRC",
     skill_stats: [],
     skill_names: {},
     skills: [],
   });
-  api.reportPoolJobStats.mockResolvedValue({ source_id: "SRC", job_stats: [] });
   render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
   expect(await screen.findByText("暂无报告池容量记录")).toBeInTheDocument();
   expect(await screen.findByText("暂无派发或执行中的报告")).toBeInTheDocument();
   const emptySummaryTexts = await screen.findAllByText("暂无报告任务记录");
-  expect(emptySummaryTexts).toHaveLength(2);
-  expect(screen.queryByText("待接口接入")).toBeNull();
+  expect(emptySummaryTexts).toHaveLength(1);
+  expect(await screen.findByText("主任务统计待接口接入")).toBeInTheDocument();
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
 }, 20000);
 
 it("单表失败不影响其他表并可独立重试恢复；加载态有明确状态", async () => {
   api.reportPoolSkillStats.mockRejectedValueOnce(new Error("stats down"));
   render(<ReportPoolWorkers source="SRC" refresh={0} {...timeRange} />);
   expect(await screen.findByText("按技能统计加载失败")).toBeInTheDocument();
-  expect(
-    await screen.findByRole("button", { name: "MAIN1" }),
-  ).toBeInTheDocument();
+  expect(await screen.findByText("主任务统计待接口接入")).toBeInTheDocument();
   expect(await screen.findByText("暂无报告池容量记录")).toBeInTheDocument();
   expect(await screen.findByText("暂无派发或执行中的报告")).toBeInTheDocument();
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(1);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
 
   const skillCard = screen
     .getByRole("heading", { name: "按技能统计" })
@@ -647,7 +690,7 @@ it("单表失败不影响其他表并可独立重试恢复；加载态有明确�
   fireEvent.click(within(skillCard).getByRole("button", { name: "重试查询" }));
   expect(await within(skillCard).findByText("经营方案")).toBeInTheDocument();
   expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2);
-  expect(api.reportPoolJobStats).toHaveBeenCalledTimes(1);
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolOccupants).toHaveBeenCalledTimes(1);
   expect(api.reportPoolCapacity).toHaveBeenCalledTimes(1);
 }, 30000);

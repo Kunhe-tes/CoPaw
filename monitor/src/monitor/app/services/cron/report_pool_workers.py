@@ -210,6 +210,10 @@ class ReportPoolWorkerQuery:
             "ORDER BY queued DESC, in_progress DESC, t.skill_id",
             stats_params,
         )
+        paused_skills = await self._paused_skills(source_id)
+        all_paused = "*" in paused_skills
+        for row in skill_stats:
+            row["paused"] = all_paused or row.get("skill_id") in paused_skills
         skill_names = await get_skill_names(
             self.db,
             source_id,
@@ -235,6 +239,26 @@ class ReportPoolWorkerQuery:
             "skill_stats": skill_stats,
         }
 
+    async def _paused_skills(self, source_id):
+        rows = await self.db.fetch_all(
+            "SELECT skill_id FROM swe_cron_report_pool_skill_pauses "
+            "WHERE source_id=%s",
+            (source_id,),
+        )
+        return {row["skill_id"] for row in rows if row.get("skill_id")}
+
+    async def pause_status(self, source_id, *, skill_id=None):
+        """读取当前渠道全部或指定技能的暂停标记。"""
+        paused = await self._paused_skills(source_id)
+        all_paused = "*" in paused
+        skill_paused = None if skill_id is None else skill_id in paused
+        return {
+            "source_id": source_id,
+            "all_paused": all_paused,
+            "skill_paused": skill_paused,
+            "paused": all_paused or bool(skill_paused),
+        }
+
     async def skill_stats(self, source_id, *, start=None, end=None):
         """按技能统计当前渠道与入队时间范围内的最新报告状态。"""
         latest, params = _pool_latest_tasks(source_id, start, end)
@@ -252,6 +276,8 @@ class ReportPoolWorkerQuery:
             "ORDER BY queued DESC, in_progress DESC, t.skill_id ASC",
             params,
         )
+        paused_skills = await self._paused_skills(source_id)
+        all_paused = "*" in paused_skills
         stats = [
             {
                 "skill_id": row.get("skill_id"),
@@ -260,6 +286,7 @@ class ReportPoolWorkerQuery:
                 "success": _int_value(row.get("success")),
                 "failed": _int_value(row.get("failed")),
                 "skipped": _int_value(row.get("skipped")),
+                "paused": all_paused or row.get("skill_id") in paused_skills,
             }
             for row in rows
         ]

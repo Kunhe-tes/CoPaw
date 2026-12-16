@@ -881,11 +881,7 @@ export default function ManagedBatchDispatchPage() {
   if (!admin && !manager)
     return (
       <div className={styles.page}>
-        <Alert
-          type="warning"
-          showIcon
-          message="仅管理员可访问批调度看板"
-        />
+        <Alert type="warning" showIcon message="仅管理员可访问批调度看板" />
       </div>
     );
   const actor = user || getUserId();

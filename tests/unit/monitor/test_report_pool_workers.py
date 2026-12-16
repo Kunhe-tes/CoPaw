@@ -77,6 +77,8 @@ class FakeDb:
                         ),
                     )
                 ]
+        if "swe_cron_report_pool_skill_pauses" in query:
+            return []
         if "swe_marketplace_skills" in query:
             assert params == ("SRC", "SK1")
             return [{"skill_id": "SK1", "skill_name": "经营方案"}]
@@ -116,6 +118,7 @@ async def test_report_pool_worker_read_returns_occupants_capacity_and_policy():
             "skipped": 0,
             "success": 1,
             "failed": 0,
+            "paused": False,
         },
     ]
     occupant_query = next(
@@ -224,6 +227,13 @@ CREATE TABLE swe_cron_jobs_v2 (
     deleted_at TEXT,
     parent_job_id TEXT,
     PRIMARY KEY (tenant_id, source_id, agent_id, job_id)
+);
+CREATE TABLE swe_cron_report_pool_skill_pauses (
+    source_id TEXT NOT NULL,
+    skill_id TEXT NOT NULL,
+    paused_by TEXT,
+    paused_at TEXT,
+    PRIMARY KEY (source_id, skill_id)
 );
 CREATE TABLE swe_cron_dispatch_worker_capacity (
     id INTEGER PRIMARY KEY,
@@ -694,6 +704,7 @@ async def test_skill_stats_groups_latest_by_skill_with_time_range():
             "success": 1,
             "failed": 0,
             "skipped": 0,
+            "paused": False,
         },
         {
             "skill_id": "SK2",
@@ -702,6 +713,7 @@ async def test_skill_stats_groups_latest_by_skill_with_time_range():
             "success": 0,
             "failed": 1,
             "skipped": 1,
+            "paused": False,
         },
     ]
     assert all(
@@ -730,6 +742,7 @@ async def test_skill_stats_groups_latest_by_skill_with_time_range():
         "success": 1,
         "failed": 0,
         "skipped": 0,
+        "paused": False,
     }
     assert boundary_stats["SK2"] == {
         "skill_id": "SK2",
@@ -738,6 +751,7 @@ async def test_skill_stats_groups_latest_by_skill_with_time_range():
         "success": 0,
         "failed": 1,
         "skipped": 1,
+        "paused": False,
     }
     # UTC 02:00 等价北京时间 10:00。
     utc_boundary = await service.skill_stats(
@@ -1005,6 +1019,89 @@ async def test_job_reports_total_matches_job_stats_sum():
 
 
 @pytest.mark.asyncio
+async def test_report_pool_pause_status_distinguishes_all_and_skill_flags():
+    from monitor.app.services.cron.report_pool_workers import (
+        ReportPoolWorkerQuery,
+    )
+
+    db = PanelDb()
+    service = ReportPoolWorkerQuery(db)
+    assert await service.pause_status("SRC") == {
+        "source_id": "SRC",
+        "all_paused": False,
+        "skill_paused": None,
+        "paused": False,
+    }
+    db.conn.execute(
+        "INSERT INTO swe_cron_report_pool_skill_pauses "
+        "(source_id,skill_id,paused_by,paused_at) VALUES ('SRC','SK1','u1','now')",
+    )
+    assert await service.pause_status("SRC", skill_id="SK1") == {
+        "source_id": "SRC",
+        "all_paused": False,
+        "skill_paused": True,
+        "paused": True,
+    }
+    other = await service.pause_status("SRC", skill_id="SK2")
+    assert other["skill_paused"] is False
+    assert other["paused"] is False
+
+    db.conn.execute(
+        "INSERT INTO swe_cron_report_pool_skill_pauses "
+        "(source_id,skill_id,paused_by,paused_at) VALUES ('SRC','*','u1','now')",
+    )
+    covered = await service.pause_status("SRC", skill_id="SK2")
+    assert covered["all_paused"] is True
+    assert covered["skill_paused"] is False
+    assert covered["paused"] is True
+    assert (await service.pause_status("SRC"))["paused"] is True
+    assert (await service.pause_status("OTHER"))["paused"] is False
+
+
+@pytest.mark.asyncio
+async def test_skill_stats_marks_paused_skills_and_global_pause():
+    from monitor.app.services.cron.report_pool_workers import (
+        ReportPoolWorkerQuery,
+    )
+
+    db = PanelDb()
+    db.add_task(
+        1,
+        custuid="C1",
+        trace_id="TR1",
+        job_id="JOB1",
+        skill_id="SK1",
+        status="queued",
+    )
+    db.add_task(
+        2,
+        custuid="C2",
+        trace_id="TR2",
+        job_id="JOB2",
+        skill_id="SK2",
+        status="queued",
+    )
+    db.conn.execute(
+        "INSERT INTO swe_cron_report_pool_skill_pauses "
+        "(source_id,skill_id,paused_by,paused_at) VALUES ('SRC','SK1','u1','now')",
+    )
+    service = ReportPoolWorkerQuery(db)
+    stats = {
+        row["skill_id"]: row
+        for row in (await service.skill_stats("SRC"))["skill_stats"]
+    }
+    assert stats["SK1"]["paused"] is True
+    assert stats["SK2"]["paused"] is False
+
+    db.conn.execute(
+        "INSERT INTO swe_cron_report_pool_skill_pauses "
+        "(source_id,skill_id,paused_by,paused_at) VALUES ('SRC','*','u1','now')",
+    )
+    global_stats = (await service.skill_stats("SRC"))["skill_stats"]
+    assert all(row["paused"] is True for row in global_stats)
+
+
+@pytest.mark.asyncio
 async def test_report_pool_panel_routes_and_validation():
     from types import SimpleNamespace
 
@@ -1046,6 +1143,18 @@ async def test_report_pool_panel_routes_and_validation():
         assert {row["skill_id"] for row in skill_body["skill_stats"]} == {
             "SK1",
             "SK2",
+        }
+
+        pause_status = await client.get(
+            f"{base}/pause-status",
+            headers=headers,
+        )
+        assert pause_status.status_code == 200, pause_status.text
+        assert pause_status.json() == {
+            "source_id": "SRC",
+            "all_paused": False,
+            "skill_paused": None,
+            "paused": False,
         }
 
         job_stats = await client.get(
