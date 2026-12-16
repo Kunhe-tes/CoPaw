@@ -621,7 +621,6 @@ export async function fetchTodayCustomers(
     return fetchCustomerViewCustomers(uniqueTasks, sapId, {
       ...options,
       touched: TOUCHED_ALL,
-      expandMergedInsurance: true,
     });
   }
   const groups = await Promise.all(
@@ -705,23 +704,17 @@ export async function fetchDoneCustomers(
 }
 
 /**
- * 客户视角名单：按当天技能数组一次查询，映射外部聚合的 data.list。
+ * 聚合名单按当天技能数组一次查询，涵盖今日任务的客户视角、待触达和已完成。
  * 重点标签列按命中技能所属规划的创建角色展示；不在今日任务树中的
  * 技能无法关联本地规划来源，因此不产生标签。
  */
 async function fetchCustomerViewCustomers(
   tasks: TodayTaskRef[],
   sapId?: string,
-  opts: NameListRequestOptions & {
-    touched?: number;
-    done?: boolean;
-    expandMergedInsurance?: boolean;
-  } = {},
+  opts: NameListRequestOptions & { touched?: number; done?: boolean } = {},
 ): Promise<CustomerListResult> {
   const sceneBySkill = new Map(tasks.map((t) => [t.skillId, t]));
-  const mergedInsurance = opts.expandMergedInsurance
-    ? sceneBySkill.get(MERGED_INSURANCE_SKILL_ID)
-    : undefined;
+  const mergedInsurance = sceneBySkill.get(MERGED_INSURANCE_SKILL_ID);
   let skills: NameListSkillInput[] = tasks;
   if (mergedInsurance) {
     // 独立场景出现时保留其规划配置；仅通过合并场景命中的技能沿用合并场景的展示信息。
