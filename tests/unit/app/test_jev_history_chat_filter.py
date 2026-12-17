@@ -296,6 +296,75 @@ async def test_archived_anchor_drops_paired_jev_notice_and_approval_card(
 
 
 @pytest.mark.asyncio
+async def test_build_chat_history_drops_archived_anchor_and_paired_jev_output(
+    tmp_path,
+):
+    chat_id = str(uuid.uuid4())
+    state = {
+        "turn_states": {
+            "turn-archived": _turn(
+                "turn-archived",
+                "archived input",
+                chat_id=chat_id,
+                jev={
+                    "status": "pending_approval",
+                    "request_id": "approval-archived",
+                    "approval_action": {
+                        "requestId": "approval-archived",
+                        "toolName": "用户输入检查",
+                    },
+                    "notice": {"text": "archived pending notice"},
+                },
+            ),
+            "turn-live": _turn(
+                "turn-live",
+                "live input",
+                chat_id=chat_id,
+                jev={
+                    "status": "blocked",
+                    "notice": {"text": "live notice"},
+                },
+            ),
+        },
+    }
+    workspace = SimpleNamespace(workspace_dir=tmp_path)
+    store = _archive_store(workspace)
+    assert store is not None
+    archived = Msg(
+        name="user",
+        role="user",
+        content="archived input",
+        timestamp="2026-12-16T00:00:00+00:00",
+    )
+    archived.id = "turn-archived"
+    await store.commit(chat_id, [archived])
+
+    spec = ChatSpec(
+        id=chat_id,
+        session_id="session-1",
+        user_id="user-1",
+    )
+    history = await _build_chat_history(
+        spec,
+        session=SimpleNamespace(),
+        workspace=workspace,
+        status_override="idle",
+        state=state,
+    )
+
+    ids = {message.id for message in history.messages}
+    assert ids == {"turn-live", "turn-live:jev"}
+    dumped = [m.model_dump(mode="json") for m in history.messages]
+    text = str(dumped)
+    assert "archived input" not in text
+    assert "archived pending notice" not in text
+    assert "approval-archived" not in text
+    assert "approval_action" not in text
+    assert "live input" in text
+    assert "live notice" in text
+
+
+@pytest.mark.asyncio
 async def test_orphan_notice_follows_anchor_archive_membership(tmp_path):
     chat_id = str(uuid.uuid4())
     workspace = SimpleNamespace(workspace_dir=tmp_path)

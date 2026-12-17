@@ -439,10 +439,25 @@ async def test_query_waiting_for_approval_tracks_real_user_input_lifecycle(
         assert (
             await service.get_request(request_id, user_id="user-a")
         ).status == expected_status
-        assert (
-            state["turn_states"]["turn-1"]["jev"]["status"]
-            != "pending_approval"
-        )
+        if command == "/approve":
+            assert preflight.response is None
+            assert preflight.resume_query == "risky input"
+            assert preflight.resume_msgs is not None
+            assert len(preflight.resume_msgs) == 1
+            assert "risky input" in str(preflight.resume_msgs)
+            assert (
+                state["turn_states"]["turn-1"]["jev"]["status"] == "approved"
+            )
+        else:
+            assert preflight.response is not None
+            assert (
+                preflight.response.metadata["jev_user_input_status"]
+                == "denied_approval"
+            )
+            assert (
+                state["turn_states"]["turn-1"]["jev"]["status"]
+                == "denied_approval"
+            )
         assert (
             await runner_lifecycle.query_waiting_for_approval(
                 runner,

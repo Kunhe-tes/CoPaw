@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from agentscope.message import Msg
 
 from swe.agents.hook_runtime.models import (
     HookConfig,
@@ -32,7 +33,10 @@ from swe.app.source_system_config.service import (
 )
 from swe.config.context import tenant_context
 from swe.security.jev import JevAction, JevAssessment, JevStage
-from swe.security.tool_guard.models import ToolGuardResult
+from swe.security.tool_guard.models import (
+    TOOL_GUARD_DENIED_MARK,
+    ToolGuardResult,
+)
 
 
 class _SessionExecution:
@@ -195,13 +199,14 @@ async def test_resolve_source_config_fails_closed_without_workspace(
     monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
     token = set_current_source_system_config(None)
     try:
-        with pytest.raises(SourceSystemConfigUnavailable):
+        with pytest.raises(SourceSystemConfigUnavailable) as exc_info:
             await jev_user_input.resolve_source_config(
                 SimpleNamespace(_workspace=None),
                 _request(),
             )
     finally:
         reset_current_source_system_config(token)
+    assert "workspace" in str(exc_info.value).lower()
 
     monkeypatch.delenv("SWE_JEV_URL", raising=False)
     token = set_current_source_system_config(None)
@@ -226,27 +231,67 @@ async def test_resolve_source_config_fails_closed_without_source_id(
         for key, value in request.channel_meta.items()
         if key != "source_id"
     }
+    recording = _FailingConfigService(
+        AssertionError("resolve_config must not be called without source id"),
+    )
+    owner = SimpleNamespace(
+        _workspace=SimpleNamespace(
+            _source_system_config_service=recording,
+        ),
+    )
     monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
     token = set_current_source_system_config(None)
     try:
-        with pytest.raises(SourceSystemConfigUnavailable):
+        with pytest.raises(SourceSystemConfigUnavailable) as exc_info:
             await jev_user_input.resolve_source_config(
-                SimpleNamespace(_workspace=SimpleNamespace()),
+                owner,
                 request,
             )
     finally:
         reset_current_source_system_config(token)
+    assert "source id unavailable" in str(exc_info.value).lower()
+    assert recording.calls == []
 
     monkeypatch.delenv("SWE_JEV_URL", raising=False)
     token = set_current_source_system_config(None)
     try:
         result = await jev_user_input.resolve_source_config(
-            SimpleNamespace(_workspace=SimpleNamespace()),
+            owner,
             request,
         )
     finally:
         reset_current_source_system_config(token)
     assert result is None
+    assert recording.calls == []
+
+
+@pytest.mark.asyncio
+async def test_resolve_source_config_missing_source_id_never_calls_service(
+    monkeypatch,
+):
+    request = _request()
+    request.source_id = None
+    request.channel_meta = {
+        key: value
+        for key, value in request.channel_meta.items()
+        if key != "source_id"
+    }
+    recording = _FailingConfigService(
+        AssertionError("resolve_config must not be called with None"),
+    )
+    owner = SimpleNamespace(
+        _workspace=SimpleNamespace(
+            _source_system_config_service=recording,
+        ),
+    )
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    token = set_current_source_system_config(None)
+    try:
+        with pytest.raises(SourceSystemConfigUnavailable):
+            await jev_user_input.resolve_source_config(owner, request)
+    finally:
+        reset_current_source_system_config(token)
+    assert recording.calls == []
 
 
 @pytest.mark.asyncio
@@ -424,6 +469,7 @@ async def test_config_failure_new_turn_supersedes_pending_approval(
         record = await service.get_request(pending.request_id)
     assert record is not None
     assert record.status == "superseded"
+    assert execution.commits >= 1
     if approval_kind == "jev_user_input":
         assert (
             execution.state["turn_states"]["turn-1"]["message"]["metadata"][
@@ -431,6 +477,209 @@ async def test_config_failure_new_turn_supersedes_pending_approval(
             ]
             == "cancelled"
         )
+
+
+def _shell_tool_use(call_id, command):
+    return {
+        "type": "tool_use",
+        "id": call_id,
+        "name": "execute_shell_command",
+        "input": {"command": command},
+    }
+
+
+def _shell_pending_artifact(call_id):
+    return Msg(
+        "system",
+        [
+            {
+                "type": "tool_result",
+                "id": call_id,
+                "name": "execute_shell_command",
+                "output": {
+                    "isError": True,
+                    "error_type": "approval_required",
+                    "content": [{"type": "text", "text": "needs approval"}],
+                },
+            },
+        ],
+        "system",
+    )
+
+
+def _shell_waiting_card(request_id):
+    return Msg(
+        "Friday",
+        "waiting",
+        "assistant",
+        metadata={
+            "approval_action": {
+                "requestId": request_id,
+                "toolName": "execute_shell_command",
+            },
+        },
+    )
+
+
+def _tool_result_blocks(entry):
+    payload = entry[0]
+    content = payload.get("content")
+    if not isinstance(content, list):
+        return []
+    return [
+        block
+        for block in content
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    ]
+
+
+def _find_memory_artifact(entries, call_id, error_type):
+    for entry in entries:
+        for block in _tool_result_blocks(entry):
+            if block.get("id") != call_id:
+                continue
+            output = block.get("output")
+            if (
+                isinstance(output, dict)
+                and output.get("error_type") == error_type
+            ):
+                return entry
+    return None
+
+
+def _find_memory_card(entries, request_id):
+    for entry in entries:
+        metadata = entry[0].get("metadata")
+        if not isinstance(metadata, dict):
+            continue
+        action = metadata.get("approval_action")
+        if isinstance(action, dict) and action.get("requestId") == request_id:
+            return entry
+    return None
+
+
+@pytest.mark.asyncio
+async def test_config_failure_shell_cancellation_cleans_memory_and_commits(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    tool_call = {
+        "id": "call-1",
+        "name": "execute_shell_command",
+        "input": {"command": "rm -rf build"},
+    }
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "jev_shell",
+                "tool_call": tool_call,
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_input": "run the build",
+                "current_turn_id": "turn-1",
+            },
+        )
+
+    shared_source = Msg(
+        "Friday",
+        [
+            _shell_tool_use("call-1", "rm -rf build"),
+            _shell_tool_use("call-2", "rm -rf other"),
+        ],
+        "assistant",
+    )
+    current_artifact = _shell_pending_artifact("call-1")
+    current_card = _shell_waiting_card(pending.request_id)
+    sibling_artifact = _shell_pending_artifact("call-2")
+    sibling_card = _shell_waiting_card("approval-sibling")
+    state = {
+        "turn_states": {"turn-1": app_turn("turn-1", "run the build")},
+        "agent": {
+            "memory": {
+                "content": [
+                    [shared_source.to_dict(), [TOOL_GUARD_DENIED_MARK]],
+                    [current_artifact.to_dict(), [TOOL_GUARD_DENIED_MARK]],
+                    [current_card.to_dict(), []],
+                    [sibling_artifact.to_dict(), [TOOL_GUARD_DENIED_MARK]],
+                    [sibling_card.to_dict(), []],
+                ],
+            },
+        },
+    }
+    execution = _SessionExecution(state)
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    token = set_current_source_system_config(None)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        try:
+            preflight = await runner._prepare_query_preflight(
+                session_id="session-1",
+                user_id="user-1",
+                query="run it",
+                request=_request(msgid="turn-2"),
+                session_execution=execution,
+            )
+        finally:
+            reset_current_source_system_config(token)
+
+    assert preflight.response is not None
+    assert preflight.response.metadata == {"jev_config_unavailable": True}
+    assert execution.commits == 1
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        record = await service.get_request(pending.request_id)
+    assert record is not None
+    assert record.status == "superseded"
+
+    entries = execution.state["agent"]["memory"]["content"]
+    assert (
+        _find_memory_artifact(entries, "call-1", "approval_required") is None
+    )
+    assert _find_memory_card(entries, pending.request_id) is None
+    rejection_entry = _find_memory_artifact(
+        entries,
+        "call-1",
+        "approval_rejected",
+    )
+    assert rejection_entry is not None
+
+    sibling_entry = _find_memory_artifact(
+        entries,
+        "call-2",
+        "approval_required",
+    )
+    assert sibling_entry is not None
+    assert TOOL_GUARD_DENIED_MARK in sibling_entry[1]
+    sibling_card_entry = _find_memory_card(entries, "approval-sibling")
+    assert sibling_card_entry is not None
+
+    shared_entry = next(
+        entry
+        for entry in entries
+        if entry[0].get("role") == "assistant"
+        and any(
+            isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("id") == "call-1"
+            for block in (entry[0].get("content") or [])
+        )
+    )
+    assert TOOL_GUARD_DENIED_MARK in shared_entry[1]
 
 
 @pytest.mark.asyncio

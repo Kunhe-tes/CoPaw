@@ -212,3 +212,152 @@ def test_hidden_context_message_without_visible_text_is_skipped():
     message.id = "m-bad-marker"
     assert memory_user_texts([(message, [])]) == []
     assert _entry_from_message(message) is None
+
+
+def test_nested_internal_follow_up_metadata_is_skipped():
+    nested_dict = {
+        "id": "m-nested-dict",
+        "role": "user",
+        "content": "internal continuation dict",
+        "metadata": {"metadata": {"swe_internal_follow_up": True}},
+    }
+    nested_msg = Msg(
+        name="system-follow-up",
+        role="user",
+        content="internal continuation msg",
+        metadata={"metadata": {"swe_internal_follow_up": True}},
+    )
+    nested_msg.id = "m-nested-msg"
+    combined = {
+        "id": "m-combined",
+        "role": "user",
+        "content": "internal continuation combined",
+        "metadata": {
+            "metadata": {"swe_internal_follow_up": True},
+            "swe_internal_follow_up": True,
+        },
+    }
+    normal = _live_user("real question", "m1")
+
+    assert _entry_from_message(nested_dict) is None
+    assert _entry_from_message(nested_msg) is None
+    assert _entry_from_message(combined) is None
+
+    assert memory_user_texts(
+        [
+            (normal, []),
+            nested_dict,
+            (nested_msg, []),
+            combined,
+        ],
+    ) == ["real question"]
+
+    state = {
+        "turn_states": {
+            "turn-nested-dict": {"message": nested_dict},
+            "turn-nested-msg": {"message": nested_msg},
+            "turn-combined": {"message": combined},
+            "turn-normal": {"message": normal},
+        },
+        "agent": {
+            "memory": {
+                "content": [
+                    (normal, []),
+                    nested_dict,
+                    (nested_msg, []),
+                    combined,
+                ],
+            },
+        },
+    }
+    entries = user_messages_from_state(state)
+    assert [entry["text"] for entry in entries] == ["real question"]
+    assert [entry["id"] for entry in entries] == ["m1"]
+
+
+def test_nested_hidden_context_metadata_uses_visible_text_only():
+    suffix = (
+        "\n\n<CONSOLE-HIDDEN-CONTEXT>\nsecret directive"
+        "\n</CONSOLE-HIDDEN-CONTEXT>"
+    )
+    dict_message = {
+        "id": "m-nested-hidden",
+        "role": "user",
+        "content": "visible" + suffix,
+        "metadata": {
+            "metadata": {
+                HIDDEN_CONTEXT_METADATA_KEY: {
+                    "visible_text": "visible",
+                    "suffix": "secret",
+                },
+            },
+        },
+    }
+    entry = _entry_from_message(dict_message)
+    assert entry is not None
+    assert entry["text"] == "visible"
+    assert "secret" not in entry["text"]
+    assert "CONSOLE-HIDDEN-CONTEXT" not in entry["text"]
+    assert memory_user_texts([dict_message]) == ["visible"]
+
+    msg_message = Msg(
+        name="user",
+        role="user",
+        content="visible" + suffix,
+        metadata={
+            "metadata": {
+                HIDDEN_CONTEXT_METADATA_KEY: {
+                    "visible_text": "visible",
+                    "suffix": "secret",
+                },
+            },
+        },
+    )
+    msg_message.id = "m-nested-hidden-msg"
+    msg_entry = _entry_from_message(msg_message)
+    assert msg_entry is not None
+    assert msg_entry["text"] == "visible"
+    assert "secret" not in msg_entry["text"]
+    assert "CONSOLE-HIDDEN-CONTEXT" not in msg_entry["text"]
+    assert memory_user_texts([(msg_message, [])]) == ["visible"]
+
+
+def test_malformed_nested_hidden_context_metadata_is_skipped():
+    dict_message = {
+        "id": "m-nested-bad-dict",
+        "role": "user",
+        "content": (
+            "visible\n\n<CONSOLE-HIDDEN-CONTEXT>\nsecret"
+            "\n</CONSOLE-HIDDEN-CONTEXT>"
+        ),
+        "metadata": {
+            "metadata": {
+                HIDDEN_CONTEXT_METADATA_KEY: {"suffix": "secret"},
+            },
+        },
+    }
+    msg_message = Msg(
+        name="user",
+        role="user",
+        content=(
+            "visible\n\n<CONSOLE-HIDDEN-CONTEXT>\nsecret"
+            "\n</CONSOLE-HIDDEN-CONTEXT>"
+        ),
+        metadata={
+            "metadata": {
+                HIDDEN_CONTEXT_METADATA_KEY: {"suffix": "secret"},
+            },
+        },
+    )
+    msg_message.id = "m-nested-bad-msg"
+
+    assert _entry_from_message(dict_message) is None
+    assert _entry_from_message(msg_message) is None
+    assert memory_user_texts([dict_message, (msg_message, [])]) == []
+    state = {
+        "turn_states": {
+            "turn-bad-dict": {"message": dict_message},
+            "turn-bad-msg": {"message": msg_message},
+        },
+    }
+    assert user_messages_from_state(state) == []
