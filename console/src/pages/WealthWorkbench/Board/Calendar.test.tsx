@@ -173,11 +173,7 @@ describe("Calendar", () => {
         within(tooltip).getByText("经营场景：高净值客户经营，理财到期提醒"),
       ).toBeInTheDocument();
       expect(within(tooltip).getByText("创建人：张三")).toBeInTheDocument();
-      if (dimension === "week") {
-        expect(
-          within(tooltip).getByText("关注来源：我的关注"),
-        ).toBeInTheDocument();
-      }
+      expect(within(tooltip).getByText("关注来源：我的关注")).toBeInTheDocument();
       expect(tooltip).toHaveTextContent(/发布状态：发布成功$/);
       expect(tooltip).not.toHaveTextContent(/目标客户|项任务|点击查看详情/);
       fireEvent.click(events[0]);
