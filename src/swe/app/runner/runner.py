@@ -3647,6 +3647,15 @@ class AgentRunner(Runner):
             return self._already_resolved_approval(pending), True, None
         await self._discard_pending_expert_main_approval(pending, request)
         extra = pending.extra if isinstance(pending.extra, dict) else {}
+        if extra.get("approval_kind") in {
+            "jev_user_input",
+            "jev_shell",
+        }:
+            await self._notify_console_approval_result(
+                pending,
+                ApprovalDecision.TIMEOUT,
+                request,
+            )
         if extra.get("approval_kind") == "jev_user_input":
             from ..jev import approvals as jev_approvals
 
@@ -4937,6 +4946,12 @@ class AgentRunner(Runner):
             "bbk_id": _request_bbk_id(request),
             "trace_id": getattr(request, "trace_id", None),
             "execution_origin": getattr(request, "execution_origin", None),
+            "_console_chat": bool(
+                (getattr(request, "channel_meta", None) or {}).get(
+                    "_console_chat",
+                )
+                is True,
+            ),
             "_task_tracker": self._task_tracker,
             "cron_execution_key": getattr(
                 request,

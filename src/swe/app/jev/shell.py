@@ -46,8 +46,11 @@ def should_check_shell(request_context: Any) -> bool:
     """Return whether the current tool call must pass the Jev shell check."""
     if not isinstance(request_context, dict) or not request_context:
         return False
-    channel = str(request_context.get("channel") or "console")
-    if channel != "console":
+    is_console = (
+        request_context.get("_console_chat") is True
+        or str(request_context.get("channel") or "console") == "console"
+    )
+    if not is_console:
         return False
     if str(request_context.get("agent_role") or "main") != "main":
         return False

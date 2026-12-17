@@ -421,3 +421,186 @@ async def test_shell_approval_continuation_skips_prompt_hook_block(
         assert (await service.get_request(pending.request_id)).status == (
             "approved"
         )
+
+
+@pytest.mark.parametrize(
+    ("channel", "meta", "expected"),
+    [
+        ("console", {"source_id": "source-a"}, True),
+        ("zhaohu", {"source_id": "source-a"}, False),
+        (
+            "zhaohu",
+            {"source_id": "source-a", "_console_chat": True},
+            True,
+        ),
+    ],
+)
+def test_console_jev_gate_uses_server_marker_or_console_channel(
+    monkeypatch,
+    channel,
+    meta,
+    expected,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    request = SimpleNamespace(
+        channel=channel,
+        execution_origin=None,
+        channel_meta=meta,
+    )
+    assert (
+        jev_user_input.should_check_user_input(
+            request,
+            "hello",
+            source_config=_source_config(),
+        )
+        is expected
+    )
+    assert jev_user_input.is_console_request(request) is expected
+
+
+def test_console_payload_marks_server_owned_console_entry():
+    from swe.app.routers.console import _extract_session_and_payload
+
+    payload = _extract_session_and_payload(
+        {
+            "channel": "zhaohu",
+            "user_id": "user-1",
+            "session_id": "session-1",
+            "input": [
+                {
+                    "role": "user",
+                    "content": [{"type": "text", "text": "hello"}],
+                },
+            ],
+        },
+    )
+    assert payload["meta"]["_console_chat"] is True
+    assert payload["channel_id"] == "zhaohu"
+
+
+def test_shell_jev_gate_accepts_console_marker_for_spoofed_channel(
+    monkeypatch,
+):
+    from swe.app.jev import shell as jev_shell
+
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+
+    base = {
+        "agent_role": "main",
+        "jev_context": {"shell_check_enabled": True},
+    }
+    assert not jev_shell.should_check_shell(
+        {**base, "channel": "zhaohu"},
+    )
+    assert jev_shell.should_check_shell(
+        {**base, "channel": "zhaohu", "_console_chat": True},
+    )
+
+
+def test_runner_request_context_carries_console_marker():
+    runner = AgentRunner()
+    request = SimpleNamespace(
+        channel_meta={"source_id": "source-a", "_console_chat": True},
+        channel="zhaohu",
+        execution_origin=None,
+        user_name=None,
+        bbk_id=None,
+        trace_id=None,
+    )
+    context = runner._build_query_request_context(
+        request=request,
+        request_details={"channel": "zhaohu"},
+        hook_overlay=HookSessionOverlay(),
+    )
+    assert context["_console_chat"] is True
+    assert context["channel"] == "zhaohu"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "request_kwargs",
+    [
+        {"channel": "zhaohu", "channel_meta": {"source_id": "source-a"}},
+        {"execution_origin": "scheduled"},
+        {"chat_id": "chat-1"},
+    ],
+)
+async def test_non_jev_gate_does_not_fail_closed_on_config_error(
+    monkeypatch,
+    request_kwargs,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    _fresh_service(monkeypatch)
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    execution = _SessionExecution(
+        {"turn_states": {"turn-1": app_turn("turn-1", "run it")}},
+    )
+    base_request = {
+        "session_id": "session-1",
+        "user_id": "user-1",
+        "channel": "console",
+        "execution_origin": None,
+        "source_id": "source-a",
+        "channel_meta": {"source_id": "source-a", "chat_id": "chat-1"},
+    }
+    base_request.update(request_kwargs)
+    if "chat_id" in request_kwargs:
+        query = "/approve missing-request"
+        base_request.pop("chat_id")
+        base_request["channel_meta"] = {
+            "source_id": "source-a",
+            "chat_id": "chat-1",
+        }
+    else:
+        query = "run it"
+    request = SimpleNamespace(**base_request)
+    token = set_current_source_system_config(None)
+    try:
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query=query,
+            request=request,
+            session_execution=execution,
+        )
+    finally:
+        reset_current_source_system_config(token)
+    assert preflight.response is None
+
+
+@pytest.mark.asyncio
+async def test_preflight_skips_source_config_when_jev_url_unset(monkeypatch):
+    monkeypatch.delenv("SWE_JEV_URL", raising=False)
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    execution = _SessionExecution(
+        {"turn_states": {"turn-1": app_turn("turn-1", "run it")}},
+    )
+    token = set_current_source_system_config(None)
+    try:
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query="run it",
+            request=_request(),
+            session_execution=execution,
+        )
+    finally:
+        reset_current_source_system_config(token)
+    assert preflight.response is None
+    assert failing.calls == []

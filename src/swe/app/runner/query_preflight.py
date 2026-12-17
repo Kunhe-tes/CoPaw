@@ -379,23 +379,38 @@ async def prepare_query_preflight(
 ) -> _QueryPreflight:
     """Resolve approval and user-prompt hook state before a query starts."""
     from ..jev import user_input as jev_user_input
+    from ...security.jev import is_jev_configured
 
-    try:
-        source_config = await jev_user_input.resolve_source_config(
-            owner,
+    source_config = None
+    if is_jev_configured():
+        strict_config = jev_user_input.should_resolve_source_config_strictly(
             request,
+            query,
         )
-    except Exception:
-        logger.exception(
-            "Failed to resolve Source safety config during query preflight; "
-            "blocking the request",
-        )
-        from ..jev.approvals import build_source_config_unavailable_msg
+        try:
+            source_config = await jev_user_input.resolve_source_config(
+                owner,
+                request,
+            )
+        except Exception:
+            if strict_config:
+                logger.exception(
+                    "Failed to resolve Source safety config during query "
+                    "preflight; blocking the request",
+                )
+                from ..jev.approvals import (
+                    build_source_config_unavailable_msg,
+                )
 
-        return _QueryPreflight(
-            response=build_source_config_unavailable_msg(),
-            cleanup_denied_memory=False,
-        )
+                return _QueryPreflight(
+                    response=build_source_config_unavailable_msg(),
+                    cleanup_denied_memory=False,
+                )
+            logger.warning(
+                "Source safety config unavailable outside Jev gate; "
+                "continuing without Jev context",
+                exc_info=True,
+            )
 
     early, approval_state = await _resolve_approval_phase(
         owner,

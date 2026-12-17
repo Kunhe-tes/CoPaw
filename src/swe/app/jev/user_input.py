@@ -103,6 +103,28 @@ async def resolve_source_config(owner: Any, request: Any) -> Any | None:
         raise
 
 
+def is_console_request(request: Any) -> bool:
+    """Return whether a query originated from the Console chat entry."""
+    meta = _channel_meta(request)
+    if meta.get("_console_chat") is True:
+        return True
+    return (getattr(request, "channel", None) or "console") == "console"
+
+
+def should_resolve_source_config_strictly(
+    request: Any,
+    query: str | None,
+) -> bool:
+    """Only fail closed for Console queries that may actually use Jev."""
+    if getattr(request, "execution_origin", None) == "scheduled":
+        return False
+    if not is_console_request(request):
+        return False
+    if _is_command(query) or _is_approval_or_denial(query):
+        return False
+    return True
+
+
 def should_check_user_input(
     request: Any,
     query: str | None,
@@ -116,8 +138,7 @@ def should_check_user_input(
         return False
     if getattr(request, "execution_origin", None) == "scheduled":
         return False
-    channel = getattr(request, "channel", None) or "console"
-    if channel != "console":
+    if not is_console_request(request):
         return False
     if not is_jev_configured():
         return False
@@ -458,7 +479,7 @@ async def _create_user_input_pending(
         extra["agent_observability_context"] = carrier
     session_id = str(getattr(request, "session_id", "") or "")
     user_id = str(getattr(request, "user_id", "") or "")
-    return await service.create_pending(
+    pending = await service.create_pending(
         session_id=session_id,
         user_id=user_id,
         channel=str(getattr(request, "channel", "") or "console"),
@@ -466,6 +487,24 @@ async def _create_user_input_pending(
         result=result,
         extra=extra,
     )
+    try:
+        from ...observability.context import current_context
+        from ...observability.runner_lifecycle import (
+            record_approval_requested,
+        )
+
+        record_approval_requested(
+            current_context(),
+            pending.request_id,
+            started_at=getattr(pending, "created_at", None),
+            content={
+                "tool_name": "用户输入检查",
+                "reason_codes": list(assessment.reason_codes),
+            },
+        )
+    except Exception:
+        pass
+    return pending
 
 
 def build_jev_agent_context_for_preflight(

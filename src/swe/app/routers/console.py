@@ -994,6 +994,9 @@ def _extract_session_and_payload(request_data: Union[AgentRequest, dict]):
         "meta": {
             "session_id": session_id,
             "user_id": sender_id,
+            # Server-owned marker: /console/chat always runs through Console
+            # even when the client-provided channel field differs.
+            "_console_chat": True,
         },
     }
     browser_page_results = _extract_browser_page_results(request_data)

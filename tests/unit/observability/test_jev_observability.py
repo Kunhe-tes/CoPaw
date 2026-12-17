@@ -302,3 +302,58 @@ def test_jev_block_and_approval_count_as_policy_outcomes():
         )
         & POLICY_FLAG
     )
+
+
+@pytest.mark.asyncio
+async def test_user_input_approval_records_requested_event(monkeypatch):
+    from swe.app.approvals.service import ApprovalService
+    from swe.config.context import tenant_context
+
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = ApprovalService()
+    monkeypatch.setattr(
+        "swe.app.approvals.service._approval_service",
+        service,
+    )
+    emitter, stream, context = _emitter(monkeypatch)
+
+    async def fake_evaluate(self, stage, state):
+        return JevAssessment(
+            stage=JevStage.USER_INPUT,
+            action=JevAction.APPROVAL,
+            reason_codes=("tool_abuse",),
+        )
+
+    monkeypatch.setattr(
+        "swe.security.jev.client.JevClient.evaluate",
+        fake_evaluate,
+    )
+    with (
+        tenant_context(tenant_id="tenant-a", source_id="source-a"),
+        bind_context(context),
+        bind_source_system_config(_config()),
+    ):
+        outcome, response = await jev_user_input.run_user_input_check(
+            owner=SimpleNamespace(agent_id="agent-a", tenant_id="tenant-a"),
+            request=_request(),
+            query="private user input",
+            session_execution=_SessionExecution(_state()),
+            source_config=_config(),
+        )
+    emitter.close()
+    assert outcome == "approval"
+    request_id = response.metadata["approval_action"]["requestId"]
+    events = _events(stream)
+    requested = next(
+        event
+        for event in events
+        if event["event_name"] == "approval.requested"
+    )
+    assert requested["approval_request_id"] == request_id
+    assert requested["entity_id"] == request_id
+    assert requested["obs_run_id"] == context.obs_run_id
+    ended = next(
+        event for event in events if event["event_name"] == "span.ended"
+    )
+    assert ended["status"] == "waiting_approval"
+    assert "private user input" not in stream.getvalue()

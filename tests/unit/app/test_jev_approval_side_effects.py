@@ -196,3 +196,32 @@ async def test_jev_deny_discards_expert_main_identity_approval(monkeypatch):
             ApprovalDecision.DENIED,
             request,
         )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approval_kind", ["jev_user_input", "jev_shell"])
+async def test_jev_timeout_notifies_console(monkeypatch, approval_kind):
+    import time
+
+    service = _fresh_service(monkeypatch)
+    runner = _runner(monkeypatch)
+    request = _request(msgid="turn-timeout")
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await _create_pending(service, approval_kind)
+        pending.created_at = time.time() - 100000
+        response, consumed, payload = await runner._resolve_pending_approval(
+            "session-1",
+            f"/approve {pending.request_id}",
+            request=request,
+        )
+        assert consumed is True
+        assert payload is None
+        assert response is not None
+        assert (await service.get_request(pending.request_id)).status == (
+            "timeout"
+        )
+        runner._notify_console_approval_result.assert_awaited_once_with(
+            pending,
+            ApprovalDecision.TIMEOUT,
+            request,
+        )
