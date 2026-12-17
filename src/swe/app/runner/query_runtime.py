@@ -32,6 +32,7 @@ from .query_contracts import (
     _RuntimeStartResult,
     QueryRuntimeOwner,
 )
+from .request_model_override import resolve_request_model_override
 
 logger = logging.getLogger(__name__)
 
@@ -522,8 +523,12 @@ async def prepare_query_runtime(
         lease = getattr(owner, "_get_expert_main_execution", lambda _: None)(
             request,
         )
-        model_kwargs = {}
+        model_kwargs = resolve_request_model_override(request, manager)
         if lease is not None:
+            if model_kwargs:
+                raise ValueError(
+                    "model_override conflicts with the expert model",
+                )
             model_kwargs["model_slot_override"] = lease.prepared.model_slot
         inputs.prepared_model_config = await prepare_model_config_async(
             agent_id=inputs.agent_config.id,
