@@ -314,7 +314,9 @@ async def test_bulk_policy_failure_defers_only_requests_that_need_policy(
 @pytest.mark.parametrize("automatic", [True, False])
 async def test_temp_retry_keeps_batch_level_and_normal_lane(target, automatic):
     from scheduler.app.services.cron.managed import temp_queue as queue
-    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+    from scheduler.app.services.cron.managed.settlement import (
+        ExecutionSettlement,
+    )
     from scheduler.app.services.cron.managed.batch_retry import (
         BatchRetryService,
     )
@@ -346,7 +348,7 @@ async def test_temp_retry_keeps_batch_level_and_normal_lane(target, automatic):
         and duplicate["reason"] == "in_flight"
     )
     if automatic:
-        assert await AutoBatchRetry(db).tick() == 1
+        assert await ExecutionSettlement(db).tick() == 1
     else:
         service = BatchRetryService(db)
         preview = await service.preview(caller, item["batch_id"])

@@ -36,6 +36,10 @@ async def lane_for_batch(db, batch_id, max_attempts):
     from .auto_retry import AutoBatchRetry
 
     for row in rows:
-        if await AutoBatchRetry._eligible(db, row, max_attempts):
+        if row["settled_status"] is None and await AutoBatchRetry._eligible(
+            db,
+            row,
+            max_attempts,
+        ):
             return "normal"
     return "urgent"

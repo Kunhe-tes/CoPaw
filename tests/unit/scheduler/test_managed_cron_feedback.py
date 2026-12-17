@@ -5,6 +5,8 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from scheduler.app.services.cron.managed.settlement import ExecutionSettlement
+
 from tests.unit.scheduler.test_managed_cron_executions import execution_setup
 from tests.unit.scheduler.test_managed_cron_settlement import (
     completed as settle_fixture,
@@ -81,9 +83,6 @@ async def test_direct_result_does_not_enter_worker_feedback(
         ManagedCapacityFeedback,
     )
     from scheduler.app.services.cron.managed.operations import utc_now
-    from scheduler.app.services.cron.managed.settlement import (
-        ExecutionSettlement,
-    )
 
     db, _, _ = execution_setup
     await settle_fixture(execution_setup, "success", kind=kind)
@@ -94,7 +93,6 @@ async def test_direct_result_does_not_enter_worker_feedback(
     feedback = ManagedCapacityFeedback(db)
     now = utc_now()
     assert await feedback.scopes(now_utc=now) == []
-    assert await feedback.tick() == 0
     assert await ExecutionSettlement(db).tick() == 1
     value = await feedback.summarize(
         since=now - timedelta(minutes=1),
@@ -130,7 +128,7 @@ async def test_workflow_without_subtasks_does_not_contribute_main_feedback(
         (run["execution_id"],),
     )
     feedback = ManagedCapacityFeedback(db)
-    assert await feedback.tick() == 1
+    assert await ExecutionSettlement(db).tick() == 1
     now = utc_now()
     value = await feedback.summarize(
         since=now - timedelta(minutes=1),
@@ -181,20 +179,20 @@ async def test_workflow_feedback_uses_only_frozen_subtask_counts(
         "since": now - timedelta(minutes=1),
         "now_utc": now + timedelta(minutes=1),
     }
-    assert await feedback.tick() == 0
+    assert await ExecutionSettlement(db).tick() == 0
     assert (await feedback.summarize(**args))["success_count"] == 0
     await db.execute(
         "UPDATE swe_cron_executions SET async_status='error',error_type='Prompt' WHERE id=%s",
         (history,),
     )
-    assert await feedback.tick() == 1
+    assert await ExecutionSettlement(db).tick() == 1
     await db.execute(
         "INSERT INTO swe_cron_subtasks(trace_id,task_id,status,error_type) VALUES ('workflow-trace','late','FAIL','Prompt')",
     )
     await db.execute(
         "UPDATE swe_cron_subtasks SET status='SUC' WHERE task_id='pending'",
     )
-    assert await feedback.tick() == 0
+    assert await ExecutionSettlement(db).tick() == 0
     value = await feedback.summarize(**args)
     assert value["subtask_success_count"] == 2
     assert value["subtask_failure_count"] == 1
@@ -268,8 +266,8 @@ async def test_feedback_waits_for_async_and_counts_observed_completion_once(
         "UPDATE swe_cron_executions SET async_status='error',error_type=%s WHERE id=%s",
         (error_type, history),
     )
-    assert await feedback.tick() == 1
-    assert await feedback.tick() == 0
+    assert await ExecutionSettlement(db).tick() == 1
+    assert await ExecutionSettlement(db).tick() == 0
     value = await feedback.summarize(**args)
     assert value["running_count"] == 0
     assert value["failure_count"] == failures
@@ -330,7 +328,7 @@ async def test_feedback_is_scope_isolated_and_uses_settled_time_not_primary_time
     db, _, _ = execution_setup
     _, _history = await completed(execution_setup, "success")
     feedback = ManagedCapacityFeedback(db)
-    await feedback.tick()
+    await ExecutionSettlement(db).tick()
     now = utc_now()
     args = {
         "since": now - timedelta(seconds=30),
@@ -418,6 +416,7 @@ async def test_one_capacity_controller_merges_old_and_new_feedback_once(
         dispatch_store=legacy,
         worker_id="controller",
     )
+    assert await ExecutionSettlement(db).tick() == 1
     runtime.bind_managed_feedback(ManagedCapacityFeedback(db))
     assert await runtime.adjust_worker_capacity_if_due(
         now_utc=now + timedelta(seconds=1),

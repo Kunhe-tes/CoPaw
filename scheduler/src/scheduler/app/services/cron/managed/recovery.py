@@ -27,7 +27,6 @@ from .settlement import ExecutionSettlement
 from .run_accounting import ModelWork, occupied_run_sql
 from .async_batch_delete import AsyncBatchDelete
 from .daily_retry_service import DailyFailureRetry
-from .auto_retry import AutoBatchRetry
 from .pause_group import PauseGroupService
 from .recheck_worker import RecheckWorker, TABLE as RECHECK_TABLE
 from .dependency_cleanup import DependencyCheckCleanup
@@ -99,7 +98,6 @@ class ManagedRecoveryWorker:
         capacity=None,
         rechecks_enabled=False,
         retry_overrides=None,
-        auto_retry_interval_seconds=None,
     ):
         if (
             type(limit) is not int
@@ -108,7 +106,6 @@ class ManagedRecoveryWorker:
             raise ValueError("invalid_managed_recovery_limit")
         self.db = db
         self.limit = limit
-        self.auto_retry_interval_seconds = auto_retry_interval_seconds
         self.dispatch_budget_seconds = dispatch_budget_seconds
         self.retry_overrides = retry_overrides
         self.dispatcher = ExecutionDispatcher(
@@ -122,16 +119,15 @@ class ManagedRecoveryWorker:
         self.deletions = AsyncBatchDelete(db, self.management)
         self.work = ManagedWorkQuery(db, limit)
         self.auto_pause = AutoPauseController(db, platform, limit=limit)
-        self.settlement = ExecutionSettlement(db, limit=limit)
+        self.settlement = ExecutionSettlement(
+            db,
+            limit=limit,
+            retry_overrides=retry_overrides,
+        )
         self.daily_retry = DailyFailureRetry(
             db,
             page_size=min(limit, 100),
             dispatch_ordinary=self.dispatcher.dispatch_registered,
-            retry_overrides=retry_overrides,
-        )
-        self.auto_retry = AutoBatchRetry(
-            db,
-            limit=limit,
             retry_overrides=retry_overrides,
         )
         self.pause_groups = PauseGroupService(db, platform)
@@ -154,11 +150,10 @@ class ManagedRecoveryWorker:
             if self.rechecks
             else ()
         )
-        return dict(
+        results = dict(
             await asyncio.gather(
                 self._isolated("auto_pause", self.auto_pause.tick),
-                self._isolated("settled", self.settlement.tick),
-                self._isolated("retried", self.auto_retry.tick),
+                self._isolated("settled", self.settlement.tick_counts),
                 self._isolated("broadcasts", self._broadcasts),
                 self._isolated("deletions", self._deletions),
                 self._isolated("pauses", self._pauses),
@@ -184,6 +179,9 @@ class ManagedRecoveryWorker:
                 *rechecks,
             ),
         )
+
+        results["settled"], results["retried"] = results["settled"] or (0, 0)
+        return results
 
     @staticmethod
     async def _isolated(name, callback):
@@ -658,11 +656,6 @@ class ManagedRecoveryWorker:
         """各恢复工作域独立循环，长分发不阻塞执行派发和结果恢复。"""
         if interval_seconds <= 0:
             raise ValueError("invalid_managed_recovery_interval")
-        retry_interval = self.auto_retry_interval_seconds
-        if retry_interval is None:
-            retry_interval = interval_seconds
-        if retry_interval <= 0:
-            raise ValueError("invalid_managed_auto_retry_interval")
         lanes = (
             self.auto_pause.tick,
             self.settlement.tick,
@@ -688,16 +681,6 @@ class ManagedRecoveryWorker:
             )
             for lane in lanes
         ]
-        tasks.append(
-            asyncio.create_task(
-                self._run_lane(
-                    self.auto_retry.tick,
-                    stop_event,
-                    retry_interval,
-                ),
-                name="managed-recovery:auto_retry",
-            ),
-        )
         tasks.append(
             asyncio.create_task(
                 self._run_model_dispatch(stop_event, interval_seconds),

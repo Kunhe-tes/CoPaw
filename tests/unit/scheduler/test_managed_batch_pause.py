@@ -19,13 +19,13 @@ from scheduler.app.services.cron.managed.batch_retry import (
     BatchRetryConflict,
     BatchRetryService,
 )
-from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+from scheduler.app.services.cron.managed.settlement import ExecutionSettlement
 from scheduler.app.services.cron.managed.dispatcher import ExecutionDispatcher
 from scheduler.app.services.cron.managed.work_query import ManagedWorkQuery
 
 
 @pytest.mark.asyncio
-async def test_pause_blocks_auto_and_manual_retry_and_resume_preserves_attempts(
+async def test_pause_queues_auto_retry_but_blocks_manual_retry(
     callback_setup,
 ):
     db = callback_setup[0]
@@ -33,13 +33,33 @@ async def test_pause_blocks_auto_and_manual_retry_and_resume_preserves_attempts(
     service = BatchRetryService(db)
     command = retry_body(await service.preview(caller, batch))
     assert (await set_batch_paused(db, caller, batch, True))["batch_paused"]
-    assert await AutoBatchRetry(db).tick() == 0
+    assert await ExecutionSettlement(db).tick_counts() == (1, 1)
     with pytest.raises(BatchRetryConflict, match="cron_batch_paused"):
         await service.retry(caller, batch, command)
     member = await db.fetch_one("SELECT * FROM swe_cron_managed_batch_members")
-    assert member["business_attempt"] == 1
+    assert member["business_attempt"] == 2
+    execution = member["current_execution_id"]
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET not_before_at=%s WHERE execution_id=%s",
+        (
+            datetime.now(timezone.utc).replace(tzinfo=None)
+            - timedelta(minutes=1),
+            execution,
+        ),
+    )
+    client = SweClient(db)
+    dispatcher = ExecutionDispatcher(db, client)
+    assert (await dispatcher.dispatch_registered(execution))[
+        "status"
+    ] == "queued"
+    assert not client.calls
+    assert await ManagedWorkQuery(db, 32).rows(running=False) == []
     await set_batch_paused(db, caller, batch, False)
-    assert await AutoBatchRetry(db).tick() == 1
+    assert await ExecutionSettlement(db).tick_counts() == (0, 0)
+    assert (await dispatcher.dispatch_registered(execution))[
+        "status"
+    ] == "accepted"
+    assert client.calls == [execution]
 
 
 @pytest.mark.asyncio

@@ -92,8 +92,9 @@ Worker 容量反馈可通过 `idx_managed_trigger_paused` 筛选已暂停批次�
 - `SCHEDULER_MANAGED_RECOVERY_LIMIT` 可选，默认 `32`，取值 `1`–`200`。控制模型池候选页和直派队列单轮检查上限。存在父任务比例限制的模型池仍可每页预读 200 条候选。广播、删除、暂停也使用该配置作为分页上限。当日失败补跑的每页上限取该值与 `100` 中的较小值。配置缺失时使用 32，非法值回退 32 并记录告警。
 - `SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS` 可选，默认 `5`，取值 `1`–`60`。这是每个模型池在单轮内查询和领取新增占位候选的时间预算。Scheduler 按候选顺序领取，领取事务检查有效容量、父任务配额及任务级并发。候选取尽、领到最后一个空槽或用完预算时结束本池。每条领取提交后并发投递 SWE，SWE 回执独立核对。非法值回退 5 并记录告警。调整后重启 Scheduler。
 - `SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS` 可选，默认 `2`，取值 `1`–`60`。恢复巡检每轮结束后等待的秒数，模型派发周期为本轮扫描耗时加该值。调小让派发更快跟上 Worker 释放，调大降低数据库轮询频率；缺失或非法值回退 2 并打一条告警。
-- `SCHEDULER_MANAGED_AUTO_RETRY_INTERVAL_SECONDS` 可选，取值 `1`–`3600` 秒。未设置、空白或非法时沿用全局恢复巡检间隔。设置为 `30` 后重启 Scheduler，批次自动重试首次立即检查，每轮结束后等待 30 秒。调大会延后发现失败和异步子任务超时，不改变重试的 5 分钟延迟规则、正常结算和派发巡检间隔。
-- 批次自动重试仅筛选北京时间当天的失败，主任务按 `finished_at`、异步结算失败按 `settled_at` 判断。午夜前未被巡检选中的失败次日不再自动补扫。已入队的重试仍可跨日派发，尚未结算的异步任务仍可跨日检查超时。
+- 批次自动重试和异步超时统一由结算巡检处理，沿用全局恢复间隔。过渡版本的 `SCHEDULER_MANAGED_AUTO_RETRY_INTERVAL_SECONDS` 不再生效。只处理未结算执行，允许跨日完成结算。调容读取已提交的结算结果。已结算记录不会因上限调整或单任务恢复而再次触发自动重试。
+- 主任务失败后通常从完成时起等待 5 分钟，异步失败从结算时起计算。批次暂停期间可以创建重试记录并递增尝试次数，恢复后按原到期时间放行。人工重试仍受暂停限制。单任务暂停时跳过自动重试。结算与重试入队同事务提交，技术故障回滚后由后续巡检处理。
+- [单轮询切换检查](cron_settlement_retry_cutover.md) 覆盖旧版已结算但尚未重试的成员。无需新增数据库字段。
 - 模型池占位重派和失效队列清理各自独立巡检，满池也可推进。重派沿用恢复巡检间隔，每轮最多处理 `SCHEDULER_MANAGED_RECOVERY_LIMIT` 条。失效清理至少间隔 10 秒，每轮最多处理 16 条且受恢复巡检上限约束。三条路径共享实例内在途请求去重，跨实例按现有派发租约协调。
 - 排查模型池单轮领取时，在 Scheduler 的 INFO 日志中筛选 `managed_dispatch_scan`，再按 `scan_id` 串联整轮、单池和候选页。单池的 `claimed` 统计新增占位后安排 SWE 投递的条数。候选页提供 `query_ms` 和 `claim_ms`，单池的 `scan_ms`、`budget_reached`、`over_budget_ms` 用于判断是否碰到扫描预算。`elapsed_ms` 是包含容量和配额准备的实际耗时。重派和失效清理单独看 `managed_dispatch_maintenance`。单条领取事务结果见 DEBUG，SWE HTTP 与共库核对耗时见 INFO 的「执行派发已核对共库」日志。
 - `SCHEDULER_MANAGED_SWE_READ_TIMEOUT_SECONDS` 可选，默认 `20`，接受正整数秒，超过 30 秒时按 30 秒计。Scheduler 发往 SWE 的 `/api/internal/cron/managed/execute`、`/recover`、`/rechecks/execute` 和 `/rechecks/recover` 共用此读取超时。缺失或非法值使用 20 秒。连接、写入和连接池等待各为 10 秒。调整后重启 Scheduler。调大时需核对网关超时，并为 30 秒的派发租约留出余量，否则可能出现跨实例重复发起请求。

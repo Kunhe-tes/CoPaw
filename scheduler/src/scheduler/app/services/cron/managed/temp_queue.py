@@ -296,7 +296,7 @@ async def _in_flight(tx, key, definition, generation, overrides):
         f"JOIN {MEMBERS} m ON m.current_execution_id=r.execution_id AND m.source_id=r.source_id "
         f"JOIN {RECEIPTS} c ON c.batch_id=m.batch_id AND c.source_id=m.source_id "
         f"WHERE {identity} AND c.kind='batch' AND c.status='accepted' AND c.batch_paused=0 "
-        "AND r.definition_version=%s AND (r.status='error' OR r.settled_status='error')",
+        "AND r.definition_version=%s AND r.status='error' AND r.settled_status IS NULL",
         (*params, definition["definition_version"]),
     )
     attempt_limit = (

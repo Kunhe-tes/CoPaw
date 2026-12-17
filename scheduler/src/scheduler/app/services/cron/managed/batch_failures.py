@@ -107,7 +107,8 @@ async def member_rows(db, receipt, *, lock=False, member_ids=None):
         + ",".join(f"r.{name}" for name in RUN_FIELDS)
         + ",m.member_id,m.version AS member_version,m.business_attempt,"
         "m.initial_execution_id,m.current_execution_id,m.member_role,m.dispatch_order AS member_order,"
-        "d.definition_version AS current_definition_version,d.management_owner,s.job_id AS current_state_job_id,"
+        "d.definition_version AS current_definition_version,d.management_owner,"
+        "d.spec_json AS current_spec_json,s.job_id AS current_state_job_id,"
         "s.queue_invalidation_version AS current_queue_invalidation_version,"
         "s.temp_queue_invalidation_version AS current_temp_queue_invalidation_version,"
         "s.pause_reason AS current_pause_reason "

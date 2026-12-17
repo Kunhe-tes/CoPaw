@@ -16,7 +16,9 @@ async def test_cleanup_preserves_main_success_and_requires_confirmation_for_manu
     from scheduler.app.services.cron.managed.batch_retry import (
         BatchRetryService,
     )
-    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+    from scheduler.app.services.cron.managed.settlement import (
+        ExecutionSettlement,
+    )
     from scheduler.app.services.cron.managed.failure_policy import (
         is_model_failure,
     )
@@ -64,7 +66,7 @@ async def test_cleanup_preserves_main_success_and_requires_confirmation_for_manu
     assert row["settled_status"] == "error"
     assert row["settled_error_code"] == "cron_worker_cleared"
     assert not is_model_failure(row)
-    assert await AutoBatchRetry(db).tick() == 0
+    assert await ExecutionSettlement(db).tick() == 0
     if main_status == "running":
         state = await db.fetch_one(
             "SELECT last_status,last_error FROM swe_cron_job_states",

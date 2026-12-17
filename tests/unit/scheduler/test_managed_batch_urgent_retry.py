@@ -132,7 +132,9 @@ async def test_native_retry_after_urgent_attempt_keeps_urgent_lane(
 ):
     import json
     from datetime import datetime, timedelta
-    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+    from scheduler.app.services.cron.managed.settlement import (
+        ExecutionSettlement,
+    )
     from tests.unit.scheduler.test_managed_batch_auto_retry import complete_run
 
     db = callback_setup[0]
@@ -162,14 +164,11 @@ async def test_native_retry_after_urgent_attempt_keeps_urgent_lane(
         "SELECT * FROM swe_cron_execution_runs WHERE execution_id=%s",
         (identifier,),
     )
-    assert (
-        await AutoBatchRetry(
-            db,
-            clock=lambda: datetime.fromisoformat(ended["finished_at"])
-            + timedelta(minutes=6),
-        ).tick()
-        == 1
-    )
+    assert await ExecutionSettlement(
+        db,
+        clock=lambda: datetime.fromisoformat(ended["finished_at"])
+        + timedelta(minutes=6),
+    ).tick_counts() == (2, 1)
     member = await db.fetch_one("SELECT * FROM swe_cron_managed_batch_members")
     retry = await db.fetch_one(
         "SELECT * FROM swe_cron_execution_runs WHERE execution_id=%s",

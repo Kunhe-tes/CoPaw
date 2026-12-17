@@ -5,7 +5,7 @@ from datetime import timedelta, timezone
 
 from .executions import RUN_TABLE
 from .operations import IDENTITY_FIELDS
-from .settlement import ExecutionSettlement, WORKER_RUN
+from .settlement import WORKER_RUN
 from .run_accounting import occupied_run_sql, text_run_sql
 from .failure_policy import worker_history_join_sql, worker_model_failure_sql
 
@@ -67,10 +67,6 @@ class ManagedCapacityFeedback:
     def __init__(self, db, *, report_pool_enabled=False):
         self.db = db
         self.report_pool_enabled = report_pool_enabled
-        self.settlement = ExecutionSettlement(db, worker_only=True)
-
-    async def tick(self):
-        return await self.settlement.tick()
 
     async def scopes(self, *, now_utc, source_ids=None):
         joins = " AND ".join(f"r.{name}=d.{name}" for name in IDENTITY_FIELDS)

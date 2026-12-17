@@ -3,7 +3,13 @@
 
 import json
 import logging
+from datetime import timedelta
 
+from ..scheduling_service import configured_dispatched_stale_seconds
+from .auto_retry import AutoBatchRetry
+from .batch_members import BatchRelationUnavailable
+from .batch_retry_policy import BatchRetryPolicyUnavailable
+from .daily_retry_policy import utc_time
 from .executions import RUN_TABLE
 from .operations import utc_now
 from .storage import transaction, update
@@ -11,7 +17,6 @@ from .dispatch_events import append_run_event
 from .run_accounting import direct_dispatch_sql
 
 logger = logging.getLogger(__name__)
-TERMINAL = ("success", "error", "skipped", "cancelled")
 PROTOCOL = (
     "JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))="
     "'scheduler_managed_v1'"
@@ -43,40 +48,73 @@ def _history_matches(run, history):
 
 
 class ExecutionSettlement:
-    def __init__(self, db, *, limit=32, clock=None, worker_only=False):
+    def __init__(self, db, *, limit=32, clock=None, retry_overrides=None):
         if type(limit) is not int or not 1 <= limit <= 200:
             raise ValueError("invalid_cron_settlement_limit")
         self.db = db
         self.limit = limit
         self.clock = clock or utc_now
-        self.run_filter = WORKER_RUN if worker_only else PROTOCOL
+        self.retry = AutoBatchRetry(self.clock)
+        self.retry_overrides = retry_overrides
+        self.subtask_timeout = timedelta(
+            seconds=max(60, configured_dispatched_stale_seconds()),
+        )
         # 仅是巡检位置；不缓存权威状态，重启仍从共库重新观察。
         self.after = 0
 
     async def tick(self):
+        settled, _ = await self.tick_counts()
+        return settled
+
+    async def tick_counts(self):
         rows = await self._candidates(self.after)
         if not rows and self.after:
             rows = await self._candidates(0)
         if rows:
             self.after = rows[-1]["queue_order"]
-        count = 0
+        overrides = None if self.retry_overrides else {}
+        if self.retry_overrides and any(
+            row["status"] == "error" or row["async_status"] == "error"
+            for row in rows
+        ):
+            try:
+                overrides = await self.retry_overrides()
+            except BatchRetryPolicyUnavailable:
+                overrides = None
+        settled = retried = 0
         for row in rows:
-            count += await self._settle(row["execution_id"])
-        return count
+            try:
+                changed, retries = await self._settle(row, overrides)
+            except BatchRelationUnavailable:
+                # 关联修复前保持未结算，避免每轮重复告警。
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "结算事务未完成 execution_id=%s error_type=%s",
+                    row["execution_id"],
+                    type(exc).__name__,
+                )
+                continue
+            settled += changed
+            retried += retries
+        return settled, retried
 
     async def _candidates(self, after):
         # 正在等待的正常异步执行不占扫描限额；不一致历史通过轮转避免挡住后续行。
         return await self.db.fetch_all(
-            f"SELECT r.execution_id,r.queue_order FROM {RUN_TABLE} r "
+            f"SELECT r.execution_id,r.queue_order,r.status,e.async_status FROM {RUN_TABLE} r "
             "LEFT JOIN swe_cron_executions e ON e.id=r.history_execution_id "
             "WHERE r.settled_status IS NULL AND r.queue_order>%s "
             "AND (r.status IN ('error','skipped','cancelled') OR "
-            "(r.status='success' AND (e.id IS NULL OR e.async_status IN ('success','error')))) "
-            f"AND {self.run_filter} ORDER BY r.queue_order LIMIT %s",
-            (after, self.limit),
+            "(r.status='success' AND (e.id IS NULL OR e.async_status IN ('success','error') "
+            "OR (COALESCE(r.started_at,r.accepted_at,r.created_at)<=%s "
+            "AND EXISTS (SELECT 1 FROM swe_cron_managed_batch_members m "
+            "WHERE m.current_execution_id=r.execution_id))))) "
+            f"AND {PROTOCOL} ORDER BY r.queue_order LIMIT %s",
+            (after, self.clock() - self.subtask_timeout, self.limit),
         )
 
-    async def _outcome(self, tx, run):
+    async def _outcome(self, tx, run, has_members):
         if run["status"] != "success":
             return {
                 "settled_status": run["status"],
@@ -84,7 +122,7 @@ class ExecutionSettlement:
             }
         history = await tx.fetch_one(
             "SELECT job_id,tenant_id,status,async_status,trace_id,meta "
-            "FROM swe_cron_executions WHERE id=%s",
+            "FROM swe_cron_executions WHERE id=%s FOR UPDATE",
             (run["history_execution_id"],),
         )
         if not _history_matches(run, history):
@@ -95,6 +133,18 @@ class ExecutionSettlement:
             return None
         status = history["async_status"]
         if status not in ("success", "error"):
+            started = (
+                run["started_at"] or run["accepted_at"] or run["created_at"]
+            )
+            if (
+                has_members
+                and started
+                and utc_time(started) <= self.clock() - self.subtask_timeout
+            ):
+                return {
+                    "settled_status": "error",
+                    "settled_error_code": "cron_async_subtasks_timeout",
+                }
             return None
         outcome = {
             "settled_status": status,
@@ -118,39 +168,83 @@ class ExecutionSettlement:
                 outcome["subtask_failure_count"] = counts["failures"]
         return outcome
 
-    async def _settle(self, execution_id):
+    async def _settle(self, candidate, overrides):
+        execution_id = candidate["execution_id"]
+        targets = []
+        if candidate["status"] == "error" or (
+            candidate["status"] == "success"
+            and candidate["async_status"] != "success"
+        ):
+            targets = await self.retry.targets(self.db, execution_id)
+        resolved_models = await self.retry.prepare_models(
+            self.db,
+            targets,
+            execution_id,
+            overrides,
+        )
         async with transaction(self.db) as tx:
+            try:
+                locked = await self.retry.lock_targets(tx, targets)
+            except BatchRelationUnavailable:
+                # Broken batch links prevent retry, but do not prevent settlement.
+                locked = []
             run = await tx.fetch_one(
-                f"SELECT r.* FROM {RUN_TABLE} r WHERE execution_id=%s AND {self.run_filter} FOR UPDATE",
+                f"SELECT r.* FROM {RUN_TABLE} r WHERE execution_id=%s AND {PROTOCOL} FOR UPDATE",
                 (execution_id,),
             )
-            if run is None or run["settled_status"] is not None:
-                return False
-            if run["status"] not in TERMINAL:
-                return False
-            outcome = await self._outcome(tx, run)
+            if (
+                not run
+                or run["settled_status"] is not None
+                or run["status"] != candidate["status"]
+            ):
+                return 0, 0
+            outcome = await self._outcome(tx, run, bool(targets))
             if outcome is None:
-                return False
-            observed = self.clock()
-            values = {
-                **outcome,
-                "settled_at": observed,
-                "updated_at": observed,
-                "version": run["version"] + 1,
-            }
-            changed = await update(
-                tx,
-                RUN_TABLE,
-                values,
-                "execution_id=%s AND version=%s AND settled_status IS NULL",
-                (execution_id, run["version"]),
-            )
-            if changed:
-                await append_run_event(tx, {**run, **values}, "settled")
+                return 0, 0
+            # 历史状态在候选读取后发生变化时，下一轮按最新失败状态获取批次锁。
+            if (
+                candidate["async_status"] == "success"
+                and run["status"] == "success"
+                and outcome["settled_status"] == "error"
+            ):
+                return 0, 0
+            if not await self._save(tx, run, outcome):
+                return 0, 0
+            retries = 0
+            if (
+                outcome["settled_status"] == "error"
+                and outcome["settled_error_code"]
+                != "cron_async_subtasks_timeout"
+            ):
+                for target in locked:
+                    try:
+                        retries += await self.retry.retry_locked(
+                            tx,
+                            target,
+                            execution_id,
+                            overrides,
+                            resolved_models.get(target[1]),
+                        )
+                    except BatchRelationUnavailable:
+                        # Broken member links should not repeat the result scan.
+                        continue
+        return 1, retries
+
+    async def _save(self, tx, run, outcome):
+        now = self.clock()
+        values = {
+            **outcome,
+            "settled_at": now,
+            "updated_at": now,
+            "version": run["version"] + 1,
+        }
+        changed = await update(
+            tx,
+            RUN_TABLE,
+            values,
+            "execution_id=%s AND version=%s AND settled_status IS NULL",
+            (run["execution_id"], run["version"]),
+        )
         if changed:
-            logger.info(
-                "执行派发已收敛 execution_id=%s settled_status=%s",
-                execution_id,
-                outcome["settled_status"],
-            )
-        return bool(changed)
+            await append_run_event(tx, {**run, **values}, "settled")
+        return changed
