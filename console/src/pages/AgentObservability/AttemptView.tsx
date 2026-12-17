@@ -51,7 +51,6 @@ const spanColors: Record<string, string> = {
   SubAgent: "#9276ef",
   Context: "#189fc7",
   Checkpoint: "#506488",
-  Guard: "#c2410c",
 };
 type Span = {
   span_id: string;
@@ -1464,8 +1463,9 @@ export default function AttemptView({
                                 key.toLowerCase() ===
                                 span.span_type.toLowerCase(),
                             );
-                            const color =
-                              (type && spanColors[type]) || otherSpanColor;
+                            const color = observedJev
+                              ? "#c2410c"
+                              : (type && spanColors[type]) || otherSpanColor;
                             const duration = running
                               ? "进行中"
                               : !span.ended_at
