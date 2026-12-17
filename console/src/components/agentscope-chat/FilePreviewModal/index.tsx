@@ -1,6 +1,3 @@
-/**
- * ！！！未同步
- */
 import React, {
   useCallback,
   useEffect,
@@ -35,6 +32,8 @@ import { useHtmlPreviewTracking } from "../HtmlPreviewTrackingContext";
 import { useDynamicRender } from "../DynamicRenderContext";
 import { useIframeHtmlPreviewTracking } from "./useHtmlPreviewTracking";
 import type { NestedHtmlPreviewRequest } from "./htmlPreviewClickTracking";
+import type { ModuleResultItem } from "@/api/modules/moduleStreamGenerate";
+import { useModuleStreamFill } from "./useModuleStreamFill";
 import {
   dynamicRenderApi,
   RecordDataResponse,
@@ -88,6 +87,8 @@ export interface FilePreviewModalProps {
   presentation?: FilePreviewPresentation;
   nestedPreviewMode?: "stack" | "replace";
   onBack?: () => void;
+  /** 待在线生成的模块清单（needRerun=true 的模块在报告 iframe 加载后流式生成并回填占位节点） */
+  moduleResultList?: ModuleResultItem[] | null;
 }
 
 function FilePreviewModal(props: FilePreviewModalProps) {
@@ -108,6 +109,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     presentation = "modal",
     nestedPreviewMode = "stack",
     onBack,
+    moduleResultList,
   } = props;
   const iframeState = useIframeStore((state) => state);
   const { userId, bbk, pageSource, platformSource } = iframeState;
@@ -232,6 +234,11 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     }
   }, [templateInfo, custUid]);
 
+  // ============================================================
+  // 补充信息功能（为子模板、机构为总行/上分/深分时启用）
+  // 完整复刻 ReportView 页面的补充信息逻辑：卡片列表、模块选择、保存重生成、
+  // 切报告/回查看模式的确认弹窗与保存后的延迟刷新过渡。
+  // ============================================================
   const supplementEnabled = useMemo(
     () =>
       isDynamicRender &&
@@ -376,8 +383,26 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     if (next) setActiveTemplate(next);
   }, [switchModal, clawFilePlanList, resetAnnotations]);
 
+  // 模块在线流式生成回填：报告 iframe 加载完成后，对 moduleResultList 中
+  // needRerun=true 且报告中存在 data-target-id 占位节点的模块发起流式生成，
+  // 通过 contentDocument 局部更新 DOM 回填（不重建 iframe、不触发整页重渲染）
+  const { startFill: startModuleStreamFill, isFilling: isModuleFilling } =
+    useModuleStreamFill({
+      iframeRef,
+      moduleResultList,
+    });
+
+  // 报告内容是否未完全真正加载完成：整体加载中，或模块在线流式生成回填进行中。
+  // 期间禁止进入补充信息等编辑模式，避免对不完整的报告内容（占位提示）做编辑
+  const reportNotReady = loading || isFileGenerating || isModuleFilling;
+
+
   // 「回到查看模式」逻辑：无未应用补充信息直接切换；有则弹窗确认
   const handleToggleAnnotationMode = useCallback(() => {
+    // 报告内容未真正加载完成前，禁止进入补充信息编辑模式
+    if (reportNotReady) {
+      return;
+    }
     if (!annotationMode) {
       // 当前不在专家教导模式 → 正常进入
       toggleAnnotationMode();
@@ -390,7 +415,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
     }
     // 补充信息列表有数据 → 弹窗提示
     setViewModeModal(true);
-  }, [annotationMode, hasPendingAnnotation, toggleAnnotationMode]);
+  }, [annotationMode, hasPendingAnnotation, toggleAnnotationMode, reportNotReady]);
 
   // 不重新生成：清空补充信息列表并回到查看模式
   const handleViewModeClear = useCallback(() => {
@@ -520,10 +545,14 @@ function FilePreviewModal(props: FilePreviewModalProps) {
         actvId: actvId || "",
         actvTyp: actvTyp || "",
       });
-      if (res.data?.length) {
+      // 过滤掉指定 skillId 的数据（insurance-merge-755）
+      const filteredData = (res.data ?? []).filter(
+        (item) => item.skillId !== "insurance-merge-755",
+      );
+      if (filteredData.length) {
         const _curTemplateId = parseInt(templateId, 10);
-        const currentExit = res.data.find((item) => item.templateId === _curTemplateId);
-        const planList = [...res.data].sort((a, b) => a.sortOrder - b.sortOrder);
+        const currentExit = filteredData.find((item) => item.templateId === _curTemplateId);
+        const planList = [...filteredData].sort((a, b) => a.sortOrder - b.sortOrder);
         if (!currentExit) {
           planList.unshift(
             {
@@ -864,7 +893,40 @@ function FilePreviewModal(props: FilePreviewModalProps) {
 
   const handleIframeLoad = useCallback(() => {
     reattachTrackersRef.current?.();
-  }, []);
+    startModuleStreamFill(effectiveResultId);
+  }, [startModuleStreamFill, effectiveResultId]);
+
+  // 存在待完成流式内容生成的模块时，关闭/返回前需二次确认：
+  // 确认离开则中止当前生成（下次查看会重新生成），取消则停留不关闭。
+  const confirmBeforeLeave = useCallback(
+    (action: () => void) => {
+      if (!isModuleFilling) {
+        action();
+        return;
+      }
+      Modal.confirm({
+        title: "确认离开",
+        content: "退出当前报告将会中止当前生成，下次查看将重新生成内容",
+        okText: "确定离开",
+        cancelText: "取消",
+        centered: true,
+        onOk: () => {
+          action();
+        },
+      });
+    },
+    [isModuleFilling],
+  );
+
+  // 包装后的关闭 / 返回：流式生成进行中时先弹确认
+  const handleClose = useCallback(() => {
+    confirmBeforeLeave(onClose);
+  }, [confirmBeforeLeave, onClose]);
+
+  const handleBack = useCallback(() => {
+    if (!onBack) return;
+    confirmBeforeLeave(onBack);
+  }, [confirmBeforeLeave, onBack]);
 
   const recordingEnabled = !trackingContext.disableEventRecording;
 
@@ -912,23 +974,23 @@ function FilePreviewModal(props: FilePreviewModalProps) {
         metaData,
         load: recordingEnabled ? htmlPreviewEventsApi.recordClick : null,
         click: isHtmlPreview && enableClickTracking
-            ? {
-              reporter: recordingEnabled
-                ? htmlPreviewEventsApi.recordClick
-                : () => undefined,
-              listSnapshotReporter:
-                recordingEnabled && enableListSnapshotTracking
-                  ? htmlPreviewEventsApi.recordListSnapshot
-                  : undefined,
-              onOpenNestedPreview: setNestedPreview,
-              getTemplateName: (templateId: number) => {
-                return templateList.current.find(
-                  (t) => t.templateId === templateId,
-                )?.templateName;
-              },
-              triggerHtmlGeneration: htmlPreviewEventsApi.generateHtml,
-            }
-            : null,
+          ? {
+            reporter: recordingEnabled
+              ? htmlPreviewEventsApi.recordClick
+              : () => undefined,
+            listSnapshotReporter:
+              recordingEnabled && enableListSnapshotTracking
+                ? htmlPreviewEventsApi.recordListSnapshot
+                : undefined,
+            onOpenNestedPreview: setNestedPreview,
+            getTemplateName: (templateId: number) => {
+              return templateList.current.find(
+                (t) => t.templateId === templateId,
+              )?.templateName;
+            },
+            triggerHtmlGeneration: htmlPreviewEventsApi.generateHtml,
+          }
+          : null,
         exposure:
           isHtmlPreview && recordingEnabled
             ? {
@@ -1014,8 +1076,17 @@ function FilePreviewModal(props: FilePreviewModalProps) {
               title="File Preview"
               onLoad={handleIframeLoad}
             />
-            {/* 省略具体内容 */}
-            <SelectionAskAssistant />
+            {/* 划词问问小助：templateType 为 sub、平台为 WP、页面非 WP_GL6，且不处于补充信息编辑模式时启用 */}
+            <SelectionAskAssistant
+              iframeRef={iframeRef}
+              enabled={
+                templateType === "sub" &&
+                platformSource === "WP" &&
+                pageSource !== "WP_GL6" &&
+                !(supplementEnabled && annotationMode)
+              }
+              resetKey={supplementRefreshKey}
+            />
           </div>
         );
       }
@@ -1183,6 +1254,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
           <AnnotationToolbar
             annotationMode={annotationMode}
             saving={saving}
+            editDisabled={reportNotReady}
             onToggleMode={handleToggleAnnotationMode}
             onRefresh={performSupplementRefresh}
             onSave={() => void handleSaveAnnotations()}
@@ -1269,6 +1341,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
       trackingListName={nestedPreview.listName}
       defaultCustomerInfo={nestedPreview.customerInfo}
       custUid={nestedPreview.custUid}
+      moduleResultList={nestedPreview.moduleResultList}
       rootTemplateId={
         templateInfo?.templateId ? String(templateInfo.templateId) : undefined
       }
@@ -1296,7 +1369,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
                 type="text"
                 size="small"
                 icon={<ArrowLeftOutlined />}
-                onClick={onBack}
+                onClick={handleBack}
                 aria-label="返回上一级预览"
               >
                 返回
@@ -1315,7 +1388,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
       ) : presentation === "drawer" ? (
         <Drawer
           open={open}
-          onClose={onClose}
+          onClose={handleClose}
           width={
             fullscreen
               ? "100vw"
@@ -1339,7 +1412,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
                   size="small"
                   icon={<SparkFalseLine />}
                   bordered={false}
-                  onClick={onClose}
+                  onClick={handleClose}
                   aria-label="关闭预览"
                 />
               </Tooltip>
@@ -1361,7 +1434,7 @@ function FilePreviewModal(props: FilePreviewModalProps) {
       ) : (
         <Modal
           open={open}
-          onCancel={onClose}
+          onCancel={handleClose}
           footer={null}
           width={fullscreen ? 1368 : 800}
           className={styles.previewModalWrapper}
