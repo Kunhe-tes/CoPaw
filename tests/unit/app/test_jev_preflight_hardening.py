@@ -1184,3 +1184,143 @@ async def test_preflight_skips_source_config_when_jev_url_unset(monkeypatch):
         reset_current_source_system_config(token)
     assert preflight.response is None
     assert failing.calls == []
+
+
+def test_wplus_background_console_channel_is_not_console_chat_entry():
+    request = SimpleNamespace(
+        channel="console",
+        execution_origin=None,
+        channel_meta={
+            "source_id": "source-a",
+            "wplus_sop_session_id": "sop-1",
+            "wplus_sop_run_id": "run-1",
+            "wplus_sop_command": "start",
+        },
+    )
+    assert jev_user_input.is_console_request(request) is False
+    assert (
+        jev_user_input.should_resolve_source_config_strictly(
+            request,
+            "internal command",
+        )
+        is False
+    )
+
+
+@pytest.mark.asyncio
+async def test_preflight_config_failure_blocks_approval_like_text_without_pending(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    _fresh_service(monkeypatch)
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    execution = _SessionExecution(
+        {"turn_states": {"turn-1": app_turn("turn-1", "deny everything")}},
+    )
+    token = set_current_source_system_config(None)
+    try:
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query="deny everything",
+            request=_request(),
+            session_execution=execution,
+        )
+    finally:
+        reset_current_source_system_config(token)
+    assert preflight.response is not None
+    assert preflight.response.metadata == {"jev_config_unavailable": True}
+
+
+@pytest.mark.asyncio
+async def test_preflight_config_failure_does_not_block_blank_query(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    _fresh_service(monkeypatch)
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    execution = _SessionExecution(
+        {"turn_states": {"turn-1": app_turn("turn-1", "")}},
+    )
+    token = set_current_source_system_config(None)
+    try:
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query="",
+            request=_request(),
+            session_execution=execution,
+        )
+    finally:
+        reset_current_source_system_config(token)
+    assert preflight.response is None
+
+
+@pytest.mark.asyncio
+async def test_preflight_config_failure_does_not_block_pending_approval_command(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="用户输入检查",
+            result=ToolGuardResult(tool_name="用户输入检查", params={}),
+            extra={
+                "approval_kind": "jev_user_input",
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_message": {
+                    "id": "turn-1",
+                    "name": "user",
+                    "role": "user",
+                    "content": "run risky",
+                },
+                "user_input": "run risky",
+            },
+        )
+        execution = _SessionExecution(
+            {"turn_states": {"turn-1": app_turn("turn-1", "run risky")}},
+        )
+        token = set_current_source_system_config(None)
+        try:
+            preflight = await runner._prepare_query_preflight(
+                session_id="session-1",
+                user_id="user-1",
+                query=f"/approve {pending.request_id}",
+                request=_request(msgid="turn-approve"),
+                session_execution=execution,
+            )
+        finally:
+            reset_current_source_system_config(token)
+    assert preflight.response is None
+    assert preflight.resume_query == "run risky"
+    assert preflight.approval_consumed is True

@@ -46,11 +46,10 @@ def should_check_shell(request_context: Any) -> bool:
     """Return whether the current tool call must pass the Jev shell check."""
     if not isinstance(request_context, dict) or not request_context:
         return False
-    is_console = (
-        request_context.get("_console_chat") is True
-        or str(request_context.get("channel") or "console") == "console"
-    )
-    if not is_console:
+    if "_console_chat" in request_context:
+        if request_context.get("_console_chat") is not True:
+            return False
+    elif str(request_context.get("channel") or "console") != "console":
         return False
     if str(request_context.get("agent_role") or "main") != "main":
         return False
@@ -377,6 +376,127 @@ def _collect_pending_approval_tool_ids(content: Any) -> set[str]:
             if block_id:
                 pending.add(block_id)
     return pending
+
+
+def _entry_waiting_request_id(msg: Any) -> str:
+    metadata = _message_field(msg, "metadata")
+    if not isinstance(metadata, dict):
+        return ""
+    action = metadata.get("approval_action")
+    if not isinstance(action, dict):
+        return ""
+    return str(action.get("requestId") or "")
+
+
+def _clear_waiting_approval_action(entry: Any, msg: Any) -> Any:
+    metadata = _message_field(msg, "metadata")
+    if not isinstance(metadata, dict) or "approval_action" not in metadata:
+        return entry
+    updated_metadata = dict(metadata)
+    updated_metadata.pop("approval_action", None)
+    if isinstance(msg, dict):
+        updated_msg = dict(msg)
+        updated_msg["metadata"] = updated_metadata
+    else:
+        try:
+            msg.metadata = updated_metadata
+        except Exception:
+            return entry
+        updated_msg = msg
+    if isinstance(entry, tuple) and len(entry) == 2:
+        return (updated_msg, entry[1])
+    if isinstance(entry, list) and len(entry) == 2:
+        return [updated_msg, entry[1]]
+    return entry
+
+
+def _entry_is_approval_placeholder_entry(
+    msg: Any,
+    *,
+    tool_call_id: str,
+) -> bool:
+    content = _message_field(msg, "content")
+    if not isinstance(content, list):
+        return False
+    return any(
+        _is_approval_placeholder(block, tool_call_id) for block in content
+    )
+
+
+def _filtered_approved_memory_entries(
+    content: list[Any],
+    *,
+    tool_call_id: str,
+    request_id: str,
+) -> tuple[list[Any], bool]:
+    sibling_pending_ids = _collect_pending_approval_tool_ids(content)
+    sibling_pending_ids.discard(str(tool_call_id or ""))
+    kept: list[Any] = []
+    changed = False
+    for entry in content:
+        if isinstance(entry, tuple) and len(entry) == 2:
+            msg, marks = entry
+        elif isinstance(entry, list) and len(entry) == 2:
+            msg, marks = entry
+        else:
+            kept.append(entry)
+            continue
+        if _entry_is_approval_placeholder_entry(
+            msg,
+            tool_call_id=tool_call_id,
+        ):
+            changed = True
+            continue
+        if request_id and _entry_waiting_request_id(msg) == request_id:
+            cleared = _clear_waiting_approval_action(entry, msg)
+            if cleared is not entry:
+                changed = True
+                entry = cleared
+            kept.append(entry)
+            continue
+        if not _entry_contains_tool_use(msg, tool_call_id):
+            kept.append(entry)
+            continue
+        if any(
+            _entry_contains_tool_use(msg, sibling_id)
+            for sibling_id in sibling_pending_ids
+        ):
+            kept.append(entry)
+            continue
+        new_marks = _strip_denied_mark(marks)
+        if new_marks != marks:
+            changed = True
+            entry = (
+                (msg, new_marks)
+                if isinstance(entry, tuple)
+                else [
+                    msg,
+                    new_marks,
+                ]
+            )
+        kept.append(entry)
+    return kept, changed
+
+
+async def cleanup_approved_shell_replay(
+    memory: Any,
+    *,
+    request_id: str,
+    tool_call: dict[str, Any],
+) -> bool:
+    """Clear only the approved call's pending artifacts and card."""
+    content = getattr(memory, "content", None)
+    if not isinstance(content, list):
+        return False
+    tool_call_id = str(tool_call.get("id") or "")
+    kept, changed = _filtered_approved_memory_entries(
+        content,
+        tool_call_id=tool_call_id,
+        request_id=request_id,
+    )
+    if changed:
+        memory.content = kept
+    return changed
 
 
 def _strip_denied_mark(marks: Any) -> Any:

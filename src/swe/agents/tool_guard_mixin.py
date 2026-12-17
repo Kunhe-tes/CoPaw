@@ -2151,9 +2151,18 @@ class ToolGuardMixin:
 
         if not jev_shell.is_shell_tool(tool_name):
             return None
+        replay = getattr(self, "_tool_guard_replay_approval", None)
         if self._consume_jev_shell_replay(tool_call, tool_name, tool_input):
-            await self._cleanup_tool_guard_denied_messages(
-                include_denial_response=False,
+            await jev_shell.cleanup_approved_shell_replay(
+                self.memory,
+                request_id=str(
+                    (
+                        (replay or {}).get("request_id")
+                        if isinstance(replay, dict)
+                        else ""
+                    ),
+                ),
+                tool_call=tool_call,
             )
             return None
         request_context = getattr(self, "_request_context", {}) or {}

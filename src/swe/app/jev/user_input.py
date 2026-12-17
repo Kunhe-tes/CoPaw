@@ -123,12 +123,27 @@ async def resolve_source_config(owner: Any, request: Any) -> Any | None:
         raise
 
 
+_WPLUS_BACKGROUND_META_KEYS = (
+    "wplus_sop_session_id",
+    "wplus_sop_run_id",
+    "wplus_sop_attempt_id",
+    "wplus_sop_command",
+)
+
+
 def is_console_request(request: Any) -> bool:
     """Return whether a query originated from the Console chat entry."""
     meta = _channel_meta(request)
     if meta.get("_console_chat") is True:
         return True
+    if any(meta.get(key) for key in _WPLUS_BACKGROUND_META_KEYS):
+        return False
     return (getattr(request, "channel", None) or "console") == "console"
+
+
+def is_approval_or_denial_query(query: str | None) -> bool:
+    """Return whether the text is an approval/denial control candidate."""
+    return _is_approval_or_denial(query)
 
 
 def should_resolve_source_config_strictly(
@@ -136,11 +151,13 @@ def should_resolve_source_config_strictly(
     query: str | None,
 ) -> bool:
     """Only fail closed for Console queries that may actually use Jev."""
+    if not query or not query.strip():
+        return False
     if getattr(request, "execution_origin", None) == "scheduled":
         return False
     if not is_console_request(request):
         return False
-    if _is_command(query) or _is_approval_or_denial(query):
+    if _is_command(query):
         return False
     return True
 
@@ -198,6 +215,14 @@ async def _query_consumes_pending_approval(
         user_id=user_id,
     )
     return pending is not None
+
+
+async def query_consumes_pending_approval(
+    request: Any,
+    query: str,
+) -> bool:
+    """Return whether an approval-like query resolves an existing record."""
+    return await _query_consumes_pending_approval(request, query)
 
 
 async def cancel_stale_jev_approvals(

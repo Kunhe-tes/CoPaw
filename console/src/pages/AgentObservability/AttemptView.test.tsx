@@ -613,3 +613,33 @@ it("shows failed Jev spans as failed-but-allowed and shell risk labels", async (
   expect(label.nextSibling).toHaveTextContent("破坏性操作");
   expect(label.nextSibling).toHaveTextContent("持久化变更");
 });
+
+it("uses a warning tag for a rejected Jev span without action metadata", async () => {
+  request.mockResolvedValue({
+    spans: [
+      {
+        ...span("jev-rejected", null),
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        status: "rejected",
+        jev: { stage: "shell" },
+      },
+    ],
+    spans_next_cursor: null,
+  });
+  render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={attempts}
+        runStatus="succeeded"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("treeitem", { name: /Shell 调用检查/ });
+  expect(row).toHaveTextContent("已阻断");
+  expect(row).not.toHaveTextContent("异常");
+  expect(row.querySelector(".ant-tag-warning")).not.toBeNull();
+});

@@ -1592,11 +1592,17 @@ export default function AttemptView({
                                         observedJev.failed ||
                                         span.status === "failed"
                                           ? "error"
-                                          : observedJev.action === "block"
+                                          : observedJev.action === "block" ||
+                                            span.status === "rejected"
                                           ? "warning"
-                                          : observedJev.action === "approval"
+                                          : observedJev.action ===
+                                              "approval" ||
+                                            span.status === "waiting_approval"
                                           ? "processing"
-                                          : "success"
+                                          : observedJev.action === "allow" ||
+                                            observedJev.skipped
+                                          ? "success"
+                                          : "default"
                                       }
                                     >
                                       {jevStatusLabel(

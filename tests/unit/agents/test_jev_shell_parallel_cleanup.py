@@ -306,3 +306,50 @@ async def test_live_msg_memory_shared_source_mark_kept_then_cleared():
                     isinstance(output, dict)
                     and output.get("error_type") == "approval_required"
                 )
+
+
+async def test_approving_one_parallel_shell_keeps_sibling_artifacts():
+    source = Msg(
+        "Friday",
+        [
+            _tool_use("call-1", "rm -rf one"),
+            _tool_use("call-2", "rm -rf two"),
+        ],
+        "assistant",
+    )
+    pending_one = _pending_artifact("call-1")
+    pending_two = _pending_artifact("call-2")
+    waiting_one = _waiting_card("approval-1")
+    waiting_two = _waiting_card("approval-2")
+    memory = _Memory(
+        [
+            (source, [TOOL_GUARD_DENIED_MARK]),
+            (pending_one, [TOOL_GUARD_DENIED_MARK]),
+            (waiting_one, []),
+            (pending_two, [TOOL_GUARD_DENIED_MARK]),
+            (waiting_two, []),
+        ],
+    )
+    changed = await jev_shell.cleanup_approved_shell_replay(
+        memory,
+        request_id="approval-1",
+        tool_call={
+            "id": "call-1",
+            "name": "execute_shell_command",
+            "input": {"command": "rm -rf one"},
+        },
+    )
+    assert changed is True
+    remaining = memory.content
+    assert all(entry[0] is not pending_one for entry in remaining)
+    assert any(entry[0] is waiting_one for entry in remaining)
+    assert "approval_action" not in (waiting_one.metadata or {})
+    assert any(entry[0] is pending_two for entry in remaining)
+    assert any(entry[0] is waiting_two for entry in remaining)
+    assert "approval_action" in waiting_two.metadata
+    assert TOOL_GUARD_DENIED_MARK in source_marks(remaining, source)
+    assert TOOL_GUARD_DENIED_MARK in source_marks(remaining, pending_two)
+
+
+def source_marks(entries, target):
+    return next(entry[1] for entry in entries if entry[0] is target)

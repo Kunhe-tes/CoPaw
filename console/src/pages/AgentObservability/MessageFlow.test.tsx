@@ -508,3 +508,45 @@ it("handles failed and metadata-less Jev guard steps", async () => {
     await screen.findByText("Jev 判定数据未记录"),
   ).toBeInTheDocument();
 });
+
+it("uses non-success status icons for guard spans without Jev metadata", async () => {
+  request.mockImplementation((url: string) =>
+    url.includes("/events")
+      ? Promise.resolve({ items: [], next_cursor: null })
+      : Promise.resolve({
+          scope: "attempt",
+          attempt_id: "attempt-2",
+          question: { status: "not_recorded" },
+          answers: [],
+        }),
+  );
+  renderFlow({
+    spans: [
+      {
+        span_id: "guard-rejected",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        started_at: "2026-01-01T00:00:01Z",
+        status: "rejected",
+      },
+      {
+        span_id: "guard-waiting",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.user_input",
+        name: "jev",
+        started_at: "2026-01-01T00:00:02Z",
+        status: "waiting_approval",
+      },
+    ],
+  });
+  const rejected = await screen.findByRole("button", { name: /已阻断/ });
+  expect(rejected.querySelector(".lucide-circle-alert")).not.toBeNull();
+  expect(rejected.querySelector(".lucide-check-circle-2")).toBeNull();
+  const waiting = screen.getByRole("button", { name: /等待审批/ });
+  expect(waiting.querySelector(".lucide-clock-3")).not.toBeNull();
+});

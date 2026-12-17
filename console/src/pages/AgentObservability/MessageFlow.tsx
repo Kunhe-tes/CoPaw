@@ -856,14 +856,26 @@ export default function MessageFlow({
                     step.kind === "guard"
                       ? (span?.jev as ObservedJevDecision | undefined)
                       : undefined;
+                  const guardStatus = String(span?.status || "").toLowerCase();
+                  const rawHasError = span?.has_error;
+                  const guardHasError = Boolean(
+                    rawHasError === true ||
+                      rawHasError === 1 ||
+                      String(span?.technical_status || "").toUpperCase() ===
+                        "ERROR" ||
+                      span?.error_type,
+                  );
                   const jevWaiting =
-                    jevDecision?.action === "approval" &&
-                    !jevDecision.failed;
+                    step.kind === "guard" &&
+                    ((jevDecision?.action === "approval" &&
+                      !jevDecision.failed) ||
+                      (!jevDecision && guardStatus === "waiting_approval"));
                   const failed =
                     step.kind === "guard"
                       ? Boolean(
                           jevDecision?.failed ||
-                            span?.status === "failed",
+                            guardStatus === "failed" ||
+                            guardHasError,
                         )
                       : ["failed", "timed_out", "rejected"].includes(
                           String(span?.status || ""),
@@ -871,7 +883,9 @@ export default function MessageFlow({
                   const negative =
                     failed ||
                     (step.kind === "guard" &&
-                      jevDecision?.action === "block");
+                      (jevDecision?.action === "block" ||
+                        (!jevDecision &&
+                          ["rejected", "timed_out"].includes(guardStatus))));
                   const toggle = () => {
                     setExpanded((old) => ({
                       ...old,

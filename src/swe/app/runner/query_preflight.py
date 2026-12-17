@@ -387,6 +387,24 @@ async def prepare_query_preflight(
             request,
             query,
         )
+        if (
+            strict_config
+            and query
+            and jev_user_input.is_approval_or_denial_query(query)
+        ):
+            try:
+                strict_config = (
+                    not await jev_user_input.query_consumes_pending_approval(
+                        request,
+                        query,
+                    )
+                )
+            except Exception:
+                logger.warning(
+                    "Unable to inspect pending approval for Jev gate; "
+                    "keeping strict config resolution",
+                    exc_info=True,
+                )
         try:
             source_config = await jev_user_input.resolve_source_config(
                 owner,

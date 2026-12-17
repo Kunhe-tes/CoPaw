@@ -4922,6 +4922,12 @@ class AgentRunner(Runner):
                 approved_tool_call
             )
 
+    @staticmethod
+    def _request_is_console_chat(request: AgentRequest) -> bool:
+        from ..jev.user_input import is_console_request
+
+        return is_console_request(request)
+
     def _build_query_request_context(
         self,
         *,
@@ -4946,12 +4952,7 @@ class AgentRunner(Runner):
             "bbk_id": _request_bbk_id(request),
             "trace_id": getattr(request, "trace_id", None),
             "execution_origin": getattr(request, "execution_origin", None),
-            "_console_chat": bool(
-                (getattr(request, "channel_meta", None) or {}).get(
-                    "_console_chat",
-                )
-                is True,
-            ),
+            "_console_chat": self._request_is_console_chat(request),
             "_task_tracker": self._task_tracker,
             "cron_execution_key": getattr(
                 request,
