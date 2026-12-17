@@ -21,7 +21,6 @@ import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
 import JevDecisionDetails from "./JevDecisionDetails";
 import {
-  jevRiskLabel,
   jevStageLabel,
   jevStatusLabel,
   type ObservedJevDecision,
@@ -1435,12 +1434,13 @@ export default function AttemptView({
                             const observedJev = span.jev as
                               | ObservedJevDecision
                               | undefined;
-                            const jevOutcome =
-                              observedJev &&
-                              !observedJev.failed &&
-                              observedJev.action;
                             const failed =
-                              isErrorSpan(span) && !jevOutcome;
+                              isErrorSpan(span) && !observedJev;
+                            const barFailed =
+                              observedJev?.failed ||
+                              (observedJev
+                                ? span.status === "failed"
+                                : failed);
                             const {
                               start,
                               end: finish,
@@ -1586,10 +1586,13 @@ export default function AttemptView({
                                       : span.name}
                                   </span>
                                   {failed && <Tag color="error">异常</Tag>}
-                                  {jevOutcome && (
+                                  {observedJev && (
                                     <Tag
                                       color={
-                                        observedJev.action === "block"
+                                        observedJev.failed ||
+                                        span.status === "failed"
+                                          ? "error"
+                                          : observedJev.action === "block"
                                           ? "warning"
                                           : observedJev.action === "approval"
                                           ? "processing"
@@ -1620,7 +1623,7 @@ export default function AttemptView({
                                       style={{
                                         left: `${left}%`,
                                         width: `${right - left}%`,
-                                        backgroundColor: failed
+                                        backgroundColor: barFailed
                                           ? errorSpanColor
                                           : color,
                                       }}

@@ -852,15 +852,26 @@ export default function MessageFlow({
                     span && ["model", "tool"].includes(step.kind),
                   );
                   const title = stepName(step, index);
+                  const jevDecision =
+                    step.kind === "guard"
+                      ? (span?.jev as ObservedJevDecision | undefined)
+                      : undefined;
+                  const jevWaiting =
+                    jevDecision?.action === "approval" &&
+                    !jevDecision.failed;
                   const failed =
                     step.kind === "guard"
                       ? Boolean(
-                          (span?.jev as ObservedJevDecision | undefined)
-                            ?.failed || span?.status === "failed",
+                          jevDecision?.failed ||
+                            span?.status === "failed",
                         )
                       : ["failed", "timed_out", "rejected"].includes(
                           String(span?.status || ""),
                         );
+                  const negative =
+                    failed ||
+                    (step.kind === "guard" &&
+                      jevDecision?.action === "block");
                   const toggle = () => {
                     setExpanded((old) => ({
                       ...old,
@@ -904,7 +915,7 @@ export default function MessageFlow({
                       >
                         <span
                           className={`${styles.stepIcon} ${
-                            failed || step.kind === "exception"
+                            negative || step.kind === "exception"
                               ? styles.errorIcon
                               : ""
                           }`}
@@ -928,11 +939,13 @@ export default function MessageFlow({
                         <span className={styles.stepName}>{title}</span>
                         <span
                           className={`${styles.stepStatus} ${
-                            failed ? styles.failed : ""
+                            negative ? styles.failed : ""
                           }`}
                         >
-                          {failed ? (
+                          {negative ? (
                             <CircleAlert size={15} aria-hidden="true" />
+                          ) : jevWaiting ? (
+                            <Clock3 size={15} aria-hidden="true" />
                           ) : (
                             <CheckCircle2 size={15} aria-hidden="true" />
                           )}
@@ -978,7 +991,11 @@ export default function MessageFlow({
                       {step.kind === "guard" && span && isOpen && (
                         <div className={styles.stepDetail}>
                           <JevDecisionDetails
-                            jev={span.jev as ObservedJevDecision}
+                            jev={
+                              span.jev as
+                                | ObservedJevDecision
+                                | undefined
+                            }
                           />
                         </div>
                       )}

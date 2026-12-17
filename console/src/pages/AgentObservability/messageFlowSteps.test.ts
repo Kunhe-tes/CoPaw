@@ -344,6 +344,31 @@ describe("aggregateMessageFlow", () => {
     ]);
   });
 
+  it("keeps shell Jev Guard spans out of tool steps when tool_key is set", () => {
+    const steps = aggregateMessageFlow(
+      [
+        span({
+          span_id: "jev-shell",
+          span_type: "Guard",
+          operation: "jev.shell",
+          name: "jev",
+          tool_key: "execute_shell_command",
+          status: "rejected",
+          started_at: "2026-01-01T00:00:01Z",
+          jev: {
+            stage: "shell",
+            action: "block",
+            reason_codes: ["credential_exposure"],
+          },
+        }),
+      ],
+      [],
+    );
+    expect(steps).toHaveLength(1);
+    expect(steps[0].kind).toBe("guard");
+    expect(steps[0].primarySpan?.span_id).toBe("jev-shell");
+  });
+
   it("promotes Jev Guard spans into inspectable guard steps", () => {
     const steps = aggregateMessageFlow(
       [

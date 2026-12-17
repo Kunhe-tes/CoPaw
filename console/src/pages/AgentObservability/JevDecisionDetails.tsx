@@ -7,37 +7,42 @@ import {
 } from "./jevDecision";
 
 export default function JevDecisionDetails(props: {
-  jev: ObservedJevDecision;
+  jev?: ObservedJevDecision | null;
 }) {
-  const { jev } = props;
+  const jev = props.jev;
+  if (!jev) {
+    return <div>Jev 判定数据未记录</div>;
+  }
   const scores = Object.entries(jev.scores || {});
   return (
     <>
       <div>
         {jevStageLabel(jev.stage)} · {jevStatusLabel(jev)}
-        {jev.skipped ? " · 已跳过" : ""}
-        {jev.failed ? " · 判定调用失败" : ""}
       </div>
       <div>处置：{jevActionLabel(jev.action)}</div>
       {jev.reason_codes && jev.reason_codes.length > 0 && (
         <div>
           命中风险：
-          {jev.reason_codes.map(jevRiskLabel).join("、")}
+          {jev.reason_codes
+            .map((risk) => jevRiskLabel(risk, jev.stage))
+            .join("、")}
         </div>
       )}
       {jev.invalid_risks && jev.invalid_risks.length > 0 && (
         <div>
           无效评分项：
-          {jev.invalid_risks.map(jevRiskLabel).join("、")}
+          {jev.invalid_risks
+            .map((risk) => jevRiskLabel(risk, jev.stage))
+            .join("、")}
         </div>
       )}
       {scores.length > 0 && (
         <div>
           风险评分：
-          {scores.map(([risk, score]) => (
+          {scores.map(([risk, score], index) => (
             <span key={risk}>
-              {jevRiskLabel(risk)} {score.toFixed(4)}
-              {risk === scores[scores.length - 1][0] ? "" : "；"}
+              {jevRiskLabel(risk, jev.stage)} {score.toFixed(4)}
+              {index === scores.length - 1 ? "" : "；"}
             </span>
           ))}
         </div>

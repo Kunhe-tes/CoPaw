@@ -461,3 +461,50 @@ it("shows Jev decision details in the message flow", async () => {
   );
   expect(screen.getAllByText(/已阻断/).length).toBeGreaterThan(0);
 });
+
+it("handles failed and metadata-less Jev guard steps", async () => {
+  request.mockImplementation((url: string) =>
+    url.includes("/events")
+      ? Promise.resolve({ items: [], next_cursor: null })
+      : Promise.resolve({
+          scope: "attempt",
+          attempt_id: "attempt-2",
+          question: { status: "not_recorded" },
+          answers: [],
+        }),
+  );
+  renderFlow({
+    spans: [
+      {
+        span_id: "jev-failed",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        tool_key: "execute_shell_command",
+        started_at: "2026-01-01T00:00:01Z",
+        status: "failed",
+        jev: { stage: "shell", action: "allow", failed: true },
+      },
+      {
+        span_id: "jev-truncated",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.user_input",
+        name: "jev",
+        started_at: "2026-01-01T00:00:02Z",
+        status: "running",
+      },
+    ],
+  });
+  expect(
+    await screen.findByText(/调用失败，已放行/),
+  ).toBeInTheDocument();
+  const guards = screen.getAllByRole("button", { name: /Jev 判定/ });
+  fireEvent.click(guards[1]);
+  expect(
+    await screen.findByText("Jev 判定数据未记录"),
+  ).toBeInTheDocument();
+});

@@ -237,20 +237,6 @@ export function aggregateMessageFlow(
   scopedSpans
     .filter((span) => !isModelCall(span) && !isRequestAttempt(span))
     .forEach((span) => {
-      if (isToolExecution(span)) {
-        steps.push({
-          key: `span:${span.span_id}`,
-          kind: "tool",
-          primarySpan: span,
-          detailSpans: [],
-          events: [],
-          at: span.started_at,
-          ...(isFailedSpan(span)
-            ? { exceptionTargetSpanId: span.span_id }
-            : {}),
-        });
-        return;
-      }
       if (isJevGuard(span)) {
         steps.push({
           key: `span:${span.span_id}`,
@@ -260,6 +246,20 @@ export function aggregateMessageFlow(
           events: [],
           at: span.started_at,
           ...(span.jev?.failed || span.status === "failed"
+            ? { exceptionTargetSpanId: span.span_id }
+            : {}),
+        });
+        return;
+      }
+      if (isToolExecution(span)) {
+        steps.push({
+          key: `span:${span.span_id}`,
+          kind: "tool",
+          primarySpan: span,
+          detailSpans: [],
+          events: [],
+          at: span.started_at,
+          ...(isFailedSpan(span)
             ? { exceptionTargetSpanId: span.span_id }
             : {}),
         });
