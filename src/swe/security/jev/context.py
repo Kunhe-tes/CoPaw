@@ -30,33 +30,20 @@ def _content_text(content: Any) -> str:
     return "\n".join(parts)
 
 
-def message_text(message: Any) -> str:
-    """Return the raw text of an agentscope Msg or message dict."""
-    if message is None:
-        return ""
-    if isinstance(message, dict):
-        return _content_text(message.get("content"))
-    get_text = getattr(message, "get_text_content", None)
-    if callable(get_text):
-        text = get_text()
-        if isinstance(text, str):
-            return text
-    return _content_text(getattr(message, "content", ""))
-
-
-def _turn_order(index: int, turn: Any) -> tuple[int, int]:
-    order = turn.get("admission_order")
-    if isinstance(order, int) and not isinstance(order, bool):
-        return (order, index)
-    return (index, index)
+_INTERNAL_FOLLOW_UP_METADATA_KEY = "swe_internal_follow_up"
+_HIDDEN_CONTEXT_METADATA_KEY = "console_hidden_context_v1"
+_MISSING = object()
 
 
 def _message_field(message: Any, key: str, default: Any = None) -> Any:
     """Read one field from a message dict or Msg-like object."""
     if isinstance(message, dict):
         return message.get(key, default)
-    if hasattr(message, key):
-        return getattr(message, key)
+    try:
+        if hasattr(message, key):
+            return getattr(message, key)
+    except Exception:
+        return default
     to_dict = getattr(message, "to_dict", None)
     if callable(to_dict):
         try:
@@ -68,6 +55,62 @@ def _message_field(message: Any, key: str, default: Any = None) -> Any:
     return default
 
 
+def message_text(message: Any) -> str:
+    """Return the raw text of an agentscope Msg or message dict."""
+    if message is None:
+        return ""
+    if isinstance(message, dict):
+        return _content_text(message.get("content"))
+    get_text = getattr(message, "get_text_content", None)
+    if callable(get_text):
+        try:
+            text = get_text()
+        except Exception:
+            text = None
+        if isinstance(text, str):
+            return text
+    return _content_text(_message_field(message, "content", ""))
+
+
+def _metadata_dicts(message: Any) -> list[dict[str, Any]]:
+    """Return message metadata dictionaries, including nested markers."""
+    metadata = _message_field(message, "metadata")
+    if not isinstance(metadata, dict):
+        return []
+    dicts = [metadata]
+    nested = metadata.get("metadata")
+    if isinstance(nested, dict):
+        dicts.append(nested)
+    return dicts
+
+
+def _skip_or_redact_user_text(message: Any) -> tuple[bool, str]:
+    """Return ``(skip, text)`` honoring hidden and internal metadata."""
+    metadata_dicts = _metadata_dicts(message)
+    for metadata in metadata_dicts:
+        if metadata.get(_INTERNAL_FOLLOW_UP_METADATA_KEY):
+            return True, ""
+    for metadata in metadata_dicts:
+        marker = metadata.get(_HIDDEN_CONTEXT_METADATA_KEY, _MISSING)
+        if marker is _MISSING:
+            continue
+        if isinstance(marker, dict) and isinstance(
+            marker.get("visible_text"),
+            str,
+        ):
+            return False, marker["visible_text"]
+        # Fail closed: never forward content that may carry a hidden suffix.
+        return True, ""
+    return False, message_text(message)
+
+
+def _turn_order(index: int, turn: Any) -> tuple[int, int]:
+    order = turn.get("admission_order")
+    if isinstance(order, int) and not isinstance(order, bool):
+        return (order, index)
+    return (index, index)
+
+
 def _entry_from_message(
     message: Any,
     *,
@@ -75,7 +118,9 @@ def _entry_from_message(
 ) -> dict[str, str] | None:
     if _message_field(message, "role") != "user":
         return None
-    text = message_text(message)
+    skip, text = _skip_or_redact_user_text(message)
+    if skip:
+        return None
     if not isinstance(text, str):
         text = ""
     message_id = str(_message_field(message, "id") or fallback_id or "")

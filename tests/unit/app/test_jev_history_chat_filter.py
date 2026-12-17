@@ -3,7 +3,20 @@
 
 from __future__ import annotations
 
-from swe.app.runner.api import _turn_state_messages_from_state
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from agentscope.message import Msg
+
+from swe.app.runner.api import (
+    _archive_store,
+    _build_chat_history,
+    _filter_archived_turn_messages,
+    _turn_state_jev_notice_message,
+    _turn_state_messages_from_state,
+)
+from swe.app.runner.models import ChatSpec
 
 
 def _turn(
@@ -71,6 +84,8 @@ def test_jev_notices_are_filtered_by_chat_id():
     assert "turn-1" in chat_one_ids
     assert "turn-2" not in chat_one_ids
     assert "turn-3" not in chat_one_ids
+    assert "turn-2:jev" not in chat_one_ids
+    assert "turn-3:jev" not in chat_one_ids
     chat_one_text = str([m.model_dump(mode="json") for m in chat_one])
     assert "chat two blocked" not in chat_one_text
     assert "approval-chat-2" not in chat_one_text
@@ -85,6 +100,8 @@ def test_jev_notices_are_filtered_by_chat_id():
     assert "turn-1" not in chat_two_ids
     assert "turn-2" in chat_two_ids
     assert "turn-3" in chat_two_ids
+    assert "turn-2:jev" in chat_two_ids
+    assert "turn-3:jev" in chat_two_ids
     chat_two_text = str([m.model_dump(mode="json") for m in chat_two])
     assert "chat two blocked notice" in chat_two_text
     assert "approval-chat-2" in chat_two_text
@@ -145,3 +162,190 @@ def test_filtered_anchor_does_not_emit_orphan_notice():
         chat_id="chat-1",
     )
     assert messages == []
+
+
+@pytest.mark.asyncio
+async def test_build_chat_history_isolates_turn_states_between_chats():
+    state = {
+        "turn_states": {
+            "turn-1": _turn(
+                "turn-1",
+                "chat one input",
+                chat_id="chat-1",
+                jev={
+                    "status": "blocked",
+                    "notice": {"text": "chat one notice"},
+                },
+            ),
+            "turn-2": _turn(
+                "turn-2",
+                "chat two input",
+                chat_id="chat-2",
+                jev={
+                    "status": "blocked",
+                    "notice": {"text": "chat two notice"},
+                },
+            ),
+        },
+    }
+    chat_one_spec = ChatSpec(
+        id="chat-1",
+        session_id="session-1",
+        user_id="user-1",
+    )
+    chat_two_spec = ChatSpec(
+        id="chat-2",
+        session_id="session-1",
+        user_id="user-1",
+    )
+
+    history_one = await _build_chat_history(
+        chat_one_spec,
+        session=SimpleNamespace(),
+        workspace=SimpleNamespace(),
+        status_override="idle",
+        state=state,
+    )
+    history_two = await _build_chat_history(
+        chat_two_spec,
+        session=SimpleNamespace(),
+        workspace=SimpleNamespace(),
+        status_override="idle",
+        state=state,
+    )
+
+    one_ids = {message.id for message in history_one.messages}
+    assert one_ids == {"turn-1", "turn-1:jev"}
+    one_text = str([m.model_dump(mode="json") for m in history_one.messages])
+    assert "chat one notice" in one_text
+    assert "chat two" not in one_text
+
+    two_ids = {message.id for message in history_two.messages}
+    assert two_ids == {"turn-2", "turn-2:jev"}
+    two_text = str([m.model_dump(mode="json") for m in history_two.messages])
+    assert "chat two notice" in two_text
+    assert "chat one" not in two_text
+
+
+@pytest.mark.asyncio
+async def test_archived_anchor_drops_paired_jev_notice_and_approval_card(
+    tmp_path,
+):
+    chat_id = str(uuid.uuid4())
+    state = {
+        "turn_states": {
+            "turn-archived": _turn(
+                "turn-archived",
+                "archived input",
+                chat_id=chat_id,
+                jev={
+                    "status": "pending_approval",
+                    "approval_action": {
+                        "requestId": "approval-archived",
+                        "toolName": "用户输入检查",
+                    },
+                    "notice": {"text": "archived pending notice"},
+                },
+            ),
+            "turn-live": _turn(
+                "turn-live",
+                "live input",
+                chat_id=chat_id,
+                jev={
+                    "status": "blocked",
+                    "notice": {"text": "live notice"},
+                },
+            ),
+        },
+    }
+    messages = _turn_state_messages_from_state(
+        state,
+        session_id="session-1",
+        chat_id=chat_id,
+    )
+    assert [m.id for m in messages] == [
+        "turn-archived",
+        "turn-archived:jev",
+        "turn-live",
+        "turn-live:jev",
+    ]
+
+    workspace = SimpleNamespace(workspace_dir=tmp_path)
+    store = _archive_store(workspace)
+    assert store is not None
+    archived = Msg(
+        name="user",
+        role="user",
+        content="archived input",
+        timestamp="2026-12-16T00:00:00+00:00",
+    )
+    archived.id = "turn-archived"
+    await store.commit(chat_id, [archived])
+
+    result = await _filter_archived_turn_messages(
+        workspace,
+        chat_id,
+        messages,
+    )
+
+    assert [m.id for m in result] == ["turn-live", "turn-live:jev"]
+    result_text = str([m.model_dump(mode="json") for m in result])
+    assert "approval-archived" not in result_text
+    assert "archived pending notice" not in result_text
+    assert "live notice" in result_text
+
+
+@pytest.mark.asyncio
+async def test_orphan_notice_follows_anchor_archive_membership(tmp_path):
+    chat_id = str(uuid.uuid4())
+    workspace = SimpleNamespace(workspace_dir=tmp_path)
+    store = _archive_store(workspace)
+    assert store is not None
+
+    archived_notice = _turn_state_jev_notice_message(
+        "turn-archived",
+        _turn(
+            "turn-archived",
+            "archived input",
+            chat_id=chat_id,
+            jev={
+                "status": "blocked",
+                "notice": {"text": "archived notice"},
+            },
+        ),
+        chat_id=chat_id,
+    )
+    live_notice = _turn_state_jev_notice_message(
+        "turn-live",
+        _turn(
+            "turn-live",
+            "live input",
+            chat_id=chat_id,
+            jev={
+                "status": "blocked",
+                "notice": {"text": "live notice"},
+            },
+        ),
+        chat_id=chat_id,
+    )
+    assert archived_notice is not None
+    assert live_notice is not None
+    assert archived_notice.metadata["jev_anchor_id"] == "turn-archived"
+    assert live_notice.metadata["jev_anchor_id"] == "turn-live"
+
+    archived = Msg(
+        name="user",
+        role="user",
+        content="archived input",
+        timestamp="2026-12-16T00:00:00+00:00",
+    )
+    archived.id = "turn-archived"
+    await store.commit(chat_id, [archived])
+
+    result = await _filter_archived_turn_messages(
+        workspace,
+        chat_id,
+        [archived_notice, live_notice],
+    )
+
+    assert [m.id for m in result] == ["turn-live:jev"]

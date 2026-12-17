@@ -346,6 +346,39 @@ def _entry_contains_tool_use(msg: Any, tool_call_id: str) -> bool:
     return False
 
 
+def _entry_message(entry: Any) -> Any:
+    if isinstance(entry, (tuple, list)) and len(entry) == 2:
+        return entry[0]
+    return entry
+
+
+def _collect_pending_approval_tool_ids(content: Any) -> set[str]:
+    """Collect tool_call_ids that still have a pending approval result."""
+    pending: set[str] = set()
+    if not isinstance(content, list):
+        return pending
+    for entry in content:
+        msg = _entry_message(entry)
+        blocks = _message_field(msg, "content")
+        if not isinstance(blocks, list):
+            continue
+        for block in blocks:
+            if _message_field(block, "type") != "tool_result":
+                continue
+            output = _message_field(block, "output")
+            if not isinstance(output, dict):
+                continue
+            if output.get("error_type") != "approval_required":
+                continue
+            block_id = _message_field(block, "id")
+            if block_id is None:
+                continue
+            block_id = str(block_id)
+            if block_id:
+                pending.add(block_id)
+    return pending
+
+
 def _strip_denied_mark(marks: Any) -> Any:
     if isinstance(marks, list) and TOOL_GUARD_DENIED_MARK in marks:
         return [mark for mark in marks if mark != TOOL_GUARD_DENIED_MARK]
@@ -358,6 +391,8 @@ def _filtered_memory_entries(
     tool_call_id: str,
     request_id: str,
 ) -> tuple[list[Any], bool]:
+    sibling_pending_ids = _collect_pending_approval_tool_ids(content)
+    sibling_pending_ids.discard(str(tool_call_id or ""))
     kept: list[Any] = []
     changed = False
     for entry in content:
@@ -376,6 +411,12 @@ def _filtered_memory_entries(
             changed = True
             continue
         if not _entry_contains_tool_use(msg, tool_call_id):
+            kept.append(entry)
+            continue
+        if any(
+            _entry_contains_tool_use(msg, sibling_id)
+            for sibling_id in sibling_pending_ids
+        ):
             kept.append(entry)
             continue
         new_marks = _strip_denied_mark(marks)

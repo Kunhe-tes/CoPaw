@@ -189,6 +189,92 @@ async def test_resolve_source_config_requires_service_when_jev_configured(
 
 
 @pytest.mark.asyncio
+async def test_resolve_source_config_fails_closed_without_workspace(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    token = set_current_source_system_config(None)
+    try:
+        with pytest.raises(SourceSystemConfigUnavailable):
+            await jev_user_input.resolve_source_config(
+                SimpleNamespace(_workspace=None),
+                _request(),
+            )
+    finally:
+        reset_current_source_system_config(token)
+
+    monkeypatch.delenv("SWE_JEV_URL", raising=False)
+    token = set_current_source_system_config(None)
+    try:
+        result = await jev_user_input.resolve_source_config(
+            SimpleNamespace(_workspace=None),
+            _request(),
+        )
+    finally:
+        reset_current_source_system_config(token)
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_resolve_source_config_fails_closed_without_source_id(
+    monkeypatch,
+):
+    request = _request()
+    request.source_id = None
+    request.channel_meta = {
+        key: value
+        for key, value in request.channel_meta.items()
+        if key != "source_id"
+    }
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    token = set_current_source_system_config(None)
+    try:
+        with pytest.raises(SourceSystemConfigUnavailable):
+            await jev_user_input.resolve_source_config(
+                SimpleNamespace(_workspace=SimpleNamespace()),
+                request,
+            )
+    finally:
+        reset_current_source_system_config(token)
+
+    monkeypatch.delenv("SWE_JEV_URL", raising=False)
+    token = set_current_source_system_config(None)
+    try:
+        result = await jev_user_input.resolve_source_config(
+            SimpleNamespace(_workspace=SimpleNamespace()),
+            request,
+        )
+    finally:
+        reset_current_source_system_config(token)
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_preflight_fails_closed_when_workspace_missing(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    _fresh_service(monkeypatch)
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(runner, "_workspace", None)
+    execution = _SessionExecution(
+        {"turn_states": {"turn-1": app_turn("turn-1", "run it")}},
+    )
+    token = set_current_source_system_config(None)
+    try:
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query="run it",
+            request=_request(),
+            session_execution=execution,
+        )
+    finally:
+        reset_current_source_system_config(token)
+    assert preflight.response is not None
+    assert preflight.response.metadata == {"jev_config_unavailable": True}
+    assert preflight.cleanup_denied_memory is False
+
+
+@pytest.mark.asyncio
 async def test_preflight_fails_closed_when_source_config_unavailable(
     monkeypatch,
 ):
@@ -240,16 +326,17 @@ async def test_preflight_fails_closed_when_source_config_unavailable(
         {"turn_states": {"turn-1": app_turn("turn-1", "run it")}},
     )
     token = set_current_source_system_config(None)
-    try:
-        preflight = await runner._prepare_query_preflight(
-            session_id="session-1",
-            user_id="user-1",
-            query="run it",
-            request=_request(),
-            session_execution=execution,
-        )
-    finally:
-        reset_current_source_system_config(token)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        try:
+            preflight = await runner._prepare_query_preflight(
+                session_id="session-1",
+                user_id="user-1",
+                query="run it",
+                request=_request(msgid="turn-2"),
+                session_execution=execution,
+            )
+        finally:
+            reset_current_source_system_config(token)
 
     assert failing.calls == ["source-a"]
     assert preflight.response is not None
@@ -264,7 +351,251 @@ async def test_preflight_fails_closed_when_source_config_unavailable(
     with tenant_context(tenant_id="tenant-a", source_id="source-a"):
         record = await service.get_request(pending.request_id)
     assert record is not None
-    assert record.status == "pending"
+    assert record.status == "superseded"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("approval_kind", ["jev_user_input", "jev_shell"])
+async def test_config_failure_new_turn_supersedes_pending_approval(
+    monkeypatch,
+    approval_kind,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    extra = {
+        "approval_kind": approval_kind,
+        "chat_id": "chat-1",
+        "msgid": "turn-1",
+        "user_input": "risky input",
+        "current_turn_id": "turn-1",
+    }
+    if approval_kind == "jev_shell":
+        extra["tool_call"] = {
+            "id": "call-1",
+            "name": "execute_shell_command",
+            "input": {"command": "echo hi"},
+        }
+    else:
+        extra["user_message"] = {
+            "id": "turn-1",
+            "name": "user",
+            "role": "user",
+            "content": "risky input",
+        }
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra=extra,
+        )
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "risky input")}}
+    execution = _SessionExecution(state)
+    token = set_current_source_system_config(None)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        try:
+            preflight = await runner._prepare_query_preflight(
+                session_id="session-1",
+                user_id="user-1",
+                query="run it",
+                request=_request(msgid="turn-2"),
+                session_execution=execution,
+            )
+        finally:
+            reset_current_source_system_config(token)
+
+    assert preflight.response is not None
+    assert preflight.response.metadata == {"jev_config_unavailable": True}
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        record = await service.get_request(pending.request_id)
+    assert record is not None
+    assert record.status == "superseded"
+    if approval_kind == "jev_user_input":
+        assert (
+            execution.state["turn_states"]["turn-1"]["message"]["metadata"][
+                "jev_status"
+            ]
+            == "cancelled"
+        )
+
+
+@pytest.mark.asyncio
+async def test_deny_command_with_config_failure_still_denies_jev_approval(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="用户输入检查",
+            result=ToolGuardResult(tool_name="用户输入检查", params={}),
+            extra={
+                "approval_kind": "jev_user_input",
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_input": "risky input",
+                "current_turn_id": "turn-1",
+                "user_message": {
+                    "id": "turn-1",
+                    "name": "user",
+                    "role": "user",
+                    "content": "risky input",
+                },
+            },
+        )
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "risky input")}}
+    execution = _SessionExecution(state)
+    token = set_current_source_system_config(None)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        try:
+            preflight = await runner._prepare_query_preflight(
+                session_id="session-1",
+                user_id="user-1",
+                query=f"/deny {pending.request_id}",
+                request=_request(msgid="turn-deny"),
+                session_execution=execution,
+            )
+        finally:
+            reset_current_source_system_config(token)
+
+    assert preflight.response is not None
+    assert (
+        preflight.response.metadata.get("jev_config_unavailable") is not True
+    )
+    assert preflight.response.metadata.get("jev_user_input_status") == (
+        "denied_approval"
+    )
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        record = await service.get_request(pending.request_id)
+    assert record is not None
+    assert record.status == "denied"
+
+
+@pytest.mark.asyncio
+async def test_slash_command_with_config_failure_is_not_blocked(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    _fresh_service(monkeypatch)
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    execution = _SessionExecution(
+        {"turn_states": {"turn-1": app_turn("turn-1", "run it")}},
+    )
+    token = set_current_source_system_config(None)
+    try:
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query="/history",
+            request=_request(msgid="turn-history"),
+            session_execution=execution,
+        )
+    finally:
+        reset_current_source_system_config(token)
+
+    assert preflight.response is None
+    assert failing.calls == ["source-a"]
+
+
+@pytest.mark.asyncio
+async def test_tool_guard_deny_with_config_failure_still_denies(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    runner = _runner(monkeypatch)
+    monkeypatch.setattr(
+        runner,
+        "_notify_console_approval_result",
+        AsyncMock(),
+    )
+    monkeypatch.setattr(
+        runner,
+        "_discard_pending_expert_main_approval",
+        AsyncMock(),
+    )
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "tool_call": {
+                    "id": "call-1",
+                    "name": "execute_shell_command",
+                    "input": {"command": "ls"},
+                },
+            },
+        )
+    execution = _SessionExecution(
+        {"turn_states": {"turn-1": app_turn("turn-1", "run it")}},
+    )
+    token = set_current_source_system_config(None)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        try:
+            preflight = await runner._prepare_query_preflight(
+                session_id="session-1",
+                user_id="user-1",
+                query=f"/deny {pending.request_id}",
+                request=_request(msgid="turn-deny"),
+                session_execution=execution,
+            )
+        finally:
+            reset_current_source_system_config(token)
+
+    assert preflight.response is not None
+    assert (
+        preflight.response.metadata.get("jev_config_unavailable") is not True
+    )
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        record = await service.get_request(pending.request_id)
+    assert record is not None
+    assert record.status == "denied"
 
 
 @pytest.mark.asyncio

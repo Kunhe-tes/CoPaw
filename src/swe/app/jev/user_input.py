@@ -64,21 +64,41 @@ async def resolve_source_config(owner: Any, request: Any) -> Any | None:
     if config is not None:
         return config
     workspace = getattr(owner, "_workspace", None)
-    service = getattr(workspace, "_source_system_config_service", None)
     meta = _channel_meta(request)
     source_id = (
         meta.get("source_id")
         or getattr(request, "source_id", None)
         or getattr(getattr(request, "state", None), "source_id", None)
     )
+    jev_configured = is_jev_configured()
     if not source_id:
-        return None
+        if not jev_configured:
+            return None
+        from ..source_system_config.service import (
+            SourceSystemConfigUnavailable,
+        )
+
+        logger.error(
+            "Source id unavailable while Jev is configured",
+        )
+        raise SourceSystemConfigUnavailable("source id unavailable")
     if workspace is None:
-        # No workspace/runtime source context is attached at all; there is no
-        # source config source to resolve from (detached execution/tests).
-        return None
+        if not jev_configured:
+            return None
+        from ..source_system_config.service import (
+            SourceSystemConfigUnavailable,
+        )
+
+        logger.error(
+            "Workspace unavailable for source %s while Jev is configured",
+            source_id,
+        )
+        raise SourceSystemConfigUnavailable(
+            f"workspace unavailable for source {source_id}",
+        )
+    service = getattr(workspace, "_source_system_config_service", None)
     if service is None:
-        if not is_jev_configured():
+        if not jev_configured:
             return None
         from ..source_system_config.service import (
             SourceSystemConfigUnavailable,

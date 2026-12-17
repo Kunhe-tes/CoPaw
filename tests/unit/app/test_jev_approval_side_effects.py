@@ -198,6 +198,132 @@ async def test_jev_deny_discards_expert_main_identity_approval(monkeypatch):
         )
 
 
+class _RecordingZhaohuChannel:
+    def __init__(self) -> None:
+        self.result_calls: list[dict] = []
+
+    async def send_cron_approval_result(self, **kwargs):
+        self.result_calls.append(kwargs)
+        return (0, "noop")
+
+
+class _ChannelManager:
+    def __init__(self, zhaohu: _RecordingZhaohuChannel) -> None:
+        self.zhaohu = zhaohu
+
+    async def get_channel(self, name: str):
+        if name == "zhaohu":
+            return self.zhaohu
+        return None
+
+
+class _RecordingExpertRegistry:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str | None]] = []
+
+    async def discard_approval(
+        self,
+        approval_id: str,
+        *,
+        keep_token: str | None = None,
+    ) -> None:
+        self.calls.append((approval_id, keep_token))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("approval_kind", "command", "expected_status"),
+    [
+        ("jev_user_input", "/approve", "approved"),
+        ("jev_user_input", "/deny", "denied"),
+        ("jev_shell", "/approve", "approved"),
+        ("jev_shell", "/deny", "denied"),
+    ],
+)
+async def test_jev_approval_decision_reaches_zhaohu_result_sender(
+    monkeypatch,
+    approval_kind,
+    command,
+    expected_status,
+):
+    service = _fresh_service(monkeypatch)
+    runner = AgentRunner()
+    zhaohu = _RecordingZhaohuChannel()
+    runner.set_workspace(
+        SimpleNamespace(channel_manager=_ChannelManager(zhaohu)),
+    )
+    request = _request(
+        msgid=f"turn-{approval_kind}-{expected_status}",
+    )
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await _create_pending(service, approval_kind)
+        _, consumed, _ = await runner._resolve_pending_approval(
+            "session-1",
+            f"{command} {pending.request_id}",
+            request=request,
+        )
+        assert consumed is True
+        assert (await service.get_request(pending.request_id)).status == (
+            expected_status
+        )
+    assert len(zhaohu.result_calls) == 1
+    call = zhaohu.result_calls[0]
+    assert call["request_id"] == pending.request_id
+    assert call["session_id"] == "session-1"
+    assert call["user_id"] == "user-1"
+    assert call["tool_name"] == "execute_shell_command"
+    assert call["decision"] == expected_status
+    assert call["source_channel"] == "console"
+
+
+@pytest.mark.asyncio
+async def test_discard_pending_expert_main_approval_passes_keep_token(
+    monkeypatch,
+):
+    service = _fresh_service(monkeypatch)
+    runner = AgentRunner()
+    registry = _RecordingExpertRegistry()
+    monkeypatch.setattr(runner, "_expert_main_registry", lambda: registry)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        expert_pending = await _create_pending(
+            service,
+            "jev_user_input",
+            execution_identity={"kind": "expert_main"},
+        )
+        non_expert_pending = await _create_pending(
+            service,
+            "jev_user_input",
+            execution_identity={"kind": "expert_subagent"},
+        )
+        plain_pending = await _create_pending(service, "jev_user_input")
+
+        request = _request(msgid="turn-token")
+        request.channel_meta["_expert_main_execution_token"] = "keep-token"
+        await runner._discard_pending_expert_main_approval(
+            expert_pending,
+            request,
+        )
+        assert registry.calls == [
+            (expert_pending.request_id, "keep-token"),
+        ]
+
+        await runner._discard_pending_expert_main_approval(
+            expert_pending,
+            _request(msgid="turn-no-token"),
+        )
+        assert registry.calls[-1] == (expert_pending.request_id, None)
+
+        await runner._discard_pending_expert_main_approval(
+            non_expert_pending,
+            request,
+        )
+        await runner._discard_pending_expert_main_approval(
+            plain_pending,
+            request,
+        )
+        assert len(registry.calls) == 2
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("approval_kind", ["jev_user_input", "jev_shell"])
 async def test_jev_timeout_notifies_console(monkeypatch, approval_kind):

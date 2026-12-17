@@ -112,6 +112,27 @@ def _has_approval_card(state: dict, request_id: str) -> bool:
     return False
 
 
+def _shared_source_entry(state: dict) -> list:
+    def _has_tool_use_id(entry: dict, call_id: str) -> bool:
+        content = entry.get("content")
+        if not isinstance(content, list):
+            return False
+        return any(
+            isinstance(block, dict)
+            and block.get("type") == "tool_use"
+            and block.get("id") == call_id
+            for block in content
+        )
+
+    return next(
+        entry
+        for entry in state["agent"]["memory"]["content"]
+        if entry[0].get("role") == "assistant"
+        and _has_tool_use_id(entry[0], "call-1")
+        and _has_tool_use_id(entry[0], "call-2")
+    )
+
+
 def test_rejecting_one_parallel_shell_keeps_sibling_denied_mark():
     state = _state_with_parallel_approvals()
     jev_shell.apply_shell_rejection_to_state(
@@ -135,6 +156,8 @@ def test_rejecting_one_parallel_shell_keeps_sibling_denied_mark():
         and entry[0]["content"][0].get("id") == "call-2"
     )
     assert TOOL_GUARD_DENIED_MARK in pending_two[1]
+    shared_source = _shared_source_entry(state)
+    assert TOOL_GUARD_DENIED_MARK in shared_source[1]
 
     # Sibling can still be resolved and cleaned up afterwards.
     jev_shell.apply_shell_rejection_to_state(
@@ -149,6 +172,12 @@ def test_rejecting_one_parallel_shell_keeps_sibling_denied_mark():
     )
     assert not _has_pending_artifact(state, "call-2")
     assert not _has_approval_card(state, "approval-2")
+    assert not any(
+        _has_pending_artifact(state, call_id)
+        for call_id in ("call-1", "call-2")
+    )
+    shared_source = _shared_source_entry(state)
+    assert TOOL_GUARD_DENIED_MARK not in shared_source[1]
 
 
 class _Memory:
@@ -203,3 +232,77 @@ async def test_live_msg_memory_rejection_keeps_sibling_mark():
         entry[1] for entry in remaining if entry[0] is source_two
     )
     assert TOOL_GUARD_DENIED_MARK in source_two_marks
+
+
+async def test_live_msg_memory_shared_source_mark_kept_then_cleared():
+    shared_source = Msg(
+        "Friday",
+        [
+            _tool_use("call-1", "rm -rf one"),
+            _tool_use("call-2", "rm -rf two"),
+        ],
+        "assistant",
+    )
+    pending_one = _pending_artifact("call-1")
+    pending_two = _pending_artifact("call-2")
+    waiting_one = _waiting_card("approval-1")
+    waiting_two = _waiting_card("approval-2")
+    memory = _Memory(
+        [
+            (shared_source, [TOOL_GUARD_DENIED_MARK]),
+            (pending_one, [TOOL_GUARD_DENIED_MARK]),
+            (waiting_one, []),
+            (pending_two, [TOOL_GUARD_DENIED_MARK]),
+            (waiting_two, []),
+        ],
+    )
+    await jev_shell.apply_shell_rejection_to_memory(
+        memory,
+        request_id="approval-1",
+        tool_call={
+            "id": "call-1",
+            "name": "execute_shell_command",
+            "input": {"command": "rm -rf one"},
+        },
+    )
+    remaining = memory.content
+    shared_source_marks = next(
+        entry[1] for entry in remaining if entry[0] is shared_source
+    )
+    assert TOOL_GUARD_DENIED_MARK in shared_source_marks
+    pending_two_marks = next(
+        entry[1] for entry in remaining if entry[0] is pending_two
+    )
+    assert TOOL_GUARD_DENIED_MARK in pending_two_marks
+    assert all(entry[0] is not pending_one for entry in remaining)
+    assert all(entry[0] is not waiting_one for entry in remaining)
+    assert any(entry[0] is waiting_two for entry in remaining)
+
+    await jev_shell.apply_shell_rejection_to_memory(
+        memory,
+        request_id="approval-2",
+        tool_call={
+            "id": "call-2",
+            "name": "execute_shell_command",
+            "input": {"command": "rm -rf two"},
+        },
+    )
+    remaining = memory.content
+    shared_source_marks = next(
+        entry[1] for entry in remaining if entry[0] is shared_source
+    )
+    assert TOOL_GUARD_DENIED_MARK not in shared_source_marks
+    assert all(entry[0] is not pending_two for entry in remaining)
+    assert all(entry[0] is not waiting_two for entry in remaining)
+    for entry in remaining:
+        msg = entry[0]
+        content = getattr(msg, "content", None)
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "tool_result":
+                output = block.get("output")
+                assert not (
+                    isinstance(output, dict)
+                    and output.get("error_type") == "approval_required"
+                )

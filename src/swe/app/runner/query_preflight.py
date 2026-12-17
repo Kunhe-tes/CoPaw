@@ -398,6 +398,17 @@ async def prepare_query_preflight(
                     "Failed to resolve Source safety config during query "
                     "preflight; blocking the request",
                 )
+                try:
+                    await jev_user_input.cancel_stale_jev_approvals(
+                        request,
+                        query,
+                        session_execution=session_execution,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Failed to cancel stale Jev approvals after Source "
+                        "safety config resolution failure",
+                    )
                 from ..jev.approvals import (
                     build_source_config_unavailable_msg,
                 )
