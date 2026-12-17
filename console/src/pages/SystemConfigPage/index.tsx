@@ -87,6 +87,13 @@ import {
 } from "./workbench";
 import styles from "./index.module.less";
 
+const CONVERSATION_FEATURE_SWITCHES =
+  CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES.filter(
+    (definition) =>
+      definition.key.startsWith("feature_switches.") &&
+      definition.key !== "feature_switches.database_access_guard_enabled",
+  );
+
 type ConfigSectionId = CapabilityId | "tools";
 
 const CONFIG_SECTION_ORDER: readonly CapabilityId[] = [
@@ -707,14 +714,9 @@ export default function SystemConfigPage() {
         <section className={styles.drawerSettingSection}>
           <div className={styles.drawerSettingSectionHeader}>
             <span>对话功能</span>
-            <span>6 项设置</span>
+            <span>{CONVERSATION_FEATURE_SWITCHES.length} 项设置</span>
           </div>
-          {CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES.filter(
-            (definition) =>
-              definition.key.startsWith("feature_switches.") &&
-              definition.key !==
-                "feature_switches.database_access_guard_enabled",
-          ).map((definition) => (
+          {CONVERSATION_FEATURE_SWITCHES.map((definition) => (
             <div key={definition.key} className={styles.switchRow}>
               <div className={styles.switchCopy}>
                 <span className={styles.switchTitle}>{definition.title}</span>

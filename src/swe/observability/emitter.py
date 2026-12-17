@@ -24,7 +24,7 @@ from .models import (
 STDOUT_EVENT_PREFIX = "AGENTOBS "
 _HEALTH_INTERVAL_SECONDS = 30.0
 _ALLOWED_KEYS = frozenset(
-    "schema_version record_type event_id event_name occurred_at occurred_at_sub_ms_us producer_id obs_run_id obs_attempt_id obs_span_id parent_obs_span_id entity_kind entity_id phase_key local_seq scope business_ref service_unit_id source_id tenant_id agent_id chat_id session_id channel root_question_msgid current_question_msgid run_started_at attempt_started_at capture_enabled content_capture_enabled span_type operation kind name step_index started_at ended_at status technical_status has_error reason_code metrics delay_ms quality capture_quality model tool asset asset_type asset_id asset_version asset_digest asset_source approval_request_id content_state es_doc_id subagent links events predecessor_run_id predecessor_attempt_id attempt_index terminal_fact_source decision content_ref content_kind saved_state metadata_truncated error_type phase cause_id recovery_id event_kind event_type relation_type duration_us usage_known input_tokens output_tokens total_tokens first_chunk_us first_visible_text_us start_observed end_observed truncated provider_key request_model_key response_model_key model_key_source finish_reason streaming tool_key tool_call_id tool_execution_id executor_kind timeout_budget_ms retry_index exit_code request_attempt_index model_io_capture skill_key agent_key prompt_id prompt_version occurrence_id message_id content_type reference_id business_subagent_key result_status mode execution_agent_key attempt_ordinal retries loop_count tool_count model_io_state model_io_input_state model_io_output_state model_io_input_es_doc_id model_io_output_es_doc_id tool_input_state tool_input_es_doc_id tool_output_state tool_output_es_doc_id provider_request_id provider_http_status provider_error_summary hook hook_event handlers handler_id order failed failure_type failure_reason".split(),
+    "schema_version record_type event_id event_name occurred_at occurred_at_sub_ms_us producer_id obs_run_id obs_attempt_id obs_span_id parent_obs_span_id entity_kind entity_id phase_key local_seq scope business_ref service_unit_id source_id tenant_id agent_id chat_id session_id channel root_question_msgid current_question_msgid run_started_at attempt_started_at capture_enabled content_capture_enabled span_type operation kind name step_index started_at ended_at status technical_status has_error reason_code metrics delay_ms quality capture_quality model tool asset asset_type asset_id asset_version asset_digest asset_source approval_request_id content_state es_doc_id subagent links events predecessor_run_id predecessor_attempt_id attempt_index terminal_fact_source decision content_ref content_kind saved_state metadata_truncated error_type phase cause_id recovery_id event_kind event_type relation_type duration_us usage_known input_tokens output_tokens total_tokens first_chunk_us first_visible_text_us start_observed end_observed truncated provider_key request_model_key response_model_key model_key_source finish_reason streaming tool_key tool_call_id tool_execution_id executor_kind timeout_budget_ms retry_index exit_code request_attempt_index model_io_capture skill_key agent_key prompt_id prompt_version occurrence_id message_id content_type reference_id business_subagent_key result_status mode execution_agent_key attempt_ordinal retries loop_count tool_count model_io_state model_io_input_state model_io_output_state model_io_input_es_doc_id model_io_output_es_doc_id tool_input_state tool_input_es_doc_id tool_output_state tool_output_es_doc_id provider_request_id provider_http_status provider_error_summary hook hook_event handlers handler_id order failed failure_type failure_reason jev_stage jev_action jev_reason_codes jev_invalid_risks jev_scores jev_failed jev_skipped".split(),
 ) | {
     "checkpoint_id",
     "compaction_strategy",
@@ -203,6 +203,14 @@ _REGISTERED_LABELS = {
     "hook_denied",
     "hook_stop",
     "hook_waiting_approval",
+    "jev",
+    "jev.user_input",
+    "jev.shell",
+    "jev_allow",
+    "jev_block",
+    "jev_approval",
+    "jev_failed",
+    "approval",
     "none",
     "allow",
     "ask",

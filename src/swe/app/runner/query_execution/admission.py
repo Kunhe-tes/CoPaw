@@ -270,7 +270,7 @@ async def _is_completed_approval(
         completed is not None
         and completed.session_id == session_id
         and completed.user_id == user_id
-        and completed.status in {"approved", "denied", "timeout"}
+        and completed.status in {"approved", "denied", "timeout", "superseded"}
     )
 
 
@@ -306,6 +306,12 @@ async def _stream_admitted_query(
     if denial is not None:
         yield denial, True
         return
+    resume_msgs = getattr(preflight, "resume_msgs", None)
+    if resume_msgs is not None:
+        msgs = resume_msgs
+    resume_query = getattr(preflight, "resume_query", None)
+    if resume_query is not None:
+        query = resume_query
 
     if not preflight.approval_consumed and is_command:
         trace_id = await owner._start_query_trace(request, msgs)

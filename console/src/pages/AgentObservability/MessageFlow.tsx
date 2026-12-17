@@ -13,6 +13,7 @@ import {
   Maximize2,
   Minimize2,
   MessagesSquare,
+  ShieldAlert,
   Sparkles,
   Wrench,
 } from "lucide-react";
@@ -28,6 +29,12 @@ import {
   type MessageFlowStep,
 } from "./messageFlowSteps";
 import StepDetails from "./StepDetails";
+import JevDecisionDetails from "./JevDecisionDetails";
+import {
+  jevStageLabel,
+  jevStatusLabel,
+  type ObservedJevDecision,
+} from "./jevDecision";
 import styles from "./messageFlow.module.less";
 
 type ConversationMessage = {
@@ -196,6 +203,13 @@ function evidenceLabel(
 
 function stepName(step: MessageFlowStep, index: number) {
   const span = step.primarySpan;
+  if (step.kind === "guard") {
+    return jevStageLabel(
+      (span?.jev as ObservedJevDecision | undefined)?.stage ||
+        String(span?.operation || "").replace(/^jev\./, "") ||
+        undefined,
+    );
+  }
   if (step.kind === "approval") return "工具审批";
   if (step.kind === "exception") return span?.name || "异常事件";
   if (step.kind === "subagent") {
@@ -214,12 +228,19 @@ function stepName(step: MessageFlowStep, index: number) {
 function stepLabel(step: MessageFlowStep) {
   if (step.kind === "model") return "模型调用";
   if (step.kind === "tool") return "工具调用";
+  if (step.kind === "guard") return "Jev 判定";
   if (step.kind === "approval") return "审批";
   if (step.kind === "subagent") return "后台任务";
   return "异常";
 }
 
 function stepStatus(step: MessageFlowStep) {
+  if (step.kind === "guard") {
+    return jevStatusLabel(
+      step.primarySpan?.jev as ObservedJevDecision | undefined,
+      step.primarySpan?.status,
+    );
+  }
   if (step.kind === "approval") {
     const events = step.events;
     const latest = events[events.length - 1];
@@ -831,9 +852,40 @@ export default function MessageFlow({
                     span && ["model", "tool"].includes(step.kind),
                   );
                   const title = stepName(step, index);
-                  const failed = ["failed", "timed_out", "rejected"].includes(
-                    String(span?.status || ""),
+                  const jevDecision =
+                    step.kind === "guard"
+                      ? (span?.jev as ObservedJevDecision | undefined)
+                      : undefined;
+                  const guardStatus = String(span?.status || "").toLowerCase();
+                  const rawHasError = span?.has_error;
+                  const guardHasError = Boolean(
+                    rawHasError === true ||
+                      rawHasError === 1 ||
+                      String(span?.technical_status || "").toUpperCase() ===
+                        "ERROR" ||
+                      span?.error_type,
                   );
+                  const jevWaiting =
+                    step.kind === "guard" &&
+                    ((jevDecision?.action === "approval" &&
+                      !jevDecision.failed) ||
+                      (!jevDecision && guardStatus === "waiting_approval"));
+                  const failed =
+                    step.kind === "guard"
+                      ? Boolean(
+                          jevDecision?.failed ||
+                            guardStatus === "failed" ||
+                            guardHasError,
+                        )
+                      : ["failed", "timed_out", "rejected"].includes(
+                          String(span?.status || ""),
+                        );
+                  const negative =
+                    failed ||
+                    (step.kind === "guard" &&
+                      (jevDecision?.action === "block" ||
+                        (!jevDecision &&
+                          ["rejected", "timed_out"].includes(guardStatus))));
                   const toggle = () => {
                     setExpanded((old) => ({
                       ...old,
@@ -877,7 +929,7 @@ export default function MessageFlow({
                       >
                         <span
                           className={`${styles.stepIcon} ${
-                            failed || step.kind === "exception"
+                            negative || step.kind === "exception"
                               ? styles.errorIcon
                               : ""
                           }`}
@@ -885,6 +937,8 @@ export default function MessageFlow({
                         >
                           {step.kind === "tool" ? (
                             <Wrench size={16} />
+                          ) : step.kind === "guard" ? (
+                            <ShieldAlert size={16} />
                           ) : step.kind === "approval" ? (
                             <ClipboardCheck size={16} />
                           ) : step.kind === "exception" ? (
@@ -899,11 +953,13 @@ export default function MessageFlow({
                         <span className={styles.stepName}>{title}</span>
                         <span
                           className={`${styles.stepStatus} ${
-                            failed ? styles.failed : ""
+                            negative ? styles.failed : ""
                           }`}
                         >
-                          {failed ? (
+                          {negative ? (
                             <CircleAlert size={15} aria-hidden="true" />
+                          ) : jevWaiting ? (
+                            <Clock3 size={15} aria-hidden="true" />
                           ) : (
                             <CheckCircle2 size={15} aria-hidden="true" />
                           )}
@@ -945,6 +1001,17 @@ export default function MessageFlow({
                       )}
                       {step.kind === "approval" && isOpen && (
                         <ApprovalDetails runId={runId} events={step.events} />
+                      )}
+                      {step.kind === "guard" && span && isOpen && (
+                        <div className={styles.stepDetail}>
+                          <JevDecisionDetails
+                            jev={
+                              span.jev as
+                                | ObservedJevDecision
+                                | undefined
+                            }
+                          />
+                        </div>
                       )}
                       {span &&
                         (answersBySpan.get(span.span_id) || []).map(

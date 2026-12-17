@@ -19,6 +19,12 @@ import {
 import { useLocation, useNavigate } from "react-router-dom";
 import { request } from "../../api/request";
 import SpanEvidence from "./SpanEvidence";
+import JevDecisionDetails from "./JevDecisionDetails";
+import {
+  jevStageLabel,
+  jevStatusLabel,
+  type ObservedJevDecision,
+} from "./jevDecision";
 import MessageFlow from "./MessageFlow";
 import ModelIO from "./ModelIO";
 import ToolIO from "./ToolIO";
@@ -977,6 +983,16 @@ export default function AttemptView({
               </dd>
             </div>
           )}
+          {selectedSpan.jev != null && (
+            <div>
+              <dt>Jev 判定</dt>
+              <dd>
+                <JevDecisionDetails
+                  jev={selectedSpan.jev as ObservedJevDecision}
+                />
+              </dd>
+            </div>
+          )}
           {isCompaction && (
             <>
               <div>
@@ -1414,7 +1430,16 @@ export default function AttemptView({
                             { span, depth, hasChildren, orphan, cycle },
                             index,
                           ) => {
-                            const failed = isErrorSpan(span);
+                            const observedJev = span.jev as
+                              | ObservedJevDecision
+                              | undefined;
+                            const failed =
+                              isErrorSpan(span) && !observedJev;
+                            const barFailed =
+                              observedJev?.failed ||
+                              (observedJev
+                                ? span.status === "failed"
+                                : failed);
                             const {
                               start,
                               end: finish,
@@ -1438,8 +1463,9 @@ export default function AttemptView({
                                 key.toLowerCase() ===
                                 span.span_type.toLowerCase(),
                             );
-                            const color =
-                              (type && spanColors[type]) || otherSpanColor;
+                            const color = observedJev
+                              ? "#c2410c"
+                              : (type && spanColors[type]) || otherSpanColor;
                             const duration = running
                               ? "进行中"
                               : !span.ended_at
@@ -1549,11 +1575,42 @@ export default function AttemptView({
                                   </span>
                                   <span
                                     className={styles.nodeName}
-                                    title={span.name}
+                                    title={
+                                      observedJev
+                                        ? jevStageLabel(observedJev.stage)
+                                        : span.name
+                                    }
                                   >
-                                    {span.name}
+                                    {observedJev
+                                      ? jevStageLabel(observedJev.stage)
+                                      : span.name}
                                   </span>
                                   {failed && <Tag color="error">异常</Tag>}
+                                  {observedJev && (
+                                    <Tag
+                                      color={
+                                        observedJev.failed ||
+                                        span.status === "failed"
+                                          ? "error"
+                                          : observedJev.action === "block" ||
+                                            span.status === "rejected"
+                                          ? "warning"
+                                          : observedJev.action ===
+                                              "approval" ||
+                                            span.status === "waiting_approval"
+                                          ? "processing"
+                                          : observedJev.action === "allow" ||
+                                            observedJev.skipped
+                                          ? "success"
+                                          : "default"
+                                      }
+                                    >
+                                      {jevStatusLabel(
+                                        observedJev,
+                                        span.status,
+                                      )}
+                                    </Tag>
+                                  )}
                                   {cycle && <Tag>父链存在循环</Tag>}
                                   {orphan && (
                                     <Tag>
@@ -1572,7 +1629,7 @@ export default function AttemptView({
                                       style={{
                                         left: `${left}%`,
                                         width: `${right - left}%`,
-                                        backgroundColor: failed
+                                        backgroundColor: barFailed
                                           ? errorSpanColor
                                           : color,
                                       }}

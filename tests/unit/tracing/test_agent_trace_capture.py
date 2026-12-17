@@ -113,6 +113,49 @@ async def test_inherited_task_does_not_write_parent_chat():
     assert "cmb.input.arguments" not in spans[0]["attributes"]
 
 
+@pytest.mark.asyncio
+async def test_retry_model_child_task_writes_actual_chat_input():
+    from swe.providers.retry_chat_model import RateLimitConfig, RetryChatModel
+
+    reset()
+    messages = [{"role": "user", "content": "latest model input"}]
+
+    class Model:
+        model_name = "test-model"
+        stream = False
+
+        async def __call__(self, actual_messages, **kwargs):
+            assert actual_messages is messages
+
+            async def unrelated_child():
+                async def background_model(*_args, **_kwargs):
+                    return Msg("assistant", "background", "assistant")
+
+                await AgentTraceModelWrapper(background_model)(
+                    [{"role": "user", "content": "background"}],
+                )
+
+            await asyncio.create_task(unrelated_child())
+            return Msg("assistant", "done", "assistant")
+
+    retry_model = RetryChatModel(
+        AgentTraceModelWrapper(Model()),
+        rate_limit_config=RateLimitConfig(max_qpm=0),
+    )
+
+    async with global_tracer.start_as_current_span(
+        "chat",
+        operation_name="chat",
+    ):
+        with chat_capture_scope():
+            await retry_model(messages, tools=[], tool_choice=None)
+
+    captured = json.loads(spans[0]["attributes"]["cmb.input.arguments"])
+    assert captured["messages"] == [
+        {"role": "user", "content": "latest model input"},
+    ]
+
+
 def test_output_budget_covers_compatibility_text(monkeypatch):
     from swe.tracing.chat_projection import project_chat_output
 

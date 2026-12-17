@@ -443,6 +443,8 @@ async def finalize_query_runtime(
         "hook_overlay": inputs.hook_overlay,
         "auth_token": inputs.auth_token,
         "approved_tool_call": preflight.approved_tool_call,
+        "jev_context": getattr(preflight, "jev_context", None),
+        "jev_resume": getattr(preflight, "jev_resume", None),
         "current_user_text": query or get_last_user_text(msgs) or "",
         "workspace_skill_snapshot": workspace_skill_snapshot,
         "prepared_model_config": getattr(

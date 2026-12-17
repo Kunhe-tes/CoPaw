@@ -306,6 +306,13 @@ def _has_usable_model_output(response: ChatResponse) -> bool:
     return True
 
 
+async def _invoke_model_in_capture_task(model, *args, **kwargs):
+    from ..tracing.agent_trace_capture import model_call_capture_task_scope
+
+    with model_call_capture_task_scope():
+        return await model(*args, **kwargs)
+
+
 class RetryChatModel(ChatModelBase):
     """Transparent retry wrapper around any :class:`ChatModelBase`.
 
@@ -488,10 +495,19 @@ class RetryChatModel(ChatModelBase):
                     ) from exc
 
                 await self._notify_request_attempt(call_attempt, kwargs)
-                result = await asyncio.wait_for(
-                    self._inner(*args, **kwargs),
-                    timeout=self._call_timeout,
+                from ..tracing.agent_trace_capture import (
+                    model_call_capture_handoff_scope,
                 )
+
+                with model_call_capture_handoff_scope():
+                    result = await asyncio.wait_for(
+                        _invoke_model_in_capture_task(
+                            self._inner,
+                            *args,
+                            **kwargs,
+                        ),
+                        timeout=self._call_timeout,
+                    )
 
                 if isinstance(result, AsyncGenerator):
                     # Transfer semaphore ownership to _wrap_stream, which uses

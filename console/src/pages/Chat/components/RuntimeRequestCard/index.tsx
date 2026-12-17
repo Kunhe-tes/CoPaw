@@ -12,6 +12,7 @@ export default function RuntimeRequestCard(props: {
         align="end"
         name="我"
         timestamp={props.data.headerMeta?.timestamp}
+        jevStatus={props.data.jevStatus}
       />
       <AgentScopeRuntimeRequestCard data={props.data} />
     </div>
