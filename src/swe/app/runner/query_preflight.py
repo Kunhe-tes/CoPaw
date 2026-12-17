@@ -331,6 +331,7 @@ async def _evaluate_jev(
     session_execution: Any,
     state: dict[str, Any],
     source_config: Any | None = None,
+    source_config_unavailable: bool = False,
 ) -> tuple[str, Any]:
     from ..jev import user_input as jev_user_input
 
@@ -351,6 +352,7 @@ async def _evaluate_jev(
         query=effective_query,
         session_execution=session_execution,
         source_config=source_config,
+        source_config_unavailable=source_config_unavailable,
         turn_id=state.get("resume_turn_id"),
     )
     return "continue", jev_context
@@ -382,6 +384,7 @@ async def prepare_query_preflight(
     from ...security.jev import is_jev_configured
 
     source_config = None
+    source_config_unavailable = False
     if is_jev_configured():
         strict_config = jev_user_input.should_resolve_source_config_strictly(
             request,
@@ -435,6 +438,7 @@ async def prepare_query_preflight(
                     response=build_source_config_unavailable_msg(),
                     cleanup_denied_memory=False,
                 )
+            source_config_unavailable = True
             logger.warning(
                 "Source safety config unavailable outside Jev gate; "
                 "continuing without Jev context",
@@ -491,6 +495,7 @@ async def prepare_query_preflight(
         session_execution=session_execution,
         state=approval_state,
         source_config=source_config,
+        source_config_unavailable=source_config_unavailable,
     )
     if outcome in {"blocked", "approval"}:
         return _QueryPreflight(

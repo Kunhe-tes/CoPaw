@@ -2126,15 +2126,17 @@ class ToolGuardMixin:
             return False
         if replay.get("approval_kind") != "jev_shell":
             return False
-        self._tool_guard_replay_approval = None
         from ..app.jev import shell as jev_shell
 
-        return jev_shell.consume_approved_replay(
+        matched = jev_shell.consume_approved_replay(
             replay,
             tool_call=tool_call,
             tool_name=tool_name,
             tool_input=tool_input,
         )
+        if matched:
+            self._tool_guard_replay_approval = None
+        return matched
 
     async def _apply_jev_shell_check(
         self,

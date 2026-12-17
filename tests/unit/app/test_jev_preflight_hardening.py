@@ -1305,3 +1305,29 @@ async def test_preflight_config_failure_does_not_block_pending_approval_command(
     assert preflight.response is None
     assert preflight.resume_query == "run risky"
     assert preflight.approval_consumed is True
+    assert preflight.jev_context is not None
+    assert preflight.jev_context.get("shell_check_unavailable") is True
+
+
+def test_shell_gate_fails_closed_when_source_config_unavailable(monkeypatch):
+    from swe.app.jev import shell as jev_shell
+
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    token = set_current_source_system_config(None)
+    try:
+        assert (
+            jev_shell.should_check_shell(
+                {
+                    "channel": "console",
+                    "_console_chat": True,
+                    "agent_role": "main",
+                    "jev_context": {
+                        "shell_check_enabled": False,
+                        "shell_check_unavailable": True,
+                    },
+                },
+            )
+            is True
+        )
+    finally:
+        reset_current_source_system_config(token)

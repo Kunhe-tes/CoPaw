@@ -66,6 +66,8 @@ def should_check_shell(request_context: Any) -> bool:
     if config is not None:
         return is_jev_shell_check_enabled(config)
     jev_context = _request_context_jev(request_context)
+    if jev_context.get("shell_check_unavailable") is True:
+        return True
     if "shell_check_enabled" in jev_context:
         return bool(jev_context.get("shell_check_enabled"))
     return False

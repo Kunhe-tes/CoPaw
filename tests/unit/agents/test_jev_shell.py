@@ -355,7 +355,18 @@ async def test_shell_approved_replay_rejects_mismatched_command(monkeypatch):
                 "input": {"command": "echo different"},
             },
         )
+        assert len(captured) == 1
+        # Mismatched replay keeps the one-shot approval for the exact call.
+        assert agent._tool_guard_replay_approval is not None
+        await agent._acting(
+            {
+                "id": "call-1",
+                "name": "execute_shell_command",
+                "input": {"command": "echo approved"},
+            },
+        )
     assert len(captured) == 1
+    assert agent._tool_guard_replay_approval is None
 
 
 @pytest.mark.asyncio
@@ -596,3 +607,42 @@ async def test_shell_payload_falls_back_when_interception_fails(monkeypatch):
             },
         )
     assert captured[0][1]["command"] == "opencli query"
+
+
+@pytest.mark.asyncio
+async def test_jev_shell_pending_does_not_notify_zhaohu(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from swe.app.approvals.external import notify_cron_approval_pending
+
+    sender = AsyncMock()
+    zhaohu = SimpleNamespace(
+        send_cron_approval_card=sender,
+        send_cron_approval_result=AsyncMock(),
+    )
+    channel_manager = SimpleNamespace(
+        get_channel=AsyncMock(return_value=zhaohu),
+    )
+    pending = SimpleNamespace(
+        request_id="approval-jev-1",
+        session_id="session-1",
+        user_id="user-1",
+        channel="console",
+        tool_name="execute_shell_command",
+        result_summary="",
+        findings_count=1,
+        extra={
+            "approval_kind": "jev_shell",
+            "tool_call": {
+                "id": "call-1",
+                "name": "execute_shell_command",
+                "input": {"command": "rm -rf private"},
+            },
+        },
+    )
+    await notify_cron_approval_pending(
+        pending,
+        channel_manager=channel_manager,
+    )
+    channel_manager.get_channel.assert_not_awaited()
+    sender.assert_not_awaited()

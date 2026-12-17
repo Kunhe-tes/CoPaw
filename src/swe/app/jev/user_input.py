@@ -560,6 +560,7 @@ def build_jev_agent_context_for_preflight(
     session_execution: Any = None,
     source_config: Any | None = None,
     turn_id: str | None = None,
+    source_config_unavailable: bool = False,
 ) -> dict[str, Any]:
     """Build the Agent Jev context when the user-input check is skipped."""
     from ..source_system_config.registry import is_jev_shell_check_enabled
@@ -578,13 +579,16 @@ def build_jev_agent_context_for_preflight(
         is_jev_shell_check_enabled(source_config) and is_jev_configured(),
     )
     del owner
-    return build_jev_agent_context(
+    context = build_jev_agent_context(
         state,
         request=request,
         query=query,
         turn_id=turn_id or _current_turn_id(request),
         shell_enabled=shell_enabled,
     )
+    if source_config_unavailable:
+        context["shell_check_unavailable"] = True
+    return context
 
 
 def strip_turn_jev_metadata(message: dict[str, Any]) -> dict[str, Any]:
