@@ -222,9 +222,7 @@ export function Calendar({
                             <div>规划名称：{p.name}</div>
                             <div>经营场景：{sceneNames}</div>
                             <div>创建人：{planCreator(p)}</div>
-                            {dimension === "week" && (
-                              <div>关注来源：{p.source}</div>
-                            )}
+                            <div>关注来源：{p.source}</div>
                             <div>执行频率：{planFrequency(p)}</div>
                             <div>发布状态：{planPublishLabel(p)}</div>
                           </div>
