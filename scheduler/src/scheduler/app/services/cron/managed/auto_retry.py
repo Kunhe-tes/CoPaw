@@ -11,6 +11,7 @@ from .temp_queue_control import TEMP_ORIGIN, WATERMARK, read_control
 from .batch_members import MEMBERS, RECEIPTS, BatchRelationUnavailable
 from .batch_retry import BatchRetryGrant, BatchRetryService, _utc
 from .batch_retry_policy import BatchRetryPolicyUnavailable, max_batch_attempts
+from .daily_retry_policy import day_window
 from .definition import request_hash
 from .dispatch_events import append_run_event
 from .failure_policy import is_model_failure
@@ -73,6 +74,9 @@ class AutoBatchRetry:
         return count
 
     async def _candidates(self, after, overrides):
+        # 按北京时间的失败日期筛选；跨日仍未结算的子任务继续检查超时。
+        _, start, now = day_window(self.clock())
+        end = start + timedelta(days=1)
         attempt_limit, params = "%s", (max_batch_attempts(overrides, None),)
         if overrides:
             cases = " WHEN %s THEN %s" * len(overrides)
@@ -88,14 +92,20 @@ class AutoBatchRetry:
             f"JOIN {RUN_TABLE} r ON r.execution_id=m.current_execution_id "
             f"WHERE r.queue_order>%s AND {PROTOCOL} "
             f"AND (m.business_attempt<{attempt_limit} OR (r.status='success' AND r.settled_status IS NULL)) "
-            "AND (r.status='error' OR r.settled_status='error' OR "
+            "AND ((r.status='error' AND r.finished_at>=%s AND r.finished_at<%s) OR "
+            "(r.status='success' AND r.settled_status='error' "
+            "AND r.settled_at>=%s AND r.settled_at<%s) OR "
             "(r.status='success' AND r.settled_status IS NULL AND "
             "COALESCE(r.started_at,r.accepted_at,r.created_at)<=%s)) "
             "ORDER BY r.queue_order LIMIT %s",
             (
                 after,
                 *params,
-                self.clock() - self.subtask_timeout,
+                start,
+                end,
+                start,
+                end,
+                now - self.subtask_timeout,
                 self.limit,
             ),
         )

@@ -35,7 +35,24 @@ def test_managed_recovery_limit_reads_env(monkeypatch, raw, expected):
 
 
 @pytest.mark.asyncio
-async def test_create_managed_worker_passes_env_limit_and_budget(monkeypatch):
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (None, None),
+        (" ", None),
+        ("1", 1),
+        (" 30 ", 30),
+        ("3600", 3600),
+        ("0", None),
+        ("3601", None),
+        ("abc", None),
+    ],
+)
+async def test_create_managed_worker_passes_env_limit_and_budget(
+    monkeypatch,
+    raw,
+    expected,
+):
     captured = {}
 
     class FakeWorker:
@@ -49,6 +66,13 @@ async def test_create_managed_worker_passes_env_limit_and_budget(monkeypatch):
         return False
 
     monkeypatch.setenv(runtime.MANAGED_RECOVERY_LIMIT_ENV, "96")
+    if raw is None:
+        monkeypatch.delenv(
+            runtime.MANAGED_AUTO_RETRY_INTERVAL_ENV,
+            raising=False,
+        )
+    else:
+        monkeypatch.setenv(runtime.MANAGED_AUTO_RETRY_INTERVAL_ENV, raw)
     monkeypatch.setenv("SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS", "12")
     monkeypatch.setattr(runtime, "assert_managed_schema_ready", _ready)
     monkeypatch.setattr(runtime, "assert_managed_board_schema_ready", _ready)
@@ -62,7 +86,11 @@ async def test_create_managed_worker_passes_env_limit_and_budget(monkeypatch):
         "get_cron_scheduling_service",
         lambda: SimpleNamespace(bind_managed_feedback=lambda feedback: None),
     )
-    monkeypatch.setattr(runtime, "ManagedCapacityFeedback", lambda db: None)
+    monkeypatch.setattr(
+        runtime,
+        "ManagedCapacityFeedback",
+        lambda db, *, report_pool_enabled: None,
+    )
     monkeypatch.setattr(runtime, "prepare_recheck_storage", _rechecks)
     monkeypatch.setattr(runtime, "ManagedSweClient", lambda base: None)
     monkeypatch.setattr(
@@ -85,6 +113,35 @@ async def test_create_managed_worker_passes_env_limit_and_budget(monkeypatch):
     assert isinstance(worker, FakeWorker)
     assert captured["limit"] == 96
     assert captured["dispatch_budget_seconds"] == 12
+    assert captured["auto_retry_interval_seconds"] == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("override", [None, 1, 30])
+async def test_only_auto_retry_uses_override(monkeypatch, override):
+    worker = runtime.ManagedRecoveryWorker(
+        None,
+        None,
+        None,
+        None,
+        auto_retry_interval_seconds=override,
+    )
+    seen = []
+
+    async def record(lane, stop_event, interval):
+        seen.append((lane, interval))
+
+    async def dispatch(stop_event, interval):
+        seen.append((worker._run_model_dispatch, interval))
+
+    monkeypatch.setattr(worker, "_run_lane", record)
+    monkeypatch.setattr(worker, "_run_model_dispatch", dispatch)
+    await worker.run_loop(stop_event=asyncio.Event(), interval_seconds=5)
+    assert seen.count((worker.auto_retry.tick, override or 5)) == 1
+    seen.remove((worker.auto_retry.tick, override or 5))
+    assert (worker.settlement.tick, 5) in seen
+    assert (dispatch, 5) in seen
+    assert all(i == 5 for _, i in seen)
 
 
 @pytest.mark.parametrize(

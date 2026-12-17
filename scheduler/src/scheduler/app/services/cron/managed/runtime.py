@@ -41,6 +41,10 @@ MANAGED_RECOVERY_LIMIT_DEFAULT = 32
 MANAGED_RECOVERY_INTERVAL_ENV = "SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS"
 MANAGED_RECOVERY_INTERVAL_DEFAULT = 2
 MANAGED_RECOVERY_INTERVAL_MAX = 60
+MANAGED_AUTO_RETRY_INTERVAL_ENV = (
+    "SCHEDULER_MANAGED_AUTO_RETRY_INTERVAL_SECONDS"
+)
+MANAGED_AUTO_RETRY_INTERVAL_MAX = 3600
 MANAGED_DISPATCH_BUDGET_ENV = "SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS"
 MANAGED_DISPATCH_BUDGET_MAX = 60
 
@@ -133,6 +137,11 @@ async def create_managed_worker(db):
         platform,
         execution,
         limit=managed_recovery_limit(),
+        auto_retry_interval_seconds=_bounded_int_env(
+            MANAGED_AUTO_RETRY_INTERVAL_ENV,
+            None,
+            MANAGED_AUTO_RETRY_INTERVAL_MAX,
+        ),
         dispatch_budget_seconds=managed_dispatch_budget(),
         capacity=ManagedCapacityGate(scheduling),
         rechecks_enabled=rechecks_enabled,

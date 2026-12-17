@@ -99,6 +99,7 @@ class ManagedRecoveryWorker:
         capacity=None,
         rechecks_enabled=False,
         retry_overrides=None,
+        auto_retry_interval_seconds=None,
     ):
         if (
             type(limit) is not int
@@ -107,6 +108,7 @@ class ManagedRecoveryWorker:
             raise ValueError("invalid_managed_recovery_limit")
         self.db = db
         self.limit = limit
+        self.auto_retry_interval_seconds = auto_retry_interval_seconds
         self.dispatch_budget_seconds = dispatch_budget_seconds
         self.retry_overrides = retry_overrides
         self.dispatcher = ExecutionDispatcher(
@@ -656,10 +658,14 @@ class ManagedRecoveryWorker:
         """各恢复工作域独立循环，长分发不阻塞执行派发和结果恢复。"""
         if interval_seconds <= 0:
             raise ValueError("invalid_managed_recovery_interval")
+        retry_interval = self.auto_retry_interval_seconds
+        if retry_interval is None:
+            retry_interval = interval_seconds
+        if retry_interval <= 0:
+            raise ValueError("invalid_managed_auto_retry_interval")
         lanes = (
             self.auto_pause.tick,
             self.settlement.tick,
-            self.auto_retry.tick,
             self._broadcasts,
             self._deletions,
             self._pauses,
@@ -682,6 +688,16 @@ class ManagedRecoveryWorker:
             )
             for lane in lanes
         ]
+        tasks.append(
+            asyncio.create_task(
+                self._run_lane(
+                    self.auto_retry.tick,
+                    stop_event,
+                    retry_interval,
+                ),
+                name="managed-recovery:auto_retry",
+            ),
+        )
         tasks.append(
             asyncio.create_task(
                 self._run_model_dispatch(stop_event, interval_seconds),

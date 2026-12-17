@@ -34,6 +34,54 @@ async def failed_setup(setup, detail="model service unavailable"):
     return db, caller, batch, run, now, worker
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("main_failure", [True, False])
+@pytest.mark.parametrize(
+    ("offset", "expected"),
+    [(-1, False), (0, True), (86399, True), (86400, False)],
+)
+async def test_candidates_use_beijing_failure_date(
+    callback_setup,
+    main_failure,
+    offset,
+    expected,
+):
+    db, _, _, run, _, worker = await failed_setup(callback_setup)
+    # 北京时间 12 月 17 日 00:00 对应 UTC 前一日 16:00。
+    start = datetime(2026, 12, 16, 16)
+    worker.clock = lambda: start + timedelta(hours=12)
+    failed_at = start + timedelta(seconds=offset)
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET status=%s, finished_at=%s, "
+        "settled_status='error', settled_at=%s WHERE execution_id=%s",
+        (
+            "error" if main_failure else "success",
+            failed_at if main_failure else start - timedelta(hours=1),
+            start if main_failure else failed_at,
+            run["execution_id"],
+        ),
+    )
+    rows = await worker._candidates(0, {})
+    assert [r["current_execution_id"] for r in rows] == (
+        [run["execution_id"]] if expected else []
+    )
+
+
+@pytest.mark.asyncio
+async def test_candidates_keep_overdue_unsettled_runs_across_midnight(
+    callback_setup,
+):
+    db, _, _, run, now, worker = await failed_setup(callback_setup)
+    worker.clock = lambda: now + timedelta(days=2) + worker.subtask_timeout
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET status='success', "
+        "settled_status=NULL, started_at=%s WHERE execution_id=%s",
+        (now, run["execution_id"]),
+    )
+    rows = await worker._candidates(0, {})
+    assert [r["current_execution_id"] for r in rows] == [run["execution_id"]]
+
+
 async def complete_run(db, run, status="error"):
     from swe.app.crons.managed_results import ExecutionOutcome, ExecutionWriter
 
@@ -175,6 +223,8 @@ async def test_auto_retry_stops_after_three_business_attempts(callback_setup):
             "SELECT * FROM swe_cron_execution_runs ORDER BY queue_order DESC LIMIT 1",
         )
         await complete_run(db, run)
+        due = datetime.fromisoformat(run["not_before_at"])
+        worker.clock = lambda due=due: due
     assert await worker.tick() == 0
     assert (
         await db.fetch_one("SELECT COUNT(*) AS n FROM swe_cron_execution_runs")
@@ -205,6 +255,7 @@ async def test_auto_retry_reloads_source_limit_without_restarting(
         "SELECT * FROM swe_cron_execution_runs ORDER BY queue_order DESC LIMIT 1",
     )
     await complete_run(db, run)
+    now = datetime.fromisoformat(run["not_before_at"])
     assert await worker.tick() == 0
     del overrides[caller.source_id]
     assert await worker.tick() == 1
