@@ -419,6 +419,22 @@ async def _filter_archived_turn_messages(
     ]
 
 
+def _turn_state_matches_chat(
+    turn_state: object,
+    chat_id: str | None,
+) -> bool:
+    """Return whether a turn state belongs to *chat_id*."""
+    if not isinstance(turn_state, dict):
+        return True
+    stored_chat_id = turn_state.get("chat_id")
+    return not (
+        chat_id is not None
+        and isinstance(stored_chat_id, str)
+        and stored_chat_id
+        and stored_chat_id != chat_id
+    )
+
+
 def _turn_state_to_message(
     turn_id: object,
     turn_state: object,
@@ -428,13 +444,7 @@ def _turn_state_to_message(
     """Convert one durable turn state into a public user message."""
     if not isinstance(turn_state, dict):
         return None
-    stored_chat_id = turn_state.get("chat_id")
-    if (
-        chat_id is not None
-        and isinstance(stored_chat_id, str)
-        and stored_chat_id
-        and stored_chat_id != chat_id
-    ):
+    if not _turn_state_matches_chat(turn_state, chat_id):
         return None
     raw = turn_state.get("message")
     if not isinstance(raw, dict) or raw.get("role") != "user":
@@ -463,9 +473,13 @@ def _turn_state_to_message(
 def _turn_state_jev_notice_message(
     turn_id: object,
     turn_state: object,
+    *,
+    chat_id: str | None = None,
 ) -> ChatMessage | None:
     """Build the synthetic assistant notice for a Jev user-input outcome."""
     if not isinstance(turn_state, dict):
+        return None
+    if not _turn_state_matches_chat(turn_state, chat_id):
         return None
     jev = turn_state.get("jev")
     if not isinstance(jev, dict):
@@ -517,6 +531,8 @@ def _turn_state_messages_from_state(
         return []
     messages: list[ChatMessage] = []
     for turn_id, turn_state in turn_states.items():
+        if not _turn_state_matches_chat(turn_state, chat_id):
+            continue
         message = _turn_state_to_message(
             turn_id,
             turn_state,
@@ -524,8 +540,12 @@ def _turn_state_messages_from_state(
         )
         if message is not None:
             messages.append(message)
-        notice = _turn_state_jev_notice_message(turn_id, turn_state)
-        if notice is not None:
+        notice = _turn_state_jev_notice_message(
+            turn_id,
+            turn_state,
+            chat_id=chat_id,
+        )
+        if message is not None and notice is not None:
             messages.append(notice)
     return messages
 

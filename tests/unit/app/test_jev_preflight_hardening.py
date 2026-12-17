@@ -1,0 +1,423 @@
+# -*- coding: utf-8 -*-
+"""Jev query-preflight fail-closed and approval-continuation regression tests."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+import pytest
+
+from swe.agents.hook_runtime.models import (
+    HookConfig,
+    HookDecision,
+    HookSessionOverlay,
+    MergedHookResult,
+)
+from swe.app.approvals.service import ApprovalService
+from swe.app.jev import user_input as jev_user_input
+from swe.app.runner.runner import AgentRunner
+from swe.app.source_system_config.models import (
+    EffectiveSourceSystemConfig,
+    SourceSystemConfig,
+)
+from swe.app.source_system_config.runtime import (
+    bind_source_system_config,
+    reset_current_source_system_config,
+    set_current_source_system_config,
+)
+from swe.app.source_system_config.service import (
+    SourceSystemConfigDataInvalid,
+    SourceSystemConfigUnavailable,
+)
+from swe.config.context import tenant_context
+from swe.security.jev import JevAction, JevAssessment, JevStage
+from swe.security.tool_guard.models import ToolGuardResult
+
+
+class _SessionExecution:
+    def __init__(self, state):
+        self.state = state
+        self.commits = 0
+
+    async def commit_state(self, state):
+        self.commits += 1
+        self.state = state
+        return state
+
+
+def _source_config(*, input_enabled=True, shell_enabled=False):
+    config = SourceSystemConfig.model_validate(
+        {
+            "feature_switches": {
+                "jev_user_input_check_enabled": input_enabled,
+                "jev_shell_check_enabled": shell_enabled,
+            },
+        },
+    )
+    return EffectiveSourceSystemConfig(
+        source_id="source-a",
+        config=config,
+    )
+
+
+def _request(*, msgid="turn-1", chat_id="chat-1", channel="console"):
+    return SimpleNamespace(
+        session_id="session-1",
+        user_id="user-1",
+        channel=channel,
+        execution_origin=None,
+        source_id="source-a",
+        channel_meta={
+            "source_id": "source-a",
+            "chat_id": chat_id,
+            "msgid": msgid,
+            "turn_id": f"turn-id-{msgid}",
+        },
+    )
+
+
+def app_turn(turn_id, text, *, role="user", chat_id="chat-1", metadata=None):
+    return {
+        "status": "completed",
+        "chat_id": chat_id,
+        "message": {
+            "id": turn_id,
+            "name": "user",
+            "role": role,
+            "content": text,
+            "metadata": metadata or {},
+        },
+        "created_at": "2026-12-16T00:00:00Z",
+    }
+
+
+def _runner(monkeypatch):
+    runner = AgentRunner()
+    monkeypatch.setattr(
+        runner,
+        "_load_query_preflight_config",
+        lambda: (SimpleNamespace(), HookConfig()),
+    )
+
+    async def _overlay(**_kwargs):
+        return HookSessionOverlay()
+
+    monkeypatch.setattr(runner, "_load_query_preflight_overlay", _overlay)
+    return runner
+
+
+def _fresh_service(monkeypatch):
+    service = ApprovalService()
+    monkeypatch.setattr(
+        "swe.app.approvals.service._approval_service",
+        service,
+    )
+    return service
+
+
+def _mock_jev(monkeypatch, handler):
+    async def fake_evaluate(self, stage, state):
+        return handler(stage, state)
+
+    monkeypatch.setattr(
+        "swe.security.jev.client.JevClient.evaluate",
+        fake_evaluate,
+    )
+
+
+class _FailingConfigService:
+    def __init__(self, exc):
+        self.exc = exc
+        self.calls = []
+
+    async def resolve_config(self, source_id):
+        self.calls.append(source_id)
+        raise self.exc
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "exc_cls",
+    [SourceSystemConfigUnavailable, SourceSystemConfigDataInvalid],
+)
+async def test_resolve_source_config_logs_and_reraises(
+    monkeypatch,
+    exc_cls,
+):
+    failing = _FailingConfigService(exc_cls("boom"))
+    owner = SimpleNamespace(
+        _workspace=SimpleNamespace(
+            _source_system_config_service=failing,
+        ),
+    )
+    errors = Mock()
+    monkeypatch.setattr(jev_user_input.logger, "error", errors)
+    token = set_current_source_system_config(None)
+    try:
+        with pytest.raises(exc_cls):
+            await jev_user_input.resolve_source_config(owner, _request())
+    finally:
+        reset_current_source_system_config(token)
+    assert failing.calls == ["source-a"]
+    errors.assert_called_once()
+    args, kwargs = errors.call_args
+    assert "source-a" in args
+    assert kwargs.get("exc_info") is True
+
+
+@pytest.mark.asyncio
+async def test_resolve_source_config_requires_service_when_jev_configured(
+    monkeypatch,
+):
+    owner = SimpleNamespace(_workspace=SimpleNamespace())
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    token = set_current_source_system_config(None)
+    try:
+        with pytest.raises(SourceSystemConfigUnavailable):
+            await jev_user_input.resolve_source_config(owner, _request())
+    finally:
+        reset_current_source_system_config(token)
+
+    monkeypatch.delenv("SWE_JEV_URL", raising=False)
+    token = set_current_source_system_config(None)
+    try:
+        result = await jev_user_input.resolve_source_config(owner, _request())
+    finally:
+        reset_current_source_system_config(token)
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_preflight_fails_closed_when_source_config_unavailable(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "jev_shell",
+                "tool_call": {
+                    "id": "call-1",
+                    "name": "execute_shell_command",
+                    "input": {"command": "echo hi"},
+                },
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_input": "run it",
+                "current_turn_id": "turn-1",
+            },
+        )
+
+    async def fail_evaluate(self, stage, state):
+        raise AssertionError(
+            "Jev must not be called when source config resolution fails",
+        )
+
+    monkeypatch.setattr(
+        "swe.security.jev.client.JevClient.evaluate",
+        fail_evaluate,
+    )
+    runner = _runner(monkeypatch)
+    failing = _FailingConfigService(
+        SourceSystemConfigUnavailable("store offline"),
+    )
+    monkeypatch.setattr(
+        runner,
+        "_workspace",
+        SimpleNamespace(_source_system_config_service=failing),
+    )
+    execution = _SessionExecution(
+        {"turn_states": {"turn-1": app_turn("turn-1", "run it")}},
+    )
+    token = set_current_source_system_config(None)
+    try:
+        preflight = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query="run it",
+            request=_request(),
+            session_execution=execution,
+        )
+    finally:
+        reset_current_source_system_config(token)
+
+    assert failing.calls == ["source-a"]
+    assert preflight.response is not None
+    assert preflight.response.metadata == {"jev_config_unavailable": True}
+    text = preflight.response.get_text_content()
+    assert "无法读取当前 Source 的安全配置" in text
+    assert "未执行" in text
+    assert preflight.cleanup_denied_memory is False
+    assert preflight.resume_msgs is None
+    assert preflight.approved_tool_call is None
+    assert preflight.approval_consumed is False
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        record = await service.get_request(pending.request_id)
+    assert record is not None
+    assert record.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_approval_continuation_skips_prompt_hook_block(monkeypatch):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    _mock_jev(
+        monkeypatch,
+        lambda _stage, _s: JevAssessment(
+            stage=JevStage.USER_INPUT,
+            action=JevAction.APPROVAL,
+            reason_codes=("tool_abuse",),
+        ),
+    )
+    state = {"turn_states": {"turn-1": app_turn("turn-1", "risky input")}}
+    execution = _SessionExecution(state)
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        with bind_source_system_config(_source_config()):
+            outcome, response = await jev_user_input.run_user_input_check(
+                owner=runner,
+                request=_request(),
+                query="risky input",
+                session_execution=execution,
+                source_config=_source_config(),
+            )
+        assert outcome == "approval"
+        request_id = response.metadata["approval_action"]["requestId"]
+
+        hook_emitter = AsyncMock(
+            return_value=MergedHookResult(
+                decision=HookDecision.BLOCK,
+                reason="blocked",
+            ),
+        )
+        monkeypatch.setattr(
+            runner,
+            "_query_preflight_hooks_enabled",
+            lambda *args, **kwargs: True,
+        )
+        monkeypatch.setattr(
+            runner,
+            "_emit_query_user_prompt_submit_hook",
+            hook_emitter,
+        )
+
+        with bind_source_system_config(_source_config()):
+            preflight = await runner._prepare_query_preflight(
+                session_id="session-1",
+                user_id="user-1",
+                query=f"/approve {request_id}",
+                request=_request(msgid="turn-approve"),
+                session_execution=execution,
+            )
+        assert preflight.response is None
+        assert preflight.resume_msgs is not None
+        assert preflight.resume_msgs[0].id == "turn-1"
+        assert preflight.resume_query == "risky input"
+        assert preflight.jev_context is not None
+        assert preflight.approval_consumed is True
+        assert preflight.agent_config is not None
+        assert preflight.tenant_hooks is not None
+        assert preflight.hook_overlay is not None
+        assert hook_emitter.await_count == 0
+        assert (await service.get_request(request_id)).status == "approved"
+        assert (
+            execution.state["turn_states"]["turn-1"]["message"]["metadata"][
+                "jev_status"
+            ]
+            == "approved"
+        )
+
+        # Normal commands are still blockable by the prompt hook.
+        blocked = await runner._prepare_query_preflight(
+            session_id="session-1",
+            user_id="user-1",
+            query="/history",
+            request=_request(msgid="turn-history"),
+            session_execution=execution,
+        )
+        assert blocked.response is not None
+        assert hook_emitter.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_shell_approval_continuation_skips_prompt_hook_block(
+    monkeypatch,
+):
+    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
+    service = _fresh_service(monkeypatch)
+    tool_call = {
+        "id": "call-1",
+        "name": "execute_shell_command",
+        "input": {"command": "rm -rf build"},
+    }
+    runner = _runner(monkeypatch)
+    with tenant_context(tenant_id="tenant-a", source_id="source-a"):
+        pending = await service.create_pending(
+            session_id="session-1",
+            user_id="user-1",
+            channel="console",
+            tool_name="execute_shell_command",
+            result=ToolGuardResult(
+                tool_name="execute_shell_command",
+                params={},
+            ),
+            extra={
+                "approval_kind": "jev_shell",
+                "tool_call": tool_call,
+                "chat_id": "chat-1",
+                "msgid": "turn-1",
+                "user_input": "run the build",
+                "current_turn_id": "turn-1",
+            },
+        )
+        state = {
+            "turn_states": {
+                "turn-1": app_turn("turn-1", "run the build"),
+            },
+        }
+        execution = _SessionExecution(state)
+        hook_emitter = AsyncMock(
+            return_value=MergedHookResult(
+                decision=HookDecision.BLOCK,
+                reason="blocked",
+            ),
+        )
+        monkeypatch.setattr(
+            runner,
+            "_query_preflight_hooks_enabled",
+            lambda *args, **kwargs: True,
+        )
+        monkeypatch.setattr(
+            runner,
+            "_emit_query_user_prompt_submit_hook",
+            hook_emitter,
+        )
+        with bind_source_system_config(_source_config()):
+            preflight = await runner._prepare_query_preflight(
+                session_id="session-1",
+                user_id="user-1",
+                query=f"/approve {pending.request_id}",
+                request=_request(msgid="turn-approve"),
+                session_execution=execution,
+            )
+        assert preflight.response is None
+        assert preflight.approved_tool_call is not None
+        assert (
+            preflight.approved_tool_call["_approval_replay"]["approval_kind"]
+            == "jev_shell"
+        )
+        assert preflight.approval_consumed is True
+        assert hook_emitter.await_count == 0
+        assert (await service.get_request(pending.request_id)).status == (
+            "approved"
+        )

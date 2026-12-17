@@ -51,18 +51,37 @@ def _turn_order(index: int, turn: Any) -> tuple[int, int]:
     return (index, index)
 
 
+def _message_field(message: Any, key: str, default: Any = None) -> Any:
+    """Read one field from a message dict or Msg-like object."""
+    if isinstance(message, dict):
+        return message.get(key, default)
+    if hasattr(message, key):
+        return getattr(message, key)
+    to_dict = getattr(message, "to_dict", None)
+    if callable(to_dict):
+        try:
+            payload = to_dict()
+        except Exception:
+            return default
+        if isinstance(payload, dict):
+            return payload.get(key, default)
+    return default
+
+
 def _entry_from_message(
     message: Any,
     *,
     fallback_id: str = "",
 ) -> dict[str, str] | None:
-    if not isinstance(message, dict) or message.get("role") != "user":
+    if _message_field(message, "role") != "user":
         return None
-    text = _content_text(message.get("content"))
-    message_id = str(message.get("id") or fallback_id or "")
+    text = message_text(message)
+    if not isinstance(text, str):
+        text = ""
+    message_id = str(_message_field(message, "id") or fallback_id or "")
     if not text and not message_id:
         return None
-    timestamp = message.get("timestamp")
+    timestamp = _message_field(message, "timestamp")
     return {
         "id": message_id,
         "text": text,

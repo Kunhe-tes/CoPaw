@@ -3708,6 +3708,7 @@ class AgentRunner(Runner):
         self,
         svc: Any,
         pending: Any,
+        request: Any | None,
         normalized: str,
         user_id: str | None,
         transition_callback,
@@ -3732,6 +3733,11 @@ class AgentRunner(Runner):
                 )
                 return self._already_resolved_approval(pending), True, None
             record = resolved or pending
+            await self._notify_console_approval_result(
+                record,
+                ApprovalDecision.APPROVED,
+                request,
+            )
             record_extra = (
                 record.extra if isinstance(record.extra, dict) else extra
             )
@@ -3773,6 +3779,12 @@ class AgentRunner(Runner):
             )
             return self._already_resolved_approval(pending), True, None
         record = resolved or pending
+        await self._discard_pending_expert_main_approval(pending, request)
+        await self._notify_console_approval_result(
+            record,
+            ApprovalDecision.DENIED,
+            request,
+        )
         if kind == jev_approvals.APPROVAL_KIND_USER_INPUT:
             msg = jev_approvals.build_user_input_denied_msg()
             metadata = dict(getattr(msg, "metadata", None) or {})
@@ -3828,6 +3840,7 @@ class AgentRunner(Runner):
             return await self._resolve_jev_approval_decision(
                 svc,
                 pending,
+                request,
                 normalized,
                 user_id,
                 transition_callback,

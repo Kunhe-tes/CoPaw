@@ -325,6 +325,24 @@ def _entry_is_approval_artifact(
     return False
 
 
+def _entry_contains_tool_use(msg: Any, tool_call_id: str) -> bool:
+    if not tool_call_id:
+        return False
+    content = _message_field(msg, "content")
+    if not isinstance(content, list):
+        return False
+    for block in content:
+        if isinstance(block, dict):
+            block_type = block.get("type")
+            block_id = block.get("id")
+        else:
+            block_type = getattr(block, "type", None)
+            block_id = getattr(block, "id", None)
+        if block_type == "tool_use" and str(block_id or "") == tool_call_id:
+            return True
+    return False
+
+
 def _strip_denied_mark(marks: Any) -> Any:
     if isinstance(marks, list) and TOOL_GUARD_DENIED_MARK in marks:
         return [mark for mark in marks if mark != TOOL_GUARD_DENIED_MARK]
@@ -353,6 +371,9 @@ def _filtered_memory_entries(
             request_id=request_id,
         ):
             changed = True
+            continue
+        if not _entry_contains_tool_use(msg, tool_call_id):
+            kept.append(entry)
             continue
         new_marks = _strip_denied_mark(marks)
         if new_marks != marks:

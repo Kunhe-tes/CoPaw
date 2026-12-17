@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ...security.jev import (
@@ -16,6 +17,8 @@ from ...security.jev import (
     user_messages_from_state,
 )
 from . import approvals as jev_approvals
+
+logger = logging.getLogger(__name__)
 
 _INTERNAL_FOLLOW_UP_METADATA_KEY = "swe_internal_follow_up"
 _TRUSTED_CONTEXT = {
@@ -48,7 +51,11 @@ def _is_approval_or_denial(query: str | None) -> bool:
 
 
 async def resolve_source_config(owner: Any, request: Any) -> Any | None:
-    """Resolve the effective source config for a query request."""
+    """Resolve the effective source config for a query request.
+
+    Fail closed: resolution errors are logged and re-raised so callers do
+    not silently treat Jev switches as disabled.
+    """
     from ..source_system_config.runtime import (
         get_current_source_system_config,
     )
@@ -64,12 +71,36 @@ async def resolve_source_config(owner: Any, request: Any) -> Any | None:
         or getattr(request, "source_id", None)
         or getattr(getattr(request, "state", None), "source_id", None)
     )
-    if service is None or not source_id:
+    if not source_id:
         return None
+    if workspace is None:
+        # No workspace/runtime source context is attached at all; there is no
+        # source config source to resolve from (detached execution/tests).
+        return None
+    if service is None:
+        if not is_jev_configured():
+            return None
+        from ..source_system_config.service import (
+            SourceSystemConfigUnavailable,
+        )
+
+        logger.error(
+            "Source system config service unavailable for source %s while "
+            "Jev is configured",
+            source_id,
+        )
+        raise SourceSystemConfigUnavailable(
+            f"source system config service unavailable for {source_id}",
+        )
     try:
         return await service.resolve_config(source_id)
     except Exception:
-        return None
+        logger.error(
+            "Failed to resolve source system config for source %s",
+            source_id,
+            exc_info=True,
+        )
+        raise
 
 
 def should_check_user_input(

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from agentscope.message import Msg
@@ -11,6 +12,8 @@ from agentscope_runtime.engine.schemas.agent_schemas import AgentRequest
 from ...agents.hook_runtime.models import HookDecision
 from ...runtime_workers import run_runtime_state_work
 from .query_contracts import _QueryPreflight, QueryPreflightOwner
+
+logger = logging.getLogger(__name__)
 
 
 async def _apply_jev_response_state(
@@ -327,10 +330,10 @@ async def _evaluate_jev(
     effective_query: str | None,
     session_execution: Any,
     state: dict[str, Any],
+    source_config: Any | None = None,
 ) -> tuple[str, Any]:
     from ..jev import user_input as jev_user_input
 
-    source_config = await jev_user_input.resolve_source_config(owner, request)
     if not state.get("skip_jev_user_input") and effective_query:
         outcome, payload = await jev_user_input.run_user_input_check(
             owner=owner,
@@ -375,6 +378,25 @@ async def prepare_query_preflight(
     session_execution: object | None = None,
 ) -> _QueryPreflight:
     """Resolve approval and user-prompt hook state before a query starts."""
+    from ..jev import user_input as jev_user_input
+
+    try:
+        source_config = await jev_user_input.resolve_source_config(
+            owner,
+            request,
+        )
+    except Exception:
+        logger.exception(
+            "Failed to resolve Source safety config during query preflight; "
+            "blocking the request",
+        )
+        from ..jev.approvals import build_source_config_unavailable_msg
+
+        return _QueryPreflight(
+            response=build_source_config_unavailable_msg(),
+            cleanup_denied_memory=False,
+        )
+
     early, approval_state = await _resolve_approval_phase(
         owner,
         session_id=session_id,
@@ -395,15 +417,18 @@ async def prepare_query_preflight(
         request=request,
         session_execution=session_execution,
     )
-    hook_response, hook_additional_context = await _run_prompt_hook(
-        owner,
-        query=query,
-        request=request,
-        session_execution=session_execution,
-        agent_config=agent_config,
-        tenant_hooks=tenant_hooks,
-        hook_overlay=hook_overlay,
-    )
+    if approval_state.get("approval_consumed"):
+        hook_response, hook_additional_context = None, ""
+    else:
+        hook_response, hook_additional_context = await _run_prompt_hook(
+            owner,
+            query=query,
+            request=request,
+            session_execution=session_execution,
+            agent_config=agent_config,
+            tenant_hooks=tenant_hooks,
+            hook_overlay=hook_overlay,
+        )
     if hook_response is not None:
         return _QueryPreflight(
             response=hook_response,
@@ -421,6 +446,7 @@ async def prepare_query_preflight(
         effective_query=effective_query,
         session_execution=session_execution,
         state=approval_state,
+        source_config=source_config,
     )
     if outcome in {"blocked", "approval"}:
         return _QueryPreflight(

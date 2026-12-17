@@ -167,6 +167,21 @@ def build_user_input_waiting_msg(
     )
 
 
+def build_source_config_unavailable_msg() -> Msg:
+    """Build the fail-closed notice when Source safety config is unreadable."""
+    return Msg(
+        name="Friday",
+        role="assistant",
+        content=[
+            TextBlock(
+                type="text",
+                text="无法读取当前 Source 的安全配置，本次请求未执行，请稍后重试。",
+            ),
+        ],
+        metadata={"jev_config_unavailable": True},
+    )
+
+
 def build_user_input_blocked_msg() -> Msg:
     """Build the terminal notice for a Jev-blocked user input."""
     return Msg(
