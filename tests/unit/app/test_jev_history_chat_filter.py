@@ -300,6 +300,8 @@ async def test_build_chat_history_drops_archived_anchor_and_paired_jev_output(
     tmp_path,
 ):
     chat_id = str(uuid.uuid4())
+    earlier = Msg("Friday", "earlier answer", "assistant")
+    earlier.id = "memory-earlier"
     state = {
         "turn_states": {
             "turn-archived": _turn(
@@ -325,6 +327,11 @@ async def test_build_chat_history_drops_archived_anchor_and_paired_jev_output(
                     "notice": {"text": "live notice"},
                 },
             ),
+        },
+        "agent": {
+            "memory": {
+                "content": [[earlier.to_dict(), []]],
+            },
         },
     }
     workspace = SimpleNamespace(workspace_dir=tmp_path)
@@ -352,16 +359,52 @@ async def test_build_chat_history_drops_archived_anchor_and_paired_jev_output(
         state=state,
     )
 
-    ids = {message.id for message in history.messages}
-    assert ids == {"turn-live", "turn-live:jev"}
-    dumped = [m.model_dump(mode="json") for m in history.messages]
-    text = str(dumped)
-    assert "archived input" not in text
-    assert "archived pending notice" not in text
-    assert "approval-archived" not in text
-    assert "approval_action" not in text
-    assert "live input" in text
-    assert "live notice" in text
+    by_id = {message.id: message for message in history.messages}
+    assert set(by_id) == {
+        "turn-live",
+        "turn-live:jev",
+        "memory-earlier",
+    }
+    assert "turn-archived" not in by_id
+    assert "turn-archived:jev" not in by_id
+
+    def _text(message):
+        content = message.content
+        if isinstance(content, str):
+            return content
+        parts = []
+        for block in content:
+            block_type = (
+                block.get("type")
+                if isinstance(block, dict)
+                else getattr(block, "type", None)
+            )
+            if block_type != "text":
+                continue
+            value = (
+                block.get("text")
+                if isinstance(block, dict)
+                else getattr(block, "text", None)
+            )
+            if isinstance(value, str):
+                parts.append(value)
+        return "\n".join(parts)
+
+    assert _text(by_id["turn-live"]) == "live input"
+    assert _text(by_id["turn-live:jev"]) == "live notice"
+    assert _text(by_id["memory-earlier"]) == "earlier answer"
+
+    def _has_approval_action(message):
+        metadata = message.metadata or {}
+        for candidate in (metadata, metadata.get("metadata")):
+            if isinstance(candidate, dict) and "approval_action" in candidate:
+                return True
+        return False
+
+    assert all(not _has_approval_action(m) for m in history.messages)
+    for message in history.messages:
+        assert "archived pending notice" not in _text(message)
+        assert "approval-archived" not in str(message.metadata or {})
 
 
 @pytest.mark.asyncio

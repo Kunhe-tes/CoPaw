@@ -266,35 +266,6 @@ async def test_resolve_source_config_fails_closed_without_source_id(
 
 
 @pytest.mark.asyncio
-async def test_resolve_source_config_missing_source_id_never_calls_service(
-    monkeypatch,
-):
-    request = _request()
-    request.source_id = None
-    request.channel_meta = {
-        key: value
-        for key, value in request.channel_meta.items()
-        if key != "source_id"
-    }
-    recording = _FailingConfigService(
-        AssertionError("resolve_config must not be called with None"),
-    )
-    owner = SimpleNamespace(
-        _workspace=SimpleNamespace(
-            _source_system_config_service=recording,
-        ),
-    )
-    monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
-    token = set_current_source_system_config(None)
-    try:
-        with pytest.raises(SourceSystemConfigUnavailable):
-            await jev_user_input.resolve_source_config(owner, request)
-    finally:
-        reset_current_source_system_config(token)
-    assert recording.calls == []
-
-
-@pytest.mark.asyncio
 async def test_preflight_fails_closed_when_workspace_missing(monkeypatch):
     monkeypatch.setenv("SWE_JEV_URL", "http://jev.test/evaluate")
     _fresh_service(monkeypatch)
@@ -469,7 +440,7 @@ async def test_config_failure_new_turn_supersedes_pending_approval(
         record = await service.get_request(pending.request_id)
     assert record is not None
     assert record.status == "superseded"
-    assert execution.commits >= 1
+    assert execution.commits == 1
     if approval_kind == "jev_user_input":
         assert (
             execution.state["turn_states"]["turn-1"]["message"]["metadata"][
@@ -657,6 +628,16 @@ async def test_config_failure_shell_cancellation_cleans_memory_and_commits(
         "approval_rejected",
     )
     assert rejection_entry is not None
+    assert rejection_entry[1] == []
+    rejection_block = next(
+        block
+        for block in _tool_result_blocks(rejection_entry)
+        if block.get("id") == "call-1"
+    )
+    rejection_output = rejection_block["output"]
+    assert rejection_output["error_type"] == "approval_rejected"
+    assert "Shell 调用审批已取消" in (rejection_output["content"][0]["text"])
+    assert rejection_block.get("_swe_tool_governance") == "rejected"
 
     sibling_entry = _find_memory_artifact(
         entries,

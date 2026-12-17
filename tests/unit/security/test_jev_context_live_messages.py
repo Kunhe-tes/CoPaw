@@ -288,7 +288,7 @@ def test_nested_hidden_context_metadata_uses_visible_text_only():
             "metadata": {
                 HIDDEN_CONTEXT_METADATA_KEY: {
                     "visible_text": "visible",
-                    "suffix": "secret",
+                    "suffix": suffix,
                 },
             },
         },
@@ -308,7 +308,7 @@ def test_nested_hidden_context_metadata_uses_visible_text_only():
             "metadata": {
                 HIDDEN_CONTEXT_METADATA_KEY: {
                     "visible_text": "visible",
-                    "suffix": "secret",
+                    "suffix": suffix,
                 },
             },
         },
@@ -321,31 +321,44 @@ def test_nested_hidden_context_metadata_uses_visible_text_only():
     assert "CONSOLE-HIDDEN-CONTEXT" not in msg_entry["text"]
     assert memory_user_texts([(msg_message, [])]) == ["visible"]
 
+    state = {
+        "turn_states": {
+            "turn-hidden": {"message": dict_message},
+            "turn-hidden-msg": {"message": msg_message},
+        },
+        "agent": {
+            "memory": {
+                "content": [dict_message, (msg_message, [])],
+            },
+        },
+    }
+    entries = user_messages_from_state(state)
+    assert [entry["text"] for entry in entries] == ["visible", "visible"]
+    assert "secret" not in str(entries)
+    assert "CONSOLE-HIDDEN-CONTEXT" not in str(entries)
+
 
 def test_malformed_nested_hidden_context_metadata_is_skipped():
+    suffix = (
+        "\n\n<CONSOLE-HIDDEN-CONTEXT>\nsecret" "\n</CONSOLE-HIDDEN-CONTEXT>"
+    )
     dict_message = {
         "id": "m-nested-bad-dict",
         "role": "user",
-        "content": (
-            "visible\n\n<CONSOLE-HIDDEN-CONTEXT>\nsecret"
-            "\n</CONSOLE-HIDDEN-CONTEXT>"
-        ),
+        "content": "visible" + suffix,
         "metadata": {
             "metadata": {
-                HIDDEN_CONTEXT_METADATA_KEY: {"suffix": "secret"},
+                HIDDEN_CONTEXT_METADATA_KEY: {"suffix": suffix},
             },
         },
     }
     msg_message = Msg(
         name="user",
         role="user",
-        content=(
-            "visible\n\n<CONSOLE-HIDDEN-CONTEXT>\nsecret"
-            "\n</CONSOLE-HIDDEN-CONTEXT>"
-        ),
+        content="visible" + suffix,
         metadata={
             "metadata": {
-                HIDDEN_CONTEXT_METADATA_KEY: {"suffix": "secret"},
+                HIDDEN_CONTEXT_METADATA_KEY: {"suffix": suffix},
             },
         },
     )

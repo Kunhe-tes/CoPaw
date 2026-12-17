@@ -444,7 +444,12 @@ async def test_query_waiting_for_approval_tracks_real_user_input_lifecycle(
             assert preflight.resume_query == "risky input"
             assert preflight.resume_msgs is not None
             assert len(preflight.resume_msgs) == 1
-            assert "risky input" in str(preflight.resume_msgs)
+            resumed = preflight.resume_msgs[0]
+            assert resumed.id == "turn-1"
+            assert resumed.get_text_content() == "risky input"
+            resumed_metadata = getattr(resumed, "metadata", None) or {}
+            assert "jev_status" not in resumed_metadata
+            assert "jev_approval_request_id" not in resumed_metadata
             assert (
                 state["turn_states"]["turn-1"]["jev"]["status"] == "approved"
             )
