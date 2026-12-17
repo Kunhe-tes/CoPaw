@@ -23,7 +23,7 @@ class _RequestModelOverride(BaseModel):
 
     provider_id: str
     model: str
-    base_url: str
+    base_url: str | None = None
 
 
 def resolve_request_model_override(
@@ -41,20 +41,28 @@ def resolve_request_model_override(
     provider = manager.get_provider(override.provider_id)
     if provider is None:
         raise ValueError(f"Provider '{override.provider_id}' not found")
-    if not provider.is_custom or provider.chat_model != "OpenAIChatModel":
-        raise ValueError("model_override requires a custom OpenAIChatModel")
     if not provider.has_model(override.model):
         raise ValueError(
             f"Model '{override.model}' not found in provider '{provider.id}'",
         )
 
+    model_slot = ModelSlotConfig(
+        provider_id=provider.id,
+        model=override.model,
+    )
+    if "base_url" not in override.model_fields_set:
+        return {"model_slot_override": model_slot}
+    if override.base_url is None:
+        raise ValueError("model_override.base_url must be nonempty when provided")
+    if not provider.is_custom or provider.chat_model != "OpenAIChatModel":
+        raise ValueError(
+            "model_override with base_url requires a custom OpenAIChatModel",
+        )
+
     # The SDK requires a key. Never forward a stored credential to a
     # request-supplied endpoint. The model factory deep-copies this snapshot.
     return {
-        "model_slot_override": ModelSlotConfig(
-            provider_id=provider.id,
-            model=override.model,
-        ),
+        "model_slot_override": model_slot,
         "model_provider_override": provider.model_copy(
             update={"base_url": override.base_url, "api_key": "not-used"},
         ),
