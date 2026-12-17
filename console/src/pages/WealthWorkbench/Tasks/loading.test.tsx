@@ -200,9 +200,7 @@ describe("今日任务加载", () => {
       expect(screen.getByText(/目标客户/).querySelector("b")).toHaveTextContent(
         "99",
       );
-      const hint = screen.queryByText(
-        "客户名单保持99人，当日电访多少，次日补齐同等数量新客户",
-      );
+      const hint = screen.queryByText("当日电访多少，次日补齐同等数量新客户");
       if (page === "today") expect(hint).toBeInTheDocument();
       else expect(hint).not.toBeInTheDocument();
       expect(
@@ -220,7 +218,7 @@ describe("今日任务加载", () => {
           <Tasks page={page} />
         </MemoryRouter>,
       );
-      expect(screen.queryByText(/客户名单保持/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/当日电访多少/)).not.toBeInTheDocument();
       expect(screen.getByText(/目标客户/).querySelector("b")).toHaveTextContent(
         "--",
       );
@@ -239,7 +237,7 @@ describe("今日任务加载", () => {
     );
     for (const name of ["经营视角", "客户视角"]) {
       fireEvent.click(screen.getByRole("button", { name }));
-      expect(screen.queryByText(/客户名单保持/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/当日电访多少/)).not.toBeInTheDocument();
       expect(screen.getByText(/目标客户/).querySelector("b")).toHaveTextContent(
         /^0$/,
       );
@@ -459,7 +457,7 @@ describe("今日任务加载", () => {
           .getByRole("table")
           .querySelectorAll('tbody tr[aria-hidden="true"]'),
       ).toHaveLength(5);
-      expect(screen.queryByText(/客户名单保持/)).not.toBeInTheDocument();
+      expect(screen.queryByText(/当日电访多少/)).not.toBeInTheDocument();
       expect(screen.queryByText("缓存客户0")).not.toBeInTheDocument();
       expect(screen.getByText("共 -- 条记录")).toBeInTheDocument();
       const loaded = cached
@@ -490,9 +488,7 @@ describe("今日任务加载", () => {
       );
       if (page === "today") {
         expect(
-          screen.getByText(
-            "客户名单保持24人，当日电访多少，次日补齐同等数量新客户",
-          ),
+          screen.getByText("当日电访多少，次日补齐同等数量新客户"),
         ).toBeInTheDocument();
       }
       expect(screen.getByText("共 24 条记录")).toBeInTheDocument();
