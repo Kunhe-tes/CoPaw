@@ -84,6 +84,65 @@ it("保存运行配置时不提交旧的智能体上下文长度", async () => {
   );
 });
 
+it("忽略旧响应中的记忆后端并从运行配置更新请求中省略该字段", async () => {
+  mocks.api.getAgentRunningConfig.mockResolvedValue({
+    max_iters: 100,
+    memory_manager_backend: "remelight",
+  });
+  mocks.api.updateAgentRunningConfig.mockResolvedValue({
+    scheduler_sync: {
+      submission_status: "accepted",
+      request_id: "save-memory",
+    },
+  });
+  const { result } = renderHook(useAgentConfig);
+  await waitFor(() => expect(result.current.loading).toBe(false));
+
+  await act(async () => result.current.handleSave());
+
+  expect(mocks.api.updateAgentRunningConfig).toHaveBeenCalledTimes(1);
+  expect(
+    mocks.api.updateAgentRunningConfig.mock.calls[0][0],
+  ).not.toHaveProperty("memory_manager_backend");
+});
+
+it("验证失败时暴露首个错误字段路径供页面打开对应编辑抽屉", async () => {
+  const { result } = renderHook(useAgentConfig);
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  vi.spyOn(result.current.form, "validateFields").mockRejectedValue({
+    errorFields: [
+      {
+        name: ["context_compact", "memory_compact_ratio"],
+        errors: ["required"],
+      },
+    ],
+  });
+
+  await act(async () => result.current.handleSave());
+
+  expect(result.current.validationTarget).toEqual([
+    "context_compact",
+    "memory_compact_ratio",
+  ]);
+  expect(mocks.api.updateAgentRunningConfig).not.toHaveBeenCalled();
+});
+
+it("运行配置保存失败后保留当前表单草稿", async () => {
+  mocks.api.updateAgentRunningConfig.mockRejectedValue(
+    new Error("temporarily unavailable"),
+  );
+  const { result } = renderHook(useAgentConfig);
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  act(() => result.current.form.setFieldsValue({ max_iters: 23 }));
+
+  await act(async () => result.current.handleSave());
+
+  expect(result.current.form.getFieldsValue(true)).toMatchObject({
+    max_iters: 23,
+  });
+  expect(mocks.message.error).toHaveBeenCalledWith("temporarily unavailable");
+});
+
 it("来源切换后旧保存响应不能覆盖新来源回执或显示旧成功提示", async () => {
   let finish!: (value: unknown) => void;
   mocks.api.updateAgentRunningConfig.mockImplementation(

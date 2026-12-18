@@ -1,5 +1,13 @@
 import React from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -12,8 +20,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/stores/providerModelStore", () => ({
-  useProviderModelStore: (selector: (state: { loadModelData: typeof mocks.loadModelData }) => unknown) =>
-    selector(mocks),
+  useProviderModelStore: (
+    selector: (state: { loadModelData: typeof mocks.loadModelData }) => unknown,
+  ) => selector(mocks),
 }));
 
 vi.mock("@agentscope-ai/design", () => {
@@ -39,6 +48,26 @@ vi.mock("@agentscope-ai/design", () => {
   const Tooltip = ({ children }: React.PropsWithChildren) => <>{children}</>;
   return { Button, Form, Tooltip };
 });
+
+vi.mock("antd", () => ({
+  Drawer: ({
+    open,
+    title,
+    children,
+    onClose,
+  }: React.PropsWithChildren<{
+    open: boolean;
+    title: string;
+    onClose: () => void;
+  }>) => (
+    <aside aria-label={title} hidden={!open}>
+      <button type="button" onClick={onClose}>
+        关闭抽屉
+      </button>
+      {children}
+    </aside>
+  ),
+}));
 
 vi.mock("@ant-design/icons", () => ({
   SendOutlined: () => <span data-testid="send-icon" />,
@@ -89,7 +118,10 @@ vi.mock("./components", () => {
     ContextCompactCard: ({
       extra,
       maxInputLength,
-    }: { extra?: React.ReactNode; maxInputLength: number }) => (
+    }: {
+      extra?: React.ReactNode;
+      maxInputLength: number;
+    }) => (
       <section>
         <h2>上下文压缩配置</h2>
         <span data-testid="context-length-preview">{maxInputLength}</span>
@@ -154,7 +186,10 @@ describe("AgentConfigPage", () => {
     let resolveEarlier!: (value: ReturnType<typeof modelData>) => void;
     mocks.loadModelData
       .mockImplementationOnce(
-        () => new Promise((resolve) => { resolveEarlier = resolve; }),
+        () =>
+          new Promise((resolve) => {
+            resolveEarlier = resolve;
+          }),
       )
       .mockResolvedValueOnce(modelData(96_000));
 
@@ -173,12 +208,39 @@ describe("AgentConfigPage", () => {
     );
   });
 
-  it("does not render embedding or tool result compaction configuration entries", () => {
+  it("groups settings into the three runtime capability cards", () => {
     render(<AgentConfigPage />);
 
-    expect(screen.getByText("Query 重试配置")).toBeTruthy();
-    expect(screen.getByText("LLM 限流配置")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "对话与执行" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "模型调用" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "上下文与记忆" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /最大迭代次数/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /重试与限流/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /压缩与记忆摘要/ })).toBeTruthy();
     expect(screen.queryByText("工具结果压缩配置")).toBeNull();
     expect(screen.queryByText("Embedding 配置")).toBeNull();
+  });
+
+  it("keeps editor content mounted when a drawer is closed and reopened", () => {
+    render(<AgentConfigPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /重试与限流/ }));
+    const drawer = screen.getByRole("complementary", { name: "模型调用配置" });
+    expect(drawer.hidden).toBe(false);
+    expect(screen.getByText("LLM 重试配置")).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole("button", { name: "关闭抽屉" }));
+    expect(drawer.hidden).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /重试与限流/ }));
+    expect(drawer.hidden).toBe(false);
+    expect(screen.getByText("LLM 重试配置")).toBeTruthy();
+  });
+
+  it("keeps a personal answer preference insertion point in the conversation drawer", () => {
+    render(<AgentConfigPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /最大迭代次数/ }));
+    expect(
+      document.querySelector('[data-personal-answer-slot="true"]'),
+    ).toBeTruthy();
   });
 });

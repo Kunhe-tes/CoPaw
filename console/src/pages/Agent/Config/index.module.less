@@ -128,6 +128,84 @@
   padding: 16px;
 }
 
+.workbench {
+  display: grid;
+  gap: 24px;
+  padding: 20px 24px 32px;
+}
+
+.sectionHeading {
+  margin: 0 0 10px;
+  color: #344054;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.capabilityCard {
+  display: grid;
+  width: 100%;
+  min-height: 126px;
+  gap: 8px;
+  padding: 16px 18px;
+  color: #344054;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+
+  &:hover {
+    border-color: #b9c8ff;
+    box-shadow: 0 2px 8px rgba(49, 94, 251, 0.08);
+  }
+
+  &:focus-visible {
+    outline: 2px solid #315efb;
+    outline-offset: 2px;
+  }
+}
+
+.capabilityTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.capabilityDescription,
+.capabilitySummary {
+  color: #667085;
+  font-size: 12px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.cardAction {
+  color: #315efb;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.drawerDescription {
+  margin: 0 0 16px;
+  color: #667085;
+  font-size: 12px;
+  line-height: 19px;
+}
+
+.personalAnswerInsertion {
+  min-height: 0;
+}
+
+.configDrawer {
+  max-width: 100vw;
+
+  :global(.ant-drawer-body) {
+    overflow-x: hidden;
+  }
+}
+
 .sliderValue {
   font-weight: 500;
   color: #1890ff;
@@ -168,6 +246,22 @@
   border-top: 1px solid #eae9e7;
   background: #fff;
   flex-shrink: 0;
+}
+
+@media (max-width: 600px) {
+  .workbench {
+    padding-inline: 14px;
+  }
+
+  .footerActions {
+    padding-inline: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capabilityCard {
+    transition: none;
+  }
 }
 
 /* ─── Dark mode ─────────────────────────────────────────────────────────────── */

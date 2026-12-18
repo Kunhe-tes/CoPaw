@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button, Form, Tooltip } from "@agentscope-ai/design";
+import { Drawer } from "antd";
 import { SendOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import { useAgentConfig } from "./useAgentConfig.tsx";
@@ -48,7 +49,12 @@ function AgentConfigPage() {
     canDistribute,
     syncContext,
     syncSubmission,
+    validationTarget,
+    clearValidationTarget,
   } = useAgentConfig();
+  const [activeSection, setActiveSection] = useState<
+    "conversation" | "model" | "context" | null
+  >(null);
 
   const loadModelData = useProviderModelStore((state) => state.loadModelData);
   const modelScopeKey = JSON.stringify([
@@ -82,13 +88,40 @@ function AgentConfigPage() {
     Form.useWatch(["query_retry", "enabled"], form) ?? false;
   const activeModel = modelData?.activeModels?.active_llm;
   const activeProvider = activeModel
-    ? modelData?.providers.find((provider) => provider.id === activeModel.provider_id)
+    ? modelData?.providers.find(
+        (provider) => provider.id === activeModel.provider_id,
+      )
     : undefined;
   const configuredMaxInputLength = activeModel
     ? activeProvider?.model_configs?.[activeModel.model]?.max_input_length
     : undefined;
-  const maxInputLength =
-    configuredMaxInputLength ?? DEFAULT_MODEL_INPUT_LENGTH;
+  const maxInputLength = configuredMaxInputLength ?? DEFAULT_MODEL_INPUT_LENGTH;
+
+  const maxIters = Form.useWatch("max_iters", form);
+  const llmRetries = Form.useWatch("llm_max_retries", form);
+  const queryRetryMax = Form.useWatch(["query_retry", "max_retries"], form);
+  const maxQpm = Form.useWatch("llm_max_qpm", form);
+  const contextCompactEnabled = Form.useWatch(
+    ["context_compact", "context_compact_enabled"],
+    form,
+  );
+  const memorySummaryEnabled = Form.useWatch(
+    ["memory_summary", "memory_summary_enabled"],
+    form,
+  );
+
+  useEffect(() => {
+    if (!validationTarget) return;
+    const firstPathSegment = validationTarget[0];
+    const section =
+      firstPathSegment === "max_iters"
+        ? "conversation"
+        : firstPathSegment === "context_compact" ||
+          firstPathSegment === "memory_summary"
+        ? "context"
+        : "model";
+    setActiveSection(section);
+  }, [validationTarget]);
 
   if (loading) {
     return (
@@ -113,6 +146,29 @@ function AgentConfigPage() {
     );
   }
 
+  const distributionAction = (group: keyof typeof CONFIG_GROUP_LABELS) =>
+    canDistribute ? (
+      <Tooltip title={t("agentConfig.distributeTooltip")}>
+        <Button
+          type="text"
+          size="small"
+          aria-label={`${t("agentConfig.distributeTooltip")} ${
+            CONFIG_GROUP_LABELS[group]
+          }`}
+          icon={<SendOutlined />}
+          onClick={() => openDistributeModal(group, CONFIG_GROUP_LABELS[group])}
+        />
+      </Tooltip>
+    ) : null;
+
+  const scrollToValidationTarget = (open: boolean) => {
+    if (!open || !validationTarget) return;
+    window.requestAnimationFrame(() => {
+      form.scrollToField(validationTarget);
+      clearValidationTarget();
+    });
+  };
+
   return (
     <div className={styles.configPage}>
       <PageHeader
@@ -120,134 +176,144 @@ function AgentConfigPage() {
         current={t("agentConfig.title")}
       />
       <div className={styles.pageContent}>
-        <div className={styles.formContainer}>
-          <Form form={form} layout="vertical" className={styles.form}>
-            <ReactAgentCard
-              extra={
-                canDistribute ? (
-                  <Tooltip title={t("agentConfig.distributeTooltip")}>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<SendOutlined />}
-                      onClick={() =>
-                        openDistributeModal(
-                          "react_agent",
-                          CONFIG_GROUP_LABELS.react_agent,
-                        )
-                      }
-                    />
-                  </Tooltip>
-                ) : null
-              }
-            />
+        <Form form={form} layout="vertical" className={styles.form}>
+          <div className={styles.workbench}>
+            <section aria-labelledby="runtime-conversation-heading">
+              <h2
+                id="runtime-conversation-heading"
+                className={styles.sectionHeading}
+              >
+                对话与执行
+              </h2>
+              <button
+                type="button"
+                className={styles.capabilityCard}
+                onClick={() => setActiveSection("conversation")}
+              >
+                <span className={styles.capabilityTitle}>最大迭代次数</span>
+                <span className={styles.capabilityDescription}>
+                  控制智能体在一次请求中的推理与行动轮数。
+                </span>
+                <span className={styles.capabilitySummary}>
+                  当前 {maxIters ?? "—"} 次迭代
+                </span>
+                <span className={styles.cardAction}>查看与编辑 ›</span>
+              </button>
+            </section>
+            <section aria-labelledby="runtime-model-heading">
+              <h2 id="runtime-model-heading" className={styles.sectionHeading}>
+                模型调用
+              </h2>
+              <button
+                type="button"
+                className={styles.capabilityCard}
+                onClick={() => setActiveSection("model")}
+              >
+                <span className={styles.capabilityTitle}>重试与限流</span>
+                <span className={styles.capabilityDescription}>
+                  管理 LLM 重试、Query 重试和请求速率。
+                </span>
+                <span className={styles.capabilitySummary}>
+                  LLM 重试 {llmRetries ?? "—"} 次 · Query{" "}
+                  {queryRetryEnabled ? `${queryRetryMax ?? "—"} 次` : "关闭"} ·
+                  QPM {maxQpm ?? "—"}
+                </span>
+                <span className={styles.cardAction}>查看与编辑 ›</span>
+              </button>
+            </section>
+            <section aria-labelledby="runtime-context-heading">
+              <h2
+                id="runtime-context-heading"
+                className={styles.sectionHeading}
+              >
+                上下文与记忆
+              </h2>
+              <button
+                type="button"
+                className={styles.capabilityCard}
+                onClick={() => setActiveSection("context")}
+              >
+                <span className={styles.capabilityTitle}>压缩与记忆摘要</span>
+                <span className={styles.capabilityDescription}>
+                  管理上下文压缩和记忆摘要行为。
+                </span>
+                <span className={styles.capabilitySummary}>
+                  上下文压缩 {contextCompactEnabled ? "已开启" : "已关闭"} ·
+                  记忆摘要 {memorySummaryEnabled ? "已开启" : "已关闭"}
+                </span>
+                <span className={styles.cardAction}>查看与编辑 ›</span>
+              </button>
+            </section>
+          </div>
 
+          <Drawer
+            open={activeSection === "conversation"}
+            title="对话与执行配置"
+            width={560}
+            className={styles.configDrawer}
+            destroyOnClose={false}
+            forceRender
+            onClose={() => setActiveSection(null)}
+            afterOpenChange={scrollToValidationTarget}
+          >
+            <p className={styles.drawerDescription}>
+              编辑当前工作区的智能体执行参数。
+            </p>
+            <ReactAgentCard extra={distributionAction("react_agent")} />
+            <div
+              className={styles.personalAnswerInsertion}
+              data-personal-answer-slot="true"
+            />
+          </Drawer>
+          <Drawer
+            open={activeSection === "model"}
+            title="模型调用配置"
+            width={560}
+            className={styles.configDrawer}
+            destroyOnClose={false}
+            forceRender
+            onClose={() => setActiveSection(null)}
+            afterOpenChange={scrollToValidationTarget}
+          >
+            <p className={styles.drawerDescription}>
+              编辑重试策略和 LLM 请求限流参数。
+            </p>
             <LlmRetryCard
               llmRetryEnabled={llmRetryEnabled}
-              extra={
-                canDistribute ? (
-                  <Tooltip title={t("agentConfig.distributeTooltip")}>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<SendOutlined />}
-                      onClick={() =>
-                        openDistributeModal(
-                          "llm_retry",
-                          CONFIG_GROUP_LABELS.llm_retry,
-                        )
-                      }
-                    />
-                  </Tooltip>
-                ) : null
-              }
+              extra={distributionAction("llm_retry")}
             />
-
             <QueryRetryCard
               queryRetryEnabled={queryRetryEnabled}
-              extra={
-                canDistribute ? (
-                  <Tooltip title={t("agentConfig.distributeTooltip")}>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<SendOutlined />}
-                      onClick={() =>
-                        openDistributeModal(
-                          "query_retry",
-                          CONFIG_GROUP_LABELS.query_retry,
-                        )
-                      }
-                    />
-                  </Tooltip>
-                ) : null
-              }
+              extra={distributionAction("query_retry")}
             />
-
             <LlmRateLimiterCard
-              extra={
-                canDistribute ? (
-                  <Tooltip title={t("agentConfig.distributeTooltip")}>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<SendOutlined />}
-                      onClick={() =>
-                        openDistributeModal(
-                          "llm_rate_limiter",
-                          CONFIG_GROUP_LABELS.llm_rate_limiter,
-                        )
-                      }
-                    />
-                  </Tooltip>
-                ) : null
-              }
+              extra={distributionAction("llm_rate_limiter")}
             />
-
+          </Drawer>
+          <Drawer
+            open={activeSection === "context"}
+            title="上下文与记忆配置"
+            width={560}
+            className={styles.configDrawer}
+            destroyOnClose={false}
+            forceRender
+            onClose={() => setActiveSection(null)}
+            afterOpenChange={scrollToValidationTarget}
+          >
+            <p className={styles.drawerDescription}>
+              编辑上下文容量阈值和记忆摘要设置。
+            </p>
             <ContextCompactCard
               maxInputLength={maxInputLength}
-              extra={
-                canDistribute ? (
-                  <Tooltip title={t("agentConfig.distributeTooltip")}>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<SendOutlined />}
-                      onClick={() =>
-                        openDistributeModal(
-                          "context_compact",
-                          CONFIG_GROUP_LABELS.context_compact,
-                        )
-                      }
-                    />
-                  </Tooltip>
-                ) : null
-              }
+              extra={distributionAction("context_compact")}
             />
-
             <MemorySummaryCard
               syncContext={syncContext}
               syncSubmission={syncSubmission}
-              extra={
-                canDistribute ? (
-                  <Tooltip title={t("agentConfig.distributeTooltip")}>
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<SendOutlined />}
-                      onClick={() =>
-                        openDistributeModal(
-                          "memory_summary",
-                          CONFIG_GROUP_LABELS.memory_summary,
-                        )
-                      }
-                    />
-                  </Tooltip>
-                ) : null
-              }
+              extra={distributionAction("memory_summary")}
             />
-          </Form>
-        </div>
+          </Drawer>
+        </Form>
       </div>
 
       <div className={styles.footerActions}>
