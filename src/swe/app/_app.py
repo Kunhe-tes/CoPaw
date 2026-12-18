@@ -465,11 +465,17 @@ def _initialize_source_system_config(
         from .source_system_config.task_scheduler import (
             SourceSystemTaskScheduler,
         )
+        from .personal_config import PersonalConfigStore
 
         source_config_service = SourceSystemConfigService(
             SourceSystemConfigStore(db_connection),
         )
         app.state.source_system_config_service = source_config_service
+        personal_config_store = PersonalConfigStore(db_connection)
+        app.state.personal_answer_closure_config_store = personal_config_store
+        source_config_service.personal_answer_closure_store = (
+            personal_config_store
+        )
         app.state.source_system_task_scheduler = None
 
         has_task_binding_db = db_connection is not None and bool(

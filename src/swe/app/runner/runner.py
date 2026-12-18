@@ -4937,6 +4937,8 @@ class AgentRunner(Runner):
     ) -> dict[str, Any]:
         return {
             **request_details,
+            "user_id": request_details.get("user_id")
+            or getattr(request, "user_id", None),
             "msgid": (getattr(request, "channel_meta", None) or {}).get(
                 "msgid",
             ),

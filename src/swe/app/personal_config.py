@@ -1,0 +1,169 @@
+# -*- coding: utf-8 -*-
+"""Persistent per-user Answer Closure Assessment preference."""
+
+import logging
+from typing import Literal
+
+from fastapi import HTTPException, Request
+from pydantic import BaseModel, ConfigDict
+
+from swe.config.context import (
+    is_valid_identity_value,
+    resolve_request_effective_tenant_id,
+    resolve_runtime_identity,
+)
+
+from .source_system_config.runtime import is_answer_closure_assessment_enabled
+
+Preference = Literal["inherit", "on", "off"]
+logger = logging.getLogger(__name__)
+
+
+class PersonalConfigUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    answer_closure_assessment: Preference
+
+
+def identity(
+    source_id: object, tenant_id: object, user_id: object,
+) -> tuple[str, str, str]:
+    """Normalize the runtime scope key used by HTTP and the Runner."""
+    for value in (source_id, tenant_id, user_id):
+        if not isinstance(value, str) or not is_valid_identity_value(value):
+            raise ValueError("Invalid personal config identity")
+    assert isinstance(source_id, str)
+    assert isinstance(tenant_id, str)
+    assert isinstance(user_id, str)
+    logical_tenant, _, _ = resolve_runtime_identity(tenant_id, source_id)
+    normalized_tenant = resolve_request_effective_tenant_id(
+        logical_tenant,
+        source_id,
+    )
+    values = (source_id, normalized_tenant, user_id)
+    assert isinstance(normalized_tenant, str)
+    return values
+
+
+def request_identity(request: Request) -> tuple[str, str, str]:
+    try:
+        return identity(
+            getattr(request.state, "source_id", None),
+            getattr(request.state, "effective_tenant_id", None)
+            or getattr(request.state, "tenant_id", None),
+            getattr(request.state, "user_id", None),
+        )
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(400, "Personal config identity required") from exc
+
+
+class PersonalConfigStore:
+    def __init__(self, db):
+        self.db = db
+
+    def _database(self):
+        if self.db is None or not getattr(self.db, "is_connected", False):
+            raise RuntimeError("Personal config storage unavailable")
+        return self.db
+
+    async def _fetch_one(self, query, params):
+        try:
+            return await self._database().fetch_one(query, params)
+        except Exception as exc:
+            raise RuntimeError("Personal config storage unavailable") from exc
+
+    async def _execute(self, query, params):
+        try:
+            return await self._database().execute(query, params)
+        except Exception as exc:
+            raise RuntimeError("Personal config storage unavailable") from exc
+
+    async def get_preference(
+        self, source_id, tenant_id, user_id,
+    ) -> Preference:
+        key = identity(source_id, tenant_id, user_id)
+        row = await self._fetch_one(
+            "SELECT preference FROM swe_personal_answer_closure_config "
+            "WHERE source_id = %s AND tenant_id = %s AND user_id = %s",
+            key,
+        )
+        if row is None:
+            return "inherit"
+        value = row["preference"]
+        if value not in ("on", "off"):
+            raise ValueError("Invalid personal config data")
+        return value
+
+    async def set_preference(self, source_id, tenant_id, user_id, preference):
+        key = identity(source_id, tenant_id, user_id)
+        if preference == "inherit":
+            await self._execute(
+                "DELETE FROM swe_personal_answer_closure_config "
+                "WHERE source_id = %s AND tenant_id = %s AND user_id = %s",
+                key,
+            )
+        else:
+            await self._execute(
+                "INSERT INTO swe_personal_answer_closure_config "
+                "(source_id, tenant_id, user_id, preference) VALUES (%s, %s, %s, %s) "
+                "ON DUPLICATE KEY UPDATE preference = VALUES(preference)",
+                (*key, preference),
+            )
+
+
+def effective(preference: Preference, source_default: bool) -> bool:
+    return source_default if preference == "inherit" else preference == "on"
+
+
+async def response(request: Request, preference: Preference):
+    source_id, _, _ = request_identity(request)
+    service = getattr(request.app.state, "source_system_config_service", None)
+    if service is None:
+        raise HTTPException(503, "Source system config unavailable")
+    config = await service.resolve_config(source_id)
+    source_default = is_answer_closure_assessment_enabled(config)
+    return {
+        "answer_closure_assessment": {
+            "preference": preference,
+            "source_default": source_default,
+            "effective": effective(preference, source_default),
+        },
+    }
+
+
+async def resolve_turn_preference(
+    workspace,
+    request_context: dict,
+    source_default: bool,
+) -> bool:
+    """Resolve once for a new Answer Turn, failing open on storage errors."""
+    service = getattr(
+        workspace,
+        "_personal_answer_closure_config_service",
+        None,
+    )
+    if service is None:
+        source_service = getattr(
+            workspace, "_source_system_config_service", None,
+        )
+        service = getattr(
+            source_service, "personal_answer_closure_store", None,
+        )
+    if service is None:
+        return source_default
+    context = request_context if isinstance(request_context, dict) else {}
+    try:
+        preference = await service.get_preference(
+            context.get("source_id"),
+            context.get("tenant_id"),
+            context.get("user_id"),
+        )
+    except (
+        Exception
+    ) as exc:  # fail open so a preference outage cannot fail a turn
+        logger.warning(
+            "Personal Answer Closure preference unavailable error_type=%s",
+            type(exc).__name__,
+        )
+        preference = "inherit"
+    return effective(preference, source_default)
