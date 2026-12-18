@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict
 
 from swe.config.context import (
     is_valid_identity_value,
-    resolve_request_effective_tenant_id,
     resolve_runtime_identity,
 )
 
@@ -26,23 +25,44 @@ class PersonalConfigUpdate(BaseModel):
 
 
 def identity(
-    source_id: object, tenant_id: object, user_id: object,
+    source_id: object,
+    tenant_id: object,
+    user_id: object,
 ) -> tuple[str, str, str]:
-    """Normalize the runtime scope key used by HTTP and the Runner."""
-    for value in (source_id, tenant_id, user_id):
-        if not isinstance(value, str) or not is_valid_identity_value(value):
-            raise ValueError("Invalid personal config identity")
+    """Return the validated logical identity tuple used for persistence."""
+    if not all(
+        isinstance(value, str) for value in (source_id, tenant_id, user_id)
+    ):
+        raise ValueError("Invalid personal config identity")
     assert isinstance(source_id, str)
     assert isinstance(tenant_id, str)
     assert isinstance(user_id, str)
-    logical_tenant, _, _ = resolve_runtime_identity(tenant_id, source_id)
-    normalized_tenant = resolve_request_effective_tenant_id(
-        logical_tenant,
-        source_id,
+    try:
+        logical_tenant, logical_source, _ = resolve_runtime_identity(
+            tenant_id,
+            source_id,
+        )
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Invalid personal config identity") from exc
+    if (
+        not isinstance(logical_tenant, str)
+        or not isinstance(logical_source, str)
+        or not is_valid_identity_value(logical_tenant)
+        or not is_valid_identity_value(logical_source)
+        or not is_valid_identity_value(user_id)
+    ):
+        raise ValueError("Invalid personal config identity")
+    return logical_source, logical_tenant, user_id
+
+
+def _storage_identity(key: tuple[str, str, str]) -> tuple[bytes, bytes, bytes]:
+    """Encode validated identity components for exact binary SQL matching."""
+    source_id, tenant_id, user_id = key
+    return (
+        source_id.encode("utf-8"),
+        tenant_id.encode("utf-8"),
+        user_id.encode("utf-8"),
     )
-    values = (source_id, normalized_tenant, user_id)
-    assert isinstance(normalized_tenant, str)
-    return values
 
 
 def request_identity(request: Request) -> tuple[str, str, str]:
@@ -79,9 +99,12 @@ class PersonalConfigStore:
             raise RuntimeError("Personal config storage unavailable") from exc
 
     async def get_preference(
-        self, source_id, tenant_id, user_id,
+        self,
+        source_id,
+        tenant_id,
+        user_id,
     ) -> Preference:
-        key = identity(source_id, tenant_id, user_id)
+        key = _storage_identity(identity(source_id, tenant_id, user_id))
         row = await self._fetch_one(
             "SELECT preference FROM swe_personal_answer_closure_config "
             "WHERE source_id = %s AND tenant_id = %s AND user_id = %s",
@@ -95,7 +118,7 @@ class PersonalConfigStore:
         return value
 
     async def set_preference(self, source_id, tenant_id, user_id, preference):
-        key = identity(source_id, tenant_id, user_id)
+        key = _storage_identity(identity(source_id, tenant_id, user_id))
         if preference == "inherit":
             await self._execute(
                 "DELETE FROM swe_personal_answer_closure_config "
@@ -144,10 +167,14 @@ async def resolve_turn_preference(
     )
     if service is None:
         source_service = getattr(
-            workspace, "_source_system_config_service", None,
+            workspace,
+            "_source_system_config_service",
+            None,
         )
         service = getattr(
-            source_service, "personal_answer_closure_store", None,
+            source_service,
+            "personal_answer_closure_store",
+            None,
         )
     if service is None:
         return source_default

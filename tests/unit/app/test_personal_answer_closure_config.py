@@ -36,9 +36,21 @@ class _PersonalConfigDb:
         raise AssertionError(query)
 
 
+def _db_key(source_id, tenant_id, user_id):
+    return tuple(
+        value.encode("utf-8") for value in (source_id, tenant_id, user_id)
+    )
+
+
 class _SourceConfigService:
     async def resolve_config(self, source_id):
         enabled = source_id == "source-on"
+        if len(source_id) > 64:
+            return {
+                "feature_switches": {
+                    "answer_closure_assessment_enabled": enabled,
+                },
+            }
         return EffectiveSourceSystemConfig(
             source_id=source_id,
             config=SourceSystemConfig.model_validate(
@@ -118,6 +130,61 @@ def test_personal_config_http_is_scoped_and_returns_effective_value():
     )
 
 
+def test_personal_config_accepts_maximum_raw_identity_components_over_http():
+    client, _db = _client()
+    headers = _headers(
+        user="u" * 256,
+        tenant="t" * 256,
+        source="s" * 256,
+    )
+
+    saved = client.put(
+        "/api/agent/personal-config",
+        headers=headers,
+        json={"answer_closure_assessment": "off"},
+    )
+    loaded = client.get("/api/agent/personal-config", headers=headers)
+
+    assert saved.status_code == 200
+    assert loaded.status_code == 200
+    assert loaded.json()["answer_closure_assessment"]["preference"] == "off"
+    assert _db.rows == {
+        _db_key("s" * 256, "t" * 256, "u" * 256): "off",
+    }
+
+
+def test_personal_config_identity_comparison_is_case_and_space_sensitive():
+    db = _PersonalConfigDb()
+    from swe.app.personal_config import PersonalConfigStore
+
+    store = PersonalConfigStore(db)
+
+    async def exercise():
+        await store.set_preference("Source", "Tenant", "User ", "off")
+        await store.set_preference("source", "tenant", "User ", "on")
+        await store.set_preference("Source", "Tenant", "User", "on")
+        await store.set_preference(
+            "🧪" * 256,
+            "💡" * 256,
+            "🧭" * 256,
+            "off",
+        )
+        return (
+            await store.get_preference("Source", "Tenant", "User "),
+            await store.get_preference("source", "tenant", "User "),
+            await store.get_preference("Source", "Tenant", "User"),
+            await store.get_preference(
+                "🧪" * 256,
+                "💡" * 256,
+                "🧭" * 256,
+            ),
+        )
+
+    assert asyncio.run(exercise()) == ("off", "on", "on", "off")
+    assert len(db.rows) == 4
+    assert len("💡".encode("utf-8")) * 256 == 1024
+
+
 def test_personal_config_inherit_deletes_override_and_rejects_invalid_values():
     client, db = _client()
     response = client.put(
@@ -171,14 +238,23 @@ def test_personal_config_requires_identity_and_reports_storage_failure():
 
 def test_runner_resolves_personal_value_once_for_continuations(monkeypatch):
     from swe.app.runner.runner import AgentRunner, _QueryTurnOutcome
+    from swe.config.context import encode_scope_id
     from agentscope.message import Msg
 
     calls = []
+    tenant_id = "t" * 256
+    source_id = "s" * 256
+    user_id = "u" * 256
+    db = _PersonalConfigDb()
+    db.rows[_db_key(source_id, tenant_id, user_id)] = "on"
+    from swe.app.personal_config import PersonalConfigStore
+
+    store = PersonalConfigStore(db)
 
     class PersonalConfigService:
         async def get_preference(self, source_id, tenant_id, user_id):
             calls.append((source_id, tenant_id, user_id))
-            return "on"
+            return await store.get_preference(source_id, tenant_id, user_id)
 
     runner = AgentRunner(agent_id="agent-a")
     runner._workspace = SimpleNamespace(
@@ -186,18 +262,20 @@ def test_runner_resolves_personal_value_once_for_continuations(monkeypatch):
     )
     runner._request_goal_id = lambda _request: None
     runner._emit_stop_hook_if_needed = lambda **_kwargs: asyncio.sleep(
-        0, result=None,
+        0,
+        result=None,
     )
     runtime = SimpleNamespace(
         agent=SimpleNamespace(
             model=None,
             memory=SimpleNamespace(
-                content=[], add=lambda _msg: asyncio.sleep(0),
+                content=[],
+                add=lambda _msg: asyncio.sleep(0),
             ),
             _request_context={
-                "source_id": "source-on",
-                "tenant_id": "tenant-a",
-                "user_id": "user-a",
+                "source_id": source_id,
+                "tenant_id": encode_scope_id(tenant_id, source_id),
+                "user_id": user_id,
                 "agent_role": "main",
             },
         ),
@@ -231,8 +309,32 @@ def test_runner_resolves_personal_value_once_for_continuations(monkeypatch):
     )
 
     assert len(events) == 2
-    assert calls == [("source-on", "tenant-a", "user-a")]
+    assert calls == [
+        (source_id, encode_scope_id(tenant_id, source_id), user_id),
+    ]
+    assert db.rows == {_db_key(source_id, tenant_id, user_id): "on"}
     assert outcome.answer_closure_assessment_enabled is True
+
+
+def test_personal_config_migration_uses_full_width_binary_identity():
+    from pathlib import Path
+
+    repository_root = Path(__file__).resolve().parents[3]
+    migration = (
+        repository_root
+        / "deploy/migrations/2026_12_19_convert_personal_answer_closure_identity_to_binary.sql"
+    ).read_text()
+    create_sql = (
+        repository_root / "scripts/sql/personal_answer_closure_config.sql"
+    ).read_text()
+
+    assert "MODIFY COLUMN source_id VARBINARY(1024) NOT NULL" in migration
+    assert "MODIFY COLUMN tenant_id VARBINARY(1024) NOT NULL" in migration
+    assert "MODIFY COLUMN user_id VARBINARY(1024) NOT NULL" in migration
+    assert "source_id VARBINARY(1024) NOT NULL" in create_sql
+    assert "tenant_id VARBINARY(1024) NOT NULL" in create_sql
+    assert "user_id VARBINARY(1024) NOT NULL" in create_sql
+    assert "PRIMARY KEY (source_id, tenant_id, user_id)" in create_sql
 
 
 def test_query_request_context_carries_the_resolved_user_id():
