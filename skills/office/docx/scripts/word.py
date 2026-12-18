@@ -6,6 +6,7 @@ import json
 import re
 import os
 import tempfile
+from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 
@@ -27,17 +28,74 @@ def paragraphs(container):
                         yield from paragraphs(cell)
 
 
-def set_run_text(run, text):
-    """Assign run text while preserving w:lastRenderedPageBreak markers."""
+def content_text(child):
+    if child.tag == qn("w:t"):
+        return child.text or ""
+    return str(child)
+
+
+def set_text_content(node, text):
+    node.text = text
+    space = qn("xml:space")
+    if text != text.strip():
+        node.set(space, "preserve")
+    elif space in node.attrib:
+        del node.attrib[space]
+
+
+def insert_marker(r, marker, offset):
+    position = offset
+    for child in list(r):
+        if child.tag in (qn("w:rPr"), qn("w:lastRenderedPageBreak")):
+            continue
+        if position == 0:
+            child.addprevious(marker)
+            return
+        text = content_text(child)
+        if position < len(text):
+            if child.tag != qn("w:t"):
+                child.addprevious(marker)
+                return
+            right = deepcopy(child)
+            set_text_content(child, text[:position])
+            set_text_content(right, text[position:])
+            child.addnext(marker)
+            marker.addnext(right)
+            return
+        position -= len(text)
+    r.append(marker)
+
+
+def set_run_text(run, text, replaced_start, replaced_end):
+    """Assign run text while keeping page-break markers at their offsets."""
     r = run._r
-    breaks = [
-        (index, child)
-        for index, child in enumerate(r)
-        if child.tag == qn("w:lastRenderedPageBreak")
-    ]
+    old_text = run.text
+    markers = []
+    position = 0
+    for child in r:
+        if child.tag == qn("w:rPr"):
+            continue
+        if child.tag == qn("w:lastRenderedPageBreak"):
+            markers.append((position, child))
+            continue
+        position += len(content_text(child))
+    delta = len(text) - len(old_text)
+    insert_length = max(
+        0,
+        len(text) - replaced_start - (len(old_text) - replaced_end),
+    )
     run.text = text
-    for index, child in breaks:
-        r.insert(min(index, len(r)), child)
+    for offset, marker in markers:
+        if offset <= replaced_start:
+            new_offset = offset
+        elif offset >= replaced_end:
+            new_offset = offset + delta
+        else:
+            new_offset = replaced_start + min(
+                offset - replaced_start,
+                insert_length,
+            )
+        insert_marker(r, marker, max(0, min(new_offset, len(text))))
 
 
 def fill(paragraph, pattern, values, counts):
@@ -76,12 +134,27 @@ def fill(paragraph, pattern, values, counts):
         for run in runs:
             end = offset + len(run.text)
             if offset < match.end() and end > match.start() and run.text:
-                prefix = run.text[: max(0, match.start() - offset)]
-                suffix = run.text[max(0, match.end() - offset) :]
+                old_text = run.text
+                old_length = len(old_text)
+                start_index = min(
+                    max(0, match.start() - offset),
+                    old_length,
+                )
+                end_index = min(
+                    max(0, match.end() - offset),
+                    old_length,
+                )
+                prefix = old_text[:start_index]
+                suffix = old_text[end_index:]
                 insert = (
                     values[match.group()] if offset <= match.start() else ""
                 )
-                set_run_text(run, prefix + insert + suffix)
+                set_run_text(
+                    run,
+                    prefix + insert + suffix,
+                    start_index,
+                    end_index,
+                )
             offset = end
         counts[match.group()] += 1
 

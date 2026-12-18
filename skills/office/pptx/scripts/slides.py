@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.exc import InvalidXmlError
 
 
 def walk(shapes):
@@ -50,6 +51,53 @@ def rotation_matrix(center_x, center_y, rotation):
     )
 
 
+def attribute_value(element, name):
+    """Read an XML attribute, treating missing required attrs as absent."""
+    if element is None:
+        return None
+    try:
+        return getattr(element, name, None)
+    except InvalidXmlError:
+        return None
+
+
+def number(element, name):
+    value = attribute_value(element, name)
+    return 0 if value is None else value
+
+
+def first_number(value, fallback):
+    if value is not None:
+        return value
+    return 0 if fallback is None else fallback
+
+
+def axis_transform(offset, extent, child_offset, child_extent, flipped):
+    if child_extent > 0:
+        scale = extent / child_extent
+        flip_extent = child_extent
+    else:
+        scale = 1
+        flip_extent = extent
+    if flipped:
+        return -scale, offset + (child_offset + flip_extent) * scale
+    return scale, offset - child_offset * scale
+
+
+def shape_rotation(shape):
+    """Return effective clockwise rotation, including placeholder inheritance."""
+    rotation = getattr(shape, "rotation", 0) or 0
+    if rotation:
+        return rotation
+    element = getattr(shape, "_element", None)
+    if element is None or getattr(element, "xfrm", None) is not None:
+        return 0
+    base = getattr(shape, "_base_placeholder", None)
+    if base is None:
+        return 0
+    return shape_rotation(base)
+
+
 def group_matrix(transform):
     """Map group child coordinates into the group's parent coordinate space."""
     if transform is None:
@@ -58,40 +106,30 @@ def group_matrix(transform):
     ext = getattr(transform, "ext", None)
     ch_off = getattr(transform, "chOff", None)
     ch_ext = getattr(transform, "chExt", None)
-    off_x = getattr(off, "x", None)
-    off_y = getattr(off, "y", None)
-    off_x = 0 if off_x is None else off_x
-    off_y = 0 if off_y is None else off_y
-    ch_off_x = getattr(ch_off, "x", None)
-    ch_off_y = getattr(ch_off, "y", None)
-    ch_off_x = 0 if ch_off_x is None else ch_off_x
-    ch_off_y = 0 if ch_off_y is None else ch_off_y
-    ext_cx = getattr(ext, "cx", None)
-    ext_cy = getattr(ext, "cy", None)
-    ch_ext_cx = getattr(ch_ext, "cx", None)
-    ch_ext_cy = getattr(ch_ext, "cy", None)
-    if ext_cx is None:
-        ext_cx = 0 if ch_ext_cx is None else ch_ext_cx
-    if ext_cy is None:
-        ext_cy = 0 if ch_ext_cy is None else ch_ext_cy
-    if ch_ext_cx is None:
-        ch_ext_cx = ext_cx
-    if ch_ext_cy is None:
-        ch_ext_cy = ext_cy
-    scale_x = ext_cx / ch_ext_cx if ch_ext_cx > 0 else 1
-    scale_y = ext_cy / ch_ext_cy if ch_ext_cy > 0 else 1
-    if getattr(transform, "flipH", False):
-        a = -scale_x
-        e = off_x + (ch_off_x + ch_ext_cx) * scale_x
-    else:
-        a = scale_x
-        e = off_x - ch_off_x * scale_x
-    if getattr(transform, "flipV", False):
-        d = -scale_y
-        f = off_y + (ch_off_y + ch_ext_cy) * scale_y
-    else:
-        d = scale_y
-        f = off_y - ch_off_y * scale_y
+    off_x = number(off, "x")
+    off_y = number(off, "y")
+    ch_off_x = number(ch_off, "x")
+    ch_off_y = number(ch_off, "y")
+    ch_ext_cx = attribute_value(ch_ext, "cx")
+    ch_ext_cy = attribute_value(ch_ext, "cy")
+    ext_cx = first_number(attribute_value(ext, "cx"), ch_ext_cx)
+    ext_cy = first_number(attribute_value(ext, "cy"), ch_ext_cy)
+    ch_ext_cx = first_number(ch_ext_cx, ext_cx)
+    ch_ext_cy = first_number(ch_ext_cy, ext_cy)
+    a, e = axis_transform(
+        off_x,
+        ext_cx,
+        ch_off_x,
+        ch_ext_cx,
+        getattr(transform, "flipH", False),
+    )
+    d, f = axis_transform(
+        off_y,
+        ext_cy,
+        ch_off_y,
+        ch_ext_cy,
+        getattr(transform, "flipV", False),
+    )
     matrix = (a, 0, 0, d, e, f)
     # python-pptx exposes rot in degrees; positive values rotate clockwise.
     rotation = getattr(transform, "rot", 0) or 0
@@ -156,7 +194,7 @@ def walk_with_matrix(shapes, matrix):
         if None in (left, top, width, height):
             yield shape, None, None, None, None
             continue
-        rotation = getattr(shape, "rotation", 0) or 0
+        rotation = shape_rotation(shape)
         shape_matrix = matrix
         if rotation:
             shape_matrix = compose(
