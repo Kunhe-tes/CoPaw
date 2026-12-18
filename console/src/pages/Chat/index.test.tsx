@@ -369,17 +369,6 @@ vi.mock("../../api/modules/chat", () => ({
   sessionApi: {},
 }));
 
-vi.mock("../../api/modules/cronjob", () => ({
-  cronJobApi: {
-    listCronJobs: mocks.listCronJobs,
-    listCronJobsForContext: mocks.listCronJobs,
-    pauseCronJob: vi.fn(async () => undefined),
-    resumeCronJob: vi.fn(async () => undefined),
-    runCronJob: vi.fn(async () => undefined),
-    deleteCronJob: vi.fn(async () => undefined),
-    markTaskRead: vi.fn(async () => undefined),
-  },
-}));
 
 vi.mock("../../api/modules/feedback", () => ({
   feedbackApi: {

@@ -95,7 +95,6 @@ class TestAgentConfigWatcherTenantScope:
         ws._service_manager = Mock()  # pylint: disable=protected-access
         ws._service_manager.services = {
             "channel_manager": AsyncMock(),
-            "cron_manager": AsyncMock(),
         }
 
         with patch(
@@ -111,7 +110,6 @@ class TestAgentConfigWatcherTenantScope:
             agent_id="default",
             workspace_dir=workspace_dir,
             channel_manager=ws._service_manager.services["channel_manager"],
-            cron_manager=ws._service_manager.services["cron_manager"],
             tenant_id="tenant-a",
         )
 

@@ -6,8 +6,11 @@ from datetime import timedelta
 import pytest
 
 from tests.unit.scheduler.test_managed_cron_executions import (
-    enqueue,
     execution_setup,
+)  # noqa: F401
+
+from tests.unit.scheduler.test_managed_cron_executions import (
+    enqueue,
 )
 
 
@@ -56,7 +59,7 @@ def configure_pool(db, now):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["ordinary", "manual"])
-async def test_shared_capacity_counts_new_and_old_occupants_under_same_scope_lock(
+async def test_capacity_counts_only_managed_occupants_under_same_scope_lock(
     execution_setup,
     monkeypatch,
     kind,
@@ -82,13 +85,15 @@ async def test_shared_capacity_counts_new_and_old_occupants_under_same_scope_loc
     }
 
     async def available():
-        return await capacity_claim.available_capacity(
+        slots, _ = await capacity_claim.capacity_snapshot(
             Cursor(db),
             ("bank", "tenant-provider", "tenant-model"),
             "worker",
             now,
             policy,
+            managed_only=True,
         )
+        return slots
 
     assert await available() == 2
     db.conn.execute("UPDATE swe_cron_execution_runs SET status='running'")
@@ -110,22 +115,20 @@ async def test_shared_capacity_counts_new_and_old_occupants_under_same_scope_loc
     db.conn.execute(
         "INSERT INTO swe_cron_dispatch_intents VALUES (1,'bank','tenant-provider','tenant-model','dispatched')",
     )
-    assert await available() == 0
-    db.conn.execute("UPDATE swe_cron_execution_runs SET status='error'")
     assert await available() == 1
+    db.conn.execute("UPDATE swe_cron_execution_runs SET status='error'")
+    assert await available() == 2
     db.conn.execute(
         "UPDATE swe_cron_execution_runs SET status='running', model_id='another-model'",
     )
-    assert await available() == 1
+    assert await available() == 2
     db.conn.execute(
         "UPDATE swe_cron_execution_runs SET model_id='tenant-model', dispatch_meta_json='{}'",
     )
-    assert await available() == 1
+    assert await available() == 2
     db.conn.execute(
         "UPDATE swe_cron_execution_runs SET dispatch_meta_json='invalid json'",
     )
     with pytest.raises(Exception, match="malformed JSON"):
         await available()
-    monkeypatch.setattr(capacity_claim, "MANAGED_CAPACITY_ACCOUNTING", False)
-    assert await available() == 1
     assert row["execution_id"]

@@ -121,55 +121,6 @@ async def test_dream_runs_real_business_without_legacy_manager(tmp_path):
     assert not (tmp_path / "jobs.json").exists()
 
 
-@pytest.mark.asyncio
-async def test_legacy_cleanup_adapter_preserves_file_task_metadata(tmp_path):
-    from swe.app.crons.legacy_session_cleanup import (
-        cleanup_legacy_workspace_sessions,
-    )
-    from swe.app.crons.models import JobsFile
-    from swe.app.crons.repo.json_repo import JsonJobRepository
-    from tests.unit.app.test_cron_task_session_cleanup import (
-        _Session,
-        _SourceSystemConfigService,
-        _job,
-    )
-
-    workspace = RuntimeWorkspace(tmp_path)
-    workspace._source_system_config_service = _SourceSystemConfigService()
-    session = _Session(
-        {
-            "task_messages": [
-                {"timestamp": "2026-01-01T00:00:00Z", "content": "expired"},
-            ],
-        },
-    )
-    workspace.runner.session = session
-    repo = JsonJobRepository(tmp_path / "jobs.json")
-    await repo.save(
-        JobsFile(
-            jobs=[
-                _job(
-                    meta={
-                        "task_session_id": "task-1",
-                        "creator_user_id": "alice",
-                        "task_unread_execution_count": 5,
-                    },
-                ),
-            ],
-        ),
-    )
-    result = await cleanup_legacy_workspace_sessions(
-        workspace,
-        now=datetime(2026, 10, 22, tzinfo=timezone.utc),
-    )
-    assert result["messages_removed"] == 1
-    assert result["sessions_cleaned"] == 1
-    saved = await repo.get_job("job-1")
-    assert saved.meta["task_unread_execution_count"] == 0
-    assert saved.meta["task_has_scheduled_result"] is False
-    assert session.lock_keys == [("task-1", "alice", 5.0)]
-
-
 def test_shared_pruning_preserves_unrelated_session_data():
     from swe.app.crons.session_cleanup import _prune_task_session_state
 
@@ -252,50 +203,6 @@ async def test_configuration_save_submits_refresh_without_old_manager(
 
 
 @pytest.mark.asyncio
-async def test_legacy_cleanup_failure_does_not_block_managed_cleanup():
-    from swe.app.source_system_config.task_scheduler import (
-        SourceSystemTaskScheduler,
-    )
-
-    workspace = SimpleNamespace(
-        cron_manager=SimpleNamespace(
-            run_task_session_cleanup=AsyncMock(
-                side_effect=RuntimeError("legacy broken"),
-            ),
-        ),
-    )
-    managed = AsyncMock(
-        return_value={"sessions_seen": 2, "sessions_cleaned": 2},
-    )
-    scheduler = SourceSystemTaskScheduler(
-        None,
-        None,
-        "",
-        tenant_scope_store=SimpleNamespace(
-            get_by_source=AsyncMock(
-                return_value=[
-                    {"tenant_id": "alice", "source_id": "bank"},
-                ],
-            ),
-        ),
-        multi_agent_manager=SimpleNamespace(
-            get_agent=AsyncMock(return_value=workspace),
-        ),
-    )
-    result = await scheduler.run_task_session_cleanup(
-        source_id="bank",
-        managed_cleanup=managed,
-    )
-    managed.assert_awaited_once_with(workspace, "alice", "bank")
-    assert result["scopes_failed"] == 1
-    assert result["sessions_cleaned"] == 2
-    assert "legacy broken" in result["errors"][0]["error"]
-    old_result = await scheduler.run_task_session_cleanup(source_id="bank")
-    assert old_result["scopes_failed"] == 1
-    assert old_result["results"] == []
-
-
-@pytest.mark.asyncio
 async def test_workspace_refresh_hook_is_independent_and_best_effort(
     tmp_path,
     monkeypatch,
@@ -310,47 +217,3 @@ async def test_workspace_refresh_hook_is_independent_and_best_effort(
     submit.assert_awaited_once_with(workspace, None)
     submit.side_effect = RuntimeError("platform unavailable")
     await refresh_system_cron(workspace, None)
-
-
-@pytest.mark.asyncio
-async def test_workspace_registers_independent_refresh_without_removing_legacy(
-    tmp_path,
-    monkeypatch,
-):
-    from swe.app.workspace import Workspace
-    from swe.app.crons import system_bridge
-    from swe.app.crons.manager import CronManager
-
-    workspace = Workspace(
-        "research",
-        str(tmp_path),
-        encode_scope_id("alice", "bank"),
-    )
-    services = workspace._service_manager
-    assert services.descriptors["cron_manager"].service_class is CronManager
-    submit = AsyncMock(return_value={"submission_status": "accepted"})
-    monkeypatch.setattr(system_bridge, "submit_agent_refresh", submit)
-    await services._start_service(services.descriptors["system_cron_refresh"])
-    assert workspace.cron_manager is None
-    submit.assert_awaited_once_with("alice", "bank", "research", None)
-
-
-@pytest.mark.asyncio
-async def test_legacy_startup_still_restores_user_timers_without_duplicate_system_refresh():
-    from swe.app.crons.manager import CronManager
-
-    cron = CronManager(
-        repo=SimpleNamespace(),
-        runner=SimpleNamespace(),
-        channel_manager=None,
-    )
-    cron._restore_external_job_ids = AsyncMock()
-    cron._prefetch_loop = AsyncMock()
-    cron._register_system_jobs = AsyncMock()
-    try:
-        await cron.start()
-        await cron.start()
-        cron._restore_external_job_ids.assert_awaited_once()
-        cron._register_system_jobs.assert_not_awaited()
-    finally:
-        await cron.stop()

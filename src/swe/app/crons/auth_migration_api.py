@@ -23,7 +23,7 @@ from .auth_migration_tasks import (
     AuthMigrationTaskRunner,
 )
 from .auth_repository import CronAuthRepository, CronAuthRepositoryUnavailable
-from .migration_api import verify_internal_access, working_root
+from .internal_access import verify_internal_access, working_root
 
 
 class SafeValidationRoute(APIRoute):

@@ -1,6 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { schedulerCronApi } from "./schedulerCron";
-import { cronJobApi } from "./cronjob";
 import { applyManagedTaskAction, markSourcedTaskRead } from "./cronTaskActions";
 import { tagTask } from "./cronTaskSources";
 import { currentCronContext } from "../cronTaskContext";
@@ -14,7 +13,6 @@ vi.mock("./schedulerCron", () => ({
     remove: vi.fn(),
   },
 }));
-vi.mock("./cronjob", () => ({ cronJobApi: { markTaskRead: vi.fn() } }));
 beforeEach(() => {
   vi.clearAllMocks();
   useIframeStore.setState({
@@ -63,18 +61,16 @@ it("新任务启停使用管理版本，执行使用定义版本，已读不恢�
     "read-id",
   );
   expect(schedulerCronApi.setEnabled).toHaveBeenCalledTimes(1);
-  expect(cronJobApi.markTaskRead).not.toHaveBeenCalled();
 });
-it("旧任务已读保留原协议，新接口失败不回退旧写接口", async () => {
-  await markSourcedTaskRead(task("legacy"), true, "legacy-read");
-  expect(cronJobApi.markTaskRead).toHaveBeenCalledWith("same", true);
+it("退役任务拒绝写入，新版标读保留错误", async () => {
+  await expect(markSourcedTaskRead(task("legacy"), true, "legacy-read")).rejects.toThrow("任务已退役");
+  expect(schedulerCronApi.markRead).not.toHaveBeenCalled();
   vi.mocked(schedulerCronApi.markRead).mockRejectedValue(
     new Error("new unavailable"),
   );
   await expect(
     markSourcedTaskRead(task("scheduler"), true, "new-read"),
   ).rejects.toThrow("new unavailable");
-  expect(cronJobApi.markTaskRead).toHaveBeenCalledTimes(1);
 });
 it("Agent 或角色切换后旧任务对象不能继续写入", async () => {
   const job = task("scheduler");

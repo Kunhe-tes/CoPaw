@@ -288,49 +288,13 @@ class SourceSystemTaskScheduler:
         source_id,
         managed_cleanup,
     ):
-        """保留旧清理行为，但旧分支失败不能阻止数据库任务的会话维护。"""
-        legacy, error = {}, None
-        try:
-            cron = getattr(workspace, "cron_manager", None)
-            if cron is not None:
-                legacy = await cron.run_task_session_cleanup()
-            else:
-                from ..crons.legacy_session_cleanup import (
-                    cleanup_legacy_workspace_sessions,
-                )
-
-                legacy = await cleanup_legacy_workspace_sessions(workspace)
-        except Exception as exc:  # noqa: BLE001
-            error = exc
+        """Run session maintenance for Scheduler-managed tasks."""
         if managed_cleanup is None:
-            return legacy, error
+            return {}, None
         try:
-            managed = await managed_cleanup(workspace, tenant_id, source_id)
+            return await managed_cleanup(workspace, tenant_id, source_id), None
         except Exception as exc:  # noqa: BLE001
-            return legacy, error or exc
-        return (
-            SourceSystemTaskScheduler._combined_cleanup_result(
-                legacy,
-                managed,
-            ),
-            error,
-        )
-
-    @staticmethod
-    def _combined_cleanup_result(legacy, managed):
-        """只合并维护计数，不把新版绑定写回旧任务仓库。"""
-        result = dict(legacy or {})
-        for key in (
-            "sessions_seen",
-            "sessions_cleaned",
-            "sessions_skipped_locked",
-            "runs_removed",
-            "messages_removed",
-        ):
-            result[key] = int(result.get(key, 0) or 0) + int(
-                managed.get(key, 0) or 0,
-            )
-        return result
+            return {}, exc
 
     @staticmethod
     def _merge_scope_cleanup_result(

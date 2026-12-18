@@ -5,8 +5,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from tests.unit.scheduler.test_managed_cron_callbacks import (
-    body,
     callback_setup,
+)  # noqa: F401
+
+from tests.unit.scheduler.test_managed_cron_callbacks import (
+    body,
     create_source,
 )
 from tests.unit.scheduler.test_managed_batch_retry import (
@@ -165,7 +168,7 @@ async def test_paused_batch_counts_only_inflight_runs_in_worker_feedback(
     assert await feedback.scopes(now_utc=now) == []
     assert (await feedback.summarize(**window))["pending_count"] == 0
     store = _DispatchStore([])
-    store.scopes = []
+    store.worker_scopes = []
     controller = CronSchedulingService(dispatch_store=store)
     controller.bind_managed_feedback(feedback)
     assert not await controller.adjust_worker_capacity_if_due(now_utc=now)

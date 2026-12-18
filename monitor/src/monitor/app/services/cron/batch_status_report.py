@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from aiomysql import DictCursor
 
 from . import managed_board_sql as sql
-from .managed_board_occupancy import _LEGACY, _MANAGED
+from .managed_board_occupancy import _MANAGED
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 HISTORY_META = "IF(JSON_VALID(h.meta),h.meta,'{}')"
@@ -187,11 +187,11 @@ async def model_pools(reader, source):
             capacity_at=sql.time_text(row["created_at"], local=True),
         )
     rows = await reader.fetch_all(
-        f"WITH occupants AS ({_MANAGED} AND r.temp_queue_generation IS NULL UNION ALL {_LEGACY}) "
+        f"WITH occupants AS ({_MANAGED} AND r.temp_queue_generation IS NULL) "
         "SELECT provider_id,model_id,COUNT(*) AS occupied FROM occupants "
         "GROUP BY provider_id COLLATE utf8mb4_bin,model_id COLLATE utf8mb4_bin,"
         "provider_id,model_id",
-        (source,) * 4,
+        (source,) * 2,
     )
     for row in rows:
         pool = pools.setdefault(

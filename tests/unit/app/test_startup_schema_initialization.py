@@ -12,8 +12,6 @@ from swe.app import _app as app_module
 from swe.app.approvals.store import ApprovalAuditStore
 from swe.app.chat_sharing import router as chat_sharing_router
 from swe.app.chat_sharing.store import ChatShareStore
-from swe.app.crons.broadcast_children_store import CronBroadcastChildrenStore
-from swe.app.crons.broadcast_task_store import CronBroadcastTaskStore
 from swe.app.goals import registry as goal_registry
 from swe.app.goals import router as goal_router
 from swe.app.goals.store import MySqlGoalStore
@@ -30,14 +28,10 @@ async def test_startup_wires_database_stores_without_schema_initialization(
         AsyncMock(),
         AsyncMock(),
         AsyncMock(),
-        AsyncMock(),
-        AsyncMock(),
     ]
     store_classes = [
         ApprovalAuditStore,
         SkillScanHistoryStore,
-        CronBroadcastChildrenStore,
-        CronBroadcastTaskStore,
         SkillReadinessStore,
     ]
     for store_class, initializer in zip(store_classes, initializers):
@@ -48,8 +42,6 @@ async def test_startup_wires_database_stores_without_schema_initialization(
 
     await app_module._initialize_approval_audit_store(app, db)
     await app_module._initialize_skill_scan_history(app, db)
-    await app_module._initialize_cron_broadcast_children_store(app, db)
-    await app_module._initialize_cron_broadcast_task_store(app, db)
     await app_module._initialize_skill_readiness(
         app,
         db,
@@ -153,7 +145,7 @@ def test_legacy_wealth_routes_are_retired_without_removing_shared_routes():
     paths = app_module.app.openapi()["paths"]
 
     assert not any(path.startswith("/api/wealth/") for path in paths)
-    assert "/api/cron/jobs" in paths
+    assert "/api/cron/jobs" not in paths
     assert "/api/cron/workflow-bindings/{skill_id}" in paths
     assert "/api/user-info/positions/by-branch" in paths
     assert "/api/user-info/branches/by-branch" in paths

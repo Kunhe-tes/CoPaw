@@ -14,8 +14,6 @@ import styles from "../index.module.less";
 import Chat from "../../pages/Chat";
 import ChannelsPage from "../../pages/Control/Channels";
 import SessionsPage from "../../pages/Control/Sessions";
-import CronJobsPage from "../../pages/Control/CronJobs";
-import ChannelCronMigration from "../../pages/Control/ChannelCronMigration";
 import SchedulerCronJobsPage from "../../pages/Control/SchedulerCronJobs";
 import TaskDependenciesPage from "../../pages/Control/TaskDependencies";
 import FeaturedCasesPage from "../../pages/Control/FeaturedCases";
@@ -67,8 +65,6 @@ const pathToKey: Record<string, string> = {
   "/chat": "chat",
   "/channels": "channels",
   "/sessions": "sessions",
-  "/cron-jobs": "cron-jobs",
-  "/channel-cron-migration": "channel-cron-migration",
   "/scheduler-cron-jobs": "scheduler-cron-jobs",
   "/greeting-management": "greeting-management",
   "/featured-cases-management": "featured-cases-management",
@@ -100,7 +96,6 @@ const pathToKey: Record<string, string> = {
   "/analytics/cron-job-overview": "analytics-cron-job-overview",
   "/analytics/continuous-governance": "analytics-continuous-governance",
   "/monitor/tasks": "monitor-task-center",
-  "/monitor/cron-batch-dispatch": "monitor-cron-batch-dispatch",
   "/monitor/cron-batch-dispatch-new": "monitor-cron-batch-dispatch-new",
   "/monitor/cron-task-tracking": "monitor-cron-task-tracking",
   "/instance/overview": "instance-overview",
@@ -185,11 +180,6 @@ export default function MainLayout() {
               />
               <Route path="/channels" element={<ChannelsPage />} />
               <Route path="/sessions" element={<SessionsPage />} />
-              <Route path="/cron-jobs" element={<CronJobsPage />} />
-              <Route
-                path="/channel-cron-migration"
-                element={<ChannelCronMigration />}
-              />
               <Route
                 path="/scheduler-cron-jobs"
                 element={<SchedulerCronJobsPage />}

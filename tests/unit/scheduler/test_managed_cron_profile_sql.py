@@ -4,7 +4,6 @@
 from pathlib import Path
 
 from scheduler.app.services.cron.managed.schema import REQUIRED_COLUMNS
-from swe.app.crons.migration_repository import DEFINITION_FIELDS
 
 ROOT = Path(__file__).resolve().parents[3]
 FIELDS = {"tenant_name", "bbk_id", "skill_ids", "workflow_binding_id"}
@@ -12,7 +11,6 @@ FIELDS = {"tenant_name", "bbk_id", "skill_ids", "workflow_binding_id"}
 
 def test_profile_columns_are_required_by_both_writers_and_manual_ddl():
     assert FIELDS <= set(REQUIRED_COLUMNS["swe_cron_jobs_v2"].split())
-    assert FIELDS <= DEFINITION_FIELDS
     text = (ROOT / "docs/deployment/cron_phase2_manual_create.sql").read_text(
         encoding="utf-8",
     )

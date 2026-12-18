@@ -15,7 +15,7 @@ it.each([
   { id: "a", status: "wat" },
 ])("rejects malformed result %s", async (item) => {
   vi.mocked(request).mockResolvedValue({ items: [item] });
-  await expect(loadRuntimeStatuses("legacy", context, ["a"])).rejects.toThrow();
+  await expect(loadRuntimeStatuses("scheduler", context, ["a"])).rejects.toThrow();
 });
 it("aborting after first response prevents next batch", async () => {
   const controller = new AbortController();
@@ -25,7 +25,7 @@ it("aborting after first response prevents next batch", async () => {
   });
   await expect(
     loadRuntimeStatuses(
-      "legacy",
+      "scheduler",
       context,
       Array.from({ length: 201 }, (_, i) => String(i)),
       controller.signal,
@@ -46,7 +46,7 @@ it.each([1, 199, 200, 201, 401])(
     );
     expect(
       await loadRuntimeStatuses(
-        "legacy",
+        "scheduler",
         context,
         Array.from({ length: count }, (_, i) => String(i)),
       ),
@@ -67,7 +67,7 @@ it("second batch failure discards the whole source", async () => {
     .mockRejectedValueOnce(new Error("offline"));
   await expect(
     loadRuntimeStatuses(
-      "legacy",
+      "scheduler",
       context,
       Array.from({ length: 201 }, (_, i) => String(i)),
     ),
@@ -79,6 +79,11 @@ function runtimeItem(preview: string) {
     id: "a",
     status: "ok",
     enabled: true,
+    definition_version: 1,
+    management_version: 1,
+    state_version: 1,
+    management_status: "ready",
+    dispatch_state: "ordinary",
     state: {
       last_status: "success",
       last_run_at: null,
@@ -106,7 +111,7 @@ function runtimeItem(preview: string) {
 it("accepts the backend Unicode character limit for a complete runtime item", async () => {
   const item = runtimeItem("😀".repeat(256));
   vi.mocked(request).mockResolvedValue({ items: [item] });
-  await expect(loadRuntimeStatuses("legacy", context, ["a"])).resolves.toEqual([
+  await expect(loadRuntimeStatuses("scheduler", context, ["a"])).resolves.toEqual([
     item,
   ]);
 });
@@ -114,7 +119,7 @@ it("rejects previews beyond the Unicode character limit", async () => {
   vi.mocked(request).mockResolvedValue({
     items: [runtimeItem("😀".repeat(257))],
   });
-  await expect(loadRuntimeStatuses("legacy", context, ["a"])).rejects.toThrow(
+  await expect(loadRuntimeStatuses("scheduler", context, ["a"])).rejects.toThrow(
     "invalid_task_runtime_item",
   );
 });

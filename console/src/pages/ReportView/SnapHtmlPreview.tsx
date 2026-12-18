@@ -27,7 +27,7 @@ import {
   unregisterReportRequestHandler,
 } from "@/utils/iframeMessage";
 import { useReportViewData } from "./hooks/useReportViewData";
-import { cronJobApi } from "@/api/modules/cronjob";
+import { useCronReportRead } from "@/components/agentscope-chat/FilePreviewModal/useCronReportRead";
 import {
   dynamicRenderApi,
   type ClawFilePlanItem,
@@ -452,13 +452,26 @@ function ReportViewPage(_props: SnapHtmlPreviewProps) {
   }, []);
 
 
+  const [loadedReport, setLoadedReport] = useState<string | null>(null);
+  const reportKey = JSON.stringify([
+    effectiveTemplateId,
+    effectiveResultId,
+    rawRecordData?.CRON_JOB_ID,
+    rawRecordData?.TRACE_ID,
+  ]);
+  useCronReportRead({
+    open: Boolean(renderedHtmlContent) && loadedReport === reportKey,
+    taskId: rawRecordData?.CRON_JOB_ID as string | undefined,
+    contentKey: reportKey,
+    knownTaskId: trackingContext.cronTaskId,
+    knownOrigin: trackingContext.cronTaskOrigin,
+  });
+
   const handleIframeLoad = useCallback(() => {
     reattachTrackersRef.current?.();
 
 
-    if (rawRecordData?.CRON_JOB_ID) {
-      cronJobApi.markTaskRead(rawRecordData.CRON_JOB_ID, true).catch(() => { });
-    }
+    setLoadedReport(reportKey);
 
 
     // 通知父页面：renderedHtmlContent 已在 iframe 中加载完成。
@@ -479,7 +492,7 @@ function ReportViewPage(_props: SnapHtmlPreviewProps) {
       }
     }
   }, [
-    rawRecordData,
+    reportKey,
     renderedHtmlContent,
     effectiveResultId,
     effectiveTemplateId,

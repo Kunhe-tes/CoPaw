@@ -90,45 +90,6 @@ def test_manual_create_preserves_identity_idempotency_and_monotonic_order():
     assert not re.search(r"DATETIME(?!\(6\))", SQL.read_text(encoding="utf-8"))
 
 
-def test_manual_material_preserves_phase_one_fields_and_covers_all_dependencies():
-    from swe.app.crons.migration_repository import (
-        DEFINITION_FIELDS,
-        STATE_FIELDS,
-    )
-
-    definitions = _definitions()
-    extra_definition = {
-        "imported_at",
-        "source_observed_at",
-        "migration_batch_id",
-    }
-    extra_state = {"state_observed_at", "runtime_updated_at"}
-    for table, fields in (
-        ("swe_cron_jobs_v2", DEFINITION_FIELDS | extra_definition),
-        ("swe_cron_job_states", STATE_FIELDS | extra_state),
-    ):
-        for column in fields:
-            assert re.search(rf"^\s+{column}\s+", definitions[table], re.M), (
-                table,
-                column,
-            )
-    audit = (ROOT / "docs/deployment/cron_phase2_schema_audit.sql").read_text(
-        encoding="utf-8",
-    )
-    for table, fields in REQUIRED_COLUMNS.items():
-        for column in fields.split():
-            assert (
-                f"SELECT '{table}' AS table_name, '{column}' AS column_name"
-                in audit
-            )
-    statements = re.sub(r"--[^\n]*", "", audit)
-    assert not re.search(
-        r"\b(?:INSERT|UPDATE|DELETE|ALTER|DROP|CREATE|TRUNCATE)\b",
-        statements,
-        re.I,
-    )
-
-
 @pytest.mark.parametrize(
     "table,fields",
     [

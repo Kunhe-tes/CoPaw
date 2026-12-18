@@ -41,7 +41,6 @@ import sessionApi from "./sessionApi";
 import { createLocalSessionId } from "./sessionApi/localSessionId";
 import defaultConfig, { getDefaultConfig } from "./OptionsPanel/defaultConfig";
 import { chatApi } from "../../api/modules/chat";
-import { cronJobApi } from "../../api/modules/cronjob";
 import { schedulerCronApi } from "@/api/modules/schedulerCron";
 import {
   isSchedulerTask,
@@ -145,11 +144,10 @@ import {
   hasTaskRunRecord,
   uniqueTaskForId,
 } from "./taskJobs";
-import { DEFAULT_FORM_VALUES } from "../Control/CronJobs/components";
+import { DEFAULT_FORM_VALUES } from "../Control/CronJobs/components/constants";
 import { buildCronJobFormValues } from "../Control/CronJobs/helpers";
 import {
   extractTaskContentText,
-  submitCronTaskEdit,
   prepareCronTaskEditValues,
   type CronTaskEditFormValues,
 } from "./taskEditSubmit";
@@ -712,7 +710,6 @@ export default function ChatPage() {
   const [showModelPrompt, setShowModelPrompt] = useState(false);
   const {
     jobs,
-    setJobs,
     refreshJobs,
     beginTaskMutation,
     presence,
@@ -774,6 +771,7 @@ export default function ChatPage() {
         sameTask(job, task),
       );
       if (
+        !isSchedulerTask(task) ||
         !isCurrentTaskView(task) ||
         !current ||
         taskOrigin(current)?.unavailable
@@ -2057,148 +2055,26 @@ export default function ChatPage() {
 
   const handleTaskResume = useCallback(
     async (task: CronJobSpecOutput) => {
-      if (!canWriteTask(task)) return;
-      if (isSchedulerTask(task)) {
-        await performManagedTask(task, "resume");
-        return;
-      }
-      const finish = beginTaskMutation("legacy");
-      setJobs((prev) =>
-        prev.map((job) =>
-          sameTask(job, task)
-            ? {
-                ...job,
-                enabled: true,
-                task: job.task
-                  ? {
-                      ...job.task,
-                      is_paused: false,
-                      pause_reason: null,
-                      auto_paused_at: null,
-                      unread_execution_count: 0,
-                    }
-                  : job.task,
-              }
-            : job,
-        ),
-      );
-
-      try {
-        await cronJobApi.resumeCronJob(task.id);
-        if (!isCurrentTaskView(task)) return;
-        message.success("任务已恢复");
-      } catch {
-        if (!isCurrentTaskView(task)) return;
-        message.error("恢复失败");
-      } finally {
-        await finish();
-      }
+      if (!isSchedulerTask(task) || !canWriteTask(task)) return;
+      await performManagedTask(task, "resume");
     },
-    [
-      message,
-      beginTaskMutation,
-      performManagedTask,
-      setJobs,
-      isCurrentTaskView,
-        canWriteTask,
-    ],
+    [canWriteTask, performManagedTask],
   );
 
   const handleTaskPause = useCallback(
     async (task: CronJobSpecOutput) => {
-      if (!canWriteTask(task)) return;
-      if (isSchedulerTask(task)) {
-        await performManagedTask(task, "pause");
-        return;
-      }
-      const finish = beginTaskMutation("legacy");
-      setJobs((prev) =>
-        prev.map((job) =>
-          sameTask(job, task)
-            ? {
-                ...job,
-                enabled: false,
-                task: job.task
-                  ? {
-                      ...job.task,
-                      is_paused: true,
-                      pause_reason: "manual",
-                    }
-                  : job.task,
-              }
-            : job,
-        ),
-      );
-
-      try {
-        await cronJobApi.pauseCronJob(task.id);
-        if (!isCurrentTaskView(task)) return;
-        message.success("任务已停止");
-      } catch {
-        if (!isCurrentTaskView(task)) return;
-        message.error("停止失败");
-      } finally {
-        await finish();
-      }
+      if (!isSchedulerTask(task) || !canWriteTask(task)) return;
+      await performManagedTask(task, "pause");
     },
-    [
-      message,
-      beginTaskMutation,
-      performManagedTask,
-      setJobs,
-      isCurrentTaskView,
-        canWriteTask,
-    ],
+    [canWriteTask, performManagedTask],
   );
 
   const handleTaskRun = useCallback(
     async (task: CronJobSpecOutput) => {
-      if (!canWriteTask(task)) return;
-      if (isSchedulerTask(task)) {
-        await performManagedTask(task, "run");
-        return;
-      }
-      const finish = beginTaskMutation("legacy");
-      setJobs((prev) =>
-        prev.map((job) =>
-          sameTask(job, task)
-            ? {
-                ...job,
-                state: {
-                  ...job.state,
-                  last_status: "running",
-                  last_error: null,
-                },
-                task: job.task
-                  ? {
-                      ...job.task,
-                      is_running: true,
-                    }
-                  : job.task,
-              }
-            : job,
-        ),
-      );
-
-      try {
-        await cronJobApi.runCronJob(task.id);
-        if (!isCurrentTaskView(task)) return;
-        message.success("任务已开始执行");
-      } catch {
-        if (!isCurrentTaskView(task)) return;
-        message.error("执行失败");
-      } finally {
-        await finish();
-      }
+      if (!isSchedulerTask(task) || !canWriteTask(task)) return;
+      await performManagedTask(task, "run");
     },
-    [
-      message,
-      beginTaskMutation,
-      performManagedTask,
-      setJobs,
-      isCurrentTaskView,
-        canWriteTask,
-    ],
+    [canWriteTask, performManagedTask],
   );
 
   const handleTaskDelete = useCallback(
@@ -2212,44 +2088,18 @@ export default function ChatPage() {
         cancelText: "取消",
         cancelButtonProps: { type: "text" },
         onOk: async () => {
-          if (!canWriteTask(task)) return;
-          if (isSchedulerTask(task)) {
-            const result = await performManagedTask(task, "delete");
-            if (
-              result?.operation?.logical_delete_applied &&
-              isCurrentTaskView(task) &&
-              task.task?.chat_id === chatIdRef.current
-            )
-              navigate("/chat", { replace: true });
-            return;
-          }
-          const finish = beginTaskMutation("legacy");
-          setJobs((prev) => prev.filter((job) => !sameTask(job, task)));
-          if (task.task?.chat_id && task.task.chat_id === chatIdRef.current) {
+          if (!isSchedulerTask(task) || !canWriteTask(task)) return;
+          const result = await performManagedTask(task, "delete");
+          if (
+            result?.operation?.logical_delete_applied &&
+            isCurrentTaskView(task) &&
+            task.task?.chat_id === chatIdRef.current
+          )
             navigate("/chat", { replace: true });
-          }
-          try {
-            await cronJobApi.deleteCronJob(task.id);
-            if (!isCurrentTaskView(task)) return;
-            message.success("任务已删除");
-          } catch {
-            if (!isCurrentTaskView(task)) return;
-            message.error("删除失败");
-          } finally {
-            await finish();
-          }
         },
       });
     },
-    [
-      message,
-      navigate,
-      beginTaskMutation,
-      performManagedTask,
-      setJobs,
-      isCurrentTaskView,
-      canWriteTask,
-    ],
+    [navigate, performManagedTask, isCurrentTaskView, canWriteTask],
   );
 
   const handleTaskEdit = useCallback(
@@ -2301,38 +2151,18 @@ export default function ChatPage() {
 
   const handleTaskEditSubmit = useCallback(
     async (values: CronTaskEditFormValues) => {
-      if (!editingTask) return;
-      if (!canWriteTask(editingTask)) return;
-
-      const finish = isSchedulerTask(editingTask)
-        ? null
-        : beginTaskMutation("legacy");
+      if (!editingTask || !isSchedulerTask(editingTask) || !canWriteTask(editingTask))
+        return;
       setTaskEditSaving(true);
       try {
-        if (isSchedulerTask(editingTask)) {
-          const payload = buildCronJobSubmitPayload(
-            prepareCronTaskEditValues(values),
-          );
-          const operation = await updateManagedTask(
-            editingTask,
-            editingTask,
-            payload,
-          );
-          if (operation && isCurrentTaskView(editingTask)) {
-            setEditingTask(null);
-            taskEditForm.resetFields();
-          }
-          return;
-        }
-        await submitCronTaskEdit(
-          editingTask,
-          values,
-          cronJobApi.replaceCronJob,
+        const payload = buildCronJobSubmitPayload(
+          prepareCronTaskEditValues(values),
         );
-        if (!isCurrentTaskView(editingTask)) return;
-        message.success("任务已更新");
-        setEditingTask(null);
-        taskEditForm.resetFields();
+        const operation = await updateManagedTask(editingTask, editingTask, payload);
+        if (operation && isCurrentTaskView(editingTask)) {
+          setEditingTask(null);
+          taskEditForm.resetFields();
+        }
       } catch (error) {
         if (!isCurrentTaskView(editingTask)) return;
         console.error("Failed to update cron task from chat sidebar:", error);
@@ -2340,14 +2170,12 @@ export default function ChatPage() {
           error instanceof SyntaxError ? "任务配置格式不正确" : "保存失败",
         );
       } finally {
-        await finish?.();
         if (isCurrentTaskView(editingTask)) setTaskEditSaving(false);
       }
     },
     [
       editingTask,
       message,
-      beginTaskMutation,
       taskEditForm,
       updateManagedTask,
       isCurrentTaskView,

@@ -370,78 +370,6 @@ async def test_mysql_broadcast_mode_callback_and_queue_survive_mode_change(
     }, "模式切换不取消已经入队的批工作"
 
 
-@pytest.mark.asyncio
-async def test_mysql_legacy_snapshot_coexists_without_scheduler_takeover(
-    mysql_pair,
-):
-    from datetime import datetime, timezone
-    from scheduler.app.services.cron.managed.contracts import QueryOptions
-    from scheduler.app.services.cron.managed.management import (
-        ManagementService,
-    )
-    from scheduler.app.services.cron.managed.repository import (
-        ManagedCronRepository,
-    )
-    from swe.app.crons.migration_models import SnapshotCandidate
-    from swe.app.crons.migration_repository import (
-        DEFINITION_FIELDS,
-        MigrationRepository,
-    )
-
-    db, caller = mysql_pair.scheduler, mysql_pair.caller
-    created = await ManagementService(
-        db,
-        ResourceClient(),
-        PlatformClient(),
-    ).create(caller, create_payload())
-    row = await db.fetch_one(
-        "SELECT * FROM swe_cron_jobs_v2 WHERE tenant_id=%s AND source_id=%s AND agent_id=%s AND job_id=%s",
-        caller.job_key(created["job_id"]),
-    )
-    definition = {name: row[name] for name in DEFINITION_FIELDS}
-    spec = json.loads(definition["spec_json"])
-    spec["id"] = "legacy-snapshot"
-    definition.update(
-        job_id=spec["id"],
-        spec_json=spec,
-        management_owner="legacy",
-        source_definition_version=1,
-    )
-    snapshot = SnapshotCandidate(
-        definition=definition,
-        state_patch={
-            "last_status": "success",
-            "unread_execution_count": 2,
-            "state_source": "memory_snapshot",
-        },
-        observed_at=datetime.now(timezone.utc).replace(tzinfo=None),
-        source_key="isolated-test/workspaces/default/jobs.json",
-        fingerprint="a" * 64,
-        file_version=1,
-        memory_available=True,
-    )
-    importer = MigrationRepository(mysql_pair.swe)
-    await importer.check_schema()
-    assert (await importer.import_snapshot(snapshot)).status == "inserted"
-    assert (await importer.import_snapshot(snapshot)).status == "unchanged"
-    page = await ManagedCronRepository(db).page(caller, QueryOptions())
-    assert [item["id"] for item in page["items"]] == [created["job_id"]]
-    old = await db.fetch_one(
-        "SELECT management_owner FROM swe_cron_jobs_v2 WHERE tenant_id=%s AND source_id=%s AND job_id='legacy-snapshot'",
-        (caller.tenant_id, SOURCE),
-    )
-    assert old["management_owner"] == "legacy"
-    conflict = SnapshotCandidate(
-        **{
-            **snapshot.__dict__,
-            "definition": {**definition, "job_id": created["job_id"]},
-        },
-    )
-    outcome = await importer.import_snapshot(conflict)
-    assert outcome.status == "conflict"
-    assert outcome.reason == "scheduler_owned"
-
-
 async def _capacity_runs(db, caller, provider):
     """固定两个不同任务的模型池，避免同任务并发限制掩盖池内竞争。"""
     from datetime import datetime, timezone
@@ -755,18 +683,7 @@ async def test_mysql_parent_ratio_serializes_current_and_historical_batch_claims
         (*scope, owner, beijing + timedelta(minutes=5)),
     )
 
-    async def legacy_slots():
-        async with transaction(db) as tx:
-            return await capacity_claim.legacy_available_capacity(
-                TransactionCursor(tx),
-                scope,
-                owner,
-                beijing,
-                policy,
-            )
-
     try:
-        assert await legacy_slots() == 8
         entered, changed = asyncio.Event(), asyncio.Event()
         original_lock = gate.lock
 
@@ -795,13 +712,11 @@ async def test_mysql_parent_ratio_serializes_current_and_historical_batch_claims
             sum(isinstance(claim, BatchWorkerQuotaReached) for claim in claims)
             == 1
         )
-        assert await legacy_slots() == 9
         await db.execute(
             "UPDATE swe_cron_job_states SET dispatch_state='ordinary' "
             "WHERE tenant_id=%s AND source_id=%s AND agent_id=%s AND job_id=%s",
             key,
         )
-        assert await legacy_slots() == 9
         assert (await gate.quota_slots(db, permit))[key] == 0
         winner = next(claim for claim in claims if isinstance(claim, dict))
         await _assert_ratio_redelivery(
@@ -812,7 +727,6 @@ async def test_mysql_parent_ratio_serializes_current_and_historical_batch_claims
             key,
             now,
         )
-        assert await legacy_slots() == 9
     finally:
         await db.execute(
             "DELETE FROM swe_cron_dispatch_scope_leases WHERE source_id=%s AND provider_id=%s AND model_id=%s AND lock_owner=%s",

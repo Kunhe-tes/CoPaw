@@ -38,6 +38,7 @@ class ClaimNotificationsRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100)
     stale_lock_seconds: int = Field(default=600, ge=60, le=3600)
     source_ids: list[str] = Field(default_factory=list)
+    managed_only: bool = False
 
 
 class MarkNotificationSentRequest(BaseModel):
@@ -181,6 +182,7 @@ async def claim_notifications(
             limit=request.limit,
             stale_lock_seconds=request.stale_lock_seconds,
             source_ids=request.source_ids,
+            managed_only=request.managed_only,
         )
     except Exception as e:
         logger.error("Failed to claim cron notifications: %s", e)
@@ -201,7 +203,11 @@ async def mark_notification_sent(
         )
         return {"marked": True}
     except Exception as e:
-        logger.error("Failed to mark notification sent: id=%s %s", execution_id, e)
+        logger.error(
+            "Failed to mark notification sent: id=%s %s",
+            execution_id,
+            e,
+        )
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -220,5 +226,9 @@ async def mark_notification_failed(
         )
         return {"marked": True}
     except Exception as e:
-        logger.error("Failed to mark notification failed: id=%s %s", execution_id, e)
+        logger.error(
+            "Failed to mark notification failed: id=%s %s",
+            execution_id,
+            e,
+        )
         raise HTTPException(status_code=500, detail=str(e))

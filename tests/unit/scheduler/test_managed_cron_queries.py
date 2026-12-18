@@ -886,12 +886,12 @@ async def test_children_return_actual_persisted_offset(client, database):
 
 
 @pytest.mark.asyncio
-async def test_registered_app_keeps_legacy_paths_and_adds_read_only_routes():
+async def test_registered_app_retires_legacy_paths_and_preserves_managed_routes():
     from scheduler.app._app import app
 
     paths = app.openapi()["paths"]
-    assert "post" in paths["/api/scheduler/cron/callback"]
-    assert "post" in paths["/api/scheduler/cron/execution"]
+    assert "/api/scheduler/cron/callback" not in paths
+    assert "/api/scheduler/cron/execution" not in paths
     assert "get" in paths[PATH]
     assert "get" in paths[f"{PATH}/{{job_id}}/broadcast/children"]
     assert "post" in paths[PATH]

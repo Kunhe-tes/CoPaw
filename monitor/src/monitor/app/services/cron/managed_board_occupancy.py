@@ -55,42 +55,10 @@ _MANAGED = f"""
       ))
       AND {sql.ACTIVE}
 """
-_LEGACY = """
-    SELECT CONCAT('legacy:',i.id) AS id, 'legacy' AS origin,
-           COALESCE(NULLIF(i.provider_id,''),'default') AS provider_id,
-           COALESCE(NULLIF(i.model_id,''),'default') AS model_id,
-           i.tenant_id, i.job_id,e.trace_id,e.id AS history_execution_id,
-           CAST(e.id AS CHAR) AS subtask_attempt_id,j.tenant_name,
-           COALESCE(NULLIF(e.job_name,''),NULLIF(j.name,'')) AS job_name,
-           e.actual_time AS started_at,
-           CASE WHEN e.status='success' AND COALESCE(e.async_status,'') NOT IN ('success','error')
-                    THEN 'waiting_subtasks'
-                WHEN e.id IS NOT NULL THEN 'running'
-                WHEN i.status='claimed' THEN 'dispatching'
-                ELSE 'accepted' END AS status,
-           'legacy_batch' AS execution_type
-    FROM swe_cron_dispatch_intents i
-    LEFT JOIN swe_cron_jobs j
-      ON i.job_id=j.id AND i.tenant_id=j.tenant_id AND i.source_id=j.source_id
-      AND i.job_id COLLATE utf8mb4_bin=j.id
-      AND i.tenant_id COLLATE utf8mb4_bin=j.tenant_id
-      AND i.source_id COLLATE utf8mb4_bin=j.source_id
-    LEFT JOIN swe_cron_executions e ON e.id=(
-        SELECT MAX(h.id) FROM swe_cron_executions h
-        WHERE h.dispatch_intent_id=i.id AND h.dispatch_batch_id=i.batch_id
-          AND h.dispatch_attempt=i.attempt_count AND h.job_id=i.job_id
-          AND h.tenant_id=i.tenant_id
-          AND h.dispatch_batch_id COLLATE utf8mb4_bin=i.batch_id
-          AND h.job_id COLLATE utf8mb4_bin=i.job_id
-          AND h.tenant_id COLLATE utf8mb4_bin=i.tenant_id
-    )
-    WHERE i.source_id=%s AND i.source_id COLLATE utf8mb4_bin=%s
-      AND i.status IN ('claimed','acknowledged','dispatched')
-"""
 
 
 async def worker_occupants(db, source, filters: BoardOccupancyQuery):
-    conditions, params = [], [source] * 4
+    conditions, params = [], [source] * 2
     for column in ("provider_id", "model_id"):
         value = getattr(filters, column)
         if value is not None:
@@ -99,7 +67,7 @@ async def worker_occupants(db, source, filters: BoardOccupancyQuery):
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     sampled_at = datetime.now(timezone.utc)
     rows = await db.fetch_all(
-        f"WITH occupants AS ({_MANAGED} UNION ALL {_LEGACY}), "
+        f"WITH occupants AS ({_MANAGED}), "
         f"filtered AS (SELECT * FROM occupants{where}), "
         f"paged AS (SELECT * FROM filtered ORDER BY {_ORDER} LIMIT %s OFFSET %s) "
         "SELECT p.*, totals.total "
@@ -118,10 +86,7 @@ async def worker_occupants(db, source, filters: BoardOccupancyQuery):
                 for key, value in row.items()
                 if key not in {"total", "trace_id", "history_execution_id"}
             },
-            "started_at": sql.time_text(
-                row["started_at"],
-                local=row["origin"] == "legacy",
-            ),
+            "started_at": sql.time_text(row["started_at"]),
         }
         for row in rows
         if row["id"] is not None
@@ -136,10 +101,15 @@ async def worker_occupants(db, source, filters: BoardOccupancyQuery):
 
 
 async def occupant_subtask_run(
-    db, source, occupant_id, attempt_id, *, detail=False
+    db,
+    source,
+    occupant_id,
+    attempt_id,
+    *,
+    detail=False,
 ):
     kind, _, _ = occupant_id.partition(":")
-    query = {"managed": _MANAGED, "legacy": _LEGACY}.get(kind)
+    query = _MANAGED if kind == "managed" else None
     if query is None:
         raise LookupError("cron_worker_occupant_not_found")
     row = await db.fetch_one(

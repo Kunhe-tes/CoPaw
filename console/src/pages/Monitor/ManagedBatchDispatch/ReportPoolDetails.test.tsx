@@ -15,6 +15,7 @@ const api = vi.hoisted(() => ({
   reportPoolReports: vi.fn(),
   reportPoolSkillReports: vi.fn(),
   reportPoolReportHistory: vi.fn(),
+  reportPoolPauseStatus: vi.fn(),
   retryReportPool: vi.fn(),
   rerunReportPool: vi.fn(),
   skipReportPoolTask: vi.fn(),
@@ -77,6 +78,11 @@ beforeEach(() => {
   api.reportPoolReports.mockResolvedValue(reportsResponse());
   api.reportPoolSkillReports.mockResolvedValue(reportsResponse());
   api.reportPoolReportHistory.mockResolvedValue({ items: [] });
+  api.reportPoolPauseStatus.mockResolvedValue({
+    all_paused: false,
+    skill_paused: false,
+    paused: false,
+  });
   api.retryReportPool.mockResolvedValue({ queued: 1, skipped: 0, reasons: {} });
   api.rerunReportPool.mockResolvedValue({ queued: 1, skipped: 0, reasons: {} });
   api.skipReportPoolTask.mockResolvedValue({ skipped: 1, reasons: {} });

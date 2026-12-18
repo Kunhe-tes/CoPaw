@@ -69,33 +69,19 @@ export function useChatTaskSources(chatId?: string) {
       chatTaskSourceStore.beginMutation(owner, scopeKey, epoch),
     [scopeKey, epoch],
   );
-  const jobs = useMemo(
-    () =>
-      current
-        ? [snapshot.legacy, snapshot.scheduler].flatMap(
-            (state) => state.optimistic ?? state.items,
-          )
-        : [],
-    [current, snapshot.legacy, snapshot.scheduler],
-  );
+  const jobs = current ? snapshot.scheduler.optimistic ?? snapshot.scheduler.items : [];
   const presence = useMemo(
     () => ({
-      legacy: current ? snapshot.legacy.membership : null,
+      legacy: null,
       scheduler: current ? snapshot.scheduler.membership : null,
     }),
-    [current, snapshot.legacy.membership, snapshot.scheduler.membership],
+    [current, snapshot.scheduler.membership],
   );
-  const error = current
-    ? [snapshot.legacy.error, snapshot.scheduler.error]
-        .filter(Boolean)
-        .join("；") || null
-    : null;
+  const error = current ? snapshot.scheduler.error : null;
   const loaded =
     current &&
-    [snapshot.legacy, snapshot.scheduler].every(
-      (state) =>
-        !state.loading && (state.membership !== null || state.error !== null),
-    );
+    !snapshot.scheduler.loading &&
+    (snapshot.scheduler.membership !== null || snapshot.scheduler.error !== null);
   return {
     jobs,
     error,

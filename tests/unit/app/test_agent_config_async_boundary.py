@@ -66,7 +66,6 @@ async def test_concurrent_agent_config_updates_preserve_both_fields(
     workspace = SimpleNamespace(
         agent_id=agent_id,
         tenant_id=tenant_id,
-        cron_manager=None,
     )
     monkeypatch.setattr("swe.config.utils.WORKING_DIR", tmp_path)
     monkeypatch.setattr("swe.config.config.WORKING_DIR", tmp_path)

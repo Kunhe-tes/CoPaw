@@ -18,9 +18,6 @@ from scheduler.app.services.cron.managed.model_resolution import (
     resolve_agent_model,
 )
 from scheduler.app.services.cron.managed.swe_client import ManagedSweClient
-from scheduler.app.services.cron.scheduling_service import (
-    SweCronCallbackClient,
-)
 from scheduler.app.services.cron.swe_routing import (
     swe_base_for_source,
     validate_swe_source_routes,
@@ -190,8 +187,6 @@ async def test_source_routing_across_swe_clients(
         management = ManagedSweClient(gateway, http=http)
         await management.prepare(operation, caller)
         await management.cleanup(operation, caller)
-        await management.migration_snapshot(caller, "job")
-        await management.migration_stop_legacy(operation, caller)
         execution = ManagedSweExecutionClient(gateway, http=http)
         await execution.execute(run, caller)
         await execution.recover(run, caller)
@@ -218,36 +213,15 @@ async def test_source_routing_across_swe_clients(
             {"source_id": source, "business_date": "2026-11-24"},
         )
         await worker.deliver({"source_id": source})
-        callback = SweCronCallbackClient(base_url=gateway)
-        for recorded_domain in ("https://legacy.example/", ""):
-            await callback.dispatch_job(
-                tenant_id="tenant",
-                source_id=source,
-                agent_id="default",
-                job_id="job",
-                dispatch_intent_id=1,
-                dispatch_batch_id="batch",
-                dispatch_attempt=1,
-                swe_server_domain=recorded_domain,
-            )
         await SystemSweClient(internal, http=http).get_batch_retry_overrides()
 
     expected_hosts = (
-        [expected_api_host or "gateway.example"] * 11
+        [expected_api_host or "gateway.example"] * 9
         + [expected_internal_host or "internal.example"] * 2
-        + [
-            "legacy.example",
-            expected_api_host or "gateway.example",
-            "internal.example",
-        ]
+        + ["internal.example"]
     )
     assert [req.url.host for req in requests] == expected_hosts
     assert all(
         req.url.path.startswith("/api/internal/cron/") for req in requests
     )
-    assert requests[8].headers["X-Source-Id"] == source
-    for legacy in requests[-3:-1]:
-        assert legacy.url.path.endswith("/callback")
-        assert json.loads(legacy.content)["source_id"] == source
-        assert "X-Source-Id" not in legacy.headers
-        assert "X-Tenant-Id" not in legacy.headers
+    assert requests[6].headers["X-Source-Id"] == source

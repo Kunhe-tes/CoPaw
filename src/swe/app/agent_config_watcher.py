@@ -30,21 +30,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_POLL_INTERVAL = 10.0
 
 
-def _heartbeat_hash(hb: Optional[HeartbeatConfig]) -> int:
-    """Hash of heartbeat config for change detection."""
-    if hb is None:
-        return hash("None")
-    return hash(str(hb.model_dump(mode="json")))
-
-
-def _memory_job_hash(memory_summary: Optional[Any]) -> int:
-    """Hash of memory job config for change detection."""
-    if memory_summary is None:
-        return hash("None")
-    cron_expr = getattr(memory_summary, "dream_cron", "")
-    return hash(str(cron_expr))
-
-
 class AgentConfigWatcher:
     """Poll agent.json mtime and reload changed configs automatically.
 
@@ -57,7 +42,6 @@ class AgentConfigWatcher:
         agent_id: str,
         workspace_dir: Path,
         channel_manager: Any,
-        cron_manager: Any = None,
         tenant_id: str | None = None,
         poll_interval: float = DEFAULT_POLL_INTERVAL,
     ):
@@ -67,7 +51,6 @@ class AgentConfigWatcher:
             agent_id: Agent ID to monitor
             workspace_dir: Path to agent's workspace directory
             channel_manager: ChannelManager instance for this agent
-            cron_manager: CronManager instance for this agent (optional)
             tenant_id: Optional tenant ID owning this workspace
             poll_interval: How often to check for changes (seconds)
         """
@@ -75,7 +58,6 @@ class AgentConfigWatcher:
         self._workspace_dir = workspace_dir
         self._config_path = workspace_dir / "agent.json"
         self._channel_manager = channel_manager
-        self._cron_manager = cron_manager
         self._tenant_id = tenant_id
         self._poll_interval = poll_interval
         self._task: Optional[asyncio.Task] = None
@@ -83,8 +65,6 @@ class AgentConfigWatcher:
         # Snapshot of the last known config (for diffing)
         self._last_channels: Optional[ChannelConfig] = None
         self._last_channels_hash: Optional[int] = None
-        self._last_heartbeat_hash: Optional[int] = None
-        self._last_memory_job_hash: Optional[int] = None
         # mtime of agent.json at last check
         self._last_mtime: float = 0.0
 
@@ -142,12 +122,6 @@ class AgentConfigWatcher:
                 else None
             )
 
-            self._last_heartbeat_hash = _heartbeat_hash(
-                agent_config.heartbeat,
-            )
-            self._last_memory_job_hash = _memory_job_hash(
-                getattr(agent_config.running, "memory_summary", None),
-            )
         except Exception:
             logger.exception(
                 f"AgentConfigWatcher: failed to load initial config "
@@ -155,8 +129,6 @@ class AgentConfigWatcher:
             )
             self._last_channels = None
             self._last_channels_hash = None
-            self._last_heartbeat_hash = None
-            self._last_memory_job_hash = None
 
     @staticmethod
     def _channels_hash(channels: ChannelConfig) -> int:
@@ -344,41 +316,6 @@ class AgentConfigWatcher:
         self._last_channels = new_channels.model_copy(deep=True)
         self._last_channels_hash = self._channels_hash(new_channels)
 
-    async def _apply_heartbeat_change(self, agent_config: Any) -> None:
-        """Update heartbeat hash. Scheduling is handled externally."""
-        new_hb_hash = _heartbeat_hash(agent_config.heartbeat)
-        if (
-            self._cron_manager is not None
-            and new_hb_hash != self._last_heartbeat_hash
-        ):
-            self._last_heartbeat_hash = new_hb_hash
-            logger.info(
-                f"AgentConfigWatcher ({self._agent_id}): "
-                f"heartbeat config updated (external scheduling)",
-            )
-        else:
-            self._last_heartbeat_hash = new_hb_hash
-
-    async def _apply_memory_job_change(self, agent_config: Any) -> None:
-        """Update memory job hash. Scheduling is handled externally."""
-        new_memory_summary = getattr(
-            agent_config.running,
-            "memory_summary",
-            None,
-        )
-        new_memory_job_hash = _memory_job_hash(new_memory_summary)
-        if (
-            self._cron_manager is not None
-            and new_memory_job_hash != self._last_memory_job_hash
-        ):
-            self._last_memory_job_hash = new_memory_job_hash
-            logger.info(
-                f"AgentConfigWatcher ({self._agent_id}): "
-                f"memory job config updated (external scheduling)",
-            )
-        else:
-            self._last_memory_job_hash = new_memory_job_hash
-
     async def _poll_loop(self) -> None:
         """Main polling loop."""
         while True:
@@ -415,6 +352,3 @@ class AgentConfigWatcher:
         # Apply changes
         if self._channel_manager:
             await self._apply_channel_changes(agent_config)
-        if self._cron_manager:
-            await self._apply_heartbeat_change(agent_config)
-            await self._apply_memory_job_change(agent_config)

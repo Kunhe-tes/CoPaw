@@ -4,11 +4,8 @@ import { schedulerCronApi } from "@/api/modules/schedulerCron";
 import { useManagedCronJobs } from "./useManagedCronJobs";
 import type { ManagedJob } from "@/api/types/schedulerCron";
 
-vi.mock("@/api/modules/schedulerCron", () => ({
-  targetManagedContext: (ctx: object, target: object) => ({
-    ...ctx,
-    ...target,
-  }),
+vi.mock("@/api/modules/schedulerCron", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/api/modules/schedulerCron")>()),
   schedulerCronApi: {
     listAll: vi.fn(),
     create: vi.fn(),

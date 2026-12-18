@@ -397,7 +397,7 @@ async def test_distribution_and_modes_keep_real_actor_across_service_headers(
 async def test_existing_skill_lookup_can_supply_new_scheduler_workflow_creation(
     chain,
 ):
-    from swe.app.crons import api as legacy
+    from swe.app.crons import workflow_api
     from swe.app.crons.workflow.config_store import WorkflowConfigStore
 
     # 仅建立测试库的既有 Workflow 表，不调用真实应用的建表逻辑。
@@ -422,7 +422,7 @@ async def test_existing_skill_lookup_can_supply_new_scheduler_workflow_creation(
         (json.dumps(config),),
     )
     chain.swe.state.workflow_config_store = WorkflowConfigStore(chain.db)
-    chain.swe.include_router(legacy.router, prefix="/api")
+    chain.swe.include_router(workflow_api.router, prefix="/api")
 
     @chain.swe.middleware("http")
     async def source_context(request, call_next):

@@ -40,6 +40,7 @@ class CronNotificationService:
         limit: int,
         stale_lock_seconds: int = 600,
         source_ids: list[str] | None = None,
+        managed_only: bool = False,
     ) -> list[ClaimedCronNotification]:
         ids = await self._claim_due_notification_ids(
             lock_owner=lock_owner,
@@ -47,6 +48,7 @@ class CronNotificationService:
             limit=limit,
             stale_lock_seconds=stale_lock_seconds,
             source_ids=source_ids,
+            managed_only=managed_only,
         )
         if not ids:
             return []
@@ -60,6 +62,7 @@ class CronNotificationService:
         limit: int,
         stale_lock_seconds: int,
         source_ids: list[str] | None,
+        managed_only: bool = False,
     ) -> list[int]:
         db = get_db_connection()
         normalized_now = _to_beijing_naive(now_utc)
@@ -78,6 +81,13 @@ class CronNotificationService:
             )
             source_filter_params = tuple(normalized_source_ids)
 
+        managed_filter = (
+            "AND JSON_UNQUOTE(JSON_EXTRACT("
+            "CASE WHEN JSON_VALID(e.meta) THEN e.meta ELSE NULL END, "
+            "'$.management_owner')) = 'scheduler'"
+            if managed_only
+            else ""
+        )
         async with db.acquire() as conn:
             await conn.begin()
             try:
@@ -99,6 +109,7 @@ class CronNotificationService:
                               OR e.notification_locked_at < %s
                           )
                           {source_filter_clause}
+                          {managed_filter}
                         ORDER BY e.notification_due_at, e.id
                         LIMIT %s
                         FOR UPDATE OF e SKIP LOCKED
