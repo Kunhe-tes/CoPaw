@@ -27,6 +27,19 @@ def paragraphs(container):
                         yield from paragraphs(cell)
 
 
+def set_run_text(run, text):
+    """Assign run text while preserving w:lastRenderedPageBreak markers."""
+    r = run._r
+    breaks = [
+        (index, child)
+        for index, child in enumerate(r)
+        if child.tag == qn("w:lastRenderedPageBreak")
+    ]
+    run.text = text
+    for index, child in breaks:
+        r.insert(min(index, len(r)), child)
+
+
 def fill(paragraph, pattern, values, counts):
     runs = paragraph.runs
     source = "".join(run.text for run in runs)
@@ -68,7 +81,7 @@ def fill(paragraph, pattern, values, counts):
                 insert = (
                     values[match.group()] if offset <= match.start() else ""
                 )
-                run.text = prefix + insert + suffix
+                set_run_text(run, prefix + insert + suffix)
             offset = end
         counts[match.group()] += 1
 

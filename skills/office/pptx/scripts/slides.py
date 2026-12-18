@@ -35,6 +35,21 @@ def compose(outer, inner):
     )
 
 
+def rotation_matrix(center_x, center_y, rotation):
+    """Rotate clockwise around (center_x, center_y)."""
+    angle = radians(rotation)
+    cos_angle = cos(angle)
+    sin_angle = sin(angle)
+    return (
+        cos_angle,
+        -sin_angle,
+        sin_angle,
+        cos_angle,
+        center_x - cos_angle * center_x + sin_angle * center_y,
+        center_y - sin_angle * center_x - cos_angle * center_y,
+    )
+
+
 def group_matrix(transform):
     """Map group child coordinates into the group's parent coordinate space."""
     if transform is None:
@@ -43,54 +58,52 @@ def group_matrix(transform):
     ext = getattr(transform, "ext", None)
     ch_off = getattr(transform, "chOff", None)
     ch_ext = getattr(transform, "chExt", None)
-    if off is None or ext is None or ch_off is None or ch_ext is None:
-        return None
-    values = (
-        off.x,
-        off.y,
-        ext.cx,
-        ext.cy,
-        ch_off.x,
-        ch_off.y,
-        ch_ext.cx,
-        ch_ext.cy,
-    )
-    if any(value is None for value in values):
-        return None
-    if ch_ext.cx <= 0 or ch_ext.cy <= 0:
-        return None
-    scale_x = ext.cx / ch_ext.cx
-    scale_y = ext.cy / ch_ext.cy
+    off_x = getattr(off, "x", None)
+    off_y = getattr(off, "y", None)
+    off_x = 0 if off_x is None else off_x
+    off_y = 0 if off_y is None else off_y
+    ch_off_x = getattr(ch_off, "x", None)
+    ch_off_y = getattr(ch_off, "y", None)
+    ch_off_x = 0 if ch_off_x is None else ch_off_x
+    ch_off_y = 0 if ch_off_y is None else ch_off_y
+    ext_cx = getattr(ext, "cx", None)
+    ext_cy = getattr(ext, "cy", None)
+    ch_ext_cx = getattr(ch_ext, "cx", None)
+    ch_ext_cy = getattr(ch_ext, "cy", None)
+    if ext_cx is None:
+        ext_cx = 0 if ch_ext_cx is None else ch_ext_cx
+    if ext_cy is None:
+        ext_cy = 0 if ch_ext_cy is None else ch_ext_cy
+    if ch_ext_cx is None:
+        ch_ext_cx = ext_cx
+    if ch_ext_cy is None:
+        ch_ext_cy = ext_cy
+    scale_x = ext_cx / ch_ext_cx if ch_ext_cx > 0 else 1
+    scale_y = ext_cy / ch_ext_cy if ch_ext_cy > 0 else 1
     if getattr(transform, "flipH", False):
         a = -scale_x
-        e = off.x + (ch_off.x + ch_ext.cx) * scale_x
+        e = off_x + (ch_off_x + ch_ext_cx) * scale_x
     else:
         a = scale_x
-        e = off.x - ch_off.x * scale_x
+        e = off_x - ch_off_x * scale_x
     if getattr(transform, "flipV", False):
         d = -scale_y
-        f = off.y + (ch_off.y + ch_ext.cy) * scale_y
+        f = off_y + (ch_off_y + ch_ext_cy) * scale_y
     else:
         d = scale_y
-        f = off.y - ch_off.y * scale_y
+        f = off_y - ch_off_y * scale_y
     matrix = (a, 0, 0, d, e, f)
     # python-pptx exposes rot in degrees; positive values rotate clockwise.
     rotation = getattr(transform, "rot", 0) or 0
     if rotation:
-        angle = radians(rotation)
-        cos_angle = cos(angle)
-        sin_angle = sin(angle)
-        center_x = off.x + ext.cx / 2
-        center_y = off.y + ext.cy / 2
-        rotate = (
-            cos_angle,
-            -sin_angle,
-            sin_angle,
-            cos_angle,
-            center_x - cos_angle * center_x + sin_angle * center_y,
-            center_y - sin_angle * center_x - cos_angle * center_y,
+        matrix = compose(
+            rotation_matrix(
+                off_x + ext_cx / 2,
+                off_y + ext_cy / 2,
+                rotation,
+            ),
+            matrix,
         )
-        matrix = compose(rotate, matrix)
     return matrix
 
 
@@ -107,8 +120,9 @@ def transform_box(matrix, left, top, width, height):
     ):
         xs.append(a * x + b * y + e)
         ys.append(c * x + d * y + f)
-    min_x, max_x = min(xs), max(xs)
-    min_y, max_y = min(ys), max(ys)
+    # EMU coordinates are integers; rounding removes floating-point drift.
+    min_x, max_x = round(min(xs)), round(max(xs))
+    min_y, max_y = round(min(ys)), round(max(ys))
     return min_x, min_y, max_x - min_x, max_y - min_y
 
 
@@ -142,7 +156,18 @@ def walk_with_matrix(shapes, matrix):
         if None in (left, top, width, height):
             yield shape, None, None, None, None
             continue
-        yield (shape,) + transform_box(matrix, left, top, width, height)
+        rotation = getattr(shape, "rotation", 0) or 0
+        shape_matrix = matrix
+        if rotation:
+            shape_matrix = compose(
+                matrix,
+                rotation_matrix(
+                    left + width / 2,
+                    top + height / 2,
+                    rotation,
+                ),
+            )
+        yield (shape,) + transform_box(shape_matrix, left, top, width, height)
 
 
 def contents(deck):
