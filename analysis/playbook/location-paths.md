@@ -1,5 +1,11 @@
 # 定位路径
 
+## 运营看板技能调用人数
+
+- 列展示：`console/src/pages/Analytics/BusinessOverview/index.tsx`；接口类型：`console/src/api/modules/tracing.ts` 的 `SkillUsage.user_count`。
+- 分页统计：`monitor/src/monitor/app/services/tracing/query_service.py::get_skills_paginated`，在原有日期、来源、分行和技能筛选下按技能聚合 `COUNT(DISTINCT NULLIF(user_id, ''))`，排除空用户标识。调用次数仍按 `trace_id` 去重，人数不能由调用次数推算。
+- 共用响应模型：`monitor/src/monitor/app/models/tracing.py::SkillUsage`；未统计人数的入口允许返回空值，页面显示 `-`。
+
 ## 独立 Agent 可观测与会话检索
 - 建表、ES 索引、服务配置、灰度验收和故障排查见 [Agent 可观测生产部署](../../docs/deployment/agent-observability-production.md)。时间线缺少 Run 或 Event 时，检查四张目标表的 Source/Run 关联、采集器的完整快照 UPSERT 或 `event_id` 幂等 INSERT，以及 ES 文档标识和读取状态。
 - 会话/时间线/诊断：`src/swe/observability/{sessions,query,diagnostics,projector,store,emitter,runner_lifecycle}.py`；路由 `/agent-observability/sessions`、`/runs`、`/runs/{run_id}`、`/performance`。
