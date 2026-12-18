@@ -5,6 +5,17 @@ const mocked = vi.hoisted(() => vi.fn().mockResolvedValue({}));
 vi.mock("../request", () => ({ request: mocked }));
 describe("新版看板独立契约", () => {
   beforeEach(() => mocked.mockClear());
+  it("跳过前查询本批可跳过数量，确认时提交预览数量", async () => {
+    await managedBatchBoard.previewSkipRemaining("bank", "id/a");
+    await managedBatchBoard.skipRemaining("bank", "id/a", 3);
+    const path =
+      "/scheduler/cron/managed-dispatch/batches/id%2Fa/skip-remaining";
+    const headers = { "X-Source-Id": "bank" };
+    expect(mocked.mock.calls).toEqual([
+      [path, { headers }],
+      [path, { headers, method: "POST", body: '{"expected_count":3}' }],
+    ]);
+  });
   it("失败悬停使用独立只读汇总，传递全局筛选而不带列表分页", async () => {
     await managedBatchBoard.failureSummary("bank", {
       start_time: "2026-11-05T00:00:00Z",

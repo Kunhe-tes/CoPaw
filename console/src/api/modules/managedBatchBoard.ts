@@ -769,6 +769,20 @@ export const managedBatchBoard = {
       {},
       signal,
     ),
+  previewSkipRemaining: (source: string, batch: string) =>
+    request<{ batch_id: string; skippable: number }>(
+      `${SCHEDULER}/${idPath(batch)}/skip-remaining`,
+      { headers: { "X-Source-Id": source } },
+    ),
+  skipRemaining: (source: string, batch: string, count: number) =>
+    request<{ batch_id: string; skipped: number; batch_paused: boolean }>(
+      `${SCHEDULER}/${idPath(batch)}/skip-remaining`,
+      {
+        method: "POST",
+        headers: { "X-Source-Id": source },
+        body: JSON.stringify({ expected_count: count }),
+      },
+    ),
   pause: (source: string, batch: string, paused: boolean) =>
     request<{ batch_id: string; batch_paused: boolean }>(
       `${SCHEDULER}/${idPath(batch)}/pause`,

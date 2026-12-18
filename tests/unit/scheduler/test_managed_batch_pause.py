@@ -14,7 +14,11 @@ from tests.unit.scheduler.test_managed_batch_retry import (
     retry_body,
 )
 from tests.unit.scheduler.test_managed_cron_dispatcher import SweClient
-from scheduler.app.services.cron.managed.batch_pause import set_batch_paused
+from scheduler.app.services.cron.managed.batch_pause import (
+    preview_skip_remaining,
+    set_batch_paused,
+    skip_remaining,
+)
 from scheduler.app.services.cron.managed.batch_retry import (
     BatchRetryConflict,
     BatchRetryService,
@@ -38,6 +42,7 @@ async def test_pause_queues_auto_retry_but_blocks_manual_retry(
         await service.retry(caller, batch, command)
     member = await db.fetch_one("SELECT * FROM swe_cron_managed_batch_members")
     assert member["business_attempt"] == 2
+    assert (await preview_skip_remaining(db, caller, batch))["skippable"] == 0
     execution = member["current_execution_id"]
     await db.execute(
         "UPDATE swe_cron_execution_runs SET not_before_at=%s WHERE execution_id=%s",
@@ -353,3 +358,130 @@ async def test_pause_api_requires_manager_source_and_boolean_body(
                 json={"paused": True},
             )
         ).status_code == 404
+
+
+async def paused_first_attempt(setup):
+    from scheduler.app.services.cron.managed.scheduling import (
+        ManagedSchedulingService,
+    )
+
+    db, caller, _ = setup
+    created = await create_source(setup, "batch_enabled")
+    response = await ManagedSchedulingService(
+        db,
+        clock=lambda: datetime(2026, 10, 16, 1, tzinfo=timezone.utc),
+    ).accept(caller, body(db, created, kind="batch"), "batch")
+    caller = replace(caller, is_manager=True)
+    batch = response["batch_id"]
+    await set_batch_paused(db, caller, batch, True)
+    return db, caller, batch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "protected",
+    ["running", "retry", "attempted", "shared"],
+)
+async def test_skip_only_untouched_members(
+    callback_setup,
+    monkeypatch,
+    protected,
+):
+    from tests.unit.scheduler.test_managed_batch_priority import batch
+    from tests.unit.scheduler.test_managed_cron_executions import (
+        stub_execution_models,
+    )
+
+    stub_execution_models(monkeypatch)
+    db, caller, _ = callback_setup
+    caller = replace(caller, is_manager=True)
+    first, *others = await batch(callback_setup, "A", 0)
+    member = await db.fetch_one(
+        "SELECT * FROM swe_cron_managed_batch_members WHERE current_execution_id=%s",
+        (first,),
+    )
+    batch_id = member["batch_id"]
+    if protected == "shared":
+        second = await batch(callback_setup, "B", 1)
+        await db.execute(
+            "UPDATE swe_cron_managed_batch_members SET current_execution_id=%s "
+            "WHERE current_execution_id=%s",
+            (first, second[0]),
+        )
+    elif protected == "retry":
+        await db.execute(
+            "UPDATE swe_cron_managed_batch_members SET business_attempt=2 "
+            "WHERE current_execution_id=%s",
+            (first,),
+        )
+    else:
+        await db.execute(
+            "UPDATE swe_cron_execution_runs SET status=%s,dispatch_attempt=1 "
+            "WHERE execution_id=%s",
+            ("running" if protected == "running" else "queued", first),
+        )
+    await set_batch_paused(db, caller, batch_id, True)
+    lookup = "SELECT * FROM swe_cron_execution_runs WHERE execution_id=%s"
+    before = await db.fetch_one(lookup, (first,))
+    preview = await preview_skip_remaining(db, caller, batch_id)
+    assert preview["skippable"] == len(others) > 0
+    await skip_remaining(db, caller, batch_id, len(others))
+    assert await db.fetch_one(lookup, (first,)) == before
+    skipped = await db.fetch_all(
+        "SELECT execution_id FROM swe_cron_execution_runs WHERE status='skipped'",
+    )
+    assert {row["execution_id"] for row in skipped} == set(others)
+
+
+@pytest.mark.asyncio
+async def test_skip_remaining_api_atomic_and_scoped(callback_setup):
+    from fastapi import FastAPI
+    from httpx import AsyncClient, ASGITransport
+    from scheduler.app.routers import managed_batch_operations as api
+
+    db, caller, batch = await paused_first_attempt(callback_setup)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api")
+    app.dependency_overrides[api.management_database] = lambda: db
+    headers = {
+        "X-User-Id": caller.actor_id,
+        "X-Source-Id": caller.source_id,
+        "X-User-Role": "manager",
+    }
+    path = (
+        f"/api/scheduler/cron/managed-dispatch/batches/{batch}/skip-remaining"
+    )
+    command = {"expected_count": 1}
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://test",
+        headers=headers,
+    ) as client:
+        for override, code in [
+            ({"X-User-Role": "user"}, 403),
+            ({"X-Source-Id": "other"}, 404),
+        ]:
+            preview = await client.get(path, headers=override)
+            result = await client.post(path, headers=override, json=command)
+            assert preview.status_code == result.status_code == code
+        for invalid in (0, True, -1):
+            result = await client.post(path, json={"expected_count": invalid})
+            assert result.status_code == 422
+        assert (await client.get(path)).json()["skippable"] == 1
+        stale = await client.post(path, json={"expected_count": 2})
+        assert stale.status_code == 409
+        assert (await client.get(path)).json()["skippable"] == 1
+        result = await client.post(path, json=command)
+        assert result.json() == {
+            "batch_id": batch,
+            "skipped": 1,
+            "batch_paused": False,
+        }
+        assert (await client.post(path, json=command)).status_code == 409
+    run = await db.fetch_one("SELECT * FROM swe_cron_execution_runs")
+    assert run["status"] == "skipped" and run["finished_at"]
+    assert run["error_code"] == "cron_batch_manually_skipped"
+    assert (
+        await ManagedWorkQuery(db, 32).rows(running=False, direct=True) == []
+    )
+    assert await ExecutionSettlement(db).tick_counts() == (1, 0)
