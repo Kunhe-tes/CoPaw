@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   handleSave: vi.fn(),
   scope: { tenant_id: "alice", source_id: "bank" },
   loadModelData: vi.fn(),
+  watchedValues: {} as Record<string, unknown>,
 }));
 
 vi.mock("@/stores/providerModelStore", () => ({
@@ -42,7 +43,8 @@ vi.mock("@agentscope-ai/design", () => {
   const Form = Object.assign(
     ({ children }: React.PropsWithChildren) => <form>{children}</form>,
     {
-      useWatch: () => undefined,
+      useWatch: (name: string | string[]) =>
+        mocks.watchedValues[Array.isArray(name) ? name.join(".") : name],
     },
   );
   const Tooltip = ({ children }: React.PropsWithChildren) => <>{children}</>;
@@ -154,6 +156,7 @@ function modelData(maxInputLength?: number) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.scope = { tenant_id: "alice", source_id: "bank" };
+  mocks.watchedValues = {};
   mocks.loadModelData.mockResolvedValue(modelData());
 });
 
@@ -219,6 +222,19 @@ describe("AgentConfigPage", () => {
     expect(screen.getByRole("button", { name: /压缩与记忆摘要/ })).toBeTruthy();
     expect(screen.queryByText("工具结果压缩配置")).toBeNull();
     expect(screen.queryByText("Embedding 配置")).toBeNull();
+  });
+
+  it("shows LLM retries as disabled when retry is turned off", () => {
+    mocks.watchedValues = {
+      llm_retry_enabled: false,
+      llm_max_retries: 4,
+    };
+
+    render(<AgentConfigPage />);
+
+    const modelCallCard = screen.getByRole("button", { name: /重试与限流/ });
+    expect(modelCallCard.textContent).toContain("LLM 重试 关闭");
+    expect(modelCallCard.textContent).not.toContain("LLM 重试 4 次");
   });
 
   it("keeps editor content mounted when a drawer is closed and reopened", () => {

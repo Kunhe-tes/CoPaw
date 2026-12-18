@@ -214,7 +214,8 @@ function AgentConfigPage() {
                   管理 LLM 重试、Query 重试和请求速率。
                 </span>
                 <span className={styles.capabilitySummary}>
-                  LLM 重试 {llmRetries ?? "—"} 次 · Query{" "}
+                  LLM 重试{" "}
+                  {llmRetryEnabled ? `${llmRetries ?? "—"} 次` : "关闭"} · Query{" "}
                   {queryRetryEnabled ? `${queryRetryMax ?? "—"} 次` : "关闭"} ·
                   QPM {maxQpm ?? "—"}
                 </span>
