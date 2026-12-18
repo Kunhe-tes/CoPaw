@@ -21,6 +21,7 @@ interface RuntimeEnvConfig {
   operationsUsersByBranch?: Record<string, readonly string[]>;
   wealthExcelDistributionUsers?: readonly string[];
   wealthInsuranceJoinTrackingUsers?: readonly string[];
+  wealthInsuranceJoinTrackingBranches?: readonly string[];
   chatSessionPageSize?: number | string;
 }
 

@@ -272,6 +272,7 @@ export function CustomerLabel({ label }: { label: string }) {
 
 export default function Tasks({ page }: { page: TaskPageKind }) {
   const userId = useIframeStore((s) => s.userId);
+  const loginBbk = useIframeStore((s) => s.bbk);
   const canViewTasks = useCanAccess("tasks");
   const customers = useWealthStore((s) => s.customers);
   const counts = useWealthStore((s) =>
@@ -354,11 +355,15 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
   const selectedSkillId = selectedNode?.sceneId;
   const selectedTask = selectedNode?.sceneName ?? "";
   const joinTrackingUsers = window.__env__?.wealthInsuranceJoinTrackingUsers;
+  const joinTrackingBranches =
+    window.__env__?.wealthInsuranceJoinTrackingBranches;
   const showJoinTracking =
     isBiz &&
     !!userId &&
-    Array.isArray(joinTrackingUsers) &&
-    joinTrackingUsers.includes(userId) &&
+    ((Array.isArray(joinTrackingUsers) && joinTrackingUsers.includes(userId)) ||
+      (!!loginBbk &&
+        Array.isArray(joinTrackingBranches) &&
+        joinTrackingBranches.includes(loginBbk))) &&
     taskTree.some(
       (group) =>
         group.category === "保险" &&

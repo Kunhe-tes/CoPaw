@@ -3,6 +3,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
 import { useIframeStore } from "@/stores/iframeStore";
+import { operationsIdentity, useWealthOperations } from "../operations";
 import Tasks from "./index";
 import { fetchInsuranceTracking } from "./InsuranceTracking/api";
 import type { DialogState } from "../store";
@@ -57,6 +58,7 @@ vi.mock("./InsuranceTracking/api", async (original) => ({
 
 afterEach(() => {
   cleanup();
+  useWealthOperations.setState(useWealthOperations.getInitialState());
   useIframeStore.getState().clearContext();
   vi.unstubAllGlobals();
 });
@@ -744,12 +746,26 @@ it.each([
   ["名单缺失", "保险", 0, "000123", undefined, null],
   ["名单格式错误", "保险", 0, "000123", "000123", null],
   ["通配符不开放", "保险", 0, "000123", ["*"], null],
-  ["身份缺失", "保险", 0, null, ["000123"], null],
+  ["身份缺失", "保险", 0, null, ["000123"], null, ["110"]],
+  ["仅真实分行命中", "保险", 0, "000123", [], "加入跟踪", ["110"]],
+  ["仅个人命中", "保险", 0, "000123", ["000123"], "加入跟踪", ["120"]],
+  ["仅运维分行命中", "保险", 0, "000123", [], null, ["120"]],
+  ["分行格式错误", "保险", 0, "000123", [], null, "110"],
+  ["分行通配符不开放", "保险", 0, "000123", [], null, ["*"]],
 ] as const)(
   "%s 的加入跟踪入口状态",
-  (_scenario, category, traced, userId, users, label) => {
-    useIframeStore.getState().setContext({ userId });
-    vi.stubGlobal("__env__", { wealthInsuranceJoinTrackingUsers: users });
+  (_scenario, category, traced, userId, users, label, branches = undefined) => {
+    useIframeStore.getState().setContext({ userId, bbk: "110" });
+    vi.stubGlobal("__env__", {
+      wealthInsuranceJoinTrackingUsers: users,
+      wealthInsuranceJoinTrackingBranches: branches,
+      operationsUsersByBranch: { "110": ["000123"] },
+    });
+    useWealthOperations.setState({
+      enabled: true,
+      branchId: "120",
+      identity: operationsIdentity(),
+    });
     state.plans = [
       {
         id: "plan",
