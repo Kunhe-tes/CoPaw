@@ -82,7 +82,10 @@ from .utils import (
 )
 from ..utils.fs_text import sanitize_text_for_json
 from ..tracing.agent_trace_sdk import chat_traced
-from ..tracing.agent_trace_capture import chat_capture_scope
+from ..tracing.agent_trace_capture import (
+    chat_capture_scope,
+    current_chat_input_payload,
+)
 from ..constant import (
     AGENT_INTERRUPT_TIMEOUT,
     AGENT_WATCHDOG_TIMEOUT,
@@ -2119,7 +2122,9 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         provider_name_factory=lambda self, *args, **kwargs: (
             self._resolved_model_slot.get("provider_id")
         ),
-        input_arguments_factory=lambda self, tool_choice=None: {},
+        input_arguments_factory=lambda self, tool_choice=None: (
+            current_chat_input_payload() or {}
+        ),
         output_arguments_factory=build_chat_output_arguments,
     )
     async def _run_reasoning_with_internal_context(

@@ -141,7 +141,7 @@ def sdk_capture_policy(enabled: bool):
         _capture_disabled.reset(token)
 
 
-def _scoped_decorator(decorator):
+def _scoped_decorator(decorator, *, capture_chat_input: bool = False):
     def configure(**config):
         def decorate(function):
             traced_function = decorator(**config)(function)
@@ -150,7 +150,12 @@ def _scoped_decorator(decorator):
             async def call(*args, **kwargs):
                 if _capture_disabled.get():
                     return await function(*args, **kwargs)
-                return await traced_function(*args, **kwargs)
+                if not capture_chat_input:
+                    return await traced_function(*args, **kwargs)
+                from .agent_trace_capture import chat_input_capture_holder
+
+                with chat_input_capture_holder():
+                    return await traced_function(*args, **kwargs)
 
             return call
 
@@ -159,7 +164,7 @@ def _scoped_decorator(decorator):
     return configure
 
 
-chat_traced = _scoped_decorator(chat_traced)
+chat_traced = _scoped_decorator(chat_traced, capture_chat_input=True)
 execute_tool_traced = _scoped_decorator(execute_tool_traced)
 
 

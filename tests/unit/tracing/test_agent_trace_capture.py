@@ -71,6 +71,51 @@ async def test_wrapper_records_actual_input_and_returns_original_response():
 
 
 @pytest.mark.asyncio
+async def test_chat_input_factory_survives_sdk_finalization():
+    from swe.tracing.agent_trace_capture import (
+        chat_input_capture_holder,
+        current_chat_input_payload,
+    )
+
+    reset()
+
+    async def model(*args, **kwargs):
+        return Msg("assistant", "done", "assistant")
+
+    async def run():
+        async with global_tracer.start_as_current_span(
+            "chat",
+            operation_name="chat",
+        ) as span:
+            with chat_capture_scope():
+                await AgentTraceModelWrapper(model)(
+                    [
+                        {"role": "system", "content": "system prompt"},
+                        {"role": "user", "content": "latest question"},
+                    ],
+                    tools=[],
+                    tool_choice=None,
+                )
+            # The SDK decorator evaluates the input factory at finalization.
+            span.set_attribute(
+                "cmb.input.arguments",
+                json.dumps(
+                    current_chat_input_payload() or {},
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ),
+            )
+
+    with chat_input_capture_holder():
+        await run()
+
+    captured = json.loads(spans[0]["attributes"]["cmb.input.arguments"])
+    assert captured["messages"] == [
+        {"role": "user", "content": "latest question"},
+    ]
+
+
+@pytest.mark.asyncio
 async def test_stream_failure_preserves_last_snapshot_and_original_error():
     reset()
     chunk = SimpleNamespace(content=[{"type": "text", "text": "partial"}])

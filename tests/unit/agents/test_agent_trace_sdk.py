@@ -93,8 +93,60 @@ def test_reasoning_uses_chat_traced_with_structured_output_capture() -> None:
     assert output["text"] == "model output"
 
 
+def test_chat_input_factory_returns_captured_model_input() -> None:
+    from swe.tracing.agent_trace_capture import (
+        chat_input_capture_holder,
+        record_chat_input,
+    )
+
+    config = SWEAgent._run_reasoning_with_internal_context._trace_sdk_config
+    agent = SimpleNamespace()
+    payload = {
+        "schema_version": 2,
+        "messages": [{"role": "user", "content": "latest question"}],
+    }
+
+    with chat_input_capture_holder():
+        assert config["input_arguments_factory"](agent, None) == {}
+        record_chat_input(payload)
+        assert config["input_arguments_factory"](agent, None) == payload
+    assert config["input_arguments_factory"](agent, None) == {}
+
+
 def test_only_main_reasoning_uses_chat_traced() -> None:
     assert not hasattr(SWEAgent._summarizing, "_trace_sdk_config")
+
+
+@pytest.mark.asyncio
+async def test_chat_traced_keeps_model_wrapper_latest_message() -> None:
+    from swe.tracing.agent_trace_capture import chat_capture_scope
+    from swe.tracing.agent_trace_model_wrapper import AgentTraceModelWrapper
+
+    reset()
+
+    async def model(messages, **kwargs):
+        return Msg(name="assistant", content="done", role="assistant")
+
+    @chat_traced(output_arguments_factory=lambda result: {"answer": "done"})
+    async def reasoning():
+        with chat_capture_scope():
+            return await AgentTraceModelWrapper(model)(
+                [
+                    {"role": "system", "content": "system prompt"},
+                    {"role": "user", "content": "latest question"},
+                ],
+                tools=[{"name": "lookup"}],
+                tool_choice="auto",
+            )
+
+    await reasoning()
+
+    captured = json.loads(spans[0]["attributes"]["cmb.input.arguments"])
+    assert captured["messages"] == [
+        {"role": "user", "content": "latest question"},
+    ]
+    assert captured["tools"] == [{"name": "lookup"}]
+    assert captured["tool_choice"] == "auto"
 
 
 def test_common_tool_execution_uses_execute_tool_traced() -> None:

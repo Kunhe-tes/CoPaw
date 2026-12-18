@@ -29,6 +29,36 @@ _capture_task_handoff: ContextVar[asyncio.Task[Any] | None] = ContextVar(
     "agent_chat_capture_task_handoff",
     default=None,
 )
+_chat_input_holder: ContextVar[dict[str, Any] | None] = ContextVar(
+    "agent_chat_input_holder",
+    default=None,
+)
+
+
+@contextmanager
+def chat_input_capture_holder():
+    """Keep projected chat input available until the SDK decorator finalizes."""
+    holder: dict[str, Any] = {"payload": None}
+    token = _chat_input_holder.set(holder)
+    try:
+        yield holder
+    finally:
+        _chat_input_holder.reset(token)
+
+
+def record_chat_input(payload: Any) -> None:
+    """Store the latest projected model input for the active chat call."""
+    holder = _chat_input_holder.get()
+    if holder is not None:
+        holder["payload"] = payload
+
+
+def current_chat_input_payload() -> Any | None:
+    """Return the projected model input captured for the active chat call."""
+    holder = _chat_input_holder.get()
+    if holder is None:
+        return None
+    return holder.get("payload")
 
 
 def write_payload(span: Any, key: str, payload: Any) -> None:

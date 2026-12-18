@@ -7,7 +7,11 @@ import logging
 from typing import Any
 
 from ..utils.close_aware_stream import CloseAwareStream
-from .agent_trace_capture import current_capture, write_payload
+from .agent_trace_capture import (
+    current_capture,
+    record_chat_input,
+    write_payload,
+)
 from .chat_projection import project_chat_input
 
 logger = logging.getLogger(__name__)
@@ -38,10 +42,12 @@ class AgentTraceModelWrapper:
                 "tool_choice",
                 args[1] if len(args) > 1 else None,
             )
+            payload = project_chat_input(messages[-1:], tools, choice)
+            record_chat_input(payload)
             write_payload(
                 capture.span,
                 "cmb.input.arguments",
-                project_chat_input(messages[-1:], tools, choice),
+                payload,
             )
         except Exception:
             logger.warning("Agent chat input projection failed", exc_info=True)
