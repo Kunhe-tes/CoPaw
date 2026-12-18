@@ -104,6 +104,8 @@ interface WealthState {
   todayCounts: api.CustomerCounts | null;
   /** 今日任务客户视角聚合名单的总人数，独立于当前页面视角。 */
   todayCustomerCount: number;
+  /** 今日客户总数首次查询已结束，包含失败后返回空名单的情况。 */
+  todayCustomerCountLoaded: boolean;
   /** 客户名单查询中（今日任务视角切换时重新拉取） */
   customersLoading: boolean;
   /** 最近查询的今日任务视角，用于标签页切回时保持名单口径。 */
@@ -392,6 +394,7 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
   customers: [],
   todayCounts: null,
   todayCustomerCount: 0,
+  todayCustomerCountLoaded: false,
   customersLoading: false,
   todayCustomerView: "business",
   todaySkillId: "",
@@ -551,6 +554,7 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
         todayCounts: result.counts,
         ...(countRequestSeq === todayCustomerCountRequestSeq
           ? {
+              todayCustomerCountLoaded: true,
               todayCustomerCount: (customerViewResult ?? result).customers
                 .length,
             }
@@ -580,7 +584,10 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
       requestSeq === todayCustomerCountRequestSeq &&
       get().contextVersion === contextVersion
     )
-      set({ todayCustomerCount: result.customers.length });
+      set({
+        todayCustomerCount: result.customers.length,
+        todayCustomerCountLoaded: true,
+      });
   },
 
   loadPendingCustomers: async () => {

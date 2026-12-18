@@ -510,7 +510,7 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 
 ## 保险技能清单加入跟踪
 
-- 经营视角的保险分类技能中，仅当登录 SAP 用户 ID 精确命中 `console/public/env-grey-control.js` 的 `wealthInsuranceJoinTrackingUsers`，才显示加入跟踪按钮。配置填写字符串 ID 并保留前导零。名单为空、缺失或格式错误时隐藏按钮，不支持通配符，修改部署配置后重新加载页面生效。`Customer.traced` 原样接收名单接口状态，0 可加入，1 显示禁用的“已加入跟踪”，缺失或未知状态不能提交。其他产品、客户视角和完成清单不增加该操作。
+- 今日任务经营视角的保险分类技能中，登录用户 ID 非空时，检查 `console/public/env-grey-control.js` 中的个人名单 `wealthInsuranceJoinTrackingUsers`（SAP 用户 ID）和分行名单 `wealthInsuranceJoinTrackingBranches`（登录人的真实 `useIframeStore.bbk`，不随运维切换）。任一名单精确命中即显示加入跟踪按钮。配置填写字符串编号并保留前导零。空、缺失或格式错误的名单视为未命中，不支持通配符，修改部署配置后重新加载页面生效。`Customer.traced` 原样接收名单接口状态，0 可加入，1 显示禁用的“已加入跟踪”，缺失或未知状态不能提交。其他产品、客户视角和完成清单不增加该操作。
 - `InsuranceTracking/JoinTracking.tsx` 按客户姓名展示加入弹窗，资产从客户指标的资产／AUM 字段读取，缺失显示占位；客户姓名与资产各自标签和值同一行，超长省略并提供完整 title；各表单标题加粗，保险计划隐藏重复的“最多可输入1000字”默认提示但保留计数及超限校验，接触计划无“可按需添加”说明；弹窗挂载到工作台根节点，避免执行列的紧凑按钮样式穿透。
 - `ContactPlansEditor.tsx` 独立维护多条接触计划，使用 Form.List 稳定 key 支持新增、删除与单条校验；每条按序号／删除、日期／触达方式、安排／文本框三层排列，各标签与控件横排，窄屏再换行；安排输入区随内容增高，保持 1000 字校验与计数；“触达方式”统一为 0 企微、1 招乎、2 电访、3 面访。保险计划必填，接触计划可按需添加；已添加的计划日期、方式和安排完整校验，所有文本域最多 1000 字。
 - 加入使用 POST `/agent/workspace/cust-trace/batch-create`，`items` 单条携带 sapId、请求二级 bbkId、custUid、客户归属一级 custBbkOrgId（从原名单 bbkOrgId 直传）、custName、原始 aum、skillId、skillName、原清单经营方案 filename、bxPlan、数值 custIntention、原清单 touched（缺失默认 0），以及 type=0 的 extList（touchPlan/touchType/touchDate）。code=200 后检查 successCount/skipCount；已存在时提示已在跟踪中，不伪造新条目。

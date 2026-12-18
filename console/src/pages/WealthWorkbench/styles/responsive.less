@@ -219,7 +219,27 @@
       display: none;
     }
   }
+  @media (max-height: 760px) {
+    .sidebarBottom {
+      padding-top: 10px;
+    }
+    .completion {
+      padding: 10px;
+    }
+    .completionRing {
+      width: 80px;
+      height: 80px;
+      margin: 6px auto;
+      padding: 7px;
+      span {
+        font-size: 20px;
+      }
+    }
+  }
   @media (max-width: 950px) {
+    .completion {
+      display: none;
+    }
     --sidebar: 76px;
     --main-padding-top: 125px;
     .navLabel,

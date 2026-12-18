@@ -1,0 +1,193 @@
+{
+  "info": {
+    "_postman_id": "7c73d786-00be-48ef-baf6-e56315cd05b8",
+    "name": "CoPaw · 请求级模型选择",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "本 Collection 展示两种请求级模型选择方式。两种请求都只影响本次 Agent 请求，不会修改租户默认模型或 Provider 配置。\n\n1. 已登记 Provider 请求只传 provider_id 与 model，由 CoPaw 复用该租户 Provider 已保存的 Base URL 和 API Key。选择 A 或 B 时，填写对应 Provider ID 和其模型 ID。\n2. UniAgent Gateway 请求额外传入本次 Gateway session 的 base_url。CoPaw 使用占位 API Key，避免将 Provider 中保存的密钥发送到请求指定的地址。此方式要求目标 Provider 是自定义 OpenAIChatModel。\n\n发送前填写 copaw_url（Postman 能访问的 CoPaw 根地址，不含 /api），并核对租户、来源、用户和 Agent。多副本部署时，所有 CoPaw 副本都需支持 model_override 并能读取相同模型目录。若 CoPaw 需要鉴权，请在本地环境设置 copaw_auth_token 并启用 Authorization 请求头。\n\n本地 UniAgent Gateway 示例可在 UniAgent 环境运行：python -u -m uni_agent.gateway.debug_launcher --backend fake --gateway-port 8000 --session-id copaw-postman-001 --output-dir ./smoke-results/postman。根据输出中的 OpenAI 兼容地址设置 gateway_url，使用 copaw-postman-001 作为 session_id，并在请求期间保持 launcher 运行。收到回复后按 Enter 保存轨迹。"
+  },
+  "variable": [
+    {
+      "key": "copaw_url",
+      "value": "http://127.0.0.1:8088",
+      "type": "string"
+    },
+    {
+      "key": "gateway_url",
+      "value": "http://127.0.0.1:8000",
+      "type": "string",
+      "description": "按 Gateway 实际监听地址修改。CoPaw 在其他容器或主机上时，请使用它能访问的地址。"
+    },
+    {
+      "key": "session_id",
+      "value": "copaw-postman-001",
+      "type": "string",
+      "description": "填写已创建的 Gateway session ID。请求体和模型路径共用此值。"
+    },
+    {
+      "key": "tenant_id",
+      "value": "smoke-tenant",
+      "type": "string"
+    },
+    {
+      "key": "source_id",
+      "value": "smoke-source",
+      "type": "string"
+    },
+    {
+      "key": "user_id",
+      "value": "smoke-user",
+      "type": "string"
+    },
+    {
+      "key": "agent_id",
+      "value": "default",
+      "type": "string"
+    },
+    {
+      "key": "provider_id",
+      "value": "gateway-smoke",
+      "type": "string"
+    },
+    {
+      "key": "model_id",
+      "value": "smoke-text",
+      "type": "string"
+    },
+    {
+      "key": "registered_provider_id",
+      "value": "replace-with-registered-provider-id",
+      "type": "string"
+    },
+    {
+      "key": "registered_model_id",
+      "value": "replace-with-model-id",
+      "type": "string"
+    },
+    {
+      "key": "copaw_auth_token",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "已登记 Provider · 复用 Provider 的 Base URL 和 API Key",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Accept",
+            "value": "text/event-stream"
+          },
+          {
+            "key": "X-Agent-Id",
+            "value": "{{agent_id}}"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}"
+          },
+          {
+            "key": "X-Source-Id",
+            "value": "{{source_id}}"
+          },
+          {
+            "key": "X-User-Id",
+            "value": "{{user_id}}"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{copaw_auth_token}}",
+            "disabled": true
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\"session_id\":\"{{session_id}}\",\"user_id\":\"{{user_id}}\",\"channel\":\"console\",\"channel_meta\":{\"source_id\":\"{{source_id}}\",\"model_override\":{\"provider_id\":\"{{registered_provider_id}}\",\"model\":\"{{registered_model_id}}\"}},\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"请简短回答：15 - 6 + 4 等于多少？\"}]}]}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{copaw_url}}/api/agent/process",
+          "host": [
+            "{{copaw_url}}"
+          ],
+          "path": [
+            "api",
+            "agent",
+            "process"
+          ]
+        },
+        "description": "此请求省略 model_override.base_url。CoPaw 应按 provider_id 读取该租户 Provider 已保存的 Base URL 和 API Key。本请求不包含 Provider API Key。替换 registered_provider_id 和 registered_model_id 为实际 Provider 及其模型 ID。"
+      },
+      "response": []
+    },
+    {
+      "name": "POST /api/agent/process · 使用 channel_meta.model_override",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          },
+          {
+            "key": "Accept",
+            "value": "text/event-stream"
+          },
+          {
+            "key": "X-Agent-Id",
+            "value": "{{agent_id}}"
+          },
+          {
+            "key": "X-Tenant-Id",
+            "value": "{{tenant_id}}"
+          },
+          {
+            "key": "X-Source-Id",
+            "value": "{{source_id}}"
+          },
+          {
+            "key": "X-User-Id",
+            "value": "{{user_id}}"
+          },
+          {
+            "key": "Authorization",
+            "value": "Bearer {{copaw_auth_token}}",
+            "disabled": true,
+            "description": "仅在 CoPaw 需要 Bearer 令牌时启用。"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"session_id\": \"{{session_id}}\",\n  \"user_id\": \"{{user_id}}\",\n  \"channel\": \"console\",\n  \"channel_meta\": {\n    \"source_id\": \"{{source_id}}\",\n    \"model_override\": {\n      \"provider_id\": \"{{provider_id}}\",\n      \"model\": \"{{model_id}}\",\n      \"base_url\": \"{{gateway_url}}/sessions/{{session_id}}/v1\"\n    }\n  },\n  \"input\": [\n    {\n      \"role\": \"user\",\n      \"content\": [\n        {\n          \"type\": \"text\",\n          \"text\": \"小明有 15 个苹果，送给小红 6 个，又买了 4 个。现在有几个苹果？请在最后一行按 #### <数字> 的格式回答。\"\n        }\n      ]\n    }\n  ]\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url": {
+          "raw": "{{copaw_url}}/api/agent/process",
+          "host": [
+            "{{copaw_url}}"
+          ],
+          "path": [
+            "api",
+            "agent",
+            "process"
+          ]
+        },
+        "description": "model_override 只接受 provider_id、model 和 base_url 三个非空字符串。不要传 api_key，也不要在 /v1 后拼接 /chat/completions。\n\n在 SSE 事件流中检查 assistant 的非空文本和最终的 response 事件（status 为 completed）。模拟后端固定回复 OK，算术题的正确答案为 #### 13。最后检查对应 Gateway session 是否有轨迹，以确认覆盖生效。"
+      },
+      "response": []
+    }
+  ]
+}
