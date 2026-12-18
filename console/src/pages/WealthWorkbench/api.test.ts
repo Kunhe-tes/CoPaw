@@ -242,7 +242,7 @@ describe("WealthWorkbench api", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(["business", "customer", "pending", "done"] as const)(
+  it.each(["business", "customer"] as const)(
     "%s 名单保留后端统计，不根据名单长度或 touched 计算",
     async (view) => {
       const counts = {
@@ -255,12 +255,7 @@ describe("WealthWorkbench api", () => {
         items: NAME_LIST_FIXTURE,
         ...counts,
       });
-      const result =
-        view === "pending"
-          ? await api.fetchPendingCustomers([TASK], "10086")
-          : view === "done"
-          ? await api.fetchDoneCustomers([TASK], "10086")
-          : await api.fetchTodayCustomers([TASK], "10086", view);
+      const result = await api.fetchTodayCustomers([TASK], "10086", view);
       expect(result.customers).toHaveLength(2);
       expect(result.customers.map((customer) => customer.traced)).toEqual([
         0, 1,
@@ -270,7 +265,9 @@ describe("WealthWorkbench api", () => {
   );
 
   it("未返回统计时保留未知状态；没有当天任务时人数为零且不发请求", async () => {
-    expect((await api.fetchPendingCustomers([TASK])).counts).toEqual({
+    expect(
+      (await api.fetchTodayCustomers([TASK], undefined, "customer")).counts,
+    ).toEqual({
       targetCusCount: null,
       todayTouchCount: null,
       sevenDayTouchCount: null,
@@ -393,18 +390,12 @@ describe("WealthWorkbench api", () => {
     ]);
     expect(customer.groupFields).toEqual([]);
     expect(customer.done).toBe(true);
-    const {
-      customers: [done],
-    } = await api.fetchDoneCustomers([TASK], "10086");
-    expect(done.dynamicFields).toEqual(customer.dynamicFields);
-    mockRequest.mockResolvedValueOnce({
-      ...response,
-      items: response.items.map((item) => ({ ...item, touched: 0 })),
-    });
-    const {
-      customers: [pending],
-    } = await api.fetchPendingCustomers([TASK], "10086");
-    expect(pending.dynamicFields).toEqual(customer.dynamicFields);
+    const { doneCustomers, pendingCustomers } = api.splitCustomerList([
+      customer,
+      { ...customer, touched: 0, done: false },
+    ]);
+    expect(doneCustomers[0].dynamicFields).toEqual(customer.dynamicFields);
+    expect(pendingCustomers[0].dynamicFields).toEqual(customer.dynamicFields);
   });
 
   it("fetchBootstrap 返回空草稿；客户名单与触达历史均不在 bootstrap 内", async () => {
@@ -712,7 +703,7 @@ describe("WealthWorkbench api", () => {
     },
   );
 
-  it.each(["business", "customer", "pending"] as const)(
+  it.each(["business", "customer"] as const)(
     "客户名单 %s 保留所有技能的点击埋点上下文",
     async (view) => {
       const skillResult = {
@@ -734,11 +725,11 @@ describe("WealthWorkbench api", () => {
           NAME_LIST_FIXTURE[1],
         ],
       });
-      const { customers } =
-        view === "pending"
-          ? await api.fetchPendingCustomers([TASK], "10086")
-          : await api.fetchTodayCustomers([TASK], "10086", view);
-
+      const { customers } = await api.fetchTodayCustomers(
+        [TASK],
+        "10086",
+        view,
+      );
       expect(customers[0].skillList).toEqual(skillList);
       expect(customers[1].skillList).toBeUndefined();
     },
@@ -791,63 +782,41 @@ describe("WealthWorkbench api", () => {
     });
   });
 
-  it.each([
-    {
-      name: "今日任务客户视角",
-      fetchCustomers: (tasks: api.TodayTaskRef[], sapId: string) =>
-        api.fetchTodayCustomers(tasks, sapId, "customer"),
-      touched: 2,
-      taskName: MERGED_INSURANCE_TASK.sceneName,
-    },
-    {
-      name: "待触达",
-      fetchCustomers: api.fetchPendingCustomers,
-      touched: 0,
-      taskName: MERGED_INSURANCE_TASK.sceneName,
-    },
-    {
-      name: "已完成",
-      fetchCustomers: api.fetchDoneCustomers,
-      touched: 1,
-      taskName: "保险场景一、保险场景二",
-    },
-  ])(
-    "$name 合并保险技能，去重并保留独立场景配置",
-    async ({ fetchCustomers, touched, taskName }) => {
-      const overlap = { ...TASK, skillId: INSURANCE_SKILL_IDS[0], custNum: 12 };
-      mockRequest.mockResolvedValueOnce({
-        items: [
-          {
-            ...NAME_LIST_FIXTURE[0],
-            skillList: [
-              { skillId: INSURANCE_SKILL_IDS[1], skillName: "保险场景一" },
-              { skillId: INSURANCE_SKILL_IDS[2], skillName: "保险场景二" },
-            ],
-          },
-        ],
-      });
+  it("客户聚合名单合并保险技能，去重并保留独立场景配置", async () => {
+    const overlap = { ...TASK, skillId: INSURANCE_SKILL_IDS[0], custNum: 12 };
+    mockRequest.mockResolvedValueOnce({
+      items: [
+        {
+          ...NAME_LIST_FIXTURE[0],
+          skillList: [
+            { skillId: INSURANCE_SKILL_IDS[1], skillName: "保险场景一" },
+            { skillId: INSURANCE_SKILL_IDS[2], skillName: "保险场景二" },
+          ],
+        },
+      ],
+    });
 
-      const { customers } = await fetchCustomers(
-        [MERGED_INSURANCE_TASK, TASK, overlap],
-        "10086",
-      );
+    const { customers } = await api.fetchTodayCustomers(
+      [MERGED_INSURANCE_TASK, TASK, overlap],
+      "10086",
+      "customer",
+    );
 
-      expect(mockRequest).toHaveBeenCalledTimes(1);
-      const body = JSON.parse(String(mockRequest.mock.calls[0]?.[1]?.body));
-      expect(body).toMatchObject({ sapId: "10086", touched });
-      expect(body.skillIds).toEqual([
-        { skillId: overlap.skillId, custNum: 12 },
-        ...INSURANCE_SKILL_IDS.slice(1).map((skillId) => ({ skillId })),
-        { skillId: TASK.skillId },
-      ]);
-      expect(customers[0]).toMatchObject({
-        skillId: MERGED_INSURANCE_TASK.skillId,
-        task: taskName,
-        label: "分行重点",
-        skillNames: ["保险场景一", "保险场景二"],
-      });
-    },
-  );
+    expect(mockRequest).toHaveBeenCalledTimes(1);
+    const body = JSON.parse(String(mockRequest.mock.calls[0]?.[1]?.body));
+    expect(body).toMatchObject({ sapId: "10086", touched: 2 });
+    expect(body.skillIds).toEqual([
+      { skillId: overlap.skillId, custNum: 12 },
+      ...INSURANCE_SKILL_IDS.slice(1).map((skillId) => ({ skillId })),
+      { skillId: TASK.skillId },
+    ]);
+    expect(customers[0]).toMatchObject({
+      skillId: MERGED_INSURANCE_TASK.skillId,
+      task: MERGED_INSURANCE_TASK.sceneName,
+      label: "分行重点",
+      skillNames: ["保险场景一", "保险场景二"],
+    });
+  });
 
   it("fetchTodayCustomers 客户视角：直接映射外部聚合名单并标注命中场景", async () => {
     mockRequest.mockImplementation(async (path: unknown) => {
@@ -941,47 +910,29 @@ describe("WealthWorkbench api", () => {
     expect(customers[0]?.label).toBe("行长指派、分行重点、我的关注");
   });
 
-  it("fetchPendingCustomers / fetchDoneCustomers 分别传递触达状态参数", async () => {
-    await api.fetchPendingCustomers([TASK], "10086");
-    await api.fetchDoneCustomers([TASK], "10086");
-    const calls = mockRequest.mock.calls.map(([, options]) =>
-      JSON.parse(String(options?.body)),
-    );
-    expect(calls[0].touched).toBe(0);
-    expect(calls[1].touched).toBe(1);
-    // 两个口径都带当天技能数组和 sapId
-    for (const c of calls) {
-      expect(c.skillIds).toEqual([{ skillId: TASK.skillId }]);
-      expect(c.sapId).toBe("10086");
-    }
-  });
-
-  it("fetchPendingCustomers 使用接口返回的待触达名单，不依赖明细触达字段筛选", async () => {
+  it("同一份聚合名单仅按明确的 0 和 1 分类，未知状态仍计入总数", async () => {
+    const statuses = [0, 1, 2, 3, -1, null, undefined];
     mockRequest.mockResolvedValueOnce({
-      items: NAME_LIST_FIXTURE,
+      items: statuses.map((touched, i) => ({
+        ...NAME_LIST_FIXTURE[0],
+        custUid: String(i),
+        touched,
+      })),
     });
-
-    const { customers: pending } = await api.fetchPendingCustomers(
+    const { customers } = await api.fetchTodayCustomers(
       [TASK],
       "10086",
+      "customer",
     );
-
-    expect(pending).toHaveLength(2);
-    expect(pending.every((customer) => !customer.done)).toBe(true);
+    const { pendingCustomers, doneCustomers } =
+      api.splitCustomerList(customers);
+    expect(mockRequest).toHaveBeenCalledOnce();
+    expect(customers).toHaveLength(statuses.length);
+    expect(pendingCustomers.map((c) => c.id)).toEqual(["0"]);
+    expect(doneCustomers.map((c) => c.id)).toEqual(["1"]);
   });
 
-  it("fetchDoneCustomers 使用接口返回的已完成名单，不依赖明细触达字段筛选", async () => {
-    mockRequest.mockResolvedValueOnce({
-      items: NAME_LIST_FIXTURE,
-    });
-
-    const { customers: done } = await api.fetchDoneCustomers([TASK], "10086");
-
-    expect(done).toHaveLength(2);
-    expect(done.every((customer) => customer.done)).toBe(true);
-  });
-
-  it("fetchDoneCustomers 使用 skillName 作为经营任务", async () => {
+  it("已完成使用 skillName 作为经营任务", async () => {
     mockRequest.mockResolvedValueOnce({
       items: [
         {
@@ -993,7 +944,12 @@ describe("WealthWorkbench api", () => {
         },
       ],
     });
-    const { customers: done } = await api.fetchDoneCustomers([TASK], "10086");
+    const { customers } = await api.fetchTodayCustomers(
+      [TASK],
+      "10086",
+      "customer",
+    );
+    const { doneCustomers: done } = api.splitCustomerList(customers);
     expect(done).toHaveLength(1);
     expect(done.every((c) => c.done)).toBe(true);
     expect(done[0]).toMatchObject({

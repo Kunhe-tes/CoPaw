@@ -104,8 +104,9 @@ interface WealthState {
   todayCounts: api.CustomerCounts | null;
   /** 今日任务客户视角聚合名单的总人数，独立于当前页面视角。 */
   todayCustomerCount: number;
-  /** 今日客户总数首次查询已结束，包含失败后返回空名单的情况。 */
-  todayCustomerCountLoaded: boolean;
+  /** 客户视角全量查询的后端汇总，同时供待触达和已完成页展示。 */
+  customerCounts: api.CustomerCounts | null;
+  customerListsLoading: boolean;
   /** 客户名单查询中（今日任务视角切换时重新拉取） */
   customersLoading: boolean;
   /** 最近查询的今日任务视角，用于标签页切回时保持名单口径。 */
@@ -113,14 +114,8 @@ interface WealthState {
   /** 最近查询的经营场景，用于刷新时保持当前选择。 */
   todaySkillId: string;
   taskListsRefreshing: boolean;
-  /** 待触达客户名单（/wealth/name-list，touched=0） */
   pendingCustomers: Customer[];
-  pendingCounts: api.CustomerCounts | null;
-  pendingLoading: boolean;
-  /** 已完成客户名单（/wealth/name-list，touched=1） */
   doneCustomers: Customer[];
-  doneCounts: api.CustomerCounts | null;
-  doneLoading: boolean;
   draft: Draft;
   /** 新建/修改表单的代次，用于重置局部状态并隔离旧异步请求。 */
   planFormVersion: number;
@@ -148,23 +143,20 @@ interface WealthState {
   /** 看板轮询：有规划处于发布中时刷新列表 */
   refreshPlans: (throwOnError?: boolean, signal?: AbortSignal) => Promise<void>;
   /**
-   * 拉取今日任务的客户经营清单（/wealth/name-list）。
+   * 拉取今日任务的客户经营清单（/agent/workspace/name-list）。
    * 两个视角都传 sapId 与技能数组；经营视角仅当前场景，其他口径为当天全部。
    */
   loadTodayCustomers: (
     view: "business" | "customer",
     skillId?: string,
   ) => Promise<void>;
-  loadTodayCustomerCount: () => Promise<void>;
+  /** 一次全量查询同步更新三个角标、待触达和已完成名单。 */
+  loadCustomerLists: () => Promise<void>;
   refreshTodayCustomers: (
     view: "business" | "customer",
     skillId?: string,
   ) => Promise<void>;
-  refreshTaskLists: () => Promise<void>;
-  /** 加载待触达客户名单（仅客户经理；touched=0） */
-  loadPendingCustomers: () => Promise<void>;
-  /** 加载已完成客户名单（仅客户经理；touched=1） */
-  loadDoneCustomers: () => Promise<void>;
+  refreshTaskLists: (onTodayPage?: boolean) => Promise<void>;
 
   // —— 分发目标（行长/中台） ——
   loadTargets: (branch?: DistributeBranch) => Promise<void>;
@@ -326,9 +318,7 @@ export {
 
 let targetRequestSeq = 0;
 let todayCustomersRequestSeq = 0;
-let todayCustomerCountRequestSeq = 0;
-let pendingCustomersRequestSeq = 0;
-let doneCustomersRequestSeq = 0;
+let customerListsRequestSeq = 0;
 
 export const useWealthStore = create<WealthState>()((set, get) => ({
   initialized: false,
@@ -394,17 +384,14 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
   customers: [],
   todayCounts: null,
   todayCustomerCount: 0,
-  todayCustomerCountLoaded: false,
+  customerCounts: null,
+  customerListsLoading: false,
   customersLoading: false,
   todayCustomerView: "business",
   todaySkillId: "",
   taskListsRefreshing: false,
   pendingCustomers: [],
-  pendingCounts: null,
-  pendingLoading: false,
   doneCustomers: [],
-  doneCounts: null,
-  doneLoading: false,
   draft: { name: "", items: [] },
   planFormVersion: 0,
   savedAt: "",
@@ -467,7 +454,11 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
     set({ customersLoading: true });
     try {
       await get().refreshPlans();
-      if (requestSeq !== todayCustomersRequestSeq) return;
+      if (
+        requestSeq !== todayCustomersRequestSeq ||
+        get().contextVersion !== state.contextVersion
+      )
+        return;
       await get().loadTodayCustomers(view, skillId ?? state.todaySkillId);
     } catch (error) {
       if (get().contextVersion !== state.contextVersion) return;
@@ -485,7 +476,7 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
     }
   },
 
-  refreshTaskLists: async () => {
+  refreshTaskLists: async (onTodayPage = true) => {
     const state = get();
     if (
       !state.initialized ||
@@ -493,23 +484,17 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
       !canAccessPage(state.accountId, "tasks") ||
       state.taskListsRefreshing ||
       state.customersLoading ||
-      state.pendingLoading ||
-      state.doneLoading
+      state.customerListsLoading
     )
       return;
     set({ taskListsRefreshing: true });
     try {
-      await get().refreshTodayCustomers(state.todayCustomerView);
-      if (get().contextVersion !== state.contextVersion) return;
-      const results = await Promise.allSettled([
-        get().pendingLoading ? Promise.resolve() : get().loadPendingCustomers(),
-        get().doneLoading ? Promise.resolve() : get().loadDoneCustomers(),
-      ]);
-      if (
-        get().contextVersion === state.contextVersion &&
-        results.some((result) => result.status === "rejected")
-      ) {
-        get().toast("任务名单刷新失败，请重试");
+      if (onTodayPage) {
+        await get().refreshTodayCustomers(state.todayCustomerView);
+      } else {
+        await get().refreshPlans();
+        if (get().contextVersion === state.contextVersion)
+          await get().loadCustomerLists();
       }
     } finally {
       if (get().contextVersion === state.contextVersion)
@@ -522,44 +507,34 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
     // 仅客户经理有任务页；行长/中台不发名单查询
     if (!canAccessPage(accountId, "tasks")) return;
     const sapId = useIframeStore.getState().userId || undefined;
-    const tasks = todayTaskRefs(plans);
+    const tasks = view === "business" ? todayTaskRefs(plans) : [];
     const selected =
       tasks.find((task) => task.skillId === (skillId ?? get().todaySkillId)) ??
       tasks[0];
-    const queryTasks =
-      view === "business" ? (selected ? [selected] : []) : tasks;
     const requestSeq = ++todayCustomersRequestSeq;
-    const countRequestSeq = ++todayCustomerCountRequestSeq;
     set({
       customersLoading: true,
       todayCustomerView: view,
       ...(view === "business" ? { todaySkillId: selected?.skillId ?? "" } : {}),
     });
     try {
-      const [result, customerViewResult] = await Promise.all([
-        api.fetchTodayCustomers(queryTasks, sapId, view, {
+      if (view === "customer") {
+        await get().loadCustomerLists();
+        return;
+      }
+      // 经营视角的单场景查询独立于侧栏全量名单，独立入口无需侧栏。
+      const [result] = await Promise.all([
+        api.fetchTodayCustomers(selected ? [selected] : [], sapId, view, {
           standalone: standaloneTasks,
         }),
-        view === "business" && !standaloneTasks
-          ? api.fetchTodayCustomers(tasks, sapId, "customer")
-          : Promise.resolve(null),
+        standaloneTasks ? undefined : get().loadCustomerLists(),
       ]);
       if (
         requestSeq !== todayCustomersRequestSeq ||
         get().contextVersion !== contextVersion
       )
         return;
-      set({
-        customers: result.customers,
-        todayCounts: result.counts,
-        ...(countRequestSeq === todayCustomerCountRequestSeq
-          ? {
-              todayCustomerCountLoaded: true,
-              todayCustomerCount: (customerViewResult ?? result).customers
-                .length,
-            }
-          : {}),
-      });
+      set({ customers: result.customers, todayCounts: result.counts });
     } finally {
       if (
         requestSeq === todayCustomersRequestSeq &&
@@ -569,65 +544,40 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
     }
   },
 
-  loadTodayCustomerCount: async () => {
-    const contextVersion = get().contextVersion;
-    const { accountId, plans } = get();
+  loadCustomerLists: async () => {
+    const { accountId, plans, contextVersion, standaloneTasks } = get();
     if (!canAccessPage(accountId, "tasks")) return;
-    const requestSeq = ++todayCustomerCountRequestSeq;
+    const requestSeq = ++customerListsRequestSeq;
     const sapId = useIframeStore.getState().userId || undefined;
-    const result = await api.fetchTodayCustomers(
-      todayTaskRefs(plans),
-      sapId,
-      "customer",
-    );
-    if (
-      requestSeq === todayCustomerCountRequestSeq &&
-      get().contextVersion === contextVersion
-    )
+    set({ customerListsLoading: true });
+    try {
+      const { customers, counts } = await api.fetchTodayCustomers(
+        todayTaskRefs(plans),
+        sapId,
+        "customer",
+        { standalone: standaloneTasks },
+      );
+      if (
+        requestSeq !== customerListsRequestSeq ||
+        get().contextVersion !== contextVersion
+      )
+        return;
       set({
-        todayCustomerCount: result.customers.length,
-        todayCustomerCountLoaded: true,
+        ...api.splitCustomerList(customers),
+        todayCustomerCount: customers.length,
+        customerCounts: counts,
+        ...(get().todayCustomerView === "customer" && {
+          customers,
+          todayCounts: counts,
+        }),
       });
-  },
-
-  loadPendingCustomers: async () => {
-    const contextVersion = get().contextVersion;
-    const { accountId, plans } = get();
-    if (!canAccessPage(accountId, "tasks")) return;
-    const requestSeq = ++pendingCustomersRequestSeq;
-    set({ pendingLoading: true });
-    const sapId = useIframeStore.getState().userId || undefined;
-    const result = await api.fetchPendingCustomers(todayTaskRefs(plans), sapId);
-    if (
-      requestSeq !== pendingCustomersRequestSeq ||
-      get().contextVersion !== contextVersion
-    )
-      return;
-    set({
-      pendingCustomers: result.customers,
-      pendingCounts: result.counts,
-      pendingLoading: false,
-    });
-  },
-
-  loadDoneCustomers: async () => {
-    const contextVersion = get().contextVersion;
-    const { accountId, plans } = get();
-    if (!canAccessPage(accountId, "tasks")) return;
-    const requestSeq = ++doneCustomersRequestSeq;
-    set({ doneLoading: true });
-    const sapId = useIframeStore.getState().userId || undefined;
-    const result = await api.fetchDoneCustomers(todayTaskRefs(plans), sapId);
-    if (
-      requestSeq !== doneCustomersRequestSeq ||
-      get().contextVersion !== contextVersion
-    )
-      return;
-    set({
-      doneCustomers: result.customers,
-      doneCounts: result.counts,
-      doneLoading: false,
-    });
+    } finally {
+      if (
+        requestSeq === customerListsRequestSeq &&
+        get().contextVersion === contextVersion
+      )
+        set({ customerListsLoading: false });
+    }
   },
 
   resetTargetBranch: () => {
@@ -1022,14 +972,9 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
         if (get().customersLoading)
           await get().loadTodayCustomers(view, skillId);
         else await get().refreshTodayCustomers(view, skillId);
+      } else if (!get().standaloneTasks) {
+        await get().loadCustomerLists();
       }
-      if (get().contextVersion !== contextVersion || get().standaloneTasks)
-        return;
-      await Promise.all([
-        page === "pending" ? get().loadTodayCustomerCount() : undefined,
-        get().loadPendingCustomers(),
-        get().loadDoneCustomers(),
-      ]);
     } catch (error) {
       if (get().contextVersion !== contextVersion) return;
       get().toast(

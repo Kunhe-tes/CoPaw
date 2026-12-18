@@ -22,22 +22,15 @@ const state = vi.hoisted(() => ({
     sevenDayTouchCount: 10,
     unTouchedCount: 37,
   },
-  pendingCounts: {
-    targetCusCount: 42,
-    todayTouchCount: 5,
-    sevenDayTouchCount: 10,
-    unTouchedCount: 37,
-  },
-  doneCounts: {
+  customerCounts: {
     targetCusCount: 42,
     todayTouchCount: 5,
     sevenDayTouchCount: 10,
     unTouchedCount: 37,
   },
   pendingCustomers: [] as Customer[],
-  pendingLoading: false,
+  customerListsLoading: false,
   doneCustomers: [] as Customer[],
-  doneLoading: false,
   plans: [
     {
       id: "plan",
@@ -61,8 +54,7 @@ const state = vi.hoisted(() => ({
   plansLoaded: true,
   refreshTodayCustomers: vi.fn().mockResolvedValue(undefined),
   loadTodayCustomers: vi.fn().mockResolvedValue(undefined),
-  loadPendingCustomers: vi.fn().mockResolvedValue(undefined),
-  loadDoneCustomers: vi.fn().mockResolvedValue(undefined),
+  loadCustomerLists: vi.fn().mockResolvedValue(undefined),
   openDialog: vi.fn(),
   removeCustomer: vi.fn().mockResolvedValue(undefined),
 }));
