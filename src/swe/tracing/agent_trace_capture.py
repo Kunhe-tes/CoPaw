@@ -21,6 +21,14 @@ _current: ContextVar[ChatCapture | None] = ContextVar(
     "agent_chat_capture",
     default=None,
 )
+_authorized_capture_task: ContextVar[asyncio.Task[Any] | None] = ContextVar(
+    "agent_chat_capture_task",
+    default=None,
+)
+_capture_task_handoff: ContextVar[asyncio.Task[Any] | None] = ContextVar(
+    "agent_chat_capture_task_handoff",
+    default=None,
+)
 
 
 def write_payload(span: Any, key: str, payload: Any) -> None:
@@ -125,9 +133,48 @@ class ChatCapture:
 
 def current_capture() -> ChatCapture | None:
     capture = _current.get()
-    if capture is None or capture.task is not asyncio.current_task():
+    task = asyncio.current_task()
+    if capture is None or (
+        capture.task is not task and _authorized_capture_task.get() is not task
+    ):
         return None
     return capture
+
+
+@contextmanager
+def model_call_capture_handoff_scope():
+    """Pass capture permission from the chat owner into its model-call task."""
+    capture = _current.get()
+    task = asyncio.current_task()
+    if capture is None or task is not capture.task:
+        yield
+        return
+    token = _capture_task_handoff.set(task)
+    try:
+        yield
+    finally:
+        _capture_task_handoff.reset(token)
+
+
+@contextmanager
+def model_call_capture_task_scope():
+    """Authorize only the handed-off model-call task to write the capture."""
+    capture = _current.get()
+    task = asyncio.current_task()
+    if (
+        capture is None
+        or task is capture.task
+        or _capture_task_handoff.get() is not capture.task
+    ):
+        yield
+        return
+    handoff_token = _capture_task_handoff.set(None)
+    task_token = _authorized_capture_task.set(task)
+    try:
+        yield
+    finally:
+        _authorized_capture_task.reset(task_token)
+        _capture_task_handoff.reset(handoff_token)
 
 
 @contextmanager

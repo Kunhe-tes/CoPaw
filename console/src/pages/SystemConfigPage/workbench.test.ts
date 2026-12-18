@@ -90,6 +90,25 @@ describe("source-system configuration workbench", () => {
     );
   });
 
+  it("reflects enabled Jev checks in the conversation summary", () => {
+    const summaries = buildCapabilitySummaries({
+      savedConfig: {},
+      draftConfig: {
+        feature_switches: {
+          jev_user_input_check_enabled: true,
+          jev_shell_check_enabled: true,
+        },
+      },
+      effectiveConfig: {},
+    });
+    expect(summaries.find((item) => item.id === "conversation")).toMatchObject(
+      {
+        state: "unsaved",
+        summary: "Jev 2 项检查开启",
+      },
+    );
+  });
+
   it("preserves prompt order while adding, moving, and removing", () => {
     expect(addPromptSegment(["first"])).toEqual(["first", ""]);
     expect(movePromptSegment(["first", "second"], 1, -1)).toEqual([

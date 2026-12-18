@@ -727,7 +727,10 @@ export function InsuranceTracking({
                             void onExecute("dial", customer);
                           }}
                         >
-                          <Icon name="phone" />
+                          <Icon
+                            name="phone"
+                            className={workbenchStyles.dialIcon}
+                          />
                           电访
                         </button>
                         <button
@@ -738,7 +741,10 @@ export function InsuranceTracking({
                             void onExecute("insight", customer);
                           }}
                         >
-                          <Icon name="user" />
+                          <Icon
+                            name="user"
+                            className={workbenchStyles.insightIcon}
+                          />
                           客户洞察
                         </button>
                         <button

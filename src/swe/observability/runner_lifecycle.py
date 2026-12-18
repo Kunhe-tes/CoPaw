@@ -648,15 +648,92 @@ def _pending_approval_info(
     return pending if isinstance(pending, dict) else None
 
 
+def _pending_jev_approval_request_ids(
+    execution: Any,
+    request: Any,
+) -> list[str]:
+    """收集 session 状态中仍标记为待审批的 Jev 请求。"""
+    if execution is None:
+        return []
+    try:
+        state = getattr(execution, "state", None)
+    except Exception:
+        return []
+    if not isinstance(state, dict):
+        return []
+    turn_states = state.get("turn_states")
+    if not isinstance(turn_states, dict):
+        return []
+    meta = getattr(request, "channel_meta", None)
+    request_chat_id = meta.get("chat_id") if isinstance(meta, dict) else None
+    if not request_chat_id:
+        request_chat_id = getattr(request, "chat_id", None)
+    if not isinstance(request_chat_id, str) or not request_chat_id:
+        request_chat_id = None
+    request_ids: list[str] = []
+    seen: set[str] = set()
+    for turn in turn_states.values():
+        if not isinstance(turn, dict):
+            continue
+        jev = turn.get("jev")
+        if not isinstance(jev, dict):
+            continue
+        if jev.get("status") != "pending_approval":
+            continue
+        request_id = jev.get("request_id")
+        if not isinstance(request_id, str) or not request_id:
+            continue
+        turn_chat_id = turn.get("chat_id") or jev.get("chat_id")
+        if (
+            isinstance(turn_chat_id, str)
+            and turn_chat_id
+            and request_chat_id
+            and turn_chat_id != request_chat_id
+        ):
+            continue
+        if request_id not in seen:
+            seen.add(request_id)
+            request_ids.append(request_id)
+    return request_ids
+
+
+def _approval_record_matches_request(record: Any, request: Any) -> bool:
+    record_session = getattr(record, "session_id", None)
+    request_session = getattr(request, "session_id", None)
+    if (
+        record_session
+        and request_session
+        and record_session != request_session
+    ):
+        return False
+    extra = getattr(record, "extra", None)
+    if isinstance(extra, dict):
+        record_chat = extra.get("chat_id")
+        meta = getattr(request, "channel_meta", None)
+        request_chat = meta.get("chat_id") if isinstance(meta, dict) else None
+        if record_chat and request_chat and record_chat != request_chat:
+            return False
+    return True
+
+
 async def query_waiting_for_approval(
     owner: Any,
     request: Any,
     execution: Any,
 ) -> bool:
     """以审批服务的真实状态为准，避免陈旧 pending 标记拖住 Run。"""
+    request_ids: list[str] = []
     pending = _pending_approval_info(owner, request, execution)
     request_id = pending.get("request_id") if pending else None
-    if not request_id:
+    if request_id:
+        request_ids.append(str(request_id))
+    for jev_request_id in _pending_jev_approval_request_ids(
+        execution,
+        request,
+    ):
+        if jev_request_id not in request_ids:
+            request_ids.append(jev_request_id)
+    if not request_ids:
         return False
     if get_current_scope_id() is None:
         # 缺少 scope 时无法判定审批归属，保守保持等待。
@@ -664,8 +741,16 @@ async def query_waiting_for_approval(
     try:
         from ..app.approvals import get_approval_service
 
-        record = await get_approval_service().get_request(str(request_id))
+        service = get_approval_service()
+        for candidate_id in request_ids:
+            record = await service.get_request(candidate_id)
+            if record is None:
+                continue
+            if getattr(record, "status", None) != "pending":
+                continue
+            if _approval_record_matches_request(record, request):
+                return True
     except Exception:
         # 查询失败时保守地保持等待，避免错误终结仍在等待的 Run。
         return True
-    return record is not None and record.status == "pending"
+    return False

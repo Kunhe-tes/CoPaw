@@ -1,11 +1,44 @@
 .root {
+  .schemeCol .btn.schemeButton {
+    border-color: transparent;
+    box-shadow: none;
+
+    &:focus-visible {
+      outline: 2px solid var(--blue);
+      outline-offset: 2px;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      .schemeArrow {
+        transition: transform 160ms ease;
+      }
+
+      &:hover .schemeArrow {
+        transform: translateX(2px);
+      }
+    }
+  }
+  .schemeArrow {
+    box-sizing: border-box;
+    width: 19px;
+    height: 19px;
+    // 圆圈占用 18px 行高，保持与电访按钮等高。
+    margin-block: -0.5px;
+    padding: 3px;
+    border-radius: 50%;
+    background: #fff;
+    color: var(--blue);
+  }
   .customerTable th.tagFilterHeading {
     padding: 7px 10px;
     vertical-align: middle;
   }
   .customerTable.metricsTable {
     --execution-width: 210px;
-    --scheme-width: 120px;
+    --scheme-width: 152px;
+    @media (min-width: 1700px) {
+      --scheme-width: 176px;
+    }
     table-layout: auto;
     min-width: 1000px;
     th,
@@ -107,8 +140,9 @@
     text-overflow: ellipsis;
     font-variant-numeric: tabular-nums;
   }
-  .customerTable td.recentContactCol {
-    font-size: 12px;
+  .customerTable td.recentContactCol,
+  .customerTable td.contactStatusCol .tag {
+    font-size: 14px;
   }
   .recentContactValue {
     display: block;

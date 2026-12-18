@@ -298,15 +298,23 @@
     flex-wrap: wrap;
     gap: 7px;
   }
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .contactActions .btn:enabled:hover {
+      .dialIcon {
+        animation: dialRing 360ms ease-in-out;
+      }
+
+      .insightIcon {
+        animation: insightPulse 360ms ease-in-out;
+      }
+    }
+  }
   .btn.schemeButton,
   .contactActions .btn {
     min-height: 31px;
     padding: 5px 11px;
     font-size: 12px;
     background: #f1f8ff;
-  }
-  .btn.schemeButton {
-    padding-inline: 5px;
   }
   .btn.schemeButton.primary,
   .contactActions .btn.primary {
@@ -409,5 +417,27 @@
     font-size: 13px;
     line-height: 1.6;
     overflow-wrap: anywhere;
+  }
+}
+
+@keyframes dialRing {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-12deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+  75% {
+    transform: rotate(-6deg);
+  }
+}
+
+@keyframes insightPulse {
+  50% {
+    transform: scale(1.18);
   }
 }

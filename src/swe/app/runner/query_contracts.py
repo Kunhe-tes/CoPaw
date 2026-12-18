@@ -40,6 +40,10 @@ class _QueryPreflight:
     cleanup_denied_memory: bool = False
     approval_consumed: bool = False
     approved_tool_call: dict[str, Any] | None = None
+    resume_msgs: list[Any] | None = None
+    resume_query: str | None = None
+    jev_context: dict[str, Any] | None = None
+    jev_resume: dict[str, Any] | None = None
     agent_config: Any | None = None
     tenant_hooks: HookConfig | None = None
     hook_overlay: HookSessionOverlay | None = None

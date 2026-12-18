@@ -418,3 +418,135 @@ it("deduplicates paged replies by message identity when evidence references diff
     expect(screen.getAllByText("Same reply")).toHaveLength(1),
   );
 });
+
+it("shows Jev decision details in the message flow", async () => {
+  request.mockImplementation((url: string) =>
+    url.includes("/events")
+      ? Promise.resolve({ items: [], next_cursor: null })
+      : Promise.resolve({
+          scope: "attempt",
+          attempt_id: "attempt-2",
+          question: { status: "not_recorded" },
+          answers: [],
+        }),
+  );
+  renderFlow({
+    spans: [
+      {
+        span_id: "jev-1",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.user_input",
+        name: "jev",
+        started_at: "2026-01-01T00:00:01Z",
+        status: "rejected",
+        jev: {
+          stage: "user_input",
+          action: "block",
+          reason_codes: ["prompt_injection", "credential_exposure"],
+          scores: { prompt_injection: 0.9, credential_exposure: 0.75 },
+        },
+      },
+    ],
+  });
+  fireEvent.click(
+    await screen.findByRole("button", { name: /Jev 判定/ }),
+  );
+  expect(await screen.findByText(/命中风险：/)).toHaveTextContent(
+    "提示词注入、凭证窃取与暴露",
+  );
+  expect(screen.getByText(/风险评分：/)).toHaveTextContent(
+    "提示词注入 0.9000",
+  );
+  expect(screen.getAllByText(/已阻断/).length).toBeGreaterThan(0);
+});
+
+it("handles failed and metadata-less Jev guard steps", async () => {
+  request.mockImplementation((url: string) =>
+    url.includes("/events")
+      ? Promise.resolve({ items: [], next_cursor: null })
+      : Promise.resolve({
+          scope: "attempt",
+          attempt_id: "attempt-2",
+          question: { status: "not_recorded" },
+          answers: [],
+        }),
+  );
+  renderFlow({
+    spans: [
+      {
+        span_id: "jev-failed",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        tool_key: "execute_shell_command",
+        started_at: "2026-01-01T00:00:01Z",
+        status: "failed",
+        jev: { stage: "shell", action: "allow", failed: true },
+      },
+      {
+        span_id: "jev-truncated",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.user_input",
+        name: "jev",
+        started_at: "2026-01-01T00:00:02Z",
+        status: "running",
+      },
+    ],
+  });
+  expect(
+    await screen.findByText(/调用失败，已放行/),
+  ).toBeInTheDocument();
+  const guards = screen.getAllByRole("button", { name: /Jev 判定/ });
+  fireEvent.click(guards[1]);
+  expect(
+    await screen.findByText("Jev 判定数据未记录"),
+  ).toBeInTheDocument();
+});
+
+it("uses non-success status icons for guard spans without Jev metadata", async () => {
+  request.mockImplementation((url: string) =>
+    url.includes("/events")
+      ? Promise.resolve({ items: [], next_cursor: null })
+      : Promise.resolve({
+          scope: "attempt",
+          attempt_id: "attempt-2",
+          question: { status: "not_recorded" },
+          answers: [],
+        }),
+  );
+  renderFlow({
+    spans: [
+      {
+        span_id: "guard-rejected",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        started_at: "2026-01-01T00:00:01Z",
+        status: "rejected",
+      },
+      {
+        span_id: "guard-waiting",
+        attempt_id: "attempt-2",
+        parent_span_id: null,
+        span_type: "Guard",
+        operation: "jev.user_input",
+        name: "jev",
+        started_at: "2026-01-01T00:00:02Z",
+        status: "waiting_approval",
+      },
+    ],
+  });
+  const rejected = await screen.findByRole("button", { name: /已阻断/ });
+  expect(rejected.querySelector(".lucide-circle-alert")).not.toBeNull();
+  expect(rejected.querySelector(".lucide-check-circle-2")).toBeNull();
+  const waiting = screen.getByRole("button", { name: /等待审批/ });
+  expect(waiting.querySelector(".lucide-clock-3")).not.toBeNull();
+});

@@ -62,6 +62,8 @@ DEFAULT_EXPECTED_SOURCE_CONFIG = {
         "subagent_expert_discovery_enabled": False,
         "expert_as_main_enabled": False,
         "answer_closure_assessment_enabled": False,
+        "jev_user_input_check_enabled": False,
+        "jev_shell_check_enabled": False,
     },
     "system_prompt_injections": [],
     "tool_result_compact": {

@@ -538,3 +538,108 @@ it("keeps the timeline header in the same scroll container as its rows", async (
   );
   expect(tree).toContainElement(row);
 });
+
+it("shows Jev decision details for a Guard span", async () => {
+  request.mockResolvedValue({
+    spans: [
+      {
+        ...span("jev-guard", null),
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        status: "rejected",
+        jev: {
+          stage: "shell",
+          action: "block",
+          reason_codes: ["credential_exposure"],
+          scores: { credential_exposure: 0.8 },
+        },
+      },
+    ],
+    spans_next_cursor: null,
+  });
+  render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={attempts}
+        runStatus="succeeded"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("treeitem", { name: /Shell 调用检查/ });
+  expect(row).toHaveTextContent("已阻断");
+  fireEvent.click(row);
+  const label = screen.getByText("Jev 判定");
+  expect(label.nextSibling).toHaveTextContent("Shell 调用检查");
+  expect(label.nextSibling).toHaveTextContent("凭证窃取与暴露");
+  expect(label.nextSibling).toHaveTextContent("0.8000");
+});
+
+it("shows failed Jev spans as failed-but-allowed and shell risk labels", async () => {
+  request.mockResolvedValue({
+    spans: [
+      {
+        ...span("jev-failed", null),
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        status: "failed",
+        jev: {
+          stage: "shell",
+          action: "allow",
+          failed: true,
+          reason_codes: ["tool_abuse", "persistent_manipulation"],
+        },
+      },
+    ],
+    spans_next_cursor: null,
+  });
+  render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={attempts}
+        runStatus="failed"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("treeitem", { name: /Shell 调用检查/ });
+  expect(row).toHaveTextContent("调用失败，已放行");
+  fireEvent.click(row);
+  const label = screen.getByText("Jev 判定");
+  expect(label.nextSibling).toHaveTextContent("破坏性操作");
+  expect(label.nextSibling).toHaveTextContent("持久化变更");
+});
+
+it("uses a warning tag for a rejected Jev span without action metadata", async () => {
+  request.mockResolvedValue({
+    spans: [
+      {
+        ...span("jev-rejected", null),
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        status: "rejected",
+        jev: { stage: "shell" },
+      },
+    ],
+    spans_next_cursor: null,
+  });
+  render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={attempts}
+        runStatus="succeeded"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("treeitem", { name: /Shell 调用检查/ });
+  expect(row).toHaveTextContent("已阻断");
+  expect(row).not.toHaveTextContent("异常");
+  expect(row.querySelector(".ant-tag-warning")).not.toBeNull();
+});

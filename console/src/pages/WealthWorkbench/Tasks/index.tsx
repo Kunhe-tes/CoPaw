@@ -13,7 +13,7 @@ import {
 } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Tooltip } from "antd";
-import { ChevronDown, RotateCw } from "lucide-react";
+import { ArrowRight, ChevronDown, RotateCw } from "lucide-react";
 import cx from "classnames";
 import DOMPurify from "dompurify";
 import styles from "../index.module.less";
@@ -818,10 +818,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
           <div className={styles.headingWithHint}>
             <h2>{title}</h2>
             {page === "today" && !isInsurance && (targetCount ?? 0) > 0 && (
-              <small>
-                客户名单保持{targetCount}
-                人，当日电访多少，次日补齐同等数量新客户
-              </small>
+              <small>当日电访多少，次日补齐同等数量新客户</small>
             )}
           </div>
           {page === "today" ? (
@@ -1208,6 +1205,10 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                       onClick={() => showScheme(c)}
                                     >
                                       查看经营方案
+                                      <ArrowRight
+                                        className={styles.schemeArrow}
+                                        aria-hidden="true"
+                                      />
                                     </button>
                                   </td>
                                 )}
@@ -1227,7 +1228,10 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                           openOutboundLink("dial", c)
                                         }
                                       >
-                                        <Icon name="phone" />
+                                        <Icon
+                                          name="phone"
+                                          className={styles.dialIcon}
+                                        />
                                         电访
                                       </button>
                                       <button
@@ -1236,7 +1240,10 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                           openOutboundLink("insight", c)
                                         }
                                       >
-                                        <Icon name="user" />
+                                        <Icon
+                                          name="user"
+                                          className={styles.insightIcon}
+                                        />
                                         客户洞察
                                       </button>
                                       <button

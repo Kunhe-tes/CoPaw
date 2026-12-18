@@ -484,7 +484,7 @@ describe("经营分类独立表格", () => {
         within(dialog).getByRole("button", { name: /^全部状态/ }),
       ).toHaveTextContent("4");
       expect(
-        within(dialog).getByRole("button", { name: /^--/ }),
+        within(dialog).getByRole("button", { name: /^未知/ }),
       ).toHaveTextContent("2");
       fireEvent.click(within(dialog).getByRole("button", { name: /^已接触/ }));
       expect(screen.getAllByRole("row")).toHaveLength(2);
@@ -502,9 +502,10 @@ describe("经营分类独立表格", () => {
       fireEvent.click(
         within(screen.getByRole("dialog", { name: "筛选接触状态" })).getByRole(
           "button",
-          { name: /^--/ },
+          { name: /^未知/ },
         ),
       );
+      expect(screen.getAllByRole("cell", { name: "未知" })).toHaveLength(2);
       expect(screen.getAllByRole("row")).toHaveLength(3);
       expect(screen.getByText(/^待处理/)).toHaveTextContent("待处理 37 人");
       if (view === "customer") {
@@ -542,6 +543,11 @@ describe("经营分类独立表格", () => {
       </MemoryRouter>,
     );
     fireEvent.click(screen.getByRole("button", { name: "筛选接触状态" }));
+    expect(
+      within(screen.getByRole("dialog")).queryByRole("button", {
+        name: /^未知/,
+      }),
+    ).not.toBeInTheDocument();
     fireEvent.click(
       within(screen.getByRole("dialog", { name: "筛选接触状态" })).getByRole(
         "button",
@@ -709,11 +715,11 @@ describe("经营分类独立表格", () => {
         .map((row) => within(row).getAllByRole("cell")[statusColumn]);
       expect(cells.map((cell) => cell.textContent)).toEqual([
         "未接触",
-        "--",
-        "--",
-        "--",
-        "--",
-        "--",
+        "未知",
+        "未知",
+        "未知",
+        "未知",
+        "未知",
         "已接触",
       ]);
       cells.forEach((cell, index) => {

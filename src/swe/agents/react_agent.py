@@ -2119,6 +2119,7 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         provider_name_factory=lambda self, *args, **kwargs: (
             self._resolved_model_slot.get("provider_id")
         ),
+        input_arguments_factory=lambda self, tool_choice=None: {},
         output_arguments_factory=build_chat_output_arguments,
     )
     async def _run_reasoning_with_internal_context(
@@ -2879,6 +2880,7 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
             return msg
 
         # Normal message processing
+        await self.apply_jev_resume_before_reply()
         logger.info("SWEAgent.reply: max_iters=%s", self.max_iters)
 
         if hasattr(self.memory, "_long_term_memory"):
