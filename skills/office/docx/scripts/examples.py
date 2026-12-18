@@ -17,8 +17,13 @@ def long_table_sample(path):
     widths = (Mm(81), Mm(40.5), Mm(40.5))
     for column, width in zip(table.columns, widths):
         column.width = width
-    for cell, text in zip(table.rows[0].cells, ("事项", "负责人", "状态")):
+    for cell, text, width in zip(
+        table.rows[0].cells,
+        ("事项", "负责人", "状态"),
+        widths,
+    ):
         cell.text = text
+        cell.width = width
     from docx.oxml import OxmlElement
 
     table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))

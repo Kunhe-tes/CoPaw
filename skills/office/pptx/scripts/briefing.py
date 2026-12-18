@@ -136,6 +136,8 @@ def trend(deck, title, series, pairs, note):
 
 
 def key_metrics(deck, title, metrics, note):
+    if not 1 <= len(metrics) <= 4:
+        raise ValueError("关键指标页支持 1 至 4 项指标")
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
     count = len(metrics)
@@ -163,9 +165,11 @@ def key_metrics(deck, title, metrics, note):
 
 
 def options(deck, title, alternatives, note):
+    if not 1 <= len(alternatives) <= 3:
+        raise ValueError("方案对照页支持 1 至 3 个方案")
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    for index, (name, cost, benefit, condition) in enumerate(alternatives[:3]):
+    for index, (name, cost, benefit, condition) in enumerate(alternatives):
         left = 0.8 + index * 3.95
         box = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
@@ -212,6 +216,8 @@ def options(deck, title, alternatives, note):
 
 
 def milestones(deck, title, steps, note):
+    if not 1 <= len(steps) <= 5:
+        raise ValueError("里程碑页支持 1 至 5 个步骤")
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
     width = min(2.8, (11.6 - 0.35 * (len(steps) - 1)) / len(steps))
@@ -249,9 +255,11 @@ def milestones(deck, title, steps, note):
 
 
 def action(deck, title, items, note):
+    if not 1 <= len(items) <= 5:
+        raise ValueError("行动页支持 1 至 5 项行动")
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "行动标题", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    for index, (task, owner, date, acceptance) in enumerate(items[:5]):
+    for index, (task, owner, date, acceptance) in enumerate(items):
         top = 1.65 + index * 0.88
         label(
             slide,

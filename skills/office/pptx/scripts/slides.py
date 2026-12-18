@@ -20,19 +20,63 @@ def walk(shapes):
             yield shape
 
 
+def walk_with_geometry(
+    shapes,
+    scale_x=1,
+    scale_y=1,
+    offset_x=0,
+    offset_y=0,
+):
+    """Yield leaf shapes with coordinates transformed into slide space."""
+    for shape in shapes:
+        left = offset_x + shape.left * scale_x
+        top = offset_y + shape.top * scale_y
+        width = shape.width * scale_x
+        height = shape.height * scale_y
+        if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
+            transform = shape._element.xfrm
+            child_width = transform.chExt.cx
+            child_height = transform.chExt.cy
+            if child_width <= 0 or child_height <= 0:
+                raise ValueError("分组形状包含无效的子坐标范围")
+            child_scale_x = scale_x * transform.ext.cx / child_width
+            child_scale_y = scale_y * transform.ext.cy / child_height
+            child_offset_x = (
+                offset_x
+                + transform.off.x * scale_x
+                - transform.chOff.x * child_scale_x
+            )
+            child_offset_y = (
+                offset_y
+                + transform.off.y * scale_y
+                - transform.chOff.y * child_scale_y
+            )
+            yield from walk_with_geometry(
+                shape.shapes,
+                child_scale_x,
+                child_scale_y,
+                child_offset_x,
+                child_offset_y,
+            )
+        else:
+            yield shape, left, top, width, height
+
+
 def contents(deck):
     for page, slide in enumerate(deck.slides, 1):
-        for shape in walk(slide.shapes):
+        for shape, left, top, width, height in walk_with_geometry(
+            slide.shapes,
+        ):
             if shape.has_text_frame:
                 yield {
                     "page": page,
                     "id": shape.shape_id,
                     "name": shape.name,
                     "type": "text",
-                    "left": shape.left,
-                    "top": shape.top,
-                    "width": shape.width,
-                    "height": shape.height,
+                    "left": left,
+                    "top": top,
+                    "width": width,
+                    "height": height,
                     "text": shape.text,
                 }
             elif shape.has_table:
@@ -41,10 +85,10 @@ def contents(deck):
                     "id": shape.shape_id,
                     "name": shape.name,
                     "type": "table",
-                    "left": shape.left,
-                    "top": shape.top,
-                    "width": shape.width,
-                    "height": shape.height,
+                    "left": left,
+                    "top": top,
+                    "width": width,
+                    "height": height,
                     "text": [
                         [cell.text for cell in row.cells]
                         for row in shape.table.rows
@@ -57,10 +101,10 @@ def contents(deck):
                     "id": shape.shape_id,
                     "name": shape.name,
                     "type": "chart",
-                    "left": shape.left,
-                    "top": shape.top,
-                    "width": shape.width,
-                    "height": shape.height,
+                    "left": left,
+                    "top": top,
+                    "width": width,
+                    "height": height,
                     "categories": [
                         category.label
                         for category in chart.plots[0].categories
@@ -169,17 +213,15 @@ def main():
         if args.page is None or row["page"] == args.page:
             print(json.dumps(row, ensure_ascii=False))
     for page_number, slide in enumerate(deck.slides, 1):
-        shapes = [
-            shape
-            for shape in walk(slide.shapes)
-            if shape.width and shape.height
-        ]
-        for shape in shapes:
+        if args.page is not None and page_number != args.page:
+            continue
+        shapes = list(walk_with_geometry(slide.shapes))
+        for shape, left, top, width, height in shapes:
             if (
-                shape.left < 0
-                or shape.top < 0
-                or shape.left + shape.width > deck.slide_width
-                or shape.top + shape.height > deck.slide_height
+                left < 0
+                or top < 0
+                or left + width > deck.slide_width
+                or top + height > deck.slide_height
             ):
                 print(
                     json.dumps(
@@ -193,17 +235,31 @@ def main():
                 )
         for index, first in enumerate(shapes):
             for second in shapes[index + 1 :]:
+                (
+                    first_shape,
+                    first_left,
+                    first_top,
+                    first_width,
+                    first_height,
+                ) = first
+                (
+                    second_shape,
+                    second_left,
+                    second_top,
+                    second_width,
+                    second_height,
+                ) = second
                 overlap_width = min(
-                    first.left + first.width,
-                    second.left + second.width,
-                ) - max(first.left, second.left)
+                    first_left + first_width,
+                    second_left + second_width,
+                ) - max(first_left, second_left)
                 overlap_height = min(
-                    first.top + first.height,
-                    second.top + second.height,
-                ) - max(first.top, second.top)
+                    first_top + first_height,
+                    second_top + second_height,
+                ) - max(first_top, second_top)
                 if has_text_overlap(
-                    first,
-                    second,
+                    first_shape,
+                    second_shape,
                     overlap_width,
                     overlap_height,
                 ):

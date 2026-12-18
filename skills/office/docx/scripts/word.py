@@ -10,6 +10,7 @@ from io import BytesIO
 from pathlib import Path
 
 from docx import Document
+from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
 
@@ -33,16 +34,32 @@ def fill(paragraph, pattern, values, counts):
         return
     if source != paragraph.text:
         raise ValueError("含超链接的段落需要单独处理")
+    matches = list(pattern.finditer(source))
+    run_ranges = []
+    offset = 0
+    for run in runs:
+        end = offset + len(run.text)
+        run_ranges.append((run, offset, end))
+        offset = end
+    touched_runs = {
+        id(run)
+        for match in matches
+        for run, start, end in run_ranges
+        if start < match.end() and end > match.start()
+    }
+    for run, _, _ in run_ranges:
+        if id(run) in touched_runs and any(
+            child.tag not in (qn("w:rPr"), qn("w:t")) for child in run._r
+        ):
+            raise ValueError(
+                "占位符所在文本片段包含换行、符号或引用，请调整模板后再替换",
+            )
     # Work backwards so original offsets still identify earlier fields.
-    for match in reversed(list(pattern.finditer(source))):
+    for match in reversed(matches):
         offset = 0
         for run in runs:
             end = offset + len(run.text)
             if offset < match.end() and end > match.start() and run.text:
-                if run._r.xpath(
-                    ".//w:drawing | .//w:fldChar | .//w:instrText",
-                ):
-                    raise ValueError("占位符与图形或域混排，请检查模板")
                 prefix = run.text[: max(0, match.start() - offset)]
                 suffix = run.text[max(0, match.end() - offset) :]
                 insert = (

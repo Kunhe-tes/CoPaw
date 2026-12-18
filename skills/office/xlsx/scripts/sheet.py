@@ -11,6 +11,7 @@ from io import BytesIO
 from pathlib import Path
 
 from openpyxl import load_workbook
+from openpyxl.cell.cell import MergedCell
 from openpyxl.utils import coordinate_to_tuple, range_boundaries
 
 
@@ -52,20 +53,46 @@ def validate_total_row_insertion(book, target_sheet, total_row):
     if target_sheet.defined_names:
         raise ValueError("目标工作表包含局部定义名称，需先复核引用")
 
-    if target_sheet._charts or target_sheet._images:
-        raise ValueError(
-            "目标工作表包含图表或图片对象，无法确认插入后的引用和位置",
-        )
+    for sheet in book.worksheets:
+        if sheet._charts:
+            raise ValueError(
+                f"工作表 {sheet.title} 包含图表，无法确认插入后的系列引用",
+            )
+        if sheet._images:
+            raise ValueError(
+                f"工作表 {sheet.title} 包含图片，无法确认插入后的对象位置",
+            )
+        if sheet.data_validations.dataValidation:
+            raise ValueError(
+                f"工作表 {sheet.title} 包含数据验证规则，需先复核引用",
+            )
+        if len(sheet.conditional_formatting):
+            raise ValueError(
+                f"工作表 {sheet.title} 包含条件格式规则，需先复核引用",
+            )
     if target_sheet.merged_cells.ranges:
         if any(
             cell_range.max_row >= total_row
             for cell_range in target_sheet.merged_cells.ranges
         ):
             raise ValueError("合计行及其下方包含合并单元格，无法安全插入")
-    if target_sheet.data_validations.dataValidation:
-        raise ValueError("目标工作表包含数据验证规则，需先复核插入影响")
-    if len(target_sheet.conditional_formatting):
-        raise ValueError("目标工作表包含条件格式规则，需先复核插入影响")
+
+
+def extend_auto_filter(sheet, last_data_row):
+    if not sheet.auto_filter.ref:
+        return
+    try:
+        min_col, min_row, max_col, max_row = range_boundaries(
+            sheet.auto_filter.ref,
+        )
+    except ValueError as exc:
+        raise ValueError("自动筛选范围不是单个矩形，无法安全扩展") from exc
+    if not all((min_col, min_row, max_col, max_row)):
+        raise ValueError("自动筛选范围无效，无法安全扩展")
+    sheet.auto_filter.ref = (
+        f"{sheet.cell(min_row, min_col).coordinate}:"
+        f"{sheet.cell(max(max_row, last_data_row), max_col).coordinate}"
+    )
 
 
 def inspect(path, book, sheet, area):
@@ -217,6 +244,7 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
             }
             validate_total_row_insertion(book, sheet, total_row)
             sheet.insert_rows(total_row, amount=len(values))
+            extend_auto_filter(sheet, start + len(values) - 1)
             for offset in range(len(values)):
                 for column in range(1, sheet.max_column + 1):
                     source = sheet.cell(total_row - 1, column)
@@ -258,6 +286,8 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
                         origin=cell.coordinate,
                     ).translate_formula(cell.coordinate)
         previous_row = start - 1
+        if total_row is None:
+            extend_auto_filter(sheet, start + len(values) - 1)
         if previous_row >= 1:
             for offset in range(len(values)):
                 for column in range(1, sheet.max_column + 1):
@@ -290,6 +320,10 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
         if column > 16384:
             raise ValueError(key)
         cell = sheet.cell(row, column)
+        if isinstance(cell, MergedCell):
+            raise ValueError(
+                f"目标 {sheet.title}!{key} 位于合并单元格的非首格",
+            )
         if cell.coordinate in changes or cell.coordinate != key.upper():
             raise ValueError(f"无效或重复坐标 {key}")
         if isinstance(value, dict) and set(value) == {"formula"}:
