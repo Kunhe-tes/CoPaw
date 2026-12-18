@@ -7118,22 +7118,20 @@ class AgentRunner(Runner):
         self,
         request: AgentRequest | None,
         *,
-        session_id: str,
+        chat_id: str,
         user_id: str,
-        turn_id: str,
     ) -> TraceFields | None:
         if (
             getattr(request, "execution_origin", None) == "scheduled"
             or not user_id
-            or not session_id
-            or not turn_id
+            or not chat_id
             or not self.agent_id
         ):
             return None
         return TraceFields(
-            task_id=session_id,
+            task_id=chat_id,
             user_id=user_id,
-            session_id=turn_id,
+            session_id=chat_id,
             agent_id=self.agent_id,
             agent_version=__version__,
             source_id=_request_source_id(request),
@@ -7150,6 +7148,7 @@ class AgentRunner(Runner):
         channel_meta = getattr(request, "channel_meta", None) or {}
         identity = self._answer_turn_identity(request)
         turn_id = identity.turn_id if identity is not None else ""
+        chat_id = identity.chat_id if identity is not None else ""
         if identity is not None:
             self._answer_turn_locations[identity] = (
                 str(session_id),
@@ -7168,9 +7167,8 @@ class AgentRunner(Runner):
             turn_id=turn_id,
             trace_fields=self._build_query_trace_fields(
                 request,
-                session_id=session_id,
+                chat_id=chat_id,
                 user_id=user_id,
-                turn_id=turn_id,
             ),
         )
 

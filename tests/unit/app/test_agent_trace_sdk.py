@@ -59,11 +59,9 @@ async def test_query_handler_creates_one_server_root_span(tmp_path) -> None:
     assert root["kind"] == "SERVER"
     assert root["parent_span_id"] is None
     assert root["trace_fields"]["user_id"] == "user-1"
-    assert root["trace_fields"]["task_id"] == "session-1"
-    assert root["trace_fields"]["session_id"].startswith("turn-")
-    assert (
-        request.channel_meta["turn_id"] == root["trace_fields"]["session_id"]
-    )
+    assert root["trace_fields"]["task_id"] == "chat-1"
+    assert root["trace_fields"]["session_id"] == "chat-1"
+    assert request.channel_meta["turn_id"] == identity.turn_id
     assert root["trace_fields"]["agent_id"] == "agent-1"
     assert root["trace_fields"]["agent_version"] == __version__
     assert root["trace_fields"]["source_id"] == "source-request"
