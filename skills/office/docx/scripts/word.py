@@ -30,9 +30,10 @@ def paragraphs(container):
 def fill(paragraph, pattern, values, counts):
     runs = paragraph.runs
     source = "".join(run.text for run in runs)
-    if not pattern.search(source):
+    paragraph_text = paragraph.text
+    if not pattern.search(source) and not pattern.search(paragraph_text):
         return
-    if source != paragraph.text:
+    if source != paragraph_text:
         raise ValueError("含超链接的段落需要单独处理")
     matches = list(pattern.finditer(source))
     run_ranges = []
@@ -49,7 +50,9 @@ def fill(paragraph, pattern, values, counts):
     }
     for run, _, _ in run_ranges:
         if id(run) in touched_runs and any(
-            child.tag not in (qn("w:rPr"), qn("w:t")) for child in run._r
+            child.tag
+            not in (qn("w:rPr"), qn("w:t"), qn("w:lastRenderedPageBreak"))
+            for child in run._r
         ):
             raise ValueError(
                 "占位符所在文本片段包含换行、符号或引用，请调整模板后再替换",

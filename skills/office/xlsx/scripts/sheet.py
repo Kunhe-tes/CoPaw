@@ -12,7 +12,11 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
-from openpyxl.utils import coordinate_to_tuple, range_boundaries
+from openpyxl.utils import (
+    coordinate_to_tuple,
+    get_column_letter,
+    range_boundaries,
+)
 
 
 def validate_total_row_insertion(book, target_sheet, total_row):
@@ -90,8 +94,8 @@ def extend_auto_filter(sheet, last_data_row):
     if not all((min_col, min_row, max_col, max_row)):
         raise ValueError("自动筛选范围无效，无法安全扩展")
     sheet.auto_filter.ref = (
-        f"{sheet.cell(min_row, min_col).coordinate}:"
-        f"{sheet.cell(max(max_row, last_data_row), max_col).coordinate}"
+        f"{get_column_letter(min_col)}{min_row}:"
+        f"{get_column_letter(max_col)}{max(max_row, last_data_row)}"
     )
 
 

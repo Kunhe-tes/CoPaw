@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from io import BytesIO
+from math import cos, radians, sin
 from pathlib import Path
 
 from pptx import Presentation
@@ -20,6 +21,97 @@ def walk(shapes):
             yield shape
 
 
+def compose(outer, inner):
+    """Compose two affine matrices (a, b, c, d, e, f): outer(inner(point))."""
+    a1, b1, c1, d1, e1, f1 = outer
+    a2, b2, c2, d2, e2, f2 = inner
+    return (
+        a1 * a2 + b1 * c2,
+        a1 * b2 + b1 * d2,
+        c1 * a2 + d1 * c2,
+        c1 * b2 + d1 * d2,
+        a1 * e2 + b1 * f2 + e1,
+        c1 * e2 + d1 * f2 + f1,
+    )
+
+
+def group_matrix(transform):
+    """Map group child coordinates into the group's parent coordinate space."""
+    if transform is None:
+        return None
+    off = getattr(transform, "off", None)
+    ext = getattr(transform, "ext", None)
+    ch_off = getattr(transform, "chOff", None)
+    ch_ext = getattr(transform, "chExt", None)
+    if off is None or ext is None or ch_off is None or ch_ext is None:
+        return None
+    values = (
+        off.x,
+        off.y,
+        ext.cx,
+        ext.cy,
+        ch_off.x,
+        ch_off.y,
+        ch_ext.cx,
+        ch_ext.cy,
+    )
+    if any(value is None for value in values):
+        return None
+    if ch_ext.cx <= 0 or ch_ext.cy <= 0:
+        return None
+    scale_x = ext.cx / ch_ext.cx
+    scale_y = ext.cy / ch_ext.cy
+    if getattr(transform, "flipH", False):
+        a = -scale_x
+        e = off.x + (ch_off.x + ch_ext.cx) * scale_x
+    else:
+        a = scale_x
+        e = off.x - ch_off.x * scale_x
+    if getattr(transform, "flipV", False):
+        d = -scale_y
+        f = off.y + (ch_off.y + ch_ext.cy) * scale_y
+    else:
+        d = scale_y
+        f = off.y - ch_off.y * scale_y
+    matrix = (a, 0, 0, d, e, f)
+    # python-pptx exposes rot in degrees; positive values rotate clockwise.
+    rotation = getattr(transform, "rot", 0) or 0
+    if rotation:
+        angle = radians(rotation)
+        cos_angle = cos(angle)
+        sin_angle = sin(angle)
+        center_x = off.x + ext.cx / 2
+        center_y = off.y + ext.cy / 2
+        rotate = (
+            cos_angle,
+            -sin_angle,
+            sin_angle,
+            cos_angle,
+            center_x - cos_angle * center_x + sin_angle * center_y,
+            center_y - sin_angle * center_x - cos_angle * center_y,
+        )
+        matrix = compose(rotate, matrix)
+    return matrix
+
+
+def transform_box(matrix, left, top, width, height):
+    """Return the axis-aligned bounding box of a box after transformation."""
+    a, b, c, d, e, f = matrix
+    xs = []
+    ys = []
+    for x, y in (
+        (left, top),
+        (left + width, top),
+        (left, top + height),
+        (left + width, top + height),
+    ):
+        xs.append(a * x + b * y + e)
+        ys.append(c * x + d * y + f)
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    return min_x, min_y, max_x - min_x, max_y - min_y
+
+
 def walk_with_geometry(
     shapes,
     scale_x=1,
@@ -28,38 +120,29 @@ def walk_with_geometry(
     offset_y=0,
 ):
     """Yield leaf shapes with coordinates transformed into slide space."""
+    yield from walk_with_matrix(
+        shapes,
+        (scale_x, 0, 0, scale_y, offset_x, offset_y),
+    )
+
+
+def walk_with_matrix(shapes, matrix):
     for shape in shapes:
-        left = offset_x + shape.left * scale_x
-        top = offset_y + shape.top * scale_y
-        width = shape.width * scale_x
-        height = shape.height * scale_y
         if shape.shape_type == MSO_SHAPE_TYPE.GROUP:
-            transform = shape._element.xfrm
-            child_width = transform.chExt.cx
-            child_height = transform.chExt.cy
-            if child_width <= 0 or child_height <= 0:
-                raise ValueError("分组形状包含无效的子坐标范围")
-            child_scale_x = scale_x * transform.ext.cx / child_width
-            child_scale_y = scale_y * transform.ext.cy / child_height
-            child_offset_x = (
-                offset_x
-                + transform.off.x * scale_x
-                - transform.chOff.x * child_scale_x
+            child_matrix = group_matrix(getattr(shape._element, "xfrm", None))
+            child_matrix = (
+                matrix
+                if child_matrix is None
+                else compose(matrix, child_matrix)
             )
-            child_offset_y = (
-                offset_y
-                + transform.off.y * scale_y
-                - transform.chOff.y * child_scale_y
-            )
-            yield from walk_with_geometry(
-                shape.shapes,
-                child_scale_x,
-                child_scale_y,
-                child_offset_x,
-                child_offset_y,
-            )
-        else:
-            yield shape, left, top, width, height
+            yield from walk_with_matrix(shape.shapes, child_matrix)
+            continue
+        left, top = shape.left, shape.top
+        width, height = shape.width, shape.height
+        if None in (left, top, width, height):
+            yield shape, None, None, None, None
+            continue
+        yield (shape,) + transform_box(matrix, left, top, width, height)
 
 
 def contents(deck):
@@ -215,7 +298,11 @@ def main():
     for page_number, slide in enumerate(deck.slides, 1):
         if args.page is not None and page_number != args.page:
             continue
-        shapes = list(walk_with_geometry(slide.shapes))
+        shapes = [
+            item
+            for item in walk_with_geometry(slide.shapes)
+            if None not in item[1:]
+        ]
         for shape, left, top, width, height in shapes:
             if (
                 left < 0
@@ -268,7 +355,10 @@ def main():
                             {
                                 "warning": "文本对象几何重叠，请检查是否有意叠放",
                                 "page": page_number,
-                                "objects": [first.shape_id, second.shape_id],
+                                "objects": [
+                                    first_shape.shape_id,
+                                    second_shape.shape_id,
+                                ],
                             },
                             ensure_ascii=False,
                         ),
