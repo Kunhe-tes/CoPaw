@@ -10,7 +10,7 @@ import type {
   ManagedRecheck,
   ManagedRecheckView,
 } from "@/api/types/schedulerCron";
-import styles from "../CronJobs/index.module.less";
+import styles from "../CronJobForm/index.module.less";
 import { failureMessage } from "./helpers";
 import managementStyles from "./management.module.less";
 

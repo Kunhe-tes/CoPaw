@@ -5,9 +5,7 @@ from datetime import timedelta
 
 import pytest
 
-from tests.unit.scheduler.test_managed_cron_executions import (
-    execution_setup,
-)  # noqa: F401
+from tests.unit.scheduler.test_managed_cron_executions import execution_setup  # noqa: F401
 
 from tests.unit.scheduler.test_managed_cron_executions import (
     enqueue,
@@ -91,7 +89,6 @@ async def test_capacity_counts_only_managed_occupants_under_same_scope_lock(
             "worker",
             now,
             policy,
-            managed_only=True,
         )
         return slots
 

@@ -85,10 +85,6 @@ async def _run_project_initializers() -> None:
     from scheduler.app.database.schema import init_database_tables
     from scheduler.config.constant import SchedulerDatabaseConfig
     from swe.app.approvals.store import ApprovalAuditStore
-    from swe.app.crons.broadcast_children_store import (
-        CronBroadcastChildrenStore,
-    )
-    from swe.app.crons.broadcast_task_store import CronBroadcastTaskStore
     from swe.app.skill_readiness.store import SkillReadinessStore
     from swe.database.config import DatabaseConfig
     from swe.database.connection import DatabaseConnection
@@ -132,8 +128,6 @@ async def _run_project_initializers() -> None:
     )
     await swe_db.connect()
     await ApprovalAuditStore(swe_db).initialize()
-    await CronBroadcastChildrenStore(swe_db).initialize()
-    await CronBroadcastTaskStore(swe_db).initialize()
     await SkillReadinessStore(swe_db).initialize()
     await swe_db.close()
     await monitor_db.close()

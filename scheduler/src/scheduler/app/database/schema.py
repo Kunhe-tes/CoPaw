@@ -6,7 +6,6 @@ from __future__ import annotations
 import logging
 
 from .connection import get_db_connection
-from .batch_run_state_schema import CREATE_CONTROL_TABLE, RUN_STATE_ALTERS
 
 logger = logging.getLogger(__name__)
 
@@ -64,107 +63,6 @@ CREATE TABLE IF NOT EXISTS swe_cron_executions (
     INDEX idx_tenant_actual (tenant_id, actual_time),
     INDEX idx_created_at (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='SWE cron execution history'
-"""
-
-CREATE_CRON_DISPATCH_BATCHES_TABLE = """
-CREATE TABLE IF NOT EXISTS swe_cron_dispatch_batches (
-    batch_id VARCHAR(64) PRIMARY KEY COMMENT 'dispatch batch id',
-    parent_job_id VARCHAR(64) NOT NULL COMMENT 'batch parent cron job id',
-    parent_external_job_id VARCHAR(64) DEFAULT '' COMMENT 'external scheduler job id',
-    tenant_id VARCHAR(64) NOT NULL COMMENT 'parent tenant id',
-    source_id VARCHAR(64) DEFAULT '' COMMENT 'source id',
-    provider_id VARCHAR(128) NOT NULL DEFAULT 'default' COMMENT 'provider id',
-    model_id VARCHAR(128) NOT NULL DEFAULT 'default' COMMENT 'model id',
-    agent_id VARCHAR(64) NOT NULL DEFAULT 'default' COMMENT 'agent id',
-    scheduled_fire_at DATETIME NOT NULL COMMENT 'parent scheduled fire time',
-    callback_received_at DATETIME NOT NULL COMMENT 'scheduler callback receive time',
-    status VARCHAR(16) NOT NULL DEFAULT 'received'
-        COMMENT 'received/pending/running/completed/failed',
-    lock_owner VARCHAR(128) DEFAULT '' COMMENT '批次派发锁持有者',
-    locked_at DATETIME DEFAULT NULL COMMENT '批次派发锁时间',
-    total_count INT NOT NULL DEFAULT 0 COMMENT 'total intents',
-    completed_count INT NOT NULL DEFAULT 0 COMMENT 'completed intents',
-    failed_count INT NOT NULL DEFAULT 0 COMMENT 'failed intents',
-    skipped_count INT NOT NULL DEFAULT 0 COMMENT 'skipped or cancelled intents',
-    callback_metadata JSON DEFAULT NULL COMMENT 'raw callback metadata',
-    error_message VARCHAR(2048) DEFAULT '' COMMENT 'batch error summary',
-    completed_at DATETIME DEFAULT NULL COMMENT 'batch completed time',
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        COMMENT 'updated time',
-    UNIQUE INDEX uk_dispatch_batch_parent_fire (
-        parent_job_id, scheduled_fire_at
-    ),
-    INDEX idx_dispatch_batch_parent (parent_job_id, created_at),
-    INDEX idx_dispatch_batch_source (source_id, scheduled_fire_at),
-    INDEX idx_dispatch_batch_status (status, updated_at),
-    INDEX idx_dispatch_batch_lock (lock_owner, locked_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='SWE cron dispatch batch runs'
-"""
-
-CREATE_CRON_DISPATCH_INTENTS_TABLE = """
-CREATE TABLE IF NOT EXISTS swe_cron_dispatch_intents (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT 'dispatch intent id',
-    batch_id VARCHAR(64) NOT NULL COMMENT 'dispatch batch id',
-    intent_role VARCHAR(16) NOT NULL COMMENT 'parent/child',
-    status VARCHAR(16) NOT NULL DEFAULT 'pending'
-        COMMENT 'pending/claimed/dispatched/completed/failed/cancelled',
-    source_id VARCHAR(64) DEFAULT '' COMMENT 'source id',
-    provider_id VARCHAR(128) NOT NULL DEFAULT 'default' COMMENT 'provider id',
-    model_id VARCHAR(128) NOT NULL DEFAULT 'default' COMMENT 'model id',
-    tenant_id VARCHAR(64) NOT NULL COMMENT 'runtime tenant id',
-    agent_id VARCHAR(64) NOT NULL DEFAULT 'default' COMMENT 'agent id',
-    job_id VARCHAR(64) NOT NULL COMMENT 'cron job id',
-    parent_job_id VARCHAR(64) DEFAULT '' COMMENT 'parent broadcast job id',
-    scheduled_fire_at DATETIME DEFAULT NULL COMMENT 'parent scheduled fire time',
-    due_at DATETIME NOT NULL COMMENT 'earliest claim time',
-    dispatch_order INT NOT NULL DEFAULT 0 COMMENT 'stable order inside batch',
-    viewer_heat_score DECIMAL(12,4) NOT NULL DEFAULT 0
-        COMMENT 'bounded read heat score',
-    attempt_count INT NOT NULL DEFAULT 0 COMMENT 'attempt count',
-    worker_feedback_attempt INT DEFAULT NULL COMMENT 'attempt used for capacity feedback',
-    max_attempts INT NOT NULL DEFAULT 3 COMMENT 'max attempts',
-    lock_owner VARCHAR(128) DEFAULT '' COMMENT 'worker lock owner',
-    claim_token VARCHAR(36) NOT NULL DEFAULT '' COMMENT 'unique claim generation',
-    locked_at DATETIME DEFAULT NULL COMMENT 'lock time',
-    acked_at DATETIME DEFAULT NULL COMMENT 'worker acknowledged time',
-    completed_at DATETIME DEFAULT NULL COMMENT 'completion time',
-    error_message VARCHAR(2048) DEFAULT '' COMMENT 'last error',
-    payload JSON DEFAULT NULL COMMENT 'intent payload',
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
-    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
-        COMMENT 'updated time',
-    UNIQUE INDEX uk_dispatch_batch_role_job (
-        batch_id, intent_role, tenant_id, job_id
-    ),
-    INDEX idx_dispatch_claim (status, due_at, dispatch_order, id),
-    INDEX idx_dispatch_batch (batch_id, dispatch_order),
-    INDEX idx_dispatch_lock (lock_owner, locked_at),
-    INDEX idx_dispatch_job (job_id),
-    INDEX idx_dispatch_source (source_id),
-    INDEX idx_dispatch_scope_claim (
-        source_id, provider_id, model_id, status, due_at, dispatch_order, id
-    )
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='SWE cron dispatch intent queue'
-"""
-
-CREATE_CRON_DISPATCH_EVENTS_TABLE = """
-CREATE TABLE IF NOT EXISTS swe_cron_dispatch_events (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY COMMENT 'dispatch event id',
-    batch_id VARCHAR(64) NOT NULL COMMENT 'dispatch batch id',
-    intent_id BIGINT DEFAULT NULL COMMENT 'dispatch intent id',
-    event_type VARCHAR(64) NOT NULL COMMENT 'event type',
-    worker_id VARCHAR(128) DEFAULT '' COMMENT 'worker id',
-    job_id VARCHAR(64) DEFAULT '' COMMENT 'job id',
-    tenant_id VARCHAR(64) DEFAULT '' COMMENT 'tenant id',
-    source_id VARCHAR(64) DEFAULT '' COMMENT 'source id',
-    details JSON DEFAULT NULL COMMENT 'event details',
-    worker_feedback_used TINYINT NOT NULL DEFAULT 0 COMMENT 'used for capacity feedback',
-    created_at DATETIME DEFAULT CURRENT_TIMESTAMP COMMENT 'created time',
-    INDEX idx_dispatch_events_batch (batch_id, created_at),
-    INDEX idx_dispatch_events_intent (intent_id),
-    INDEX idx_dispatch_events_type (event_type, created_at)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='SWE cron dispatch telemetry events'
 """
 
 CREATE_CRON_DISPATCH_WORKER_CAPACITY_TABLE = """
@@ -312,81 +210,16 @@ ALTER_STATEMENTS = [
     ALTER TABLE swe_cron_executions
     ADD INDEX idx_execution_read (is_read, read_at)
     """,
-    """
-    ALTER TABLE swe_cron_dispatch_batches
-    ADD COLUMN provider_id VARCHAR(128) NOT NULL DEFAULT 'default'
-    COMMENT 'provider id'
-    AFTER source_id
-    """,
-    """
-    ALTER TABLE swe_cron_dispatch_batches
-    ADD COLUMN model_id VARCHAR(128) NOT NULL DEFAULT 'default'
-    COMMENT 'model id'
-    AFTER provider_id
-    """,
-    """
-    ALTER TABLE swe_cron_dispatch_batches
-    ADD COLUMN lock_owner VARCHAR(128) DEFAULT ''
-    COMMENT '批次派发锁持有者'
-    AFTER status
-    """,
-    """
-    ALTER TABLE swe_cron_dispatch_batches
-    ADD COLUMN locked_at DATETIME DEFAULT NULL
-    COMMENT '批次派发锁时间'
-    AFTER lock_owner
-    """,
-    """
-    ALTER TABLE swe_cron_dispatch_batches
-    ADD INDEX idx_dispatch_batch_lock (lock_owner, locked_at)
-    """,
-    """
-    ALTER TABLE swe_cron_dispatch_intents
-    ADD COLUMN provider_id VARCHAR(128) NOT NULL DEFAULT 'default'
-    COMMENT 'provider id'
-    AFTER source_id
-    """,
-    """
-    ALTER TABLE swe_cron_dispatch_intents
-    ADD COLUMN model_id VARCHAR(128) NOT NULL DEFAULT 'default'
-    COMMENT 'model id'
-    AFTER provider_id
-    """,
-    """
-    ALTER TABLE swe_cron_dispatch_intents
-    ADD COLUMN scheduled_fire_at DATETIME DEFAULT NULL
-    COMMENT 'parent scheduled fire time'
-    AFTER parent_job_id
-    """,
-    """
-    ALTER TABLE swe_cron_dispatch_intents
-    ADD INDEX idx_dispatch_scope_claim (
-        source_id, provider_id, model_id, status, due_at, dispatch_order, id
-    )
-    """,
 ]
 
 CREATE_TABLE_STATEMENTS = [
-    CREATE_CONTROL_TABLE,
     CREATE_CRON_EXECUTIONS_TABLE,
-    CREATE_CRON_DISPATCH_BATCHES_TABLE,
-    CREATE_CRON_DISPATCH_INTENTS_TABLE,
-    CREATE_CRON_DISPATCH_EVENTS_TABLE,
     CREATE_CRON_DISPATCH_WORKER_CAPACITY_TABLE,
     CREATE_CRON_DISPATCH_SCOPE_LEASES_TABLE,
     CREATE_CRON_DISPATCH_MODEL_WORKER_POLICY_TABLE,
     CREATE_CRON_DISPATCH_WORKER_STRATEGY_TABLE,
 ]
 
-ALTER_STATEMENTS.extend(RUN_STATE_ALTERS)
-ALTER_STATEMENTS.extend(
-    [
-        "ALTER TABLE swe_cron_dispatch_intents "
-        "ADD COLUMN worker_feedback_attempt INT DEFAULT NULL",
-        "ALTER TABLE swe_cron_dispatch_events "
-        "ADD COLUMN worker_feedback_used TINYINT NOT NULL DEFAULT 0",
-    ],
-)
 ALTER_STATEMENTS.extend(
     "ALTER TABLE swe_cron_dispatch_worker_capacity "
     f"ADD COLUMN {column} INT DEFAULT NULL"

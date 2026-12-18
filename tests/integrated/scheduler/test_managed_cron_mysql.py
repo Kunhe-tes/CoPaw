@@ -370,6 +370,8 @@ async def test_mysql_broadcast_mode_callback_and_queue_survive_mode_change(
     }, "模式切换不取消已经入队的批工作"
 
 
+
+
 async def _capacity_runs(db, caller, provider):
     """固定两个不同任务的模型池，避免同任务并发限制掩盖池内竞争。"""
     from datetime import datetime, timezone
@@ -682,6 +684,7 @@ async def test_mysql_parent_ratio_serializes_current_and_historical_batch_claims
         "(source_id,provider_id,model_id,lock_owner,lease_expires_at) VALUES (%s,%s,%s,%s,%s)",
         (*scope, owner, beijing + timedelta(minutes=5)),
     )
+
 
     try:
         entered, changed = asyncio.Event(), asyncio.Event()

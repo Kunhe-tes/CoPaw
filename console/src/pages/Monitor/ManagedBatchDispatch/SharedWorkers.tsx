@@ -11,7 +11,7 @@ import type {
   CronDispatchWorkersResponse,
   CronDispatchCapacityItem,
 } from "../../../api/modules/monitor";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 import WorkerAdjustmentDetails from "./WorkerAdjustmentDetails";
 import workerStyles from "./workers.module.less";
 import WorkerTrendDialog, { type WorkerTrendScope } from "./WorkerTrendDialog";

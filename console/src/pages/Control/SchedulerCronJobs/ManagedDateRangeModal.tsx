@@ -8,7 +8,7 @@ import type {
   ManagedJob,
   ManagedJobDetail,
 } from "@/api/types/schedulerCron";
-import { isBroadcastChildJob } from "../CronJobs/components/columns";
+import { isBroadcastChildJob } from "../CronJobForm/components/columns";
 import { detailToJob, failureMessage, RequestIdentity } from "./helpers";
 
 interface Props {

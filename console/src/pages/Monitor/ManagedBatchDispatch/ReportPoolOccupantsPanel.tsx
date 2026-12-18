@@ -5,7 +5,7 @@ import {
   managedBatchBoard,
   type ReportPoolWorkerOccupant,
 } from "@/api/modules/managedBatchBoard";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 import workerStyles from "./workers.module.less";
 import { timeText } from "./format";
 import { useBoardResource } from "./useBoardResource";

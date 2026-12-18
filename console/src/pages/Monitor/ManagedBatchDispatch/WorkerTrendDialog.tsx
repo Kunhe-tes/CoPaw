@@ -4,7 +4,7 @@ import dayjs from "dayjs";
 import ReactECharts from "echarts-for-react";
 import type { EChartsOption, LineSeriesOption } from "echarts";
 import type { CronDispatchCapacityItem } from "@/api/modules/monitor";
-import { sampledOccupancy } from "../CronBatchDispatch/workerHistory";
+import { sampledOccupancy } from "./workerHistory";
 
 type Point = [time: number, value: number | null];
 type TrendLine = {

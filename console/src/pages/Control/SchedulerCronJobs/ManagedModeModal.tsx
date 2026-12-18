@@ -11,10 +11,10 @@ import type {
   ManagedDispatchState,
   ManagedJob,
 } from "@/api/types/schedulerCron";
-import BatchPriorityEditor from "../CronJobs/components/BatchPriorityEditor";
+import BatchPriorityEditor from "../CronJobForm/components/BatchPriorityEditor";
 import { failureMessage, MODE_LABELS, RequestIdentity } from "./helpers";
 import { useManagedPanel } from "./useManagedPanel";
-import styles from "../CronJobs/index.module.less";
+import styles from "../CronJobForm/index.module.less";
 
 const pending = (value: { state: ManagedDispatchState }) =>
   ["pending", "running"].includes(value.state.sync_status);
@@ -252,7 +252,6 @@ export function ManagedModeSettings({
           )}
           <BatchPriorityEditor
             key={panel.value.priority.management_version}
-            jobId={job.id}
             initial={panel.value.priority.priority}
             disabled={locked}
             onDirtyChange={setPriorityDirty}

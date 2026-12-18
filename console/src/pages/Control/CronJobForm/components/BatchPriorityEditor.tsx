@@ -2,11 +2,12 @@ import { useEffect, useId, useState } from "react";
 import { Alert, Button, Select } from "antd";
 import { ArrowUp, ArrowDown, X } from "lucide-react";
 import { BBK_ID_MAP } from "../../../../constants/bbk";
-import {
-  batchOperations,
-  type BatchPriority,
-} from "../../../../api/modules/batchOperations";
 import styles from "./BatchPriorityEditor.module.less";
+
+interface BatchPriority {
+  user_ids: string[];
+  branch_ids: string[];
+}
 
 function readBatchPriority(value: unknown): BatchPriority {
   const raw =
@@ -22,20 +23,17 @@ function readBatchPriority(value: unknown): BatchPriority {
 }
 
 export default function BatchPriorityEditor({
-  jobId,
   initial,
   disabled = false,
   onSaved,
   onDirtyChange,
   savePriority,
 }: {
-  jobId: string;
   initial: unknown;
   disabled?: boolean;
   onSaved?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
-  /** 新页注入独立管理接口；未传入时保留原页面协议。 */
-  savePriority?: (priority: BatchPriority) => Promise<unknown>;
+  savePriority: (priority: BatchPriority) => Promise<unknown>;
 }) {
   const fieldId = useId();
   const [priority, setPriority] = useState(() => readBatchPriority(initial));
@@ -69,8 +67,7 @@ export default function BatchPriorityEditor({
     setSaving(true);
     setNotice(null);
     try {
-      if (savePriority) await savePriority(priority);
-      else await batchOperations.savePriority(jobId, priority);
+      await savePriority(priority);
       setSavedPriority(JSON.stringify(priority));
       setNotice({ type: "success", text: "优先策略已保存，从新批次生效" });
       onSaved?.();

@@ -10,7 +10,7 @@ import { schedulerCronApi } from "@/api/modules/schedulerCron";
 import { ManagedModeModal } from "./ManagedModeModal";
 import type { ManagedJob } from "@/api/types/schedulerCron";
 import { useIframeStore } from "@/stores/iframeStore";
-vi.mock("../CronJobs/components/BatchPriorityEditor", () => ({
+vi.mock("../CronJobForm/components/BatchPriorityEditor", () => ({
   default: () => <div>优先策略</div>,
 }));
 vi.mock("@/api/modules/schedulerCron", () => ({

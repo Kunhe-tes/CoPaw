@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Alert, Button, Space, Table, Tag } from "antd";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 import workerStyles from "./workers.module.less";
 
 export type ReportPoolSummaryRow = {

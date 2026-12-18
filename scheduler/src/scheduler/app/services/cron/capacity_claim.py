@@ -2,7 +2,7 @@
 """Capacity reservation on the existing model-scope lease row."""
 
 from typing import Mapping
-from datetime import datetime, timezone
+from datetime import datetime
 from .managed.run_accounting import direct_dispatch_sql, occupied_run_sql
 
 # 仅由新版后台在完整表结构校验后启用，不是新增运维配置。
@@ -41,22 +41,9 @@ def row_values(row, names):
     return [row[name] for name in names] if isinstance(row, Mapping) else row
 
 
-async def available_capacity(
-    cur,
-    scope,
-    owner,
-    now,
-    policy,
-    *,
-    exclude_execution_id=None,
-):
+async def available_capacity(cur, scope, owner, now, policy, *, exclude_execution_id=None):
     available, _ = await capacity_snapshot(
-        cur,
-        scope,
-        owner,
-        now,
-        policy,
-        exclude_execution_id=exclude_execution_id,
+        cur, scope, owner, now, policy, exclude_execution_id=exclude_execution_id,
     )
     return available
 
@@ -69,7 +56,6 @@ async def capacity_snapshot(
     policy,
     *,
     exclude_execution_id=None,
-    managed_only=False,
 ):
     await cur.execute(
         "SELECT lock_owner, lease_expires_at "
@@ -102,110 +88,12 @@ async def capacity_snapshot(
         else policy["effective_workers"]
     )
     capacity = max(policy["min_workers"], min(policy["max_workers"], capacity))
-    # First non-locking reads occur after the scope lock. Competing claimers
-    # cannot add occupants until this transaction commits. Do not lock intents
-    # before batches: manual retry holds batch -> intent in that order.
-    legacy = 0
-    if not managed_only:
-        await cur.execute(
-            "SELECT id FROM swe_cron_dispatch_intents "
-            "WHERE COALESCE(source_id,'')=%s "
-            "AND COALESCE(NULLIF(provider_id,''),'default')=%s "
-            "AND COALESCE(NULLIF(model_id,''),'default')=%s "
-            "AND status IN ('claimed','acknowledged','dispatched')",
-            scope,
-        )
-        legacy = len(await cur.fetchall())
-    # 与旧领取事务共用同一 scope 行锁；统计失败必须阻止领取，不能当作零占用。
-    managed = (
-        await _managed_occupants(cur, scope, exclude_execution_id)
-        if managed_only or MANAGED_CAPACITY_ACCOUNTING
-        else 0
-    )
-    return max(0, capacity - legacy - managed), capacity
-
-
-async def legacy_available_capacity(cur, scope, owner, now, policy):
-    """同一 scope 锁内先给可执行新版留位，旧队列只领取剩余容量。"""
-    available, effective = await capacity_snapshot(
-        cur,
-        scope,
-        owner,
-        now,
-        policy,
-    )
-    if (
-        available <= 0
-        or not MANAGED_CAPACITY_ACCOUNTING
-        or not MANAGED_PRIORITY_ENABLED
-    ):
-        return available
-    from .managed.date_policy import BEIJING
-    from .managed.batch_worker_ratio import restricted_parent_slots
-    from .managed.operations import IDENTITY_FIELDS
-    from .managed.work_query import priority_candidates
-
-    moment = (
-        now.replace(tzinfo=BEIJING)
-        .astimezone(timezone.utc)
-        .replace(tzinfo=None)
-    )
-    parent_slots = await restricted_parent_slots(cur, scope, effective)
-    await cur.execute(
-        *priority_candidates(scope, moment, with_parent=bool(parent_slots)),
-    )
-    rows = await cur.fetchall()
-    reserved = {}
-    remaining = available
-    for row in rows:
-        values = row_values(
-            row,
-            (
-                *IDENTITY_FIELDS,
-                "occupied_count",
-                "max_concurrency",
-                *(
-                    f"parent_{name}"
-                    for name in IDENTITY_FIELDS
-                    if parent_slots
-                ),
-            ),
-        )
-        key = tuple(values[:4])
-        parent = tuple(values[6:])
-        if parent in parent_slots and parent_slots[parent] <= 0:
-            continue
-        used = reserved.get(key, 0)
-        if int(values[4]) + used < int(values[5]):
-            reserved[key] = used + 1
-            if parent in parent_slots:
-                parent_slots[parent] -= 1
-            remaining -= 1
-            if remaining == 0:
-                break
-    return remaining
+    managed = await _managed_occupants(cur, scope, exclude_execution_id)
+    return max(0, capacity - managed), capacity
 
 
 async def _mark_feedback_used(cur, samples):
-    attempts = sorted(samples.get("intent_attempts", []))
-    for start in range(0, len(attempts), 500):
-        chunk = attempts[start : start + 500]
-        placeholders = ", ".join(["(%s, %s)"] * len(chunk))
-        await cur.execute(
-            "UPDATE swe_cron_dispatch_intents "
-            "SET worker_feedback_attempt=attempt_count, updated_at=updated_at "
-            "WHERE (worker_feedback_attempt IS NULL "
-            "OR worker_feedback_attempt<>attempt_count) "
-            f"AND (id, attempt_count) IN ({placeholders})",
-            tuple(value for attempt in chunk for value in attempt),
-        )
-        if cur.rowcount != len(chunk):
-            raise RuntimeError(
-                "Cron capacity feedback changed before publication",
-            )
-
     for key, table, id_column in (
-        ("retry_events", "swe_cron_dispatch_events", "id"),
         ("managed_runs", "swe_cron_execution_runs", "execution_id"),
         ("report_pool_tasks", "swe_cron_report_pool_tasks", "id"),
     ):

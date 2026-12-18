@@ -32,8 +32,8 @@ import {
 import { useIframeStore } from "../../../stores/iframeStore";
 import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
-import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
-import styles from "../CronBatchDispatch/index.module.less";
+import { loadWorkerHistory } from "./workerHistory";
+import styles from "./index.module.less";
 import actionStyles from "./batchActions.module.less";
 import workerStyles from "./workers.module.less";
 import { batchPriority, batchStatusTag, timeText } from "./format";

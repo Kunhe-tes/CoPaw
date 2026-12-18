@@ -11,12 +11,12 @@ import {
   buildCronJobFormValues,
   buildCronJobSubmitPayload,
   type CronJobFormValues,
-} from "../CronJobs/helpers";
+} from "../CronJobForm/helpers";
 import {
   CronType,
   parseCron,
   serializeCron,
-} from "../CronJobs/components/parseCron";
+} from "../CronJobForm/components/parseCron";
 
 export type ManagedCronFormValues = CronJobFormValues & {
   schedule: ManagedCronSchedule;
