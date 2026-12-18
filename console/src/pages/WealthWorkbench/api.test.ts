@@ -910,8 +910,8 @@ describe("WealthWorkbench api", () => {
     expect(customers[0]?.label).toBe("行长指派、分行重点、我的关注");
   });
 
-  it("同一份聚合名单仅按明确的 0 和 1 分类，未知状态仍计入总数", async () => {
-    const statuses = [0, 1, 2, 3, -1, null, undefined];
+  it("全量名单仅数字 1 归入已完成，其余均归入待触达", async () => {
+    const statuses = [0, 1, 2, 3, -1, null, undefined, "1"];
     mockRequest.mockResolvedValueOnce({
       items: statuses.map((touched, i) => ({
         ...NAME_LIST_FIXTURE[0],
@@ -928,7 +928,15 @@ describe("WealthWorkbench api", () => {
       api.splitCustomerList(customers);
     expect(mockRequest).toHaveBeenCalledOnce();
     expect(customers).toHaveLength(statuses.length);
-    expect(pendingCustomers.map((c) => c.id)).toEqual(["0"]);
+    expect(pendingCustomers.map((c) => c.id)).toEqual([
+      "0",
+      "2",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+    ]);
     expect(doneCustomers.map((c) => c.id)).toEqual(["1"]);
   });
 

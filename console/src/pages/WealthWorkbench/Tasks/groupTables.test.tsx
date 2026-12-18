@@ -452,7 +452,7 @@ describe("经营分类独立表格", () => {
   });
 
   it.each(["business", "customer"] as const)(
-    "%s 接触状态筛选联动名单且保留后端统计，支持清除和未知状态",
+    "%s 接触状态筛选联动名单且保留后端统计，支持清除，非 1 均为未接触",
     (view) => {
       const template = state.customers[0];
       state.customers = [0, 1, 3, null].map((touched, index) => ({
@@ -476,8 +476,11 @@ describe("经营分类独立表格", () => {
         within(dialog).getByRole("button", { name: /^全部状态/ }),
       ).toHaveTextContent("4");
       expect(
-        within(dialog).getByRole("button", { name: /^未知/ }),
-      ).toHaveTextContent("2");
+        within(dialog).getByRole("button", { name: /^未接触/ }),
+      ).toHaveTextContent("3");
+      expect(
+        within(dialog).queryByRole("button", { name: /^未知/ }),
+      ).toBeNull();
       fireEvent.click(within(dialog).getByRole("button", { name: /^已接触/ }));
       expect(screen.getAllByRole("row")).toHaveLength(2);
       expect(screen.getByText(/七日内已触达/)).toHaveTextContent(
@@ -494,11 +497,11 @@ describe("经营分类独立表格", () => {
       fireEvent.click(
         within(screen.getByRole("dialog", { name: "筛选接触状态" })).getByRole(
           "button",
-          { name: /^未知/ },
+          { name: /^未接触/ },
         ),
       );
-      expect(screen.getAllByRole("cell", { name: "未知" })).toHaveLength(2);
-      expect(screen.getAllByRole("row")).toHaveLength(3);
+      expect(screen.getAllByRole("cell", { name: "未接触" })).toHaveLength(3);
+      expect(screen.getAllByRole("row")).toHaveLength(4);
       expect(screen.getByText(/^待处理/)).toHaveTextContent("待处理 37 人");
       if (view === "customer") {
         fireEvent.click(screen.getByRole("button", { name: "筛选重点标签" }));
@@ -507,7 +510,8 @@ describe("经营分类独立表格", () => {
             screen.getByRole("dialog", { name: "筛选重点标签" }),
           ).getByRole("button", { name: /^行长指派/ }),
         );
-        expect(screen.getAllByRole("row")).toHaveLength(2);
+        expect(screen.getAllByRole("row")).toHaveLength(3);
+        expect(screen.getByText("状态客户0")).toBeInTheDocument();
         expect(screen.getByText("状态客户2")).toBeInTheDocument();
         fireEvent.click(
           screen.getByRole("button", { name: /筛选接触状态，当前/ }),
@@ -707,11 +711,11 @@ describe("经营分类独立表格", () => {
         .map((row) => within(row).getAllByRole("cell")[statusColumn]);
       expect(cells.map((cell) => cell.textContent)).toEqual([
         "未接触",
-        "未知",
-        "未知",
-        "未知",
-        "未知",
-        "未知",
+        "未接触",
+        "未接触",
+        "未接触",
+        "未接触",
+        "未接触",
         "已接触",
       ]);
       cells.forEach((cell, index) => {

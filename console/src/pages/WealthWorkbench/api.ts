@@ -676,17 +676,18 @@ export async function fetchTodayCustomers(
 
 const TOUCHED_ALL = 2;
 
-/** 未知触达状态只保留在全量名单。已完成页沿用外部技能名称。 */
+/** 仅数字 1 表示已接触，其余客户全部归入待触达。已完成页沿用外部技能名称。 */
 export function splitCustomerList(customers: Customer[]) {
   const pendingCustomers: Customer[] = [];
   const doneCustomers: Customer[] = [];
   for (const customer of customers) {
-    if (customer.touched === 0) pendingCustomers.push(customer);
     if (customer.touched === 1) {
       doneCustomers.push({
         ...customer,
         task: customer.skillNames?.join("、") ?? "",
       });
+    } else {
+      pendingCustomers.push(customer);
     }
   }
   return { pendingCustomers, doneCustomers };
