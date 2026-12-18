@@ -1,0 +1,371 @@
+# -*- coding: utf-8 -*-
+"""Editable 16:9 briefing layouts with native PowerPoint objects."""
+
+from pptx import Presentation
+from pptx.chart.data import CategoryChartData
+from pptx.dml.color import RGBColor
+from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION
+from pptx.enum.shapes import MSO_SHAPE
+from pptx.util import Inches, Pt
+from slides import save
+
+NAVY = "102C43"
+TEAL = "007572"
+WHITE = "FFFFFF"
+THEMES = {
+    "business": {
+        "background": NAVY,
+        "accent": TEAL,
+        "title": WHITE,
+        "subtitle": "D8E9EE",
+    },
+    "analysis": {
+        "background": "F0F6F8",
+        "accent": "287271",
+        "title": NAVY,
+        "subtitle": "466176",
+    },
+}
+
+
+def presentation(theme="business"):
+    if theme not in THEMES:
+        raise ValueError(f"未知主题: {theme}")
+    deck = Presentation()
+    deck.slide_width, deck.slide_height = Inches(13.333), Inches(7.5)
+    deck.office_theme = theme
+    return deck
+
+
+def label(slide, name, text, rect, size, color=NAVY, bold=False):
+    box = slide.shapes.add_textbox(*(Inches(n) for n in rect))
+    box.name = name
+    frame = box.text_frame
+    frame.word_wrap = True
+    frame.auto_size = None
+    frame.margin_left = frame.margin_right = 0
+    frame.text = text
+    for paragraph in frame.paragraphs:
+        font = paragraph.font
+        font.name, font.size, font.bold = "微软雅黑", Pt(size), bold
+        font.color.rgb = RGBColor.from_string(color)
+
+
+def cover(deck, title, subtitle, period):
+    palette = THEMES[deck.office_theme]
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    fill = slide.background.fill
+    fill.solid()
+    fill.fore_color.rgb = RGBColor.from_string(palette["background"])
+    period_color = (
+        "79DBCB" if deck.office_theme == "business" else palette["accent"]
+    )
+    label(slide, "报告周期", period, (0.9, 0.8, 11.5, 0.6), 18, period_color)
+    label(
+        slide,
+        "主标题",
+        title,
+        (0.9, 2.4, 11.5, 1.9),
+        46,
+        palette["title"],
+        True,
+    )
+    label(
+        slide,
+        "副标题",
+        subtitle,
+        (0.9, 5, 11.5, 1.3),
+        22,
+        palette["subtitle"],
+    )
+
+
+def comparison(deck, title, series, pairs, note):
+    accent = THEMES[deck.office_theme]["accent"]
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    label(slide, "指标", series, (0.8, 1.5, 11.7, 0.5), 17, accent)
+    data = CategoryChartData()
+    data.categories = [name for name, value in pairs]
+    data.add_series(series, [value for name, value in pairs])
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED,
+        Inches(0.8),
+        Inches(2.25),
+        Inches(11.6),
+        Inches(3.8),
+        data,
+    ).chart
+    chart.has_legend = False
+    chart.font.size = Pt(15)
+    chart.font.name = "微软雅黑"
+    chart.value_axis.visible = False
+    chart.value_axis.has_major_gridlines = False
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
+    fill = chart.series[0].format.fill
+    fill.solid()
+    fill.fore_color.rgb = RGBColor.from_string(accent)
+    label(slide, "口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
+
+
+def trend(deck, title, series, pairs, note):
+    accent = THEMES[deck.office_theme]["accent"]
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    label(slide, "指标", series, (0.8, 1.5, 11.7, 0.5), 17, accent)
+    data = CategoryChartData()
+    data.categories = [name for name, value in pairs]
+    data.add_series(series, [value for name, value in pairs])
+    chart = slide.shapes.add_chart(
+        XL_CHART_TYPE.LINE,
+        Inches(0.8),
+        Inches(2.25),
+        Inches(11.6),
+        Inches(3.8),
+        data,
+    ).chart
+    chart.has_legend = False
+    chart.font.size = Pt(15)
+    chart.font.name = "微软雅黑"
+    chart.value_axis.has_major_gridlines = True
+    chart.plots[0].has_data_labels = True
+    label(slide, "口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
+    return slide
+
+
+def key_metrics(deck, title, metrics, note):
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    count = len(metrics)
+    width = (11.6 - 0.3 * (count - 1)) / count
+    for index, (value, name, unit) in enumerate(metrics):
+        left = 0.8 + index * (width + 0.3)
+        label(
+            slide,
+            f"指标数值{index + 1}",
+            f"{value} {unit}",
+            (left, 2.2, width, 1),
+            30,
+            TEAL,
+            True,
+        )
+        label(
+            slide,
+            f"指标名称{index + 1}",
+            name,
+            (left, 3.35, width, 0.8),
+            19,
+        )
+    label(slide, "来源口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
+    return slide
+
+
+def options(deck, title, alternatives, note):
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    for index, (name, cost, benefit, condition) in enumerate(alternatives[:3]):
+        left = 0.8 + index * 3.95
+        box = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(left),
+            Inches(2),
+            Inches(3.65),
+            Inches(3.8),
+        )
+        box.fill.solid()
+        box.fill.fore_color.rgb = RGBColor.from_string("F0F6F8")
+        box.line.color.rgb = RGBColor.from_string("D5E2E8")
+        label(
+            slide,
+            f"方案{index + 1}名称",
+            name,
+            (left + 0.2, 2.25, 3.25, 0.55),
+            23,
+            TEAL,
+            True,
+        )
+        label(
+            slide,
+            f"方案{index + 1}成本",
+            f"成本：{cost}",
+            (left + 0.2, 3.1, 3.25, 0.6),
+            18,
+        )
+        label(
+            slide,
+            f"方案{index + 1}收益",
+            f"收益：{benefit}",
+            (left + 0.2, 4, 3.25, 0.8),
+            18,
+        )
+        label(
+            slide,
+            f"方案{index + 1}条件",
+            f"条件：{condition}",
+            (left + 0.2, 5, 3.25, 0.65),
+            16,
+        )
+    label(slide, "比较口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
+    return slide
+
+
+def milestones(deck, title, steps, note):
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    width = min(2.8, (11.6 - 0.35 * (len(steps) - 1)) / len(steps))
+    for index, (name, date, owner) in enumerate(steps):
+        left = 0.8 + index * (width + 0.35)
+        shape = slide.shapes.add_shape(
+            MSO_SHAPE.ROUNDED_RECTANGLE,
+            Inches(left),
+            Inches(2.6),
+            Inches(width),
+            Inches(1.25),
+        )
+        shape.fill.solid()
+        shape.fill.fore_color.rgb = RGBColor.from_string("E5F3F1")
+        shape.line.color.rgb = RGBColor.from_string(TEAL)
+        label(
+            slide,
+            f"步骤{index + 1}",
+            name,
+            (left + 0.12, 2.75, width - 0.24, 0.45),
+            17,
+            NAVY,
+            True,
+        )
+        label(
+            slide,
+            f"时间{index + 1}",
+            f"{date} / {owner}",
+            (left + 0.12, 3.35, width - 0.24, 0.35),
+            13,
+            "466176",
+        )
+    label(slide, "来源口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
+    return slide
+
+
+def action(deck, title, items, note):
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(slide, "行动标题", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    for index, (task, owner, date, acceptance) in enumerate(items[:5]):
+        top = 1.65 + index * 0.88
+        label(
+            slide,
+            f"行动{index + 1}",
+            task,
+            (0.9, top, 5.4, 0.5),
+            19,
+            NAVY,
+            True,
+        )
+        label(
+            slide,
+            f"负责人时间{index + 1}",
+            f"{owner} / {date}",
+            (6.5, top, 2.4, 0.5),
+            16,
+            TEAL,
+        )
+        label(
+            slide,
+            f"验收条件{index + 1}",
+            acceptance,
+            (9, top, 3.1, 0.55),
+            15,
+            "466176",
+        )
+    label(slide, "来源口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
+    return slide
+
+
+def chapter(deck, title, subtitle):
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(slide, "章节标题", title, (0.9, 2.5, 11.5, 1.1), 38, TEAL, True)
+    label(slide, "章节说明", subtitle, (0.9, 3.8, 11.5, 0.8), 22, "466176")
+    return slide
+
+
+def image_evidence(deck, title, image_path, observation, source):
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(slide, "证据标题", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    picture = slide.shapes.add_picture(
+        image_path,
+        Inches(0.8),
+        Inches(1.65),
+        width=Inches(7.1),
+    )
+    picture.name = "证据图片"
+    label(slide, "观察要点", observation, (8.25, 1.8, 4.1, 2.5), 20, TEAL)
+    label(slide, "图片来源", source, (0.8, 6.55, 11.7, 0.6), 15, "466176")
+    return slide
+
+
+if __name__ == "__main__":
+    deck = presentation()
+    cover(
+        deck,
+        "网点服务质量回顾",
+        "从业务受理到办结的时间变化",
+        "示例数据    /    第二季度",
+    )
+    comparison(
+        deck,
+        "平均办理时间缩短了 4 分钟",
+        "单笔平均办理时长（分钟）",
+        [("四月", 12), ("五月", 10), ("六月", 8)],
+        "示例数据，按月统计已办结业务。",
+    )
+    chapter(deck, "试点结果", "三个网点 / 四月至六月")
+    trend(
+        deck,
+        "四月至六月，单笔办理时间缩短 4 分钟",
+        "单笔平均办理时长（分钟）",
+        [("四月", 12), ("五月", 10), ("六月", 8)],
+        "示例数据，按月统计已办结业务。",
+    )
+    key_metrics(
+        deck,
+        "试点稳定运行",
+        [("96%", "按期办结率", ""), ("8", "平均时长", "分钟")],
+        "示例数据 / 六月",
+    )
+    options(
+        deck,
+        "按三个阶段扩大试点",
+        [
+            ("维持", "低", "风险小", "继续观察"),
+            ("扩大", "中", "覆盖更快", "补充培训"),
+        ],
+        "按人力投入与覆盖速度比较",
+    )
+    milestones(
+        deck,
+        "下一阶段安排",
+        [
+            ("复核数据", "12月20日", "王明"),
+            ("确认方案", "12月23日", "待确认"),
+            ("发布安排", "12月25日", "项目组"),
+        ],
+        "计划日期，负责人待确认处保留待确认",
+    )
+    action(
+        deck,
+        "本周行动",
+        [("核对办结口径", "王明", "12月20日", "三网点数据一致")],
+        "试点安排",
+    )
+    save(deck, "汇报.pptx")
+    analysis = presentation("analysis")
+    cover(analysis, "月度服务分析", "单笔办理时长持续下降", "第二季度")
+    trend(
+        analysis,
+        "四月至六月缩短 4 分钟",
+        "单笔平均办理时长（分钟）",
+        [("四月", 12), ("五月", 10), ("六月", 8)],
+        "示例数据，按月统计已办结业务。",
+    )
+    save(analysis, "数据分析示例.pptx")
