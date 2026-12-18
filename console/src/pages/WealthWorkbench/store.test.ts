@@ -913,6 +913,21 @@ describe("WealthWorkbench store", () => {
     });
   });
 
+  it("已完成名单请求失败时保留今日客户总数并结束加载", async () => {
+    useWealthStore.setState({ plans: [makeTodayPlan()] });
+    const { loadTodayCustomerCount, loadDoneCustomers } =
+      useWealthStore.getState();
+    await loadTodayCustomerCount();
+    mockRequest.mockRejectedValueOnce(new Error("offline"));
+    await loadDoneCustomers();
+    expect(useWealthStore.getState()).toMatchObject({
+      todayCustomerCountLoaded: true,
+      todayCustomerCount: 2,
+      doneCustomers: [],
+      doneCounts: expect.any(Object),
+    });
+  });
+
   it("侧栏总人数使用客户聚合查询，保留页面经营名单及视角", async () => {
     useIframeStore.setState({ userId: "10086" });
     const customers = [{ id: "business-1" }] as Customer[];
