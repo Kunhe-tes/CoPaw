@@ -88,7 +88,7 @@ def _partition_targets(targets, kind, now):
 
 
 class BatchAlreadyActive(ExecutionConflict):
-    """同一父任务仍有未结束的批次。"""
+    """同一父任务仍有未暂停的未结束批次。"""
 
     def __init__(self, batch_id):
         super().__init__("cron_batch_already_active")

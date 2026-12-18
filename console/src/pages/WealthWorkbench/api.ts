@@ -10,11 +10,11 @@ import { getIframeContext } from "../../stores/iframeStore";
 import { DEFAULT_BBK_ID, DEFAULT_SOURCE_ID } from "../../constants/identity";
 import { getUserId } from "../../utils/identity";
 import { useAgentStore } from "../../stores/agentStore";
-import { resolveRole } from "./permissions";
+import { resolveRole, type WealthRole } from "./permissions";
 import { getWorkbenchContext, isOperationsMode } from "./operations";
 import { throwIfRequestAborted } from "./abortSignal";
 // import { Base64 } from "js-base64";
-import { SCENE_CATEGORIES } from "./mock/data";
+import { sceneCategoryByCode } from "./mock/data";
 import { DEFAULT_SCHEDULE, WORKDAYS } from "./utils";
 import { defaultMonitoring } from "./monitoring";
 import type {
@@ -48,10 +48,11 @@ interface PlanSceneView {
   sceneId: string;
   sceneName: string;
   category: string;
-  categoryLabel: string;
+  categoryLabel?: string | null;
   itemId?: string | null;
   direction?: string | null;
   custNum?: number | null;
+  unShow?: 0 | 1 | null;
   schedule?: 1 | 2 | null;
   monitorTimeCron?: string | null;
   finishRate?: number | null;
@@ -116,28 +117,15 @@ interface SceneSkillListResponse {
 // 视图 → 展示模型映射
 // ---------------------------------------------------------------------------
 
-/** 大类英文 code → 场景图标（原型图标集） */
-const CATEGORY_ICON: Record<string, string> = {
-  insurance: "shield",
-  loan: "bank",
-  deposit: "safe",
-  finance: "chart",
-  fund: "pie",
-  payroll: "money",
-};
-
-const CATEGORY_LABEL: Record<string, string> = Object.fromEntries(
-  SCENE_CATEGORIES.map((c) => [c.code, c.label]),
-);
-
 function mapScene(item: SceneSkillItem): Scene {
+  const category = sceneCategoryByCode(item.category);
   return {
     id: item.skillId,
     itemId: item.itemId,
     name: item.senceName,
-    category: CATEGORY_LABEL[item.category] ?? item.category,
+    category: category?.label ?? item.category,
     categoryCode: item.category,
-    icon: CATEGORY_ICON[item.category] ?? "layer",
+    icon: category?.icon ?? "layer",
     desc: item.senceDesc ?? "",
     source: item.skillBbkLabel ?? "",
     cronExample: item.cronExample,
@@ -153,13 +141,17 @@ function mapSceneItem(scene: PlanSceneView): PlanItem {
   return {
     id: scene.sceneId,
     sceneName: scene.sceneName,
-    categoryLabel: scene.categoryLabel,
+    categoryLabel:
+      scene.categoryLabel?.trim() ||
+      sceneCategoryByCode(scene.category)?.label ||
+      "其他",
     categoryCode: scene.category,
     itemId: scene.itemId,
     cronExample: scene.cronExample,
     mcpRelations: scene.mcpRelations ?? [],
     direction: scene.direction ?? "",
     custNum: scene.custNum ?? undefined,
+    showInWorkbench: scene.unShow !== 1,
     cycle: scene.cycle ?? "自定义",
     start: scene.startDate ?? undefined,
     end: scene.endDate ?? undefined,
@@ -345,8 +337,53 @@ export async function fetchSkillStats(
 }
 
 // ---------------------------------------------------------------------------
-// 客户名单查询：统一 request 调用 /agent/workspace/name-list
+// 客户名单查询与移除：统一 request 调用 /agent/workspace/name-list
 // ---------------------------------------------------------------------------
+
+export interface RemoveCustomerReason {
+  reasonType: string;
+  reasonName: string;
+}
+
+export interface RemoveCustomerInput extends RemoveCustomerReason {
+  custUid: string;
+  custName: string;
+}
+
+interface RemoveCustomerResponse {
+  code: string | number;
+  data?: boolean;
+}
+
+/** 将客户移出今日任务或待触达名单，失败时上抛由页面统一提示。 */
+export async function removeCustomer(
+  input: RemoveCustomerInput,
+): Promise<boolean> {
+  const context = getWorkbenchContext();
+  const payload = await request<RemoveCustomerResponse>(
+    "/agent/workspace/name-list/remove",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        list: [
+          {
+            sapId: getUserId(),
+            sapName: context.userName ?? "",
+            bbkId: context.bbk ?? DEFAULT_BBK_ID,
+            custUid: input.custUid,
+            custName: input.custName,
+            reasonType: input.reasonType,
+            reasonName: input.reasonName,
+          },
+        ],
+      }),
+    },
+  );
+  if (String(payload.code) !== "200" || payload.data !== true) {
+    throw new Error(`客户移除失败，请稍后再试`);
+  }
+  return true;
+}
 
 export interface NameListSkillInput {
   skillId: string;
@@ -430,10 +467,16 @@ interface ExternalNameListResponse {
  * 客户名单直接通过同源 Nginx 查询，使用 fetch 默认的同源凭证策略。
  * 经营视角传当前场景，其余口径传当天任务树全部技能；空范围不查询。
  */
+export interface NameListRequestOptions {
+  /** 独立客户任务页：来源从 iframe/URL 解析，不传岗位和支行。 */
+  standalone?: boolean;
+}
+
 export async function fetchNameList(
   skills: NameListSkillInput[],
   sapId?: string,
   touched?: number,
+  options: NameListRequestOptions = {},
 ): Promise<NameListResponse> {
   const skillsById = new Map<string, NameListSkillInput>();
   for (const skill of skills) {
@@ -449,6 +492,13 @@ export async function fetchNameList(
   const timeout = setTimeout(() => controller.abort(), 60000);
   try {
     const context = getIframeContext();
+    const urlParams = new URLSearchParams(window.location.search);
+    const pageSource = options.standalone
+      ? context.pageSource || urlParams.get("pageSource") || "default"
+      : "WP_AGENT_WORKSPACE_TASK_LIST";
+    const platformSource = options.standalone
+      ? context.platformSource || urlParams.get("platformSource") || "default"
+      : "WP";
     const payload = await request<ExternalNameListResponse>(
       "/agent/workspace/name-list",
       {
@@ -456,12 +506,16 @@ export async function fetchNameList(
         body: JSON.stringify({
           skillIds: [...skillsById.values()],
           bbkId: context.bbk || DEFAULT_BBK_ID,
-          platformSource: "WP",
-          pageSource: "WP_AGENT_WORKSPACE_TASK_LIST",
+          platformSource,
+          pageSource,
           ...(touched !== undefined ? { touched } : {}),
           ...(sapId ? { sapId } : {}),
-          ...(context.orgCode ? { subBbkId: context.orgCode } : {}),
-          ...(context.positionId ? { posId: context.positionId } : {}),
+          ...(!options.standalone && context.orgCode
+            ? { subBbkId: context.orgCode }
+            : {}),
+          ...(!options.standalone && context.positionId
+            ? { posId: context.positionId }
+            : {}),
         }),
         signal: controller.signal,
       },
@@ -539,6 +593,18 @@ const CUSTOMER_LABEL_BY_PLAN_SOURCE: Record<string, string> = {
   我的关注: "我的关注",
 };
 
+const MERGED_INSURANCE_SKILL_ID = "insurance-merge-755";
+const INSURANCE_NAME_LIST_SKILLS: NameListSkillInput[] = [
+  { skillId: "a7a61cbe-6b7e-41b0-852c-62f04345c803-110" },
+  { skillId: "63938d77-47c8-485b-ba37-f447b2d8efe6-110" },
+  { skillId: "159797b3-ce2f-4a30-81e7-a2fb4e7fbe7f-110" },
+  { skillId: "ffa07b99-a3b8-4aba-bbd1-c6a0c2c852e9-110" },
+  { skillId: "81adf8cc-8547-4b3d-ab51-c825a4f0e8cd-110" },
+  { skillId: "e88b5e08-a51d-40aa-8e02-fae5707ab6c0-110" },
+  { skillId: "value-add-skill-110" },
+  { skillId: "e80f68e2-fb2f-48ea-9e20-1a93ef0df908-110" },
+];
+
 /**
  * 拉取今日任务对应的客户经营清单。
  * 经营视角由调用方传入当前场景；客户视角传入当天任务树全部场景。
@@ -548,17 +614,26 @@ export async function fetchTodayCustomers(
   tasks: TodayTaskRef[],
   sapId: string | undefined,
   view: "business" | "customer",
+  options: NameListRequestOptions = {},
 ): Promise<CustomerListResult> {
   const uniqueTasks = [...new Map(tasks.map((t) => [t.skillId, t])).values()];
   if (view === "customer") {
     return fetchCustomerViewCustomers(uniqueTasks, sapId, {
+      ...options,
       touched: TOUCHED_ALL,
     });
   }
   const groups = await Promise.all(
     uniqueTasks.map(async (t) => ({
       task: t,
-      response: await fetchNameList([t], sapId, TOUCHED_ALL),
+      response: await fetchNameList(
+        t.skillId === MERGED_INSURANCE_SKILL_ID
+          ? INSURANCE_NAME_LIST_SKILLS
+          : [t],
+        sapId,
+        TOUCHED_ALL,
+        options,
+      ),
     })),
   );
   const seen = new Set<string>();
@@ -629,26 +704,44 @@ export async function fetchDoneCustomers(
 }
 
 /**
- * 客户视角名单：按当天技能数组一次查询，映射外部聚合的 data.list。
+ * 聚合名单按当天技能数组一次查询，涵盖今日任务的客户视角、待触达和已完成。
  * 重点标签列按命中技能所属规划的创建角色展示；不在今日任务树中的
  * 技能无法关联本地规划来源，因此不产生标签。
  */
 async function fetchCustomerViewCustomers(
   tasks: TodayTaskRef[],
   sapId?: string,
-  opts: { touched?: number; done?: boolean } = {},
+  opts: NameListRequestOptions & { touched?: number; done?: boolean } = {},
 ): Promise<CustomerListResult> {
   const sceneBySkill = new Map(tasks.map((t) => [t.skillId, t]));
-  const response = await fetchNameList(tasks, sapId, opts.touched);
+  const mergedInsurance = sceneBySkill.get(MERGED_INSURANCE_SKILL_ID);
+  let skills: NameListSkillInput[] = tasks;
+  if (mergedInsurance) {
+    // 独立场景出现时保留其规划配置；仅通过合并场景命中的技能沿用合并场景的展示信息。
+    const insuranceSkills = INSURANCE_NAME_LIST_SKILLS.map((skill) => {
+      const scene = sceneBySkill.get(skill.skillId);
+      if (scene) return scene;
+      sceneBySkill.set(skill.skillId, mergedInsurance);
+      return skill;
+    });
+    skills = tasks.flatMap((task) =>
+      task === mergedInsurance ? insuranceSkills : [task],
+    );
+  }
+  const response = await fetchNameList(skills, sapId, opts.touched, opts);
   const customers = response.items.map((item) => {
     const skillList = item.skillList ?? [];
     const skillIds = [...new Set(skillList.map((s) => s.skillId))];
     const skillNames = [
       ...new Set(skillList.map((s) => s.skillName).filter(Boolean)),
     ];
-    const scenes = skillIds
-      .map((sid) => sceneBySkill.get(sid))
-      .filter((t): t is TodayTaskRef => Boolean(t));
+    const scenes = [
+      ...new Set(
+        skillIds
+          .map((sid) => sceneBySkill.get(sid))
+          .filter((t): t is TodayTaskRef => Boolean(t)),
+      ),
+    ];
     const labels = [
       ...new Set(
         scenes
@@ -799,11 +892,15 @@ interface PlanResult<T> {
   data: T;
 }
 
-function planViewer(): { sapId: string; role: string; bbkId: string } {
+function planViewer(role?: WealthRole): {
+  sapId: string;
+  role: string;
+  bbkId: string;
+} {
   const context = getWorkbenchContext();
   return {
     sapId: getUserId(),
-    role: resolveRole(context.positionId),
+    role: role ?? resolveRole(context.positionId),
     bbkId: context.bbk || DEFAULT_BBK_ID,
   };
 }
@@ -842,6 +939,7 @@ interface PlanScenePayload {
   itemId?: string | null;
   direction?: string;
   custNum?: number;
+  unShow: 0 | 1;
   cycle?: string;
   startDate?: string;
   endDate?: string;
@@ -889,6 +987,7 @@ function buildScenePayload(
     cronExample: item.cronExample ?? null,
     direction: item.direction,
     ...(item.custNum !== undefined ? { custNum: item.custNum } : {}),
+    unShow: item.showInWorkbench === false ? 1 : 0,
     cycle: item.cycle,
     startDate: item.start,
     endDate: item.end,
@@ -905,8 +1004,11 @@ function buildScenePayload(
   };
 }
 
-async function fetchPlans(signal?: AbortSignal): Promise<Plan[]> {
-  const query = new URLSearchParams(planViewer());
+async function fetchPlans(
+  signal?: AbortSignal,
+  role?: WealthRole,
+): Promise<Plan[]> {
+  const query = new URLSearchParams(planViewer(role));
   const resp = await requestPlan<PlanListResponse>(
     `${PLAN_PATH}?${query}`,
     signal ? { signal } : undefined,
@@ -921,9 +1023,10 @@ let planListErrorWarned = false;
 export async function fetchPlanList(
   throwOnError = false,
   signal?: AbortSignal,
+  role?: WealthRole,
 ): Promise<Plan[]> {
   try {
-    const plans = await fetchPlans(signal);
+    const plans = await fetchPlans(signal, role);
     planListErrorWarned = false;
     return plans;
   } catch (error) {
@@ -975,12 +1078,12 @@ export interface BootstrapData {
 
 /** 拉取账户视角下的工作台基础数据（规划走真实接口；客户名单由各页面单独加载） */
 export async function fetchBootstrap(
-  accountId: string,
+  accountId: WealthRole,
 ): Promise<BootstrapData> {
   const cached = isOperationsMode() ? undefined : db.drafts[accountId];
   let plans: Plan[];
   try {
-    plans = await fetchPlans();
+    plans = await fetchPlans(undefined, accountId);
   } catch (error) {
     console.warn("[Wealth] 规划接口不可用，返回空列表", error);
     plans = [];

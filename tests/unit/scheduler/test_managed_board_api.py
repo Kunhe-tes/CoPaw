@@ -119,6 +119,7 @@ async def test_worker_occupants_scopes_totals_and_current_attempt(
     db.conn.executescript("""
         UPDATE swe_cron_execution_runs
         SET kind='ordinary', status='success', settled_status=NULL,
+            trace_id='busy-trace',
             spec_json=JSON_SET(spec_json,'$.tenant_name','Alice','$.task_type','agent'),
             dispatch_meta_json=JSON_SET(
                 dispatch_meta_json,'$.daily_failure_retry.call_id','call-one'
@@ -138,6 +139,8 @@ async def test_worker_occupants_scopes_totals_and_current_attempt(
         ALTER TABLE swe_cron_executions ADD COLUMN dispatch_intent_id INTEGER;
         ALTER TABLE swe_cron_executions ADD COLUMN dispatch_batch_id TEXT;
         ALTER TABLE swe_cron_executions ADD COLUMN dispatch_attempt INTEGER;
+        INSERT INTO swe_cron_subtasks(trace_id,task_id,status) VALUES
+           ('busy-trace','busy',NULL),('busy-trace','finished','SUC');
     """)
     standalone, _ = await ExecutionStore(db).enqueue(
         caller,
@@ -170,6 +173,15 @@ async def test_worker_occupants_scopes_totals_and_current_attempt(
         assert by_tenant["alice"]["execution_type"] == "daily_failure_retry"
         assert by_tenant["alice"]["status"] == "waiting_subtasks"
         assert by_tenant["alice"]["started_at"]
+        assert "subtask_running" not in by_tenant["alice"]
+        assert "subtask_total" not in by_tenant["alice"]
+        assert "trace_id" not in by_tenant["alice"]
+        stale_link = await client.get(
+            f'{path}/{by_tenant["alice"]["id"]}/subtasks',
+            headers=headers,
+            params={"attempt_id": "unknown"},
+        )
+        assert stale_link.status_code == 404
         assert by_tenant["bob"]["tenant_name"] == "Bob"
         assert by_tenant["bob"]["job_name"] == "Old job"
         assert by_tenant["bob"]["started_at"] is None

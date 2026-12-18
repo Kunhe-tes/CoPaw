@@ -13,19 +13,21 @@ import {
 } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Tooltip } from "antd";
-import { ChevronDown, RotateCw } from "lucide-react";
+import { ArrowRight, ChevronDown, RotateCw } from "lucide-react";
 import cx from "classnames";
 import DOMPurify from "dompurify";
 import styles from "../index.module.less";
+import { taskCategoryIcon } from "../mock/data";
 import { Icon } from "../components/Icon";
 import { CustomerSchemePreview } from "../components/CustomerSchemePreview";
 import { CustomerMetrics } from "../components/CustomerMetrics";
 import { CustomerScenes } from "../components/CustomerScenes";
-import { buildCustomerGroups } from "./customerGroups";
+import { buildCustomerGroups, sortCustomersByAum } from "./customerGroups";
 import { CustomerListSkeleton } from "./CustomerListSkeleton";
 import skeletonStyles from "./CustomerListSkeleton.module.less";
 import { ContactStatusFilter } from "./ContactStatusFilter";
 import { SceneFilter } from "./SceneFilter";
+import { RemoveCustomerForm, type RemoveReason } from "./RemoveCustomerForm";
 import { InsuranceTracking } from "./InsuranceTracking";
 import { JoinTracking } from "./InsuranceTracking/JoinTracking";
 import joinStyles from "./InsuranceTracking/JoinTracking.module.less";
@@ -39,6 +41,7 @@ import type { Customer } from "../types";
 import { buildTaskTree, dateKey, scheduleLabel } from "../utils";
 import { htmlPreviewEventsApi } from "@/api/modules/htmlPreviewEvents";
 import type { HtmlTrackerPayloadType } from "@/api/types/htmlPreviewEvents";
+import { useIframeStore } from "@/stores/iframeStore";
 
 /** 重点标签匹配：同一客户可能命中多个场景（标签以 "、" 分隔） */
 function matchLabel(label: string, selected: string) {
@@ -58,16 +61,6 @@ function labelOptionsOf(customers: Customer[]): string[] {
 
 export type TaskPageKind = "today" | "pending" | "done";
 
-/** 任务树大类图标（对应 Icon 组件的命名） */
-const CATEGORY_ICONS: Record<string, string> = {
-  保险: "shield",
-  贷款: "bank",
-  存款: "safe",
-  理财: "money",
-  基金: "pie",
-  代发: "user",
-};
-
 /** 树节点来源标签的配色：复用重点标签的既有色板 */
 function sourceTagClass(source: string) {
   return source === "分行关注"
@@ -75,6 +68,12 @@ function sourceTagClass(source: string) {
     : source === "行长关注"
     ? styles.orange
     : "";
+}
+
+function TaskSourceTag({ source }: { source: string }) {
+  return (
+    <span className={cx(styles.tag, sourceTagClass(source))}>{source}</span>
+  );
 }
 
 function OpportunityHtml({ value }: { value: string }) {
@@ -272,6 +271,7 @@ export function CustomerLabel({ label }: { label: string }) {
 }
 
 export default function Tasks({ page }: { page: TaskPageKind }) {
+  const userId = useIframeStore((s) => s.userId);
   const canViewTasks = useCanAccess("tasks");
   const customers = useWealthStore((s) => s.customers);
   const counts = useWealthStore((s) =>
@@ -294,6 +294,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
   const loadPendingCustomers = useWealthStore((s) => s.loadPendingCustomers);
   const loadDoneCustomers = useWealthStore((s) => s.loadDoneCustomers);
   const openDialog = useWealthStore((s) => s.openDialog);
+  const removeCustomer = useWealthStore((s) => s.removeCustomer);
   const markInsuranceCustomerTraced = useWealthStore(
     (s) => s.markInsuranceCustomerTraced,
   );
@@ -352,8 +353,12 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
     taskTree[0]?.nodes[0];
   const selectedSkillId = selectedNode?.sceneId;
   const selectedTask = selectedNode?.sceneName ?? "";
+  const joinTrackingUsers = window.__env__?.wealthInsuranceJoinTrackingUsers;
   const showJoinTracking =
     isBiz &&
+    !!userId &&
+    Array.isArray(joinTrackingUsers) &&
+    joinTrackingUsers.includes(userId) &&
     taskTree.some(
       (group) =>
         group.category === "保险" &&
@@ -425,12 +430,8 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
   );
   const groups = useMemo(() => {
     const grouped = buildCustomerGroups(list, isBiz);
-    if (page === "today") {
-      for (const group of grouped) {
-        group.customers.sort(
-          (a, b) => Number(a.touched === 1) - Number(b.touched === 1),
-        );
-      }
+    for (const group of grouped) {
+      sortCustomersByAum(group.customers, page === "today");
     }
     return grouped;
   }, [list, isBiz, page]);
@@ -596,7 +597,9 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
       u.searchParams.set("pzEnable", String(true));
       previewUrl = u.toString();
     } catch {
-      previewUrl = `${c.link}${c.link.includes("?") ? "&" : "?"}_t=${seq}&headBbk=true`;
+      previewUrl = `${c.link}${
+        c.link.includes("?") ? "&" : "?"
+      }_t=${seq}&headBbk=true`;
     }
     // 经营方案以 iframe 铺满整个弹窗：不渲染标题头部、正文无内边距、
     // iframe 无边框。plain 弹窗通过弹窗类专用宽度铺满可用区域。
@@ -611,6 +614,58 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
       ),
       plain: true,
       buttons: [{ label: "关闭" }],
+    });
+  };
+
+  /** 移除客户：每次选择只更新当前弹窗，确认后由 store 防重复提交并刷新名单。 */
+  const showRemoveCustomer = (
+    c: Customer,
+    selected: RemoveReason | null = null,
+    customReason = "",
+  ) => {
+    const reasonName =
+      selected?.reasonType === "other"
+        ? customReason.trim()
+        : selected?.reasonName;
+    openDialog({
+      title: page === "pending" ? "移出待触达名单" : "移出客户清单",
+      titleHint:
+        page === "today"
+          ? "客户本次移出后，30天内不再纳入推荐客户清单"
+          : undefined,
+      body: (
+        <RemoveCustomerForm
+          customerName={c.name}
+          selected={selected}
+          customReason={customReason}
+          onChange={(reason) => showRemoveCustomer(c, reason, customReason)}
+          onCustomReasonChange={(value) =>
+            showRemoveCustomer(c, selected, value)
+          }
+        />
+      ),
+      buttons: [
+        { label: "取消" },
+        {
+          label: "确认移除",
+          primary: true,
+          disabled: !selected || !reasonName,
+          onClick: () => {
+            if (!selected || !reasonName) return;
+            void removeCustomer(
+              {
+                custUid: c.custUid,
+                custName: c.name,
+                reasonType: selected.reasonType,
+                reasonName,
+              },
+              page === "pending" ? "pending" : "today",
+              view,
+              selectedSkillId,
+            );
+          },
+        },
+      ],
     });
   };
 
@@ -648,6 +703,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
     });
   };
 
+  const targetCount = loading ? null : counts?.targetCusCount;
   const title = isInsurance
     ? "保险核心跟踪"
     : page === "pending"
@@ -699,7 +755,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
           {menuGroups.map((g) => (
             <details className={styles.treeGroup} key={g.category} open>
               <summary>
-                <Icon name={CATEGORY_ICONS[g.category] ?? "layer"} />
+                <Icon name={taskCategoryIcon(g.category)} />
                 {g.category}
                 <Icon name="up" className={styles.arrow} />
               </summary>
@@ -714,6 +770,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                   aria-pressed={isInsurance}
                   onClick={() => setInsuranceSelected(true)}
                 >
+                  <TaskSourceTag source="我的关注" />
                   <span className={styles.treeSkillName}>保险核心跟踪</span>
                 </button>
               )}
@@ -741,9 +798,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                       setSelectedSceneId(n.sceneId);
                     }}
                   >
-                    <span className={cx(styles.tag, sourceTagClass(n.source))}>
-                      {n.source}
-                    </span>
+                    <TaskSourceTag source={n.source} />
                     <span className={styles.treeSkillName}>{n.sceneName}</span>
                   </button>
                 </Tooltip>
@@ -760,7 +815,12 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
 
       <section className={`${styles.panel} ${styles.taskPanel}`}>
         <div className={styles.sectionHead}>
-          <h2>{title}</h2>
+          <div className={styles.headingWithHint}>
+            <h2>{title}</h2>
+            {page === "today" && !isInsurance && (targetCount ?? 0) > 0 && (
+              <small>当日电访多少，次日补齐同等数量新客户</small>
+            )}
+          </div>
           {page === "today" ? (
             !isInsurance && (
               <div className={styles.switch} aria-label="任务视角">
@@ -846,8 +906,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                 </h3>
                 <div className={styles.summaryMetrics}>
                   <span>
-                    目标客户{" "}
-                    <b>{loading ? "--" : counts?.targetCusCount ?? "--"}</b> 人
+                    目标客户 <b>{targetCount ?? "--"}</b> 人
                   </span>
                   <span>
                     今日已触达{" "}
@@ -891,7 +950,17 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                 客户清单加载中…
               </span>
             )}
-            <div className={styles.customerGroups} aria-busy={loading}>
+            <div
+              key={isBiz ? selectedSceneId : undefined}
+              className={cx(
+                styles.customerGroups,
+                isBiz && styles.customerListScroll,
+              )}
+              role={isBiz ? "region" : undefined}
+              aria-label={isBiz ? "客户清单" : undefined}
+              aria-busy={loading}
+              tabIndex={isBiz ? 0 : undefined}
+            >
               {tableGroups.map((group, index) => {
                 const groupKey = `${selectedSkillId ?? ""}|${group.key}`;
                 const collapsed = collapsedGroups.has(groupKey);
@@ -1132,10 +1201,14 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                 {!doneView && (
                                   <td className={styles.schemeCol}>
                                     <button
-                                      className={styles.link}
+                                      className={`${styles.btn} ${styles.primary} ${styles.schemeButton}`}
                                       onClick={() => showScheme(c)}
                                     >
                                       查看经营方案
+                                      <ArrowRight
+                                        className={styles.schemeArrow}
+                                        aria-hidden="true"
+                                      />
                                     </button>
                                   </td>
                                 )}
@@ -1155,7 +1228,10 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                           openOutboundLink("dial", c)
                                         }
                                       >
-                                        <Icon name="phone" />
+                                        <Icon
+                                          name="phone"
+                                          className={styles.dialIcon}
+                                        />
                                         电访
                                       </button>
                                       <button
@@ -1164,8 +1240,20 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                           openOutboundLink("insight", c)
                                         }
                                       >
-                                        <Icon name="user" />
+                                        <Icon
+                                          name="user"
+                                          className={styles.insightIcon}
+                                        />
                                         客户洞察
+                                      </button>
+                                      <button
+                                        className={cx(
+                                          styles.btn,
+                                          styles.removeCustomerButton,
+                                        )}
+                                        onClick={() => showRemoveCustomer(c)}
+                                      >
+                                        移除
                                       </button>
                                       {showJoinTracking && (
                                         <JoinTracking

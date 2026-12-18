@@ -1028,3 +1028,19 @@ class TestTenantProviderConfigInitialization:
         api_routes = ["/api/agents", "/api/models", "/api/chat"]
         for route in api_routes:
             assert middleware._is_workspace_exempt(route) is False
+
+    def test_cron_auth_refresh_skips_workspace_middleware_only(self):
+        from swe.app.middleware.tenant_identity import (
+            is_source_exempt,
+            is_tenant_exempt,
+        )
+        from swe.app.middleware.tenant_workspace import (
+            TenantWorkspaceMiddleware,
+        )
+
+        middleware = TenantWorkspaceMiddleware(app=MagicMock())
+        path = "/api/auth/cron-auth/refresh-token"
+
+        assert middleware._is_workspace_exempt(path) is True
+        assert is_tenant_exempt(path) is False
+        assert is_source_exempt(path) is False

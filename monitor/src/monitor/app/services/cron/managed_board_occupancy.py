@@ -10,6 +10,7 @@ _ORDER = "provider_id,model_id,tenant_id,job_id,id"
 _MANAGED = f"""
     SELECT CONCAT('managed:',r.execution_id) AS id,
            'managed' AS origin, r.provider_id, r.model_id, r.tenant_id, r.job_id,
+           r.trace_id,r.history_execution_id,r.execution_id AS subtask_attempt_id,
            COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.tenant_name')),''),
                     NULLIF(d.tenant_name,'')) AS tenant_name,
            COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.name')),''),
@@ -58,7 +59,8 @@ _LEGACY = """
     SELECT CONCAT('legacy:',i.id) AS id, 'legacy' AS origin,
            COALESCE(NULLIF(i.provider_id,''),'default') AS provider_id,
            COALESCE(NULLIF(i.model_id,''),'default') AS model_id,
-           i.tenant_id, i.job_id, j.tenant_name,
+           i.tenant_id, i.job_id,e.trace_id,e.id AS history_execution_id,
+           CAST(e.id AS CHAR) AS subtask_attempt_id,j.tenant_name,
            COALESCE(NULLIF(e.job_name,''),NULLIF(j.name,'')) AS job_name,
            e.actual_time AS started_at,
            CASE WHEN e.status='success' AND COALESCE(e.async_status,'') NOT IN ('success','error')
@@ -100,8 +102,9 @@ async def worker_occupants(db, source, filters: BoardOccupancyQuery):
         f"WITH occupants AS ({_MANAGED} UNION ALL {_LEGACY}), "
         f"filtered AS (SELECT * FROM occupants{where}), "
         f"paged AS (SELECT * FROM filtered ORDER BY {_ORDER} LIMIT %s OFFSET %s) "
-        "SELECT p.*, totals.total FROM (SELECT COUNT(*) AS total FROM filtered) totals "
-        f"LEFT JOIN paged p ON 1=1 ORDER BY {_ORDER}",
+        "SELECT p.*, totals.total "
+        "FROM (SELECT COUNT(*) AS total FROM filtered) totals LEFT JOIN paged p ON 1=1 "
+        f"ORDER BY {','.join(f'p.{key}' for key in _ORDER.split(','))}",
         (
             *params,
             filters.page_size,
@@ -110,7 +113,11 @@ async def worker_occupants(db, source, filters: BoardOccupancyQuery):
     )
     items = [
         {
-            **{key: value for key, value in row.items() if key != "total"},
+            **{
+                key: value
+                for key, value in row.items()
+                if key not in {"total", "trace_id", "history_execution_id"}
+            },
             "started_at": sql.time_text(
                 row["started_at"],
                 local=row["origin"] == "legacy",
@@ -126,3 +133,26 @@ async def worker_occupants(db, source, filters: BoardOccupancyQuery):
         "sampled_at": sampled_at.isoformat(),
         "items": items,
     }
+
+
+async def occupant_subtask_run(
+    db, source, occupant_id, attempt_id, *, detail=False
+):
+    kind, _, _ = occupant_id.partition(":")
+    query = {"managed": _MANAGED, "legacy": _LEGACY}.get(kind)
+    if query is None:
+        raise LookupError("cron_worker_occupant_not_found")
+    row = await db.fetch_one(
+        f"SELECT id,origin,trace_id,history_execution_id,subtask_attempt_id FROM ({query}) occupants "
+        "WHERE id COLLATE utf8mb4_bin=%s AND subtask_attempt_id COLLATE utf8mb4_bin=%s",
+        (source, source, occupant_id, attempt_id),
+    )
+    if row is None:
+        raise LookupError("cron_worker_occupant_not_found")
+    if detail and kind == "managed":
+        run = await db.fetch_one(
+            f"SELECT spec_json FROM {sql.RUNS} WHERE execution_id=%s AND source_id COLLATE utf8mb4_bin=%s",
+            (attempt_id, source),
+        )
+        row["spec_json"] = (run or {}).get("spec_json")
+    return {**row, "source_id": source}

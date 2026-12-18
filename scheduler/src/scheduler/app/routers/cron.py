@@ -17,6 +17,7 @@ from ..services.cron.execution_sync_service import (
 )
 from ..services.cron.scheduling_service import (
     CronSchedulingService,
+    LegacyDispatchRetired,
     get_cron_scheduling_service,
 )
 
@@ -48,6 +49,8 @@ async def scheduler_parent_callback(
             headers=request.headers,
         )
         return SchedulerCronCallbackResponse.model_validate(result)
+    except LegacyDispatchRetired as exc:
+        raise HTTPException(status_code=410, detail=str(exc)) from exc
     except Exception as exc:  # pylint: disable=broad-except
         logger.error(
             "Failed to handle scheduler parent callback: %s",

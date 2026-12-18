@@ -394,11 +394,22 @@ async def _filter_archived_turn_messages(
     if store is None:
         return messages
 
-    candidate_ids = {
-        _message_original_id(message)
-        for message in messages
-        if _message_original_id(message)
-    }
+    candidate_ids: set[str] = set()
+    for message in messages:
+        metadata = getattr(message, "metadata", None)
+        anchor_id = (
+            metadata.get("jev_anchor_id")
+            if isinstance(metadata, dict)
+            else None
+        )
+        if isinstance(anchor_id, str) and anchor_id:
+            # Synthetic Jev notices are never archived themselves; only their
+            # anchor's archive membership decides whether they are dropped.
+            candidate_ids.add(anchor_id)
+            continue
+        original_id = _message_original_id(message)
+        if original_id:
+            candidate_ids.add(original_id)
     archived_ids: set[str] = set()
     cursor: str | None = None
     while candidate_ids - archived_ids:
@@ -412,11 +423,32 @@ async def _filter_archived_turn_messages(
             break
         cursor = page.next_cursor
 
-    return [
-        message
-        for message in messages
-        if _message_original_id(message) not in archived_ids
-    ]
+    def _is_archived(message: ChatMessage) -> bool:
+        if _message_original_id(message) in archived_ids:
+            return True
+        metadata = getattr(message, "metadata", None)
+        if not isinstance(metadata, dict):
+            return False
+        anchor_id = metadata.get("jev_anchor_id")
+        return isinstance(anchor_id, str) and anchor_id in archived_ids
+
+    return [message for message in messages if not _is_archived(message)]
+
+
+def _turn_state_matches_chat(
+    turn_state: object,
+    chat_id: str | None,
+) -> bool:
+    """Return whether a turn state belongs to *chat_id*."""
+    if not isinstance(turn_state, dict):
+        return True
+    stored_chat_id = turn_state.get("chat_id")
+    return not (
+        chat_id is not None
+        and isinstance(stored_chat_id, str)
+        and stored_chat_id
+        and stored_chat_id != chat_id
+    )
 
 
 def _turn_state_to_message(
@@ -428,13 +460,7 @@ def _turn_state_to_message(
     """Convert one durable turn state into a public user message."""
     if not isinstance(turn_state, dict):
         return None
-    stored_chat_id = turn_state.get("chat_id")
-    if (
-        chat_id is not None
-        and isinstance(stored_chat_id, str)
-        and stored_chat_id
-        and stored_chat_id != chat_id
-    ):
+    if not _turn_state_matches_chat(turn_state, chat_id):
         return None
     raw = turn_state.get("message")
     if not isinstance(raw, dict) or raw.get("role") != "user":
@@ -460,6 +486,64 @@ def _turn_state_to_message(
     )
 
 
+def _turn_state_jev_notice_message(
+    turn_id: object,
+    turn_state: object,
+    *,
+    chat_id: str | None = None,
+    anchor_original_id: str | None = None,
+) -> ChatMessage | None:
+    """Build the synthetic assistant notice for a Jev user-input outcome."""
+    if not isinstance(turn_state, dict):
+        return None
+    if not _turn_state_matches_chat(turn_state, chat_id):
+        return None
+    jev = turn_state.get("jev")
+    if not isinstance(jev, dict):
+        return None
+    status = jev.get("status")
+    action = jev.get("approval_action")
+    notice = jev.get("notice")
+    text = notice.get("text") if isinstance(notice, dict) else None
+    notice_id = f"{turn_id}:jev"
+    message = turn_state.get("message")
+    raw_message_id = message.get("id") if isinstance(message, dict) else None
+    anchor_id = anchor_original_id or (
+        raw_message_id
+        if isinstance(raw_message_id, str) and raw_message_id
+        else str(turn_id)
+    )
+    if status == "pending_approval" and isinstance(action, dict):
+        metadata: dict[str, Any] = {
+            "original_id": notice_id,
+            "jev_anchor_id": anchor_id,
+            "metadata": {"approval_action": dict(action)},
+        }
+        content_text = (
+            text if isinstance(text, str) and text else "用户输入等待审批。"
+        )
+    elif isinstance(text, str) and text:
+        metadata = {
+            "original_id": notice_id,
+            "jev_anchor_id": anchor_id,
+            "metadata": {"jev_notice": status},
+        }
+        content_text = text
+    else:
+        return None
+    timestamp = message.get("timestamp") if isinstance(message, dict) else None
+    return ChatMessage.model_validate(
+        {
+            "id": notice_id,
+            "type": "message",
+            "role": "assistant",
+            "content": [{"type": "text", "text": content_text}],
+            "metadata": metadata,
+            "timestamp": timestamp or turn_state.get("created_at"),
+        },
+    )
+
+
 def _turn_state_messages_from_state(
     state: dict,
     *,
@@ -472,6 +556,8 @@ def _turn_state_messages_from_state(
         return []
     messages: list[ChatMessage] = []
     for turn_id, turn_state in turn_states.items():
+        if not _turn_state_matches_chat(turn_state, chat_id):
+            continue
         message = _turn_state_to_message(
             turn_id,
             turn_state,
@@ -479,6 +565,16 @@ def _turn_state_messages_from_state(
         )
         if message is not None:
             messages.append(message)
+        notice = _turn_state_jev_notice_message(
+            turn_id,
+            turn_state,
+            chat_id=chat_id,
+            anchor_original_id=(
+                _message_original_id(message) if message is not None else None
+            ),
+        )
+        if message is not None and notice is not None:
+            messages.append(notice)
     return messages
 
 

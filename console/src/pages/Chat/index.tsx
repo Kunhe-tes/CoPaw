@@ -255,7 +255,6 @@ const chatCardRenderers = {
   }) => <RuntimeRequestCard {...props} />,
   AgentScopeRuntimeResponseCard: (props: {
     data: ChatRuntimeResponseCardData;
-    isLast?: boolean;
   }) => <RuntimeResponseCard {...props} />,
   ResponseFeedback: (props: { data: ChatRuntimeResponseCardData }) => {
     const feedback = useChatFeedbackRenderContext();
@@ -693,7 +692,8 @@ const addPlanModeScopeAlias = (
 };
 
 export default function ChatPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const chatLocale = i18n.resolvedLanguage ?? i18n.language;
   const navigate = useNavigate();
   const location = useLocation();
   const { isDark } = useTheme();
@@ -2449,6 +2449,7 @@ export default function ChatPage() {
       session_id?: string;
       logical_session_id?: string;
       chat_id?: string | null;
+      browser_page_results?: unknown[];
     }): Promise<Response> => {
       const bindingOwner = getExpertBindingSnapshot();
       const expertSelectionScope = expertSelectionScopeRef.current;
@@ -2480,6 +2481,7 @@ export default function ChatPage() {
         session_id,
         logical_session_id,
         chat_id,
+        browser_page_results,
       } = data;
       const session: SessionInfo = input[input.length - 1]?.session || {};
       const lastInput = input.slice(-1);
@@ -2521,6 +2523,7 @@ export default function ChatPage() {
         mode: getPlanModeForRequest(planModeEnabled),
         goal_mode_enabled: goalModeEnabled,
         ...biz_params,
+        browser_page_results,
         context_references: biz_params?.context_references ?? [],
         scenario_preset_id: pendingScenarioPresetIdRef.current || undefined,
         file_url_network: resolveCurrentFileUrlNetwork(),
@@ -3095,6 +3098,7 @@ export default function ChatPage() {
       ...i18nConfig,
       theme: {
         ...defaultConfig.theme,
+        locale: chatLocale,
         darkMode: isDark,
         leftHeader: {
           ...defaultConfig.theme.leftHeader,
@@ -3126,6 +3130,7 @@ export default function ChatPage() {
         render: ({ greeting, onSubmit }) => (
           <>
             <WelcomeCenterLayout
+              key={activeSessionId || "draft"}
               greeting={
                 typeof greeting === "string"
                   ? greeting
@@ -3295,7 +3300,6 @@ export default function ChatPage() {
             },
           },
         ],
-        replace: true,
       },
     } as unknown as IAgentScopeRuntimeWebUIOptions;
   }, [
@@ -3354,6 +3358,7 @@ export default function ChatPage() {
     taskProgressEnabled,
     subAgentMonitorResetKey,
     t,
+    chatLocale,
   ]);
 
   // ==================== 首页改版 (Kun He) ====================

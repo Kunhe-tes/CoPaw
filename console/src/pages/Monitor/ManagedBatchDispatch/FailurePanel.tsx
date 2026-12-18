@@ -98,13 +98,15 @@ export default function FailurePanel({
   const pageItems = group?.slice(startInGroup, startInGroup + pageSize);
   const retryableItems =
     group?.filter((item) => item.retryable !== false) ?? [];
-  const danger = retryableItems.some((item) =>
-    [
-      "other",
-      "outcome_unknown",
-      "execution_timeout",
-      "subtask_timeout",
-    ].includes(item.failure_type),
+  const danger = retryableItems.some(
+    (item) =>
+      item.requires_stopped_confirmation ??
+      [
+        "other",
+        "outcome_unknown",
+        "execution_timeout",
+        "subtask_timeout",
+      ].includes(item.failure_type),
   );
   const blocked =
     submitting ||
@@ -157,14 +159,7 @@ export default function FailurePanel({
   return (
     <section aria-label="新版失败类型与重试">
       <Space direction="vertical" style={{ width: "100%" }}>
-        <strong>失败类型统计（整个批次当前失败的逻辑成员）</strong>
-        <Space wrap>
-          {preview.value?.counts.map((item) => (
-            <span key={item.failure_type}>
-              {item.label}：{item.count}
-            </span>
-          ))}
-        </Space>
+        <strong>失败类型统计</strong>
         {pending && (
           <Alert
             type="warning"

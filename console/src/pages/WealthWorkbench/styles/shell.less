@@ -9,6 +9,19 @@
   }
 }
 
+// 弧长与偏移同步变化，让圆弧从中心向两端伸缩。
+@keyframes wealth-completion-arc {
+  0%,
+  100% {
+    stroke-dasharray: 9 91;
+    stroke-dashoffset: 4.5;
+  }
+  50% {
+    stroke-dasharray: 61 39;
+    stroke-dashoffset: 30.5;
+  }
+}
+
 @keyframes wealth-task-refresh {
   to {
     transform: rotate(360deg);
@@ -28,6 +41,11 @@
   --red: #f34e52;
   --radius: 8px;
   --sidebar: 208px;
+  --main-padding-top: 136px;
+  --main-padding-bottom: 24px;
+  --tasks-viewport-offset: calc(
+    var(--main-padding-top) + var(--main-padding-bottom)
+  );
 
   // 原 body 基础样式
   margin: 0;
@@ -218,6 +236,18 @@
     gap: 9px;
     align-items: center;
   }
+  .headingWithHint {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 4px 12px;
+
+    small {
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.5;
+    }
+  }
   .subtle {
     color: var(--text);
   }
@@ -308,6 +338,54 @@
     margin-top: auto;
     padding: 22px 16px 0;
   }
+  .completion {
+    padding: 16px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: #ffffff60;
+  }
+  .completionRing {
+    position: relative;
+    width: 100px;
+    height: 100px;
+    margin: 14px auto;
+    padding: 9px;
+    border-radius: 50%;
+    span {
+      display: grid;
+      place-items: center;
+      height: 100%;
+      border-radius: inherit;
+      background: #fff;
+      font-size: 24px;
+      font-weight: 700;
+    }
+  }
+  .completionLoader {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    color: var(--blue);
+    animation: wealth-task-refresh 1.92s linear infinite;
+    circle {
+      stroke-dasharray: 25 100;
+      animation: wealth-completion-arc 1.92s ease-in-out infinite;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      &,
+      circle {
+        animation: none;
+      }
+    }
+  }
+  .completionSummary {
+    padding: 4px 0;
+    background: var(--wash);
+    color: var(--text);
+    font-size: 12px;
+    text-align: center;
+  }
   .collapse {
     background: transparent;
     border: 0;
@@ -319,11 +397,10 @@
   }
   .main {
     margin-left: var(--sidebar);
-    padding: 94px 24px 24px;
+    padding: var(--main-padding-top) 24px var(--main-padding-bottom);
     min-height: 100vh;
   }
   .page {
-    max-width: 1760px;
     margin: auto;
   }
   .panel {

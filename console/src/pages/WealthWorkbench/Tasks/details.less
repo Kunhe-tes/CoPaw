@@ -149,6 +149,92 @@
     outline: 2px solid var(--blue);
     outline-offset: 2px;
   }
+  .removeCustomerName {
+    display: block;
+    margin-bottom: 20px;
+    color: var(--ink);
+    font-size: 18px;
+  }
+  .removeCustomerPrompt {
+    margin-bottom: 14px !important;
+    color: var(--ink) !important;
+    font-weight: 600;
+  }
+  .removeReasonList {
+    display: grid;
+    gap: 8px;
+  }
+  .removeReasonOption {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 42px;
+    padding: 9px 12px;
+    border: 1px solid #e2e9f2;
+    border-radius: 6px;
+    color: var(--text);
+    background: #fff;
+    cursor: pointer;
+    transition:
+      border-color 0.15s,
+      background-color 0.15s;
+  }
+  .removeReasonOption:hover {
+    border-color: #a9c9f4;
+    background: #f8fbff;
+  }
+  .removeReasonOption.selected {
+    border-color: var(--blue);
+    color: var(--ink);
+    background: #f0f7ff;
+  }
+  .removeReasonOption input[type="radio"] {
+    flex: 0 0 auto;
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--blue);
+    cursor: pointer;
+  }
+  .removeReasonOption span {
+    line-height: 1.5;
+  }
+  .customReasonField {
+    position: relative;
+    display: block;
+    margin-top: 14px;
+    color: var(--ink);
+    font-size: 13px;
+    font-weight: 550;
+  }
+  .customReasonField textarea {
+    margin-top: 8px;
+    padding: 10px 12px 24px;
+    border: 1px solid #d8e2ef;
+    border-radius: 6px;
+    color: var(--ink);
+    background: #fff;
+    line-height: 1.6;
+    resize: vertical;
+  }
+  .customReasonField textarea:focus {
+    border-color: var(--blue);
+    outline: 2px solid #1489ff1a;
+  }
+  .customReasonField small {
+    position: absolute;
+    right: 12px;
+    bottom: 8px;
+    color: #8291a7;
+    font-size: 11px;
+    font-weight: 400;
+    pointer-events: none;
+  }
+  .removeCustomerHint {
+    margin: 16px 0 0 !important;
+    color: #8291a7 !important;
+    font-size: 12px;
+  }
   @media (max-width: 650px) {
     .taskLabelFilter {
       gap: 8px;

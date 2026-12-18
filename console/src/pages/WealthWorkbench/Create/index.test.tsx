@@ -353,6 +353,7 @@ describe("Create", () => {
     expect(
       useWealthStore.getState().draft.items.map((item) => item.id),
     ).toEqual(["branch-a"]);
+    expect(useWealthStore.getState().draft.items[0].showInWorkbench).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "全部" }));
     const restored = await screen.findByRole("region", { name: "分行自建" });
     expect(
@@ -395,13 +396,30 @@ describe("Create", () => {
     );
     const header = screen.getByText("经营场景 / 经营方向").parentElement!;
     expect(Array.from(header.children).map((node) => node.textContent)).toEqual(
-      ["经营场景 / 经营方向", "执行周期", "推送客户数（选填）", "操作"],
+      [
+        "经营场景 / 经营方向",
+        "执行周期",
+        "推送客户数（选填）",
+        "是否在工作台展示",
+        "操作",
+      ],
     );
     expect(
       screen.queryByText("经营方向", { exact: true }),
     ).not.toBeInTheDocument();
     const row = header.nextElementSibling!;
-    expect(row.children).toHaveLength(4);
+    expect(row.children).toHaveLength(5);
+    const workbenchSwitch = screen.getByRole("switch", {
+      name: "数量设置场景是否在工作台展示",
+    });
+    expect(workbenchSwitch).toHaveAttribute("aria-checked", "true");
+    fireEvent.click(workbenchSwitch);
+    expect(useWealthStore.getState().draft.items[0].showInWorkbench).toBe(
+      false,
+    );
+    expect(useWealthStore.getState().draft.items[1].showInWorkbench).toBe(true);
+    fireEvent.click(workbenchSwitch);
+    expect(useWealthStore.getState().draft.items[0].showInWorkbench).toBe(true);
     expect(
       Array.from(row.children[1].children).map((node) =>
         node.getAttribute("data-label"),

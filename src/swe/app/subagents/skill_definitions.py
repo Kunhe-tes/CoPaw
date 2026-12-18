@@ -37,11 +37,7 @@ _TOP_LEVEL_KEYS = frozenset(
 _TOOLS_KEYS = frozenset({"inherit", "allow", "deny"})
 _MODEL_KEYS = frozenset({"provider", "id"})
 _BUDGET_KEYS = frozenset({"max_turns", "max_tool_calls", "timeout_ms"})
-_MAX_BUDGETS = {
-    "max_turns": BudgetConfig().max_turns,
-    "max_tool_calls": BudgetConfig().max_tool_calls,
-    "timeout_ms": BudgetConfig().timeout_ms,
-}
+_ACTIVE_BUDGET_FIELDS = ("max_turns", "timeout_ms")
 
 
 @dataclass(frozen=True)
@@ -224,16 +220,14 @@ def _parse_budget(value: Any) -> BudgetConfig:
         raise ValueError("budget must be a table")
     _unknown_keys(value, _BUDGET_KEYS)
     parsed: dict[str, int] = {}
-    for field, maximum in _MAX_BUDGETS.items():
+    for field in _ACTIVE_BUDGET_FIELDS:
         if field not in value:
             continue
         item = value[field]
         if isinstance(item, bool) or not isinstance(item, int):
             raise ValueError(f"budget.{field} must be an integer")
-        if item <= 0 or item > maximum:
-            raise ValueError(
-                f"budget.{field} must be between 1 and {maximum}",
-            )
+        if item <= 0:
+            raise ValueError(f"budget.{field} must be a positive integer")
         parsed[field] = item
     return BudgetConfig(**parsed)
 

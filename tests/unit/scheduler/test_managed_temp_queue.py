@@ -86,6 +86,12 @@ async def test_single_push_of_fresh_task_does_not_read_retry_policy(target):
         )
     assert response.status_code == 200
     assert response.json()["outcome"] == "enqueued"
+    rank = await db.fetch_one(
+        "SELECT dispatch_sort_complete, dispatch_sort_batch_order, queue_order "
+        "FROM swe_cron_execution_runs",
+    )
+    assert rank["dispatch_sort_complete"] == 1
+    assert rank["dispatch_sort_batch_order"] == rank["queue_order"]
 
 
 @pytest.mark.asyncio
@@ -359,6 +365,8 @@ async def test_temp_retry_keeps_batch_level_and_normal_lane(target, automatic):
         and attempt["dispatch_lane"] == "normal"
     )
     meta = json.loads(attempt["dispatch_meta_json"])
+    assert attempt["dispatch_sort_complete"] == 1
+    assert attempt["dispatch_sort_follow"] == 4
     assert (
         meta["batch_follow_level"] == 4
         and meta["batch_id"] == item["batch_id"]

@@ -35,8 +35,7 @@ const messages = {
     "common.saveSuccess": "保存成功",
     "common.saveFailed": "保存失败",
 
-    // Actions 相关
-    "actions.regenerate": "重新生成",
+    "error.duplicateQuestion": "这条消息已提交，请勿重复提交。",
 
     // MessageImport 相关
     "messageImport.title": "Sessions 数据导入",
@@ -74,8 +73,7 @@ const messages = {
     "common.saveSuccess": "Saved successfully",
     "common.saveFailed": "Failed to save",
 
-    // Actions related
-    "actions.regenerate": "Regenerate",
+    "error.duplicateQuestion": "This message has already been submitted.",
 
     // MessageImport related
     "messageImport.title": "Import Sessions Data",
@@ -109,9 +107,11 @@ export function useChatAnywhereI18n<Selected>(
   }
 }
 
+const translateWithoutProvider = (key: MessageKey) => messages.cn[key] ?? key;
+
 // 便捷 hook：直接获取翻译函数
 export function useTranslation() {
-  const t = useChatAnywhereI18n((ctx) => ctx?.t);
+  const t = useChatAnywhereI18n((ctx) => ctx?.t) ?? translateWithoutProvider;
   const locale = useChatAnywhereI18n((ctx) => ctx?.locale);
   const setLocale = useChatAnywhereI18n((ctx) => ctx?.setLocale);
   return { t, locale, setLocale };
@@ -119,14 +119,17 @@ export function useTranslation() {
 
 export interface ChatAnywhereI18nContextProviderProps {
   children: React.ReactNode;
-  defaultLocale?: Locale;
+  defaultLocale?: string;
 }
 
 export function ChatAnywhereI18nContextProvider(
   props: ChatAnywhereI18nContextProviderProps,
 ) {
   const { children, defaultLocale = "en" } = props;
-  const [locale, setLocale] = useState<Locale>(defaultLocale);
+  const [selectedLocale, setLocale] = useState<Locale>();
+  const locale =
+    selectedLocale ??
+    (["cn", "zh-cn", "zh"].includes(defaultLocale.toLowerCase()) ? "cn" : "en");
 
   const t = useCallback(
     (key: MessageKey, params?: Record<string, string | number>): string => {

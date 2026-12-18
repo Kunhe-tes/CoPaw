@@ -18,6 +18,7 @@ from .managed.failure_policy import (
     MAIN_ERROR_EXCLUSIONS,
     MODEL_ERROR_TYPE,
     is_model_failure,
+    is_terminal_auth_error,
 )
 from .capacity_claim import legacy_available_capacity, write_capacity
 from .batch_operations import refresh_batch_counts
@@ -37,10 +38,6 @@ DEFAULT_DISPATCHED_STALE_SECONDS = 7200
 EXECUTION_SCAN_LIMIT = 200
 SUBTASK_EXECUTION_FAILED = "子任务执行失败"
 SUBTASK_STATUS_TIMEOUT = "获取子任务状态超时"
-CRON_AUTH_EXPIRED_ERROR = (
-    "cron auth user_info is expired; " "please refresh cron auth configuration"
-)
-CRON_AUTH_EXPIRED_FAILURE_MESSAGE = f"鉴权过期: {CRON_AUTH_EXPIRED_ERROR}"
 DISPATCH_OUTCOME_UNKNOWN = "dispatch outcome unknown past stale timeout"
 EXECUTION_RECORD_MISSING = (
     "dispatch accepted but no execution record before stale timeout"
@@ -2441,7 +2438,7 @@ def _build_execution_completion_transition(
 ) -> _ExecutionCompletionTransition:
     normalized_status = str(status or "").lower()
     success = normalized_status == "success"
-    auth_expired = not success and _is_cron_auth_expired_error(error)
+    auth_expired = not success and is_terminal_auth_error(error)
     terminal_failure = (
         not model_failure
         or auth_expired
@@ -2476,17 +2473,12 @@ def _build_execution_completion_transition(
             ""
             if success
             else (
-                CRON_AUTH_EXPIRED_FAILURE_MESSAGE
+                f"认证失效: {error}"[:2048]
                 if auth_expired
                 else (error or normalized_status or "")[:2048]
             )
         ),
     )
-
-
-def _is_cron_auth_expired_error(error: str) -> bool:
-    normalized_error = str(error or "").strip().casefold()
-    return normalized_error == CRON_AUTH_EXPIRED_ERROR.casefold()
 
 
 async def _update_execution_intent_row(

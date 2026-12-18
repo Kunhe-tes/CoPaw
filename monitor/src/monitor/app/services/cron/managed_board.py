@@ -86,6 +86,7 @@ def member_item(row):
         *sql.KEYS,
         "member_id",
         "execution_id",
+        "trace_id",
         "business_attempt",
         "member_role",
         "member_order",

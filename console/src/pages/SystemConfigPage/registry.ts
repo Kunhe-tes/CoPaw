@@ -144,6 +144,22 @@ export const CURRENT_SOURCE_SYSTEM_CONFIG_SWITCHES: CurrentSourceConfigSwitchDef
         "开启后，普通聊天中选择的专家会持续接管当前会话并直接回复；关闭后仍按单条消息作为子代理执行。",
     },
     {
+      key: "feature_switches.jev_user_input_check_enabled",
+      path: ["feature_switches", "jev_user_input_check_enabled"],
+      defaultValue: false,
+      title: "用户输入检查",
+      description:
+        "开启后，Console 聊天中的主 Agent 在处理用户输入前会调用 Jev 判定风险，必要时发起审批或阻断本轮。未配置 Jev 请求地址时自动跳过。",
+    },
+    {
+      key: "feature_switches.jev_shell_check_enabled",
+      path: ["feature_switches", "jev_shell_check_enabled"],
+      defaultValue: false,
+      title: "Shell 调用检查",
+      description:
+        "开启后，Console 聊天中的主 Agent 在执行前台 Shell 命令或启动后台进程前会调用 Jev 判定风险，必要时发起审批或阻断该调用。未配置 Jev 请求地址时自动跳过。",
+    },
+    {
       key: "feature_switches.database_access_guard_enabled",
       path: ["feature_switches", "database_access_guard_enabled"],
       defaultValue: true,

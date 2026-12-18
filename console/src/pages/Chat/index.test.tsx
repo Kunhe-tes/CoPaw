@@ -257,6 +257,7 @@ vi.mock("@/components/agentscope-chat/ComposerQuickMenu", () => {
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (_key: string, fallback?: string) => fallback || _key,
+    i18n: { resolvedLanguage: "zh-CN" },
   }),
 }));
 
@@ -787,6 +788,11 @@ describe("ChatPage plan mode wiring", () => {
     cleanup();
     (window as Window & { currentSessionId?: string }).currentSessionId = "";
     vi.restoreAllMocks();
+  });
+
+  it("passes the page language to ChatAnywhere", () => {
+    render(<ChatPage />);
+    expect(mocks.capturedOptions?.theme.locale).toBe("zh-CN");
   });
 
   it("keeps a manual expert visible through new-chat creation, resolution, and repeated submissions", async () => {

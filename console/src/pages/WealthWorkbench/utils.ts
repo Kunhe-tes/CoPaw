@@ -2,6 +2,7 @@
  * 智能财富工作台 —— 日期与排程工具
  * 排程模型与控制台定时任务一致（@/utils/parseCron 的 CronParts）。
  */
+import { sceneCategoryByCode } from "./mock/data";
 import type { WealthRole } from "./permissions";
 import type { Draft, Plan, PlanItem, PlanSchedule } from "./types";
 
@@ -231,9 +232,13 @@ export function buildTaskTree(plans: Plan[], day: string): TaskTreeGroup[] {
   for (const p of plans) {
     if (p.publishStatus !== "published") continue;
     for (const item of p.items ?? []) {
+      if (item.showInWorkbench === false) continue;
       if (seen.has(item.id) || !planItemScheduledOn(p, item, day)) continue;
       seen.add(item.id);
-      const category = item.categoryLabel || "其他";
+      const category =
+        sceneCategoryByCode(item.categoryCode)?.label ||
+        item.categoryLabel?.trim() ||
+        "其他";
       let group = groups.find((g) => g.category === category);
       if (!group) {
         group = { category, nodes: [] };

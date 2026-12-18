@@ -9,6 +9,9 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import AttemptView from "./AttemptView";
 import { MemoryRouter } from "react-router-dom";
+vi.mock("@/components/agentscope-chat", () => ({
+  Markdown: ({ content }: { content: string }) => <div>{content}</div>,
+}));
 const request = vi.hoisted(() => vi.fn());
 vi.mock("../../api/request", () => ({ request }));
 class Observer {
@@ -254,6 +257,7 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
         input_tokens: 0,
         output_tokens: null,
       },
+      { ...span("tool-execution", null), span_type: "Tool" },
     ],
     spans_next_cursor: null,
   });
@@ -270,7 +274,13 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
   fireEvent.click(
     await screen.findByRole("treeitem", { name: /provider-request/ }),
   );
-  fireEvent.click(screen.getByRole("tab", { name: "详情" }));
+  expect(screen.getByRole("tab", { name: "详情" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(request).not.toHaveBeenCalledWith(
+    expect.stringContaining("/model-io"),
+  );
   expect(screen.getByText("请求序号").nextSibling).toHaveTextContent("2");
   expect(screen.getByText("实际模型").nextSibling).toHaveTextContent(
     "deepseek-v4-flash",
@@ -284,6 +294,20 @@ it("shows request facts and distinguishes missing usage from zero", async () => 
   expect(screen.getByText("Tokens 合计").nextSibling).toHaveTextContent(
     "未获取",
   );
+  fireEvent.click(screen.getByRole("tab", { name: "输入输出" }));
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "/spans/provider-request/model-io?direction=input",
+      ),
+    ),
+  );
+  fireEvent.click(screen.getByRole("treeitem", { name: /tool-execution/ }));
+  expect(screen.getByRole("tab", { name: "详情" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  expect(request).not.toHaveBeenCalledWith(expect.stringContaining("/tool-io"));
 });
 
 it("shows linked hook decisions beside the blocked tool call", async () => {
@@ -513,4 +537,109 @@ it("keeps the timeline header in the same scroll container as its rows", async (
     screen.getByLabelText("时间轴（相对 Attempt 起点）"),
   );
   expect(tree).toContainElement(row);
+});
+
+it("shows Jev decision details for a Guard span", async () => {
+  request.mockResolvedValue({
+    spans: [
+      {
+        ...span("jev-guard", null),
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        status: "rejected",
+        jev: {
+          stage: "shell",
+          action: "block",
+          reason_codes: ["credential_exposure"],
+          scores: { credential_exposure: 0.8 },
+        },
+      },
+    ],
+    spans_next_cursor: null,
+  });
+  render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={attempts}
+        runStatus="succeeded"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("treeitem", { name: /Shell 调用检查/ });
+  expect(row).toHaveTextContent("已阻断");
+  fireEvent.click(row);
+  const label = screen.getByText("Jev 判定");
+  expect(label.nextSibling).toHaveTextContent("Shell 调用检查");
+  expect(label.nextSibling).toHaveTextContent("凭证窃取与暴露");
+  expect(label.nextSibling).toHaveTextContent("0.8000");
+});
+
+it("shows failed Jev spans as failed-but-allowed and shell risk labels", async () => {
+  request.mockResolvedValue({
+    spans: [
+      {
+        ...span("jev-failed", null),
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        status: "failed",
+        jev: {
+          stage: "shell",
+          action: "allow",
+          failed: true,
+          reason_codes: ["tool_abuse", "persistent_manipulation"],
+        },
+      },
+    ],
+    spans_next_cursor: null,
+  });
+  render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={attempts}
+        runStatus="failed"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("treeitem", { name: /Shell 调用检查/ });
+  expect(row).toHaveTextContent("调用失败，已放行");
+  fireEvent.click(row);
+  const label = screen.getByText("Jev 判定");
+  expect(label.nextSibling).toHaveTextContent("破坏性操作");
+  expect(label.nextSibling).toHaveTextContent("持久化变更");
+});
+
+it("uses a warning tag for a rejected Jev span without action metadata", async () => {
+  request.mockResolvedValue({
+    spans: [
+      {
+        ...span("jev-rejected", null),
+        span_type: "Guard",
+        operation: "jev.shell",
+        name: "jev",
+        status: "rejected",
+        jev: { stage: "shell" },
+      },
+    ],
+    spans_next_cursor: null,
+  });
+  render(
+    <MemoryRouter>
+      <AttemptView
+        runId="run"
+        attempts={attempts}
+        runStatus="succeeded"
+        onRunRefresh={() => {}}
+      />
+    </MemoryRouter>,
+  );
+  const row = await screen.findByRole("treeitem", { name: /Shell 调用检查/ });
+  expect(row).toHaveTextContent("已阻断");
+  expect(row).not.toHaveTextContent("异常");
+  expect(row.querySelector(".ant-tag-warning")).not.toBeNull();
 });

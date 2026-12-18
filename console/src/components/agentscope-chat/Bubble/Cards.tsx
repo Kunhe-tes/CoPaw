@@ -10,7 +10,6 @@ interface ICardProps {
   data?: string | any;
   index?: number;
   id?: string;
-  isLast?: boolean;
 }
 
 const Card = React.memo(function (props: ICardProps) {
@@ -36,7 +35,6 @@ export default function Cards(props: {
   cards: ICardProps[];
   id: string;
   className?: string;
-  isLast?: boolean;
 }) {
   const { cards } = props;
   if (!cards?.length) return null;
@@ -46,7 +44,6 @@ export default function Cards(props: {
         key={card?.id || index + card.code}
         index={index}
         id={props.id}
-        isLast={props.isLast}
         {...card}
       />
     );

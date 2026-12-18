@@ -131,6 +131,11 @@ CREATE TABLE IF NOT EXISTS swe_cron_execution_runs (
   queue_order BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '入队单调序号，优先级相同时稳定排序，不依赖墙钟',
   dispatch_order INT NOT NULL DEFAULT 0 COMMENT '受理时按既有优先级热度规则冻结的批内顺序',
   dispatch_lane VARCHAR(16) NOT NULL DEFAULT 'normal' COMMENT '派发通道：normal正常，urgent已结束批次异常重跑加急',
+  dispatch_sort_lane TINYINT GENERATED ALWAYS AS (CASE WHEN dispatch_lane='urgent' THEN 0 ELSE 1 END) VIRTUAL COMMENT '加急优先排序键',
+  dispatch_sort_follow BIGINT GENERATED ALWAYS AS (CASE WHEN JSON_VALID(dispatch_meta_json) THEN CASE WHEN JSON_TYPE(JSON_EXTRACT(dispatch_meta_json,'$.batch_follow_level'))='INTEGER' THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(dispatch_meta_json,'$.batch_follow_level')) AS SIGNED) ELSE 0 END ELSE 0 END) VIRTUAL COMMENT '批次关注等级排序键',
+  dispatch_sort_batch_at VARCHAR(64) COLLATE utf8mb4_bin GENERATED ALWAYS AS (CASE WHEN JSON_VALID(dispatch_meta_json) THEN CASE WHEN JSON_TYPE(JSON_EXTRACT(dispatch_meta_json,'$.batch_created_at'))='STRING' AND CHAR_LENGTH(JSON_UNQUOTE(JSON_EXTRACT(dispatch_meta_json,'$.batch_created_at'))) <= 64 THEN JSON_UNQUOTE(JSON_EXTRACT(dispatch_meta_json,'$.batch_created_at')) END END) VIRTUAL COMMENT '批次时间排序键，缺元数据时为空',
+  dispatch_sort_batch_order BIGINT UNSIGNED GENERATED ALWAYS AS (CASE WHEN JSON_VALID(dispatch_meta_json) THEN CASE WHEN JSON_TYPE(JSON_EXTRACT(dispatch_meta_json,'$.batch_queue_order'))='INTEGER' THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(dispatch_meta_json,'$.batch_queue_order')) AS UNSIGNED) END END) VIRTUAL COMMENT '批次队列顺位，缺元数据时为空',
+  dispatch_sort_complete TINYINT GENERATED ALWAYS AS (CASE WHEN dispatch_sort_batch_at IS NULL OR dispatch_sort_batch_order IS NULL THEN 0 WHEN JSON_TYPE(JSON_EXTRACT(dispatch_meta_json,'$.batch_follow_level')) IS NULL OR JSON_TYPE(JSON_EXTRACT(dispatch_meta_json,'$.batch_follow_level'))='INTEGER' THEN 1 ELSE 0 END) VIRTUAL COMMENT '已有完整冻结排序键的候选分区',
   tenant_id VARCHAR(128) NOT NULL COMMENT '任务所属租户ID',
   source_id VARCHAR(128) NOT NULL COMMENT '任务所属来源ID',
   agent_id VARCHAR(128) NOT NULL COMMENT '任务所属Agent ID',
@@ -149,6 +154,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_execution_runs (
   spec_json LONGTEXT NOT NULL COMMENT '完整任务定义与资源绑定快照',
   dispatch_meta_json LONGTEXT NOT NULL COMMENT '冻结的执行参数，不保存认证凭据',
   status VARCHAR(32) NOT NULL COMMENT '排队派发状态及SWE受理运行终态',
+  dispatch_waiting TINYINT GENERATED ALWAYS AS (CASE WHEN status IN ('queued','dispatch_failed') THEN 1 ELSE 0 END) VIRTUAL COMMENT '待派发状态排序键：queued/dispatch_failed 为 1',
   dispatch_attempt INT NOT NULL DEFAULT 0 COMMENT '同一执行ID的派发尝试次数',
   dispatch_owner VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'Scheduler派发租约持有者',
   dispatch_lease_until DATETIME(6) DEFAULT NULL COMMENT '派发租约到期时间，UTC',
@@ -182,7 +188,10 @@ CREATE TABLE IF NOT EXISTS swe_cron_execution_runs (
   KEY idx_managed_execution_history (history_execution_id),
   KEY idx_managed_execution_settlement (settled_status, status, queue_order),
   KEY idx_managed_execution_feedback (source_id, provider_id, model_id, settled_at),
-  KEY idx_managed_execution_priority (source_id, provider_id, model_id, dispatch_lane, status, queue_order)
+  KEY idx_managed_execution_priority (source_id, provider_id, model_id, dispatch_lane, status, queue_order),
+  KEY idx_managed_execution_candidate_sort (source_id, provider_id, model_id, dispatch_sort_complete, dispatch_sort_lane, dispatch_sort_follow DESC, dispatch_sort_batch_at, dispatch_sort_batch_order, dispatch_order, queue_order),
+  KEY idx_managed_execution_waiting_sort (source_id, provider_id, model_id, dispatch_waiting, dispatch_sort_complete, dispatch_sort_lane, dispatch_sort_follow DESC, dispatch_sort_batch_at, dispatch_sort_batch_order, dispatch_order, queue_order),
+  KEY idx_managed_execution_waiting_pool (dispatch_waiting, dispatch_sort_complete, source_id, provider_id, model_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
 COMMENT='Scheduler新任务逐次执行登记表';
 

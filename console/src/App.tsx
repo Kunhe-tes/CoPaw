@@ -30,6 +30,7 @@ import styles from "./App.module.css";
 
 const WealthWorkbench = lazy(() => import("./pages/WealthWorkbench"));
 const ReportViewEntry = lazy(() => import("./ReportViewEntry"));
+const CustomerListView = lazy(() => import("./pages/CustomerListView"));
 const ConsoleRoutes = lazy(() => import("./ConsoleRoutes"));
 
 const GlobalStyle = createGlobalStyle`
@@ -122,6 +123,21 @@ function AppInner() {
                   }
                 >
                   <ReportViewEntry />
+                </Suspense>
+              }
+            />
+            <Route
+              path="/customerListView"
+              element={
+                <Suspense
+                  fallback={
+                    <RouteLoadingStatus
+                      label="正在打开页面"
+                      icon={FileText}
+                    />
+                  }
+                >
+                  <CustomerListView />
                 </Suspense>
               }
             />

@@ -6,7 +6,7 @@
  */
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { DatePicker, Tooltip } from "antd";
+import { DatePicker, Switch, Tooltip } from "antd";
 import cx from "classnames";
 import dayjs from "dayjs";
 import styles from "../index.module.less";
@@ -829,6 +829,9 @@ export default function Create() {
   const toggleScene = useWealthStore((s) => s.toggleScene);
   const setItemDirection = useWealthStore((s) => s.setItemDirection);
   const setItemCustNum = useWealthStore((s) => s.setItemCustNum);
+  const setItemShowInWorkbench = useWealthStore(
+    (s) => s.setItemShowInWorkbench,
+  );
   const setDraftName = useWealthStore((s) => s.setDraftName);
   const normalizeDraft = useWealthStore((s) => s.normalizeDraft);
   const resetPlanForm = useWealthStore((s) => s.resetPlanForm);
@@ -1249,6 +1252,9 @@ export default function Create() {
                   >
                     推送客户数（选填）
                   </span>
+                  <span className={styles.workbenchVisibilityHeader}>
+                    是否在工作台展示
+                  </span>
                   <span>操作</span>
                 </div>
               )}
@@ -1351,6 +1357,19 @@ export default function Create() {
                             ? "留空不限"
                             : "请输入正整数"}
                         </small>
+                      </div>
+                      <div
+                        className={styles.workbenchVisibilityField}
+                        data-label="是否在工作台展示"
+                      >
+                        <Switch
+                          size="small"
+                          checked={x.showInWorkbench ?? true}
+                          aria-label={`${x.sceneName}是否在工作台展示`}
+                          onChange={(checked) =>
+                            setItemShowInWorkbench(x.id, checked)
+                          }
+                        />
                       </div>
                       <div className={styles.rowTools}>
                         <button

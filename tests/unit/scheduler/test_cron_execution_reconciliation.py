@@ -66,6 +66,11 @@ async def test_capacity_decision_consumes_feedback_across_overlapping_windows(
             dispatch_meta_json TEXT, worker_feedback_used INTEGER NOT NULL DEFAULT 0
         );
     """)
+    db.connection.execute(
+        "ALTER TABLE swe_cron_execution_runs ADD COLUMN dispatch_waiting "
+        "INTEGER GENERATED ALWAYS AS (CASE WHEN status IN "
+        "('queued','dispatch_failed') THEN 1 ELSE 0 END) VIRTUAL",
+    )
     db.connection.create_function("JSON_UNQUOTE", 1, lambda value: value)
     db.add_intent(id=1, status="completed", completed_at=NOW)
     db.add_intent(id=2, status="pending")
@@ -411,7 +416,7 @@ async def test_auth_expired_fails_without_retry_or_worker_penalty(
     assert row["status"] == "failed"
     assert row["completed_at"] == NOW.isoformat(" ")
     assert row["due_at"] == NOW.isoformat(" ")
-    assert row["error_message"].startswith("鉴权过期:")
+    assert row["error_message"].startswith("认证失效:")
     assert (
         store._record_event_best_effort.await_args.kwargs["details"]["retry"]
         is False

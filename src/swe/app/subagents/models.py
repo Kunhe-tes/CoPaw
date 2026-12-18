@@ -298,13 +298,20 @@ class IsolationConfig(BaseModel):
 
 
 class BudgetConfig(BaseModel):
-    """MVP execution budgets for a SubAgent run."""
+    """Maximum reasoning turns and wall-clock time for an Agent run."""
 
     model_config = ConfigDict(extra="forbid")
 
-    max_turns: int = 50
-    max_tool_calls: int = 30
-    timeout_ms: int = 600000
+    max_turns: int = Field(default=50, strict=True, gt=0)
+    timeout_ms: int = Field(default=600000, strict=True, gt=0)
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_removed_tool_call_budget(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "max_tool_calls" in value:
+            value = dict(value)
+            value.pop("max_tool_calls", None)
+        return value
 
 
 class SkillOwnedToolConfig(BaseModel):

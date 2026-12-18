@@ -82,16 +82,9 @@ function BubbleListContent({
       ) : null}
       {children
         ? children
-        : paginationItems.map(({ key, ...bubble }, index) => {
-            const isLast = index === paginationItems.length - 1;
-            return (
-              <Bubble
-                {...bubble}
-                isLast={isLast}
-                key={bubble.id || key || index}
-              />
-            );
-          })}
+        : paginationItems.map(({ key, ...bubble }, index) => (
+            <Bubble {...bubble} key={bubble.id || key || index} />
+          ))}
       {order === "desc" && !noMore ? (
         <LoadMore handleLoadMore={handleLoadMore} />
       ) : null}

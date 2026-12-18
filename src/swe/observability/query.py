@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
 import math
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
@@ -77,6 +79,8 @@ router = APIRouter(prefix="/agent-observability", tags=["agent-observability"])
 _MAX_PAGE_SIZE = 200
 _MAX_EVENT_PAGE_SIZE = 500
 _MAX_EVENT_RESPONSE_BYTES = 1_000_000
+# A 32 KiB base64 chunk uses about 44 KiB, leaving ample room for metadata.
+_MAX_CONVERSATION_EVIDENCE_REFS = 12
 _MAX_RUN_CANDIDATES = 50_000
 _MAX_RUN_RESPONSE_BYTES = 1_000_000
 _MAX_SPAN_SEARCH_CANDIDATES = 50_000
@@ -138,6 +142,25 @@ class EventListResponse(BaseModel):
 class EvidenceResponse(BaseModel):
     items: list[dict[str, Any]]
     generated_at: datetime
+
+
+class ConversationResponse(BaseModel):
+    scope: str
+    attempt_id: str | None
+    question: dict[str, Any]
+    answers: list[dict[str, Any]]
+    next_cursor: str | None = None
+    generated_at: datetime
+
+
+@dataclass(frozen=True)
+class _ConversationRequestContext:
+    sources: list[str]
+    store: ObservabilityStore
+    authority: dict[str, Any]
+    continuation: Any
+    chunk_authority: dict[str, Any]
+    evidence_continuation: Any
 
 
 class AssetResponse(BaseModel):
@@ -1346,6 +1369,408 @@ async def run_detail(
     )
 
 
+def _conversation_request_context(
+    run_id: str,
+    request: Request,
+    attempt_id: str | None,
+    cursor: str | None,
+    evidence_cursor: str | None,
+) -> _ConversationRequestContext:
+    role = _require_observability_reader(request)
+    if not isinstance(cursor, str):
+        cursor = None
+    if not isinstance(evidence_cursor, str):
+        evidence_cursor = None
+    try:
+        UUID(run_id)
+        if attempt_id is not None:
+            UUID(attempt_id)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid run identity",
+        ) from exc
+    sources = _authorized_sources(request, None)
+    store = getattr(request.app.state, "agent_observability_store", None)
+    if not isinstance(store, ObservabilityStore):
+        raise HTTPException(
+            status_code=503,
+            detail="Agent observability storage unavailable",
+        )
+    authority = {
+        "kind": "conversation",
+        "role": role,
+        "sources": sources,
+        "tenant_id": _request_tenant_id(request),
+        "run_id": run_id,
+        "attempt_id": attempt_id,
+    }
+    continuation = _decode_cursor(cursor, authority) if cursor else None
+    chunk_authority = {**authority, "max_bytes": 32 * 1024}
+    evidence_continuation = (
+        _decode_evidence_cursor(evidence_cursor, chunk_authority)
+        if evidence_cursor
+        else None
+    )
+    return _ConversationRequestContext(
+        sources=sources,
+        store=store,
+        authority=authority,
+        continuation=continuation,
+        chunk_authority=chunk_authority,
+        evidence_continuation=evidence_continuation,
+    )
+
+
+async def _conversation_run_and_references(
+    store: ObservabilityStore,
+    run_id: str,
+    attempt_id: str | None,
+    sources: list[str],
+    continuation: Any,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    try:
+        run = await store.get_run(
+            service_unit_id=service_unit_id(),
+            run_id=run_id,
+            source_ids=sources,
+        )
+        if run is None:
+            raise HTTPException(status_code=404, detail="Run not found")
+        attempts = await store.list_attempts(run_id=run_id)
+        attempt_ids = {str(item.get("attempt_id")) for item in attempts}
+        if attempt_id is not None and attempt_id not in attempt_ids:
+            raise HTTPException(status_code=404, detail="Attempt not found")
+        references = await store.list_run_evidence_refs(
+            run_id=run_id,
+            source_ids=sources,
+            attempt_id=attempt_id,
+            limit=_MAX_CONVERSATION_EVIDENCE_REFS + 1,
+            after=(continuation[0], continuation[1]) if continuation else None,
+            content_types=("user_question", "assistant_answer"),
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Agent observability conversation unavailable",
+        ) from exc
+    return run, references
+
+
+async def _conversation_question_reference(
+    store: ObservabilityStore,
+    request: Request,
+    run_id: str,
+    run: dict[str, Any],
+    references: list[dict[str, Any]],
+    sources: list[str],
+    attempt_id: str | None,
+    continuation: Any,
+) -> tuple[Any, Any]:
+    question_id = run.get("root_question_key")
+    if isinstance(question_id, bytes):
+        question_id = question_id.decode("utf-8", errors="replace")
+    question_reference = next(
+        (
+            item
+            for item in references
+            if item.get("content_type") == "user_question"
+            and item.get("chat_id")
+            == _population_identity(run.get("chat_key"))
+            and item.get("message_id") == question_id
+        ),
+        None,
+    )
+    if (
+        question_reference is None
+        and attempt_id is not None
+        and continuation is None
+    ):
+        try:
+            run_references = await store.list_run_evidence_refs(
+                run_id=run_id,
+                source_ids=sources,
+                attempt_id=None,
+                limit=128,
+                content_types=("user_question",),
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Agent observability conversation unavailable",
+            ) from exc
+        question_reference = next(
+            (
+                item
+                for item in run_references
+                if item.get("content_type") == "user_question"
+                and item.get("chat_id")
+                == _population_identity(run.get("chat_key"))
+                and item.get("message_id") == question_id
+            ),
+            None,
+        )
+    return question_id, question_reference
+
+
+class _ConversationEvidenceLoader:
+    def __init__(
+        self,
+        request: Request,
+        run: dict[str, Any],
+        authority: dict[str, Any],
+        evidence_continuation: Any,
+    ) -> None:
+        self.request = request
+        self.run = run
+        self.authority = authority
+        self.evidence_continuation = evidence_continuation
+        self.history = None
+        self.workspace = None
+
+    async def load(self, reference: dict[str, Any]) -> dict[str, Any]:
+        continuation = self.evidence_continuation
+        is_continuation = (
+            continuation is not None
+            and reference.get("evidence_ref") == continuation[0]
+        )
+        item, self.history, self.workspace = await _load_evidence_item(
+            reference,
+            request=self.request,
+            run=self.run,
+            history=self.history,
+            workspace=self.workspace,
+            max_bytes=32 * 1024,
+            authority=self.authority,
+            chunk_offset=continuation[1] if is_continuation else 0,
+            expected_digest=continuation[2] if is_continuation else None,
+            require_admitted_question=(
+                reference.get("content_type") == "user_question"
+            ),
+        )
+        message = item.get("message")
+        if not isinstance(message, dict):
+            message = None
+        result = {
+            "message_id": reference.get("message_id"),
+            "occurrence_id": reference.get("occurrence_id"),
+            "span_id": reference.get("span_id"),
+            "occurred_at": reference.get("occurred_at"),
+            "evidence_ref": item.get("evidence_ref"),
+            "role": (
+                "user"
+                if reference.get("content_type") == "user_question"
+                else "assistant"
+            ),
+            "status": item.get("status", "unavailable"),
+            "message": message,
+        }
+        for field in (
+            "message_chunk",
+            "chunk_offset",
+            "chunk_encoding",
+            "has_more",
+            "next_cursor",
+            "truncated",
+        ):
+            if field in item:
+                result[
+                    "evidence_cursor" if field == "next_cursor" else field
+                ] = item[field]
+        return result
+
+
+async def _conversation_question_message(
+    question_id: Any,
+    question_reference: dict[str, Any] | None,
+    continuation: Any,
+    loader: _ConversationEvidenceLoader,
+) -> dict[str, Any]:
+    if continuation is not None:
+        return {
+            "message_id": question_id,
+            "role": "user",
+            "status": "already_returned",
+            "message": None,
+        }
+    if question_reference is None:
+        return {
+            "message_id": question_id,
+            "role": "user",
+            "status": "not_recorded",
+            "message": None,
+        }
+    return await loader.load(question_reference)
+
+
+def _conversation_answer_identity(
+    reference: dict[str, Any],
+) -> tuple[Any, ...]:
+    return (
+        reference.get("message_id"),
+        reference.get("occurrence_id"),
+        reference.get("reference_id"),
+    )
+
+
+def _conversation_answer_sort_key(
+    item: dict[str, Any],
+) -> tuple[str, str, Any]:
+    return (
+        str(
+            (item.get("message") or {}).get("timestamp")
+            or item.get("occurred_at")
+            or "",
+        ),
+        str(item.get("message_id") or ""),
+        (
+            item.get("occurrence_id")
+            if type(item.get("occurrence_id")) is int
+            else -1
+        ),
+    )
+
+
+async def _conversation_answer_messages(
+    references: list[dict[str, Any]],
+    loader: _ConversationEvidenceLoader,
+) -> list[dict[str, Any]]:
+    answers = []
+    seen_answers = set()
+    for reference in references:
+        identity = _conversation_answer_identity(reference)
+        if identity in seen_answers:
+            continue
+        seen_answers.add(identity)
+        answers.append(await loader.load(reference))
+    answers.sort(key=_conversation_answer_sort_key)
+    return answers
+
+
+def _conversation_next_cursor(
+    has_more: bool,
+    references: list[dict[str, Any]],
+    authority: dict[str, Any],
+) -> str | None:
+    if not has_more or not references:
+        return None
+    last_reference = references[-1]
+    occurred_at = last_reference.get("occurred_at")
+    event_id = last_reference.get("event_id")
+    if isinstance(occurred_at, datetime) and isinstance(event_id, str):
+        return _encode_cursor(occurred_at, event_id, authority)
+    return None
+
+
+async def _conversation_response(
+    request: Request,
+    run_id: str,
+    attempt_id: str | None,
+    sources: list[str],
+    store: ObservabilityStore,
+    authority: dict[str, Any],
+    continuation: Any,
+    chunk_authority: dict[str, Any],
+    evidence_continuation: Any,
+) -> ConversationResponse:
+    run, references = await _conversation_run_and_references(
+        store,
+        run_id,
+        attempt_id,
+        sources,
+        continuation,
+    )
+    question_id, question_reference = await _conversation_question_reference(
+        store,
+        request,
+        run_id,
+        run,
+        references,
+        sources,
+        attempt_id,
+        continuation,
+    )
+    has_more = len(references) > _MAX_CONVERSATION_EVIDENCE_REFS
+    references = references[:_MAX_CONVERSATION_EVIDENCE_REFS]
+    answer_references = [
+        item
+        for item in references
+        if item.get("content_type") == "assistant_answer"
+        and item.get("chat_id") == _population_identity(run.get("chat_key"))
+    ]
+
+    loader = _ConversationEvidenceLoader(
+        request,
+        run,
+        chunk_authority,
+        evidence_continuation,
+    )
+    question = await _conversation_question_message(
+        question_id,
+        question_reference,
+        continuation,
+        loader,
+    )
+    answers = await _conversation_answer_messages(answer_references, loader)
+    next_cursor = _conversation_next_cursor(has_more, references, authority)
+    response = ConversationResponse(
+        scope="attempt" if attempt_id is not None else "run",
+        attempt_id=attempt_id,
+        question=question,
+        answers=answers,
+        next_cursor=next_cursor,
+        generated_at=datetime.now(timezone.utc),
+    )
+    if (
+        len(
+            json.dumps(
+                jsonable_encoder(response),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            ).encode("utf-8"),
+        )
+        > _MAX_EVENT_RESPONSE_BYTES
+    ):
+        raise HTTPException(
+            status_code=413,
+            detail="conversation_response_too_large",
+        )
+    return response
+
+
+@router.get(
+    "/runs/{run_id}/conversation",
+    response_model=ConversationResponse,
+)
+async def run_conversation(
+    run_id: str,
+    request: Request,
+    attempt_id: str | None = Query(None),
+    cursor: str | None = Query(None, max_length=2048),
+    evidence_cursor: str | None = Query(None, max_length=2048),
+) -> ConversationResponse:
+    context = _conversation_request_context(
+        run_id,
+        request,
+        attempt_id,
+        cursor,
+        evidence_cursor,
+    )
+    return await _conversation_response(
+        request,
+        run_id,
+        attempt_id,
+        context.sources,
+        context.store,
+        context.authority,
+        context.continuation,
+        context.chunk_authority,
+        context.evidence_continuation,
+    )
+
+
 @router.get(
     "/runs/{run_id}/spans/search",
     response_model=SpanSearchResponse,
@@ -1651,6 +2076,10 @@ async def approval_event_content(
     except ContentUnavailable:
         return {"status": "unavailable", "reason": "storage_unavailable"}
     if payload is None:
+        if event.get("content_state") == "queued" and datetime.now(
+            timezone.utc,
+        ) - occurred_at < timedelta(minutes=2):
+            return {"status": "pending", "reason": "write_pending"}
         return {"status": "unavailable", "reason": "document_missing"}
     return {"status": "available", "payload": payload}
 
@@ -2211,6 +2640,7 @@ async def _load_evidence_item(
     authority: dict[str, Any],
     chunk_offset: int = 0,
     expected_digest: str | None = None,
+    require_admitted_question: bool = False,
 ) -> tuple[dict[str, Any], Any, Any]:
     item = {
         key: reference[key]
@@ -2267,7 +2697,19 @@ async def _load_evidence_item(
         workspace_dir=getattr(workspace, "workspace_dir", None),
     ):
         try:
-            if workspace is not None and is_nas_reference:
+            if (
+                require_admitted_question
+                and reference.get("content_type") == "user_question"
+                and workspace is not None
+            ):
+                result = await _read_admitted_question(
+                    workspace,
+                    request,
+                    run,
+                    chat_id,
+                    message_id,
+                )
+            elif workspace is not None and is_nas_reference:
                 result = await _nas_message_occurrence(
                     workspace,
                     request,
@@ -2480,6 +2922,104 @@ async def span_model_io(
     return result
 
 
+@router.get("/runs/{run_id}/input-token-distribution")
+async def run_input_token_distribution(
+    run_id: str,
+    request: Request,
+    response: Response,
+):
+    """Aggregate available model inputs across the entire authorized Run."""
+    from .token_distribution import tokens_from_bytes
+
+    response.headers["Cache-Control"] = "no-store"
+    _require_observability_reader(request)
+    try:
+        UUID(run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Not found") from exc
+    store = getattr(request.app.state, "agent_observability_store", None)
+    if not isinstance(store, ObservabilityStore):
+        raise HTTPException(
+            status_code=503,
+            detail="Agent observability storage unavailable",
+        )
+    run = await store.get_run(
+        service_unit_id=service_unit_id(),
+        run_id=run_id,
+        source_ids=_authorized_sources(request, None),
+    )
+    if run is None:
+        raise HTTPException(status_code=404, detail="Not found")
+    spans = []
+    after = None
+    scanned = 0
+    while True:
+        page = await store.list_spans(run_id=run_id, limit=500, after=after)
+        scanned += len(page)
+        if scanned > _MAX_SPAN_SEARCH_CANDIDATES:
+            raise HTTPException(status_code=422, detail="range_too_large")
+        spans.extend(
+            row
+            for row in page
+            if row.get("span_type") == "LLM"
+            and row.get("operation") in ("chat", "request_attempt")
+        )
+        if len(page) < 500:
+            break
+        after = (page[-1]["started_at"], str(page[-1]["span_id"]))
+
+    async def read(span):
+        try:
+            result, _ = await _read_span_model_io(
+                request,
+                run_id,
+                str(span["span_id"]),
+                "input",
+                authorized_context=(run, span),
+                input_bytes_only=True,
+            )
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        return (
+            result.get("input_bytes")
+            if result.get("status") == "available"
+            else None
+        )
+
+    requests = [s for s in spans if s.get("operation") == "request_attempt"]
+    counts = {}
+    covered = set()
+
+    async def collect(rows, *, mark_parents=False):
+        for start in range(0, len(rows), 8):
+            batch = rows[start : start + 8]
+            summaries = await asyncio.gather(*(read(span) for span in batch))
+            if mark_parents:
+                covered.update(
+                    str(span.get("parent_span_id"))
+                    for span, summary in zip(batch, summaries)
+                    if summary is not None
+                )
+            for summary in summaries:
+                for category, count in (summary or {}).items():
+                    counts[category] = counts.get(category, 0) + count
+
+    await collect(requests, mark_parents=True)
+    logical = [
+        s
+        for s in spans
+        if s.get("operation") == "chat" and str(s["span_id"]) not in covered
+    ]
+    await collect(logical)
+    return {
+        "categories": {
+            key: tokens_from_bytes(value) for key, value in counts.items()
+        },
+    }
+
+
 async def _read_span_model_io(  # pylint: disable=too-many-statements
     request,
     run_id,
@@ -2487,6 +3027,8 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     direction,
     *,
     reference: str | None = None,
+    authorized_context: tuple[dict, dict] | None = None,
+    input_bytes_only: bool = False,
 ):
     from ..content.store import (
         ContentIdentityMismatch,
@@ -2509,23 +3051,30 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
             status_code=503,
             detail="Agent observability storage unavailable",
         )
-    run = await store.get_run(
-        service_unit_id=service_unit_id(),
-        run_id=run_id,
-        source_ids=_authorized_sources(request, None),
-    )
-    if run is None:
+    if authorized_context is None:
+        run = await store.get_run(
+            service_unit_id=service_unit_id(),
+            run_id=run_id,
+            source_ids=_authorized_sources(request, None),
+        )
+        if run is None:
+            raise HTTPException(status_code=404, detail="Not found")
+        ancestors = await store.list_span_ancestors(
+            run_id=run_id,
+            span_id=span_id,
+            limit=1,
+        )
+        spans = ancestors["items"]
+        span = spans[0] if spans else None
+    else:
+        run, span = authorized_context
+        if (
+            str(span.get("run_id")) != run_id
+            or str(span.get("span_id")) != span_id
+        ):
+            raise HTTPException(status_code=404, detail="Not found")
+    if not span or span.get("span_type") != "LLM":
         raise HTTPException(status_code=404, detail="Not found")
-
-    ancestors = await store.list_span_ancestors(
-        run_id=run_id,
-        span_id=span_id,
-        limit=1,
-    )
-    spans = ancestors["items"]
-    if not spans or spans[0].get("span_type") != "LLM":
-        raise HTTPException(status_code=404, detail="Not found")
-    span = spans[0]
     scope = ContentScope(
         _population_identity(run.get("service_unit_key")),
         _population_identity(run.get("source_key")),
@@ -2539,14 +3088,13 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
         logical_run_tenant(scope.tenant_id, scope.source_id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail="Not found") from exc
-    if not all(
+    if started_at is None or not all(
         (
             scope.service_unit_id,
             scope.source_id,
             scope.agent_id,
             chat_id,
             attempt_id,
-            started_at,
         ),
     ):
         raise HTTPException(status_code=404, detail="Not found")
@@ -2600,13 +3148,28 @@ async def _read_span_model_io(  # pylint: disable=too-many-statements
     if content_store is None:
         return unavailable, None
     try:
+        if input_bytes_only:
+            counts = await content_store.read_model_input_bytes(document)
+            if counts is None:
+                return {"status": "unavailable"}, None
+            return {"status": "available", "input_bytes": counts}, None
         if reference is None:
             payload = await content_store.read_model(document)
         else:
-            if not await content_store.model_contains_media(
+            contains = await content_store.model_contains_media(
                 document,
                 reference,
-            ):
+            )
+            if contains is None:
+                return (
+                    _model_io_missing_reason(
+                        capture,
+                        state,
+                        _population_time(span.get("ended_at")),
+                    ),
+                    None,
+                )
+            if not contains:
                 raise HTTPException(status_code=404, detail="Not found")
             payload = None
     except ContentIdentityMismatch as exc:
@@ -2718,6 +3281,12 @@ async def span_tool_io(
     except ContentUnavailable:
         return {"status": "unavailable", "reason": "storage_unavailable"}
     if payload is None:
+        ended_at = _population_time(span.get("ended_at"))
+        if state == "queued" and (
+            ended_at is None
+            or datetime.now(timezone.utc) - ended_at < timedelta(minutes=2)
+        ):
+            return {"status": "pending", "reason": "write_pending"}
         return {"status": "unavailable", "reason": "document_missing"}
     return {"status": "available", "payload": payload}
 
@@ -2737,7 +3306,7 @@ async def span_model_io_media(
     from ..app.chat_uploads import read_owned_upload
     from ..app.file_manager_execution import run_file_manager_read
 
-    _, context = await _read_span_model_io(
+    result, context = await _read_span_model_io(
         request,
         run_id,
         span_id,
@@ -2745,6 +3314,12 @@ async def span_model_io_media(
         reference=reference,
     )
     if context is None:
+        if result.get("status") in {"pending", "unavailable"}:
+            raise HTTPException(
+                status_code=503,
+                detail=result.get("reason"),
+                headers={"Retry-After": "2"},
+            )
         raise HTTPException(status_code=404, detail="Not found")
     run, document = context
     workspace = await _workspace_for_run(request, run)

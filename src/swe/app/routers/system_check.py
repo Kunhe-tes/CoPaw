@@ -3,20 +3,18 @@
 
 from __future__ import annotations
 
-import json
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from ...app.crons.auth_state import (
-    CRON_AUTH_FILE_NAME,
-    CronAuthState,
+    load_cron_auth_state,
     ensure_utc,
     utc_now,
 )
+from ...app.crons.auth_repository import CronAuthRepositoryUnavailable
 from ...config.context import is_valid_identity_value, resolve_scope_id
-from ...config.utils import get_tenant_secrets_dir
 
 router = APIRouter(prefix="/system-check", tags=["system-check"])
 
@@ -26,7 +24,7 @@ MAX_TENANT_BATCH_SIZE = 200
 CronAuthExpiryStatus = Literal[
     "valid",
     "expired",
-    "missing_file",
+    "missing_state",
     "invalid_content",
     "unknown",
 ]
@@ -74,15 +72,20 @@ async def check_cron_auth_expiry(
     source_id = _validate_identity_or_400("source_id", body.source_id)
     tenant_ids = _validate_tenant_ids_or_400(body.tenant_ids)
 
-    return CronAuthExpiryBatchResponse(
-        results=[
-            _inspect_tenant_cron_auth(
+    try:
+        results = [
+            await _inspect_tenant_cron_auth(
                 tenant_id=tenant_id,
                 source_id=source_id,
             )
             for tenant_id in tenant_ids
-        ],
-    )
+        ]
+    except CronAuthRepositoryUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="cron auth storage unavailable",
+        ) from None
+    return CronAuthExpiryBatchResponse(results=results)
 
 
 def _require_manager(request: Request) -> None:
@@ -117,7 +120,7 @@ def _validate_tenant_ids_or_400(tenant_ids: list[str]) -> list[str]:
     return normalized
 
 
-def _inspect_tenant_cron_auth(
+async def _inspect_tenant_cron_auth(
     *,
     tenant_id: str,
     source_id: str,
@@ -133,32 +136,29 @@ def _inspect_tenant_cron_auth(
             message="Runtime scope could not be resolved",
         )
 
-    auth_path = get_tenant_secrets_dir(scope_id) / CRON_AUTH_FILE_NAME
-    if not auth_path.is_file():
-        return CronAuthExpiryResult(
-            tenant_id=tenant_id,
-            source_id=source_id,
-            status="missing_file",
-            is_expired=None,
-            user_info_expires_at=None,
-            message="No cron auth file was found",
-        )
-
     try:
-        with open(auth_path, "r", encoding="utf-8") as fh:
-            raw_state = json.load(fh)
-        state = CronAuthState.model_validate(raw_state)
-        expires_at = ensure_utc(state.user_info_expires_at)
-    except (OSError, ValueError, TypeError) as exc:
-        _ = exc
+        state = await load_cron_auth_state(tenant_id=scope_id)
+    except CronAuthRepositoryUnavailable:
+        raise
+    except (ValueError, TypeError):
         return CronAuthExpiryResult(
             tenant_id=tenant_id,
             source_id=source_id,
             status="invalid_content",
             is_expired=None,
             user_info_expires_at=None,
-            message="Cron auth file content is invalid",
+            message="Cron auth database record is invalid",
         )
+    if not state.user_info:
+        return CronAuthExpiryResult(
+            tenant_id=tenant_id,
+            source_id=source_id,
+            status="missing_state",
+            is_expired=None,
+            user_info_expires_at=None,
+            message="No cron auth state was found",
+        )
+    expires_at = ensure_utc(state.user_info_expires_at)
 
     if expires_at is None:
         return CronAuthExpiryResult(

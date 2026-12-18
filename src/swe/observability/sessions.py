@@ -24,7 +24,7 @@ from ..app.conversation_storage.runtime import resolved_scope
 from ..app.runner.chat_summary import validate_summary_page
 from ..app.runner.turn_ledger import turn_summaries as _turn_records
 from .diagnostics import _classify_spans
-from .identity import service_unit_id
+from .identity import service_unit_id, tenant_scope_aliases
 from .query import (
     _authorized_sources,
     _population_time,
@@ -67,6 +67,11 @@ class SessionItem(BaseModel):
     source_id: str
     updated_at: datetime
     status: str
+    duration_us: int | None = None
+    llm_calls: int | None = None
+    tool_calls: int | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
 
 
 class SessionListResponse(BaseModel):
@@ -340,6 +345,7 @@ async def list_sessions(
                 status_code=503,
                 detail="Conversation storage unavailable",
             ) from exc
+        items = await _attach_session_metrics(request, items)
         return SessionListResponse(
             items=items,
             next_cursor=next_cursor,
@@ -391,6 +397,7 @@ async def list_sessions(
             status_code=503,
             detail="Conversation storage unavailable",
         ) from exc
+    items = await _attach_session_metrics(request, items)
     return SessionListResponse(
         items=items,
         next_cursor=next_cursor,
@@ -590,6 +597,66 @@ def _run_session(run: dict[str, Any]) -> str:
 def _run_store(request: Request) -> ObservabilityStore | None:
     store = getattr(request.app.state, "agent_observability_store", None)
     return store if isinstance(store, ObservabilityStore) else None
+
+
+async def _attach_session_metrics(
+    request: Request,
+    items: list[SessionItem],
+) -> list[SessionItem]:
+    store = _run_store(request)
+    if store is None or not items:
+        return items
+    try:
+        summaries = await store.session_summaries(
+            service_unit_id=service_unit_id(),
+            source_id=items[0].source_id,
+            sessions=[
+                (item.tenant_id, item.agent_id, item.chat_id) for item in items
+            ],
+        )
+    except Exception:
+        return items
+
+    by_identity = {
+        (
+            _identity_text(row["tenant_key"]),
+            _identity_text(row["agent_key"]),
+            _identity_text(row["chat_key"]),
+        ): row
+        for row in summaries
+    }
+    metric_fields = (
+        "duration_us",
+        "llm_calls",
+        "tool_calls",
+        "input_tokens",
+        "output_tokens",
+    )
+    enriched = []
+    for item in items:
+        summary = next(
+            (
+                by_identity.get((tenant, item.agent_id, item.chat_id))
+                for tenant in tenant_scope_aliases(
+                    item.tenant_id, item.source_id
+                )
+                if (tenant, item.agent_id, item.chat_id) in by_identity
+            ),
+            None,
+        )
+        updates = (
+            {name: summary.get(name) for name in metric_fields}
+            if summary is not None
+            else {}
+        )
+        enriched.append(item.model_copy(update=updates))
+    return enriched
+
+
+def _identity_text(value: Any) -> str:
+    if isinstance(value, bytes):
+        return value.decode("utf-8", errors="replace")
+    return value if isinstance(value, str) else ""
 
 
 def _run_scope(scope: Any, chat: Any) -> dict[str, str]:

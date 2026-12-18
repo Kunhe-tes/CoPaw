@@ -116,8 +116,18 @@ class ManagedCapacityGate:
             permit.owner,
             self._beijing_now(),
             permit.policy,
-            exclude_execution_id=row["execution_id"],
+            exclude_execution_id=row.get("execution_id"),
+            managed_only=True,
         )
+        if permit.scope[1] == "report_pool":
+            await cur.execute(
+                "SELECT COUNT(*) AS occupied FROM swe_cron_report_pool_tasks "
+                "WHERE source_id=%s AND status IN ('dispatching','running')",
+                (permit.scope[0],),
+            )
+            rows = await cur.fetchall()
+            occupied = int(rows[0].get("occupied") or 0) if rows else 0
+            available = max(0, available - occupied)
         if available > 0 and parent is not None and ratio < 100:
             occupants = await occupied_by_parent(cur, permit.scope, parent)
             if occupants[0]["occupied"] >= worker_cap(effective, ratio):

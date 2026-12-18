@@ -10,6 +10,8 @@ ACCEPTED_DISPATCH_RETRY_EXHAUSTED = "cron_accepted_dispatch_retry_exhausted"
 WORKER_CLEARED = "cron_worker_cleared"
 WORKER_CLEARED_MESSAGE = "worker清理"
 KEYS = ("tenant_id", "source_id", "agent_id", "job_id")
+
+
 EVENT_TYPES = frozenset(
     {
         "queued",
@@ -74,6 +76,21 @@ DETAIL_FIELDS = frozenset(
 )
 
 
+TOKEN_FETCH_RATE_LIMIT = "获取token失败: 系统限流"
+TERMINAL_AUTH_ERRORS = (
+    "cron auth user_info is expired",
+    "workflow sapid does not match target user",
+)
+AUTH_ERRORS = (*TERMINAL_AUTH_ERRORS, TOKEN_FETCH_RATE_LIMIT)
+
+
+def was_worker_cleared(run):
+    return WORKER_CLEARED in (
+        run.get("error_code"),
+        run.get("settled_error_code"),
+    )
+
+
 def failure_type(run):
     if run.get("settled_error_code") == "cron_async_subtasks_timeout":
         return "subtask_timeout"
@@ -83,6 +100,12 @@ def failure_type(run):
         meta = json.loads(run.get("result_json") or "{}")
     except (ValueError, TypeError):
         meta = {}
+    detail = meta.get("error_detail") if isinstance(meta, dict) else None
+    for message in (detail, run.get("display_error_message")):
+        if isinstance(message, str) and any(
+            error in message.casefold() for error in AUTH_ERRORS
+        ):
+            return "auth_expired"
     selected = meta.get("failure_type") if isinstance(meta, dict) else None
     if isinstance(selected, str) and selected in FAILURE_TYPES:
         return selected

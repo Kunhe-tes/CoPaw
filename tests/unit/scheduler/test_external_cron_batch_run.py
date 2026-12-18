@@ -226,6 +226,60 @@ async def test_unfinished_platform_batch_blocks_external_trigger(
 
 
 @pytest.mark.asyncio
+async def test_paused_batch_does_not_block_external_trigger(callback_setup):
+    from dataclasses import replace
+
+    from scheduler.app.services.cron.managed.batch_pause import (
+        set_batch_paused,
+    )
+    from scheduler.app.services.cron.managed.scheduling import (
+        ManagedSchedulingService,
+    )
+
+    db, caller, _ = callback_setup
+    parent = await create_source(
+        callback_setup,
+        "batch_enabled",
+        allow_non_workday=True,
+    )
+    manager = replace(caller, is_manager=True)
+    platform_batch = await ManagedSchedulingService(
+        db,
+        clock=lambda: NOW,
+    ).accept(
+        caller,
+        {
+            "job_id": parent["job_id"],
+            "operation_id": parent["operation_id"],
+            "callback_protocol": "scheduler_managed_v1",
+        },
+        "batch",
+    )
+    assert platform_batch["accepted"]
+    await set_batch_paused(db, manager, platform_batch["batch_id"], True)
+    async with batch_client(db) as client:
+        command = {"jobId": parent["job_id"]}
+        accepted = await client.post(PATH, json=command, headers=HEADERS)
+        assert accepted.status_code == 202
+        assert accepted.json()["batch_id"] != platform_batch["batch_id"]
+        # 未暂停的未结束批次仍拦截手动整批触发。
+        conflict = await client.post(PATH, json=command, headers=HEADERS)
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"] == {
+            "code": "cron_batch_already_active",
+            "batch_id": accepted.json()["batch_id"],
+        }
+        # 未结束批次全部暂停时，允许再次重新调度。
+        await set_batch_paused(db, manager, accepted.json()["batch_id"], True)
+        again = await client.post(PATH, json=command, headers=HEADERS)
+    assert again.status_code == 202
+    assert again.json()["batch_id"] not in {
+        platform_batch["batch_id"],
+        accepted.json()["batch_id"],
+    }
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("headers", "extra", "status"),
     [

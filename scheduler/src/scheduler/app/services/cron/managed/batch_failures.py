@@ -13,9 +13,9 @@ from .batch_members import (
 from .batch_retry_contract import MAX_RETRY_CANDIDATES
 from .dispatch_events import (
     ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
-    WORKER_CLEARED,
     WORKER_CLEARED_MESSAGE,
     failure_type,
+    was_worker_cleared,
     _safe_detail,
 )
 from .repository import IDENTITY_FIELDS
@@ -161,14 +161,13 @@ def is_failure(row):
 
 
 def retry_block_reason(row):
-    if WORKER_CLEARED in (
-        row.get("error_code"),
-        row.get("settled_error_code"),
-    ):
-        return WORKER_CLEARED
     if row.get("error_code") == ACCEPTED_DISPATCH_RETRY_EXHAUSTED:
         return ACCEPTED_DISPATCH_RETRY_EXHAUSTED
     return None
+
+
+def requires_stopped_confirmation(row):
+    return was_worker_cleared(row) or failure_type(row) in STOP_TYPES
 
 
 def preview_item(row):
@@ -192,6 +191,7 @@ def preview_item(row):
         "error_message": row.get("display_error_message", ""),
         "error_type": row.get("error_type"),
         "retryable": retry_block_reason(row) is None,
+        "requires_stopped_confirmation": requires_stopped_confirmation(row),
         "transport_only": row["status"] == "dispatch_failed"
         and not row.get("accepted_at"),
     }
@@ -232,10 +232,11 @@ async def display_error_messages(db, rows):
             meta = {}
         detail = meta.get("error_detail") if isinstance(meta, dict) else None
         code = row.get("settled_error_code") or row.get("error_code")
-        forced_message = {
-            ACCEPTED_DISPATCH_RETRY_EXHAUSTED: "派发失败，请检查技能配置",
-            WORKER_CLEARED: WORKER_CLEARED_MESSAGE,
-        }.get(retry_block_reason(row))
+        forced_message = None
+        if was_worker_cleared(row):
+            forced_message = WORKER_CLEARED_MESSAGE
+        elif retry_block_reason(row) == ACCEPTED_DISPATCH_RETRY_EXHAUSTED:
+            forced_message = "派发失败，请检查技能配置"
         if code == "cron_async_subtasks_failed":
             code = "子任务执行失败"
         row["display_error_message"] = next(
@@ -261,11 +262,12 @@ async def failure_preview(db, caller, batch_id, types=(), *, offset=0):
         raise ValueError("invalid_cron_failure_type")
     receipt = await read_batch(db, caller, batch_id)
     rows = [row for row in await member_rows(db, receipt) if is_failure(row)]
-    counts = Counter(failure_type(row) for row in rows)
-    selected = [row for row in rows if not types or failure_type(row) in types]
+    await display_error_messages(db, rows)
+    classified = [(failure_type(row), row) for row in rows]
+    counts = Counter(kind for kind, _ in classified)
+    selected = [row for kind, row in classified if not types or kind in types]
     end = offset + MAX_RETRY_CANDIDATES
     page = selected[offset:end]
-    await display_error_messages(db, page)
     return {
         "batch_id": batch_id,
         "counts": [

@@ -26,9 +26,23 @@ LABELS = {
     "other": "其他错误",
 }
 
+AUTH_ERROR_SQL = " OR ".join(
+    f"INSTR(LOWER(COALESCE({field},'')), '{pattern}')>0"
+    for field in (
+        "history_error_message",
+        "JSON_UNQUOTE(JSON_EXTRACT(safe_result,'$.error_detail'))",
+    )
+    for pattern in (
+        "cron auth user_info is expired",
+        "workflow sapid does not match target user",
+        "获取token失败: 系统限流",
+    )
+)
+
 TYPE_SQL = """CASE
 WHEN settled_error_code COLLATE utf8mb4_bin='cron_async_subtasks_timeout' THEN 'subtask_timeout'
 WHEN settled_error_code COLLATE utf8mb4_bin='cron_async_subtasks_failed' THEN 'subtask_failed'
+WHEN auth_error THEN 'auth_expired'
 WHEN raw_category COLLATE utf8mb4_bin IN (CATEGORIES) THEN raw_category
 WHEN error_code COLLATE utf8mb4_bin IN ('cron_execution_lease_expired','cron_dispatch_unconfirmed') THEN 'outcome_unknown'
 WHEN error_code COLLATE utf8mb4_bin='cron_execution_timeout' THEN 'execution_timeout'
@@ -79,6 +93,7 @@ def summary_query(
         f"WHERE b.status<>'unavailable' AND {sql.FAILED}), "
         "failure_values AS (SELECT error_code,settled_error_code,error_type,"
         "JSON_UNQUOTE(JSON_EXTRACT(safe_result,'$.failure_type')) AS raw_category,"
+        f"({AUTH_ERROR_SQL}) AS auth_error,"
         f"{MESSAGE_SQL} AS error_message FROM failure_sources), "
         f"classified_failures AS (SELECT {TYPE_SQL} AS failure_type,error_message,error_type FROM failure_values), "
         "typed_failures AS (SELECT failure_type,error_message,"

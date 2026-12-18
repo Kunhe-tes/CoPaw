@@ -27,6 +27,11 @@ async def test_handle_command_history_uses_tenant_scoped_agent_config(
         fake_load_agent_config,
     )
 
+    model_limit = AsyncMock(return_value=131_072)
+    monkeypatch.setattr(
+        "swe.agents.command_handler.run_runtime_state_work",
+        model_limit,
+    )
     memory = SimpleNamespace(
         get_memory=AsyncMock(return_value=[]),
         get_history_str=AsyncMock(return_value="history payload"),
@@ -44,7 +49,8 @@ async def test_handle_command_history_uses_tenant_scoped_agent_config(
     result = await handler.handle_command("/history")
 
     memory.get_memory.assert_awaited_once_with(prepend_summary=False)
-    memory.get_history_str.assert_awaited_once_with(max_input_length=8192)
+    memory.get_history_str.assert_awaited_once_with(max_input_length=131_072)
+    assert model_limit.await_args.args[1] == "tenant-a"
     assert calls == [("default", "tenant-a")]
     assert result.content[0]["text"] == (
         "history payload\n\n---\n\n- Use /message <index> to view full message content"

@@ -133,11 +133,13 @@ function isWealthOriginEntry(): boolean {
   );
 }
 
-/** 不带 origin=Y 的财富 iframe 等待父应用通过 USER_DATA 初始化。 */
+/** 不带 origin=Y 的财富及独立客户任务 iframe 等待父应用通过 USER_DATA 初始化。 */
 export function isWealthMessageEntry(): boolean {
   return (
     isInIframe() &&
-    /^\/(?:console\/)?wealth(?:\/|$)/.test(window.location.pathname) &&
+    /^\/(?:console\/)?(?:wealth|customerListView)(?:\/|$)/.test(
+      window.location.pathname,
+    ) &&
     !getIframeContext().isOriginY &&
     new URLSearchParams(window.location.search).get("origin") !== "Y"
   );

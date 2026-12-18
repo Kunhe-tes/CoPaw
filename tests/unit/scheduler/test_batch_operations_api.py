@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -13,7 +14,8 @@ def test_internal_operations_require_identity_without_a_token(monkeypatch):
     monkeypatch.delenv("SCHEDULER_SWE_INTERNAL_TOKEN", raising=False)
     assert (
         client.post(
-            path, json={"candidates": [{"id": 1, "attempt_count": 1}]}
+            path,
+            json={"candidates": [{"id": 1, "attempt_count": 1}]},
         ).status_code
         == 400
     )
@@ -38,3 +40,10 @@ def test_internal_operations_require_identity_without_a_token(monkeypatch):
         ).status_code
         == 422
     )
+    response = client.post(
+        path,
+        headers=headers,
+        json={"candidates": [{"id": 1, "attempt_count": 1}]},
+    )
+    assert response.status_code == 410
+    assert response.json()["detail"] == "cron_legacy_dispatch_retired"

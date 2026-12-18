@@ -7,7 +7,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Page from ".";
 import { useAgentStore } from "../../stores/agentStore";
@@ -22,6 +28,10 @@ vi.mock("../../stores/iframeStore", () => ({
   useIframeStore: (select: (s: typeof state) => unknown) => select(state),
 }));
 vi.mock("../../api/request", () => ({ request }));
+vi.mock("@/components/agentscope-chat", () => ({
+  Markdown: ({ content }: { content: string }) => <div>{content}</div>,
+}));
+vi.mock("./InputTokenDistribution", () => ({ default: () => null }));
 const run = {
   run_id: "abc",
   agent_key: "agent",
@@ -43,12 +53,304 @@ function mount(path = "/agent-observability/runs?hideMenu=true") {
     </MemoryRouter>,
   );
 }
+function RouteProbe() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  return (
+    <>
+      <output data-testid="route-search">{location.search}</output>
+      <button onClick={() => navigate(-1)}>浏览器后退</button>
+      <button onClick={() => navigate(1)}>浏览器前进</button>
+    </>
+  );
+}
+function mountWithRouteProbe(path: string) {
+  return render(
+    <MemoryRouter initialEntries={[path]}>
+      <Routes>
+        <Route
+          path="/agent-observability/runs/:runId"
+          element={
+            <>
+              <Page />
+              <RouteProbe />
+            </>
+          }
+        />
+      </Routes>
+    </MemoryRouter>,
+  );
+}
 beforeEach(() => {
   request.mockReset();
   state.source = "a";
   useAgentStore.getState().setSelectedAgent("default");
 });
 afterEach(cleanup);
+
+it("shows only the selected Attempt's recorded conversation in message flow", async () => {
+  const attempt1 = {
+    attempt_id: "a1",
+    attempt_index: 1,
+    status: "succeeded",
+    started_at: "2026-12-01T00:00:00Z",
+    ended_at: "2026-12-01T00:00:03Z",
+    duration_us: 3_000_000,
+    quality: "complete",
+  };
+  const attempt2 = { ...attempt1, attempt_id: "a2", attempt_index: 2 };
+  const spans = [
+    {
+      span_id: "model-a1",
+      attempt_id: "a1",
+      parent_span_id: null,
+      span_type: "LLM",
+      operation: "model.call",
+      name: "model-a1",
+      started_at: "2026-12-01T00:00:01.000100Z",
+      ended_at: "2026-12-01T00:00:02Z",
+      status: "succeeded",
+      model_key: "test-model",
+      model_input_state: "available",
+      model_output_state: "available",
+    },
+    {
+      span_id: "model-a2",
+      attempt_id: "a2",
+      parent_span_id: null,
+      span_type: "LLM",
+      operation: "model.call",
+      name: "model-a2",
+      started_at: "2026-12-01T00:00:01Z",
+      ended_at: "2026-12-01T00:00:02Z",
+      status: "succeeded",
+      model_key: "test-model",
+    },
+    {
+      span_id: "tool-a1",
+      attempt_id: "a1",
+      parent_span_id: "model-a1",
+      span_type: "Tool",
+      operation: "execute",
+      name: "read_directory",
+      started_at: "2026-12-01T00:00:02Z",
+      ended_at: "2026-12-01T00:00:03Z",
+      status: "succeeded",
+      tool_key: "read_directory",
+    },
+  ];
+  request.mockImplementation((path: string) => {
+    if (path.includes("capabilities"))
+      return Promise.resolve({ capture_enabled: true });
+    if (path.includes("/conversation")) {
+      const attemptId = new URL(`http://localhost${path}`).searchParams.get(
+        "attempt_id",
+      );
+      return Promise.resolve({
+        scope: "attempt",
+        attempt_id: attemptId,
+        question: {
+          message_id: "question-1",
+          role: "user",
+          status: "available",
+          message: {
+            content: "captured user question",
+            timestamp: "2026-12-01T00:00:00Z",
+          },
+        },
+        answers: [
+          {
+            message_id: `answer-${attemptId}`,
+            role: "assistant",
+            status: "available",
+            message: {
+              content:
+                attemptId === "a1" ? "attempt one answer" : "attempt two answer",
+              timestamp: "2026-12-01T00:00:03Z",
+            },
+          },
+        ],
+        next_cursor: null,
+      });
+    }
+    if (path.includes("/content")) {
+      return Promise.resolve({
+        status: "available",
+        payload: { decision: "approve" },
+      });
+    }
+    if (path.includes("/events?") && path.includes("cursor=")) {
+      return Promise.resolve({
+        items: [
+          {
+            event_id: "approval-a1-next",
+            event_name: "approval.content_available",
+            occurred_at: "2026-12-01T00:00:03Z",
+            attempt_id: "a1",
+          },
+        ],
+        next_cursor: null,
+      });
+    }
+    if (path.includes("/events")) {
+      return Promise.resolve({
+        items: [
+          {
+            event_id: "approval-a1",
+            event_name: "approval.requested",
+            occurred_at: "2026-12-01T00:00:01.000050Z",
+            attempt_id: "a1",
+            approval_request_id: "approval-1",
+            content_state: "not_saved",
+          },
+          {
+            event_id: "audit-a1",
+            event_name: "audit.started",
+            occurred_at: "2026-12-01T00:00:01.000050Z",
+            attempt_id: "a1",
+          },
+          {
+            event_id: "approval-a2",
+            event_name: "approval.resolved",
+            occurred_at: "2026-12-01T00:00:02Z",
+            attempt_id: "a2",
+            content_state: "oversize",
+          },
+          {
+            event_id: "subagent-started",
+            event_name: "subagent.started",
+            occurred_at: "2026-12-01T00:00:01.000200Z",
+            attempt_id: "a1",
+            metadata: {
+              links: [
+                {
+                  relation_type: "starts_subagent",
+                  obs_run_id: "child-run",
+                  obs_attempt_id: "child-attempt",
+                  obs_span_id: "child-span",
+                },
+              ],
+            },
+          },
+        ],
+        next_cursor: "events-next",
+      });
+    }
+    if (path.includes("/model-io")) {
+      const direction = new URL(`http://localhost${path}`).searchParams.get(
+        "direction",
+      );
+      return Promise.resolve(
+        direction === "input"
+          ? {
+              status: "available",
+              payload: {
+                messages: [
+                  { role: "system", content: "captured system prompt" },
+                  { role: "user", content: "captured user question" },
+                ],
+              },
+            }
+          : {
+              status: "available",
+              payload: {
+                result: {
+                  choices: [
+                    {
+                      message: {
+                        content: "captured model answer",
+                        reasoning_content: "captured thinking content",
+                        tool_calls: [
+                          {
+                            function: {
+                              name: "read_directory",
+                              arguments: '{"path":"/data"}',
+                            },
+                          },
+                        ],
+                      },
+                    },
+                  ],
+                },
+              },
+            },
+      );
+    }
+    if (path.includes("attempt_id=")) {
+      const attemptId = new URL(`http://localhost${path}`).searchParams.get(
+        "attempt_id",
+      );
+      if (path.includes("span_cursor=")) {
+        return Promise.resolve({
+          spans: spans.filter((span) => span.span_id === "tool-a1"),
+          spans_next_cursor: null,
+        });
+      }
+      return Promise.resolve({
+        spans: spans.filter(
+          (span) =>
+            span.attempt_id === attemptId &&
+            !(attemptId === "a1" && span.span_id === "tool-a1"),
+        ),
+        spans_next_cursor: attemptId === "a1" ? "more-spans" : null,
+      });
+    }
+    return Promise.resolve({ run, attempts: [attempt1, attempt2] });
+  });
+
+  mountWithRouteProbe(
+    "/agent-observability/runs/abc?attempt=a1&view=messages&hideMenu=true",
+  );
+  expect(await screen.findByText("captured user question")).toBeInTheDocument();
+  expect(await screen.findByText("attempt one answer")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /Attempt 2/ }));
+  expect(await screen.findByText("attempt two answer")).toBeInTheDocument();
+  expect(screen.queryByText("attempt one answer")).not.toBeInTheDocument();
+  expect(screen.getByTestId("route-search")).toHaveTextContent("view=messages");
+  expect(screen.getByTestId("route-search")).toHaveTextContent("hideMenu=true");
+});
+
+it("falls back to the execution tree for an unknown Run detail view parameter", async () => {
+  const attempt = {
+    attempt_id: "a1",
+    attempt_index: 1,
+    status: "succeeded",
+    started_at: null,
+    ended_at: null,
+    duration_us: null,
+    quality: "complete",
+  };
+  request.mockImplementation((path: string) =>
+    Promise.resolve(
+      path.includes("capabilities")
+        ? { capture_enabled: true }
+        : path.includes("attempt_id=")
+        ? {
+            spans: [
+              {
+                span_id: "test-span",
+                attempt_id: "a1",
+                parent_span_id: null,
+                span_type: "Tool",
+                operation: "execute",
+                name: "test-span",
+                started_at: "2026-12-01T00:00:00Z",
+                status: "succeeded",
+              },
+            ],
+            spans_next_cursor: null,
+          }
+        : { run, attempts: [attempt] },
+    ),
+  );
+  mount("/agent-observability/runs/abc?attempt=a1&view=unknown&hideMenu=true");
+  expect(
+    await screen.findByRole("tree", { name: "执行树" }),
+  ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("region", { name: "消息流" }),
+  ).not.toBeInTheDocument();
+});
 
 it("shows known partial model usage and marks an unknown Run total", async () => {
   request.mockImplementation((path: string) =>
@@ -58,6 +360,7 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
         : {
             run: {
               ...run,
+              quality: "partial",
               llm_calls: 1,
               request_attempt_count: 2,
               input_tokens_known_requests: 1,
@@ -71,18 +374,19 @@ it("shows known partial model usage and marks an unknown Run total", async () =>
   );
   mount("/agent-observability/runs/abc");
   const summary = await screen.findByRole("region", { name: "Run 摘要" });
+  expect(within(summary).queryByText("partial")).not.toBeInTheDocument();
   expect(
     within(summary).getByText("模型请求次数").nextSibling,
   ).toHaveTextContent("2");
   expect(
     within(summary).getByText("输入 Tokens").nextSibling,
-  ).toHaveTextContent("已观测 20");
+  ).toHaveTextContent("20");
   expect(
     within(summary).getByText("输出 Tokens").nextElementSibling,
   ).toHaveTextContent("未记录");
 });
 
-it("opens approval events for a waiting Run before any Attempt is available", async () => {
+it("does not expose Run events when no Attempt is available", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
       path.endsWith("/events")
@@ -96,11 +400,19 @@ it("opens approval events for a waiting Run before any Attempt is available", as
     ),
   );
   mount("/agent-observability/runs/abc");
-  fireEvent.click(await screen.findByRole("button", { name: "查看审批事件" }));
-  expect(await screen.findByText("approval.requested")).toBeInTheDocument();
+  expect(await screen.findByText("尚无已观测的执行片段")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: "Run 事件" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "查看审批事件" }),
+  ).not.toBeInTheDocument();
+  expect(request.mock.calls.some(([path]) => path.endsWith("/events"))).toBe(
+    false,
+  );
 });
 
-it("shows the Run data quality independently of its status", async () => {
+it("hides the Run data quality and Agent columns", async () => {
   request.mockImplementation((path: string) =>
     Promise.resolve(
       path.includes("capabilities")
@@ -109,10 +421,15 @@ it("shows the Run data quality independently of its status", async () => {
     ),
   );
   mount();
-  expect(await screen.findByText("partial")).toBeInTheDocument();
   expect(
-    screen.getByRole("columnheader", { name: "数据质量" }),
+    await screen.findByRole("columnheader", { name: "Run ID" }),
   ).toBeInTheDocument();
+  expect(
+    screen.queryByRole("columnheader", { name: "数据质量" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("columnheader", { name: "Agent" }),
+  ).not.toBeInTheDocument();
   expect(screen.getByText("成功")).toBeInTheDocument();
 });
 
@@ -342,6 +659,12 @@ it("refreshes loaded pages and keeps the selected attempt and span when a new at
   request.mockImplementation((path: string) => {
     if (path.includes("capabilities"))
       return Promise.resolve({ capture_enabled: true });
+    if (path.includes("/content")) {
+      return Promise.resolve({
+        status: "available",
+        payload: { decision: "approve" },
+      });
+    }
     if (!path.includes("attempt_id="))
       return Promise.resolve({ run, attempts: [attempts[0]] });
     const next = path.includes("span_cursor=");
@@ -480,11 +803,11 @@ it("loads span evidence only on the detail tab and switches spans", async () => 
   mount("/agent-observability/runs/abc?hideMenu=true");
   fireEvent.click(await screen.findByText("s1"));
   expect(request.mock.calls.some(([p]) => p.includes("/evidence"))).toBe(false);
-  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
+  fireEvent.click(screen.getByRole("tab", { name: "证据" }));
   expect(await screen.findByText('"first"')).toBeInTheDocument();
   fireEvent.click(screen.getByText("s2"));
   expect(screen.queryByText('"first"')).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
+  fireEvent.click(screen.getByRole("tab", { name: "证据" }));
   expect(await screen.findByText('"second"')).toBeInTheDocument();
 });
 it("shows history with capture off and opens the embedded detail", async () => {
@@ -500,7 +823,7 @@ it("shows history with capture off and opens the embedded detail", async () => {
   expect(request).not.toHaveBeenCalledWith(
     expect.stringContaining("/capabilities"),
   );
-  expect(await screen.findByText("0 ms")).toBeInTheDocument();
+  expect(await screen.findAllByText("0.00")).toHaveLength(2);
   fireEvent.click(screen.getByRole("link", { name: "abc" }));
   expect(await screen.findByText("Run 执行详情")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "返回执行记录" })).toHaveAttribute(
@@ -1198,7 +1521,7 @@ it("restores locations when navigating within the same Run and through history",
   ).toHaveAttribute("aria-selected", "true");
 });
 
-it("loads span records on demand, follows a link and clears the old source", async () => {
+it("does not show event or asset tabs in span details", async () => {
   const attempt = {
     attempt_id: "a1",
     attempt_index: 1,
@@ -1221,46 +1544,9 @@ it("loads span records on demand, follows a link and clears the old source", asy
     quality: "complete",
     duration_us: null,
   });
-  let resolveOld!: (value: unknown) => void;
   request.mockImplementation((path: string) => {
     if (path.includes("capabilities"))
       return Promise.resolve({ capture_enabled: true });
-    if (path.includes("/events")) {
-      if (state.source === "b")
-        return Promise.resolve({
-          items: [{ event_id: "new", event_name: "new source event" }],
-          next_cursor: null,
-        });
-      if (path.includes("view=links"))
-        return Promise.resolve({
-          items: [
-            {
-              event_id: "link",
-              event_name: "relation",
-              metadata: {
-                links: [
-                  {
-                    relation_type: "retry_of",
-                    obs_attempt_id: "a1",
-                    obs_span_id: "s2",
-                  },
-                ],
-              },
-            },
-          ],
-          next_cursor: null,
-        });
-      return new Promise((resolve) => {
-        resolveOld = resolve;
-      });
-    }
-    if (path.includes("/assets"))
-      return Promise.resolve({
-        items: [
-          { asset_ref: "asset", asset_id: "model", asset_source: "runtime" },
-        ],
-        next_cursor: null,
-      });
     if (path.includes("/ancestors"))
       return Promise.resolve({
         items: [span("s2")],
@@ -1274,51 +1560,20 @@ it("loads span records on demand, follows a link and clears the old source", asy
       });
     return Promise.resolve({ run, attempts: [attempt] });
   });
-  const view = mount("/agent-observability/runs/abc?hideMenu=true");
+  mount("/agent-observability/runs/abc?hideMenu=true");
   fireEvent.click(await screen.findByText("s1"));
+  expect(
+    screen.queryByRole("tab", { name: "事件/关联" }),
+  ).not.toBeInTheDocument();
+  expect(
+    screen.queryByRole("tab", { name: "Run 事件" }),
+  ).not.toBeInTheDocument();
+  expect(screen.queryByRole("tab", { name: "资产" })).not.toBeInTheDocument();
   expect(
     request.mock.calls.some(
       ([p]) => p.includes("/events") || p.includes("/assets"),
     ),
   ).toBe(false);
-  fireEvent.click(screen.getByRole("tab", { name: "资产" }));
-  expect(await screen.findByText(/来源：runtime/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("tab", { name: "事件与关联" }));
-  fireEvent.click(screen.getByRole("button", { name: "关联" }));
-  const link = await screen.findByRole("link", {
-    name: "retry_of · 打开关联 Run",
-  });
-  expect(link).toHaveAttribute(
-    "href",
-    "/agent-observability/runs/abc?attempt=a1&span=s2&hideMenu=true",
-  );
-  fireEvent.click(link);
-  await waitFor(() =>
-    expect(screen.getByRole("treeitem", { name: /s2/ })).toHaveAttribute(
-      "aria-selected",
-      "true",
-    ),
-  );
-  state.source = "b";
-  view.rerender(
-    <MemoryRouter
-      initialEntries={["/agent-observability/runs/abc?hideMenu=true"]}
-    >
-      <Routes>
-        <Route path="/agent-observability/runs/:runId" element={<Page />} />
-      </Routes>
-    </MemoryRouter>,
-  );
-  resolveOld({
-    items: [{ event_id: "old", event_name: "old source event" }],
-    next_cursor: null,
-  });
-  await waitFor(() =>
-    expect(screen.queryByText("old source event")).not.toBeInTheDocument(),
-  );
-  fireEvent.click(await screen.findByText("s1"));
-  fireEvent.click(screen.getByRole("tab", { name: "事件与关联" }));
-  expect(await screen.findByText("new source event")).toBeInTheDocument();
 });
 
 it("does not relocate a shared target or reopen another branch when refresh adds an attempt", async () => {
@@ -1884,7 +2139,7 @@ it("clears evidence and discards a late response when the selected agent changes
   });
   mount("/agent-observability/runs/abc");
   fireEvent.click(await screen.findByText("s1"));
-  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
+  fireEvent.click(screen.getByRole("tab", { name: "证据" }));
   await waitFor(() => expect(resolveOld).toBeDefined());
   act(() => useAgentStore.getState().setSelectedAgent("other"));
   await act(async () =>
@@ -1896,7 +2151,7 @@ it("clears evidence and discards a late response when the selected agent changes
   );
   expect(screen.queryByText('"old evidence"')).not.toBeInTheDocument();
   fireEvent.click(await screen.findByText("s1"));
-  fireEvent.click(screen.getByRole("tab", { name: "正文证据" }));
+  fireEvent.click(screen.getByRole("tab", { name: "证据" }));
   expect(await screen.findByText('"new evidence"')).toBeInTheDocument();
 });
 
@@ -1962,7 +2217,7 @@ it("marks backend error conditions and identifies unlisted span types", async ()
   expect(
     (other.querySelector('[style*="background-color"]') as HTMLElement).style
       .backgroundColor,
-  ).toBe("rgb(139, 107, 98)");
+  ).toBe("rgb(137, 155, 181)");
   const missing = screen.getByRole("treeitem", { name: /missing interval/ });
   expect(missing.querySelector('[style*="background-color"]')).toBeNull();
   expect(missing).toHaveTextContent("结束时间未知");

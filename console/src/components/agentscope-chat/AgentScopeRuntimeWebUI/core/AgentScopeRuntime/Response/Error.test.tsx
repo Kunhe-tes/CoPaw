@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatAnywhereI18nContextProvider } from "../../Context/ChatAnywhereI18nContext";
 import Error from "./Error";
 
 const mocks = vi.hoisted(() => ({
@@ -54,6 +55,35 @@ function renderError() {
     </MemoryRouter>,
   );
 }
+
+describe("duplicate question error", () => {
+  afterEach(cleanup);
+
+  it.each([
+    ["cn", "这条消息已提交，请勿重复提交。"],
+    ["zh-CN", "这条消息已提交，请勿重复提交。"],
+    ["fr", "This message has already been submitted."],
+    ["en", "This message has already been submitted."],
+  ] as const)("shows the localized message in %s", (locale, message) => {
+    render(
+      <ChatAnywhereI18nContextProvider defaultLocale={locale}>
+        <Error
+          data={{ code: "DUPLICATE_QUESTION", message: "DUPLICATE_QUESTION" }}
+        />
+      </ChatAnywhereI18nContextProvider>,
+    );
+
+    expect(screen.getByTestId("interrupted")).toHaveTextContent(message);
+  });
+
+  it("shows the default notice outside the provider", () => {
+    render(<Error data={{ code: "DUPLICATE_QUESTION", message: "Duplicate" }} />);
+
+    expect(screen.getByTestId("interrupted")).toHaveTextContent(
+      "这条消息已提交，请勿重复提交。",
+    );
+  });
+});
 
 describe("model call failed card", () => {
   afterEach(() => {
@@ -103,6 +133,29 @@ describe("model call failed card", () => {
     expect(mocks.copy.mock.calls[0][0]).toContain("HTTP 状态: 401");
     expect(mocks.copy.mock.calls[0][0]).toContain("错误类型: invalid_api_key");
     expect(screen.getByText("已复制")).toBeInTheDocument();
+  });
+
+  it("shows the complete timeout message and recovery guidance", () => {
+    render(
+      <MemoryRouter>
+        <Error
+          data={{
+            code: "model_call_failed",
+            message: "The model provider request timed out",
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      screen.getByText("模型响应超时，暂时无法生成回复。"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "请稍后重新发送消息；如问题持续，请检查模型服务状态。",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveClass("swe-model-call-failed");
   });
 
   it("keeps the existing interrupted component for other errors", () => {

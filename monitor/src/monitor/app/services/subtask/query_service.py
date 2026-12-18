@@ -4,6 +4,7 @@
 Provides methods for creating and querying subtask records.
 """
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timedelta
@@ -22,6 +23,11 @@ logger = logging.getLogger(__name__)
 BATCH_SIZE = 50
 
 CUSTOMER_NAME_FIELD = "EAC_NM"
+REPORT_TERMINAL_STATUS = dict.fromkeys(
+    ("FAIL", "PART_SUC", "TIMEOUT"),
+    "failed",
+)
+REPORT_TERMINAL_STATUS["SUC"] = "success"
 
 RESULT_INDEX_REQUIRED_FIELDS = (
     "first_bbk_id",
@@ -71,6 +77,9 @@ class QueryService:
         result_id: Optional[str] = None,
         status: Optional[str] = None,
         info: str = "",
+        skill_id: Optional[str] = None,
+        business_id: Optional[str] = None,
+        factory_trace_id: Optional[str] = None,
     ) -> SubtaskCreateResponse:
         """Create a subtask record.
 
@@ -136,11 +145,14 @@ class QueryService:
                 created_at,
                 updated_at,
                 template_id,
-                result_id
+                result_id,
+                skill_id,
+                business_id,
+                factory_trace_id
             )
             VALUES (
                 %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                %s, %s, %s, %s, %s, %s, NULL, %s, %s
+                %s, %s, %s, %s, %s, %s, NULL, %s, %s, %s, %s, %s
             )
         """
         now = datetime.now()
@@ -164,6 +176,9 @@ class QueryService:
                 now,
                 template_id,
                 result_id,
+                skill_id,
+                business_id,
+                factory_trace_id,
             ),
         )
 
@@ -204,7 +219,7 @@ class QueryService:
             return None
 
         query = """
-            SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
+            SELECT id, trace_id, task_id, filename, task_type, skill_id, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
                    bbk_org_id, template_id, result_id, created_at, updated_at,
@@ -222,6 +237,7 @@ class QueryService:
             task_id=row.get("task_id") or "",
             filename=row.get("filename") or "",
             task_type=row.get("task_type"),
+            skill_id=row.get("skill_id"),
             custuid=row.get("custuid"),
             cust_nm=row.get("cust_nm"),
             notification_content_wplus=row.get("notification_content_wplus"),
@@ -256,7 +272,7 @@ class QueryService:
             return []
 
         query = """
-            SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
+            SELECT id, trace_id, task_id, filename, task_type, skill_id, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
                    bbk_org_id, template_id, result_id, created_at, updated_at,
@@ -274,6 +290,7 @@ class QueryService:
                 task_id=row.get("task_id") or "",
                 filename=row.get("filename") or "",
                 task_type=row.get("task_type"),
+                skill_id=row.get("skill_id"),
                 custuid=row.get("custuid"),
                 cust_nm=row.get("cust_nm"),
                 notification_content_wplus=row.get(
@@ -317,7 +334,7 @@ class QueryService:
             return []
 
         query = """
-            SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
+            SELECT id, trace_id, task_id, filename, task_type, skill_id, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
                    bbk_org_id, template_id, result_id, created_at, updated_at,
@@ -335,6 +352,7 @@ class QueryService:
                 task_id=row.get("task_id") or "",
                 filename=row.get("filename") or "",
                 task_type=row.get("task_type"),
+                skill_id=row.get("skill_id"),
                 custuid=row.get("custuid"),
                 cust_nm=row.get("cust_nm"),
                 notification_content_wplus=row.get(
@@ -375,7 +393,7 @@ class QueryService:
             return []
 
         query = """
-            SELECT id, trace_id, task_id, filename, task_type, custuid, cust_nm,
+            SELECT id, trace_id, task_id, filename, task_type, skill_id, custuid, cust_nm,
                    notification_content_wplus, notification_content_zhaohu,
                    need_notification, has_main_task, status, info, error_type, error_reason,
                    bbk_org_id, template_id, result_id, created_at, updated_at
@@ -390,6 +408,7 @@ class QueryService:
                 task_id=row.get("task_id") or "",
                 filename=row.get("filename") or "",
                 task_type=row.get("task_type"),
+                skill_id=row.get("skill_id"),
                 custuid=row.get("custuid"),
                 cust_nm=row.get("cust_nm"),
                 notification_content_wplus=row.get(
@@ -443,6 +462,7 @@ class QueryService:
                 error_type = %s, error_reason = %s,
                 factory_trace_id = COALESCE(%s, factory_trace_id)
             WHERE task_id = %s AND trace_id = %s
+              AND (status IS NULL OR status = '')
         """
         now = datetime.now()
         await self.db.execute(
@@ -485,6 +505,9 @@ class QueryService:
             )
             return None
 
+        if (subtask.skill_id or "").strip():
+            metadata["skill_id"] = subtask.skill_id.strip()
+
         missing_fields = [
             field
             for field in STANDALONE_INFO_REQUIRED_FIELDS
@@ -514,7 +537,7 @@ class QueryService:
                 UPDATE swe_cron_subtasks
                 SET status = %s, updated_at = %s,
                     factory_trace_id = COALESCE(%s, factory_trace_id)
-                WHERE id = %s
+                WHERE id = %s AND (status IS NULL OR status = '')
             """,
             (status, datetime.now(), subtask.factory_trace_id, subtask.id),
         )
@@ -575,7 +598,10 @@ class QueryService:
             await self._update_subtask_status_preserving_info(subtask, "SUC")
             return False
 
-        await self._write_standalone_result_transaction(subtask, result_row)
+        await self._write_standalone_result_transaction(
+            subtask,
+            result_row,
+        )
         return True
 
     async def _write_standalone_result_transaction(
@@ -615,6 +641,7 @@ class QueryService:
                 bbk_org_id = VALUES(bbk_org_id),
                 custuid = VALUES(custuid),
                 cust_nm = VALUES(cust_nm),
+                skill_id = VALUE(skill_id),
                 job_id = VALUES(job_id),
                 execution_id = VALUES(execution_id),
                 trace_id = VALUES(trace_id),
@@ -631,14 +658,22 @@ class QueryService:
         """
         status_query = """
             UPDATE swe_cron_subtasks
-            SET status = 'SUC', updated_at = %s
-            WHERE id = %s
+            SET status = 'SUC', updated_at = %s,
+                factory_trace_id = COALESCE(%s, factory_trace_id)
+            WHERE id = %s AND (status IS NULL OR status = '')
         """
 
         async with self.db.acquire() as conn:
             await conn.begin()
             try:
                 async with conn.cursor() as cursor:
+                    await cursor.execute(
+                        status_query,
+                        (datetime.now(), subtask.factory_trace_id, subtask.id),
+                    )
+                    if cursor.rowcount == 0:
+                        await conn.rollback()
+                        return
                     await cursor.execute(
                         stale_query,
                         self._build_result_index_stale_params(row),
@@ -647,14 +682,93 @@ class QueryService:
                         upsert_query,
                         self._build_result_index_upsert_params(row),
                     )
-                    await cursor.execute(
-                        status_query,
-                        (datetime.now(), subtask.id),
-                    )
                 await conn.commit()
             except Exception:
                 await conn.rollback()
                 raise
+
+    async def update_business_status(
+        self,
+        business_id: str,
+        status: str,
+        factory_trace_id: Optional[str],
+    ) -> int:
+        """Update pending main-task subtasks; standalone tasks use polling."""
+        if not self.db:
+            raise RuntimeError("Database not connected")
+        updated_count = await self.db.execute(
+            """
+                UPDATE swe_cron_subtasks
+                SET status = %s,
+                    factory_trace_id = COALESCE(%s, factory_trace_id),
+                    updated_at = %s
+                WHERE business_id = %s AND has_main_task = 1
+                  AND (status IS NULL OR status = '')
+            """,
+            (status, factory_trace_id, datetime.now(), business_id),
+        )
+        return updated_count
+
+    async def apply_report_callback(self, business_id: str) -> bool:
+        """Use persisted terminals even on duplicate or conflicting callbacks."""
+        try:
+            rows = await self.db.fetch_all(
+                """
+                SELECT r.id,r.sap_id,r.source_id,r.trace_id,r.task_id,r.status,
+                       s.status AS terminal,s.error_type,s.error_reason
+                FROM swe_cron_subtasks s
+                JOIN swe_cron_report_pool_tasks r
+                  ON r.trace_id=s.trace_id AND r.custuid=s.custuid
+                 AND (r.skill_id=s.skill_id OR s.skill_id IS NULL)
+                 AND (r.task_id=s.task_id OR
+                      (r.status='dispatching' AND r.task_id IS NULL))
+                WHERE s.business_id=%s AND s.has_main_task=1
+                  AND s.task_type='plan'
+                  AND s.status IN ('SUC','FAIL','PART_SUC','TIMEOUT')
+                  AND (r.status IN ('dispatching','running')
+                       OR (r.status='success' AND r.index_synced=0 AND s.status='SUC'))
+                """,
+                (business_id,),
+            )
+        except Exception as exc:
+            if exc.args and exc.args[0] == 1146:
+                return False
+            logger.exception("报告池回调关联查询失败")
+            return True
+
+        pending = False
+        for row in rows:
+            if row["status"] == "dispatching":
+                # Wait for the actual task ID before binding an early callback.
+                pending = True
+                continue
+            try:
+                if row["status"] == "running":
+                    changed = await self._settle_report_row(
+                        row["id"],
+                        REPORT_TERMINAL_STATUS[row["terminal"]],
+                        row,
+                    )
+                    if not changed:
+                        pending = True
+                        continue
+                if row["terminal"] == "SUC":
+                    pending |= not await self._sync_report_index(row)
+            except Exception:
+                logger.exception("报告池回填失败 report_task_id=%s", row["id"])
+                pending = True
+        return pending
+
+    async def retry_report_callback(self, business_id: str) -> None:
+        """Cover the dispatch handoff window without polling the external API."""
+        for delay in (1, 2, 4, 8, 16, 32, 60):
+            await asyncio.sleep(delay)
+            if not await self.apply_report_callback(business_id):
+                return
+        logger.warning(
+            "报告池回填仍未完成，请重放对应业务回调 business_id=%s",
+            business_id,
+        )
 
     async def get_pending_executions(
         self,
@@ -787,6 +901,7 @@ class QueryService:
               AND NOT EXISTS (
                   SELECT 1 FROM swe_cron_subtasks s
                   WHERE s.trace_id = e.trace_id
+                  AND s.task_type = 'list'
                   AND (s.status IS NULL OR s.status = '')
               )
         """
@@ -815,6 +930,7 @@ class QueryService:
                 task_id,
                 filename,
                 task_type,
+                skill_id,
                 custuid,
                 cust_nm,
                 bbk_org_id,
@@ -825,7 +941,7 @@ class QueryService:
             FROM swe_cron_subtasks
             WHERE trace_id = %s
               AND status = 'SUC'
-              AND task_type IN ('list', 'plan')
+              AND task_type = 'list'
               AND template_id IS NOT NULL
               AND template_id > 0
               AND result_id IS NOT NULL
@@ -853,10 +969,16 @@ class QueryService:
         )
         for row in ordered_rows:
             task_type = row.get("task_type")
+            # 需要兼容一个trace_id对应多个skill_id的情况
             if task_type == "list":
-                key = (task_type, row.get("trace_id"))
+                key = (task_type, row.get("trace_id"), row.get("skill_id"))
             elif task_type == "plan":
-                key = (task_type, row.get("trace_id"), row.get("custuid"))
+                key = (
+                    task_type,
+                    row.get("trace_id"),
+                    row.get("custuid"),
+                    row.get("skill_id"),
+                )
             else:
                 continue
             if key in seen:
@@ -869,7 +991,7 @@ class QueryService:
         self,
         trace_ids: list[str],
     ) -> dict[str, list[dict]]:
-        """Get successful plans and lists backed by a successful plan per trace."""
+        """Get successful list subtasks for completed batch executions."""
         if not trace_ids:
             return {}
 
@@ -881,18 +1003,18 @@ class QueryService:
                 task_id,
                 filename,
                 task_type,
+                skill_id,
                 custuid,
                 cust_nm,
                 bbk_org_id,
                 template_id,
                 result_id,
                 status,
-                created_at,
-                has_plan_task
+                created_at
             FROM swe_cron_subtasks
             WHERE trace_id IN ({placeholders})
               AND status = 'SUC'
-              AND task_type IN ('list', 'plan')
+              AND task_type = 'list'
               AND template_id IS NOT NULL
               AND template_id > 0
               AND result_id IS NOT NULL
@@ -904,23 +1026,10 @@ class QueryService:
         for row in rows:
             trace_id = row.get("trace_id") or ""
             grouped.setdefault(trace_id, []).append(row)
-        eligible_by_trace: dict[str, list[dict]] = {}
-        for trace_id, subtasks in grouped.items():
-            has_successful_plan = any(
-                subtask.get("task_type") == "plan" for subtask in subtasks
-            )
-            eligible_subtasks = [
-                subtask
-                for subtask in subtasks
-                if subtask.get("task_type") == "plan"
-                or subtask.get("has_plan_task", 1) == 0
-                or has_successful_plan
-            ]
-            if eligible_subtasks:
-                eligible_by_trace[trace_id] = self._dedupe_success_subtasks(
-                    eligible_subtasks,
-                )
-        return eligible_by_trace
+        return {
+            trace_id: self._dedupe_success_subtasks(subtasks)
+            for trace_id, subtasks in grouped.items()
+        }
 
     async def _mark_previous_result_index_stale(
         self,
@@ -1208,6 +1317,7 @@ class QueryService:
                 bbk_org_id = VALUES(bbk_org_id),
                 custuid = VALUES(custuid),
                 cust_nm = VALUES(cust_nm),
+                skill_id = VALUES(skill_id),
                 job_id = VALUES(job_id),
                 execution_id = VALUES(execution_id),
                 trace_id = VALUES(trace_id),
@@ -1373,7 +1483,11 @@ class QueryService:
                 customer_names,
             )
             for subtask in subtasks
-            for skill_id in skill_ids
+            for skill_id in (
+                [(subtask.get("skill_id") or "").strip()]
+                if (subtask.get("skill_id") or "").strip()
+                else skill_ids
+            )
         ]
 
     @staticmethod
@@ -1481,8 +1595,6 @@ class QueryService:
         result_rows: list[dict] = []
         for execution in executions:
             skill_ids = self._split_skill_ids(execution.get("skill_ids"))
-            if not skill_ids:
-                continue
 
             subtasks = subtasks_by_trace.get(
                 execution.get("trace_id") or "",
@@ -1544,7 +1656,7 @@ class QueryService:
                 factory_trace_id = (
                     SELECT s.factory_trace_id FROM swe_cron_subtasks s
                     WHERE s.trace_id = e.trace_id
-                    AND s.task_type = 'list'
+                    AND s.factory_trace_id IS NOT NULL AND s.factory_trace_id <> ''
                     LIMIT 1
                 ),
                 need_notification = COALESCE(
@@ -1563,6 +1675,7 @@ class QueryService:
             AND NOT EXISTS (
                 SELECT 1 FROM swe_cron_subtasks s
                 WHERE s.trace_id = e.trace_id
+                AND s.task_type = 'list'
                 AND (s.status IS NULL OR s.status = '' OR s.status IN ('FAIL', 'PART_SUC', 'TIMEOUT'))
             )
         """
@@ -1586,10 +1699,12 @@ class QueryService:
                 JOIN swe_cron_subtasks s ON s.trace_id = e.trace_id
                 WHERE e.id IN ({execution_placeholders})
                 AND (e.async_status IS NULL OR e.async_status = '')
+                AND s.task_type = 'list'
                 AND s.status IN ('FAIL', 'PART_SUC', 'TIMEOUT')
                 AND NOT EXISTS (
                     SELECT 1 FROM swe_cron_subtasks pending
                     WHERE pending.trace_id = e.trace_id
+                    AND pending.task_type = 'list'
                     AND (pending.status IS NULL OR pending.status = '')
                 )
             """,
@@ -1614,7 +1729,8 @@ class QueryService:
                     factory_trace_id = (
                         SELECT s.factory_trace_id FROM swe_cron_subtasks s
                         WHERE s.trace_id = swe_cron_executions.trace_id
-                        ORDER BY s.id LIMIT 1
+                        AND s.factory_trace_id IS NOT NULL AND s.factory_trace_id <> ''
+                        LIMIT 1
                     ),
                     need_notification = %s
                 WHERE id = %s AND (async_status IS NULL OR async_status = '')
@@ -1643,6 +1759,216 @@ class QueryService:
             indexed_count,
         )
         return success_count, error_count, indexed_count, indexed_users
+
+    async def index_report_pool_plan(
+        self,
+        *,
+        report_task_id: int,
+        trace_id: str,
+        task_id: str,
+        sap_id: str,
+        source_id: str,
+    ) -> bool:
+        """Index one successful report-pool plan exactly once."""
+        if not self.db:
+            raise RuntimeError("monitor_database_unavailable")
+
+        report_task = await self.db.fetch_one(
+            """
+            SELECT id, trace_id, task_id, source_id, sap_id, job_id, skill_id,
+                   bbk, custuid, cust_name
+            FROM swe_cron_report_pool_tasks
+            WHERE id=%s
+            """,
+            (report_task_id,),
+        )
+        if report_task is None:
+            raise LookupError("report_pool_task_not_found")
+        expected = {
+            "trace_id": trace_id,
+            "task_id": task_id,
+            "sap_id": sap_id,
+            "source_id": source_id,
+        }
+        if any(
+            report_task.get(key) != value for key, value in expected.items()
+        ):
+            raise ValueError("report_pool_task_identity_mismatch")
+
+        plans = await self.db.fetch_all(
+            """
+            SELECT id AS subtask_id, trace_id, task_id, task_type, skill_id,
+                   custuid, cust_nm, bbk_org_id, template_id, result_id,
+                   filename, status
+            FROM swe_cron_subtasks
+            WHERE trace_id=%s AND task_id=%s AND task_type='plan'
+              AND status='SUC'
+              AND custuid=%s AND (skill_id=%s OR skill_id IS NULL)
+              AND template_id IS NOT NULL AND template_id > 0
+              AND result_id IS NOT NULL AND result_id <> ''
+            ORDER BY id DESC LIMIT 1
+            """,
+            (
+                trace_id,
+                task_id,
+                report_task["custuid"],
+                report_task["skill_id"],
+            ),
+        )
+        if not plans:
+            raise LookupError("report_pool_plan_not_ready")
+        plan = plans[0]
+
+        execution = await self.db.fetch_one(
+            """
+            SELECT e.id AS execution_id, e.job_id, e.tenant_id, j.bbk_id,
+                   j.source_id, e.trace_id, e.actual_time, e.created_at
+            FROM swe_cron_executions e
+            JOIN swe_cron_jobs j ON j.id=e.job_id AND j.tenant_id=e.tenant_id
+            WHERE e.job_id=%s AND e.tenant_id=%s AND j.source_id=%s AND e.trace_id=%s
+            ORDER BY e.id DESC LIMIT 1
+            """,
+            (report_task["job_id"], sap_id, source_id, trace_id),
+        )
+        if execution is None:
+            raise LookupError("report_pool_execution_not_found")
+
+        execution["tenant_id"] = sap_id
+        plan["cust_nm"] = plan.get("cust_nm") or report_task.get("cust_name")
+        skill_id = plan.get("skill_id") or report_task["skill_id"]
+        row = self._build_result_index_row(
+            execution,
+            plan,
+            skill_id,
+            execution.get("actual_time")
+            or execution.get("created_at")
+            or datetime.now(),
+            (
+                execution.get("actual_time")
+                or execution.get("created_at")
+                or datetime.now()
+            )
+            + timedelta(days=7),
+            {},
+        )
+        if not self._is_valid_result_index_row(row):
+            raise ValueError("report_pool_result_index_row_invalid")
+        await self._write_result_index_row(row)
+        return True
+
+    async def settle_report_pool_task(
+        self,
+        *,
+        trace_id: str,
+        task_id: str,
+        subtask_status: str,
+    ) -> int:
+        """Reconcile a report-pool row from the status just read by Monitor."""
+        mapped = REPORT_TERMINAL_STATUS.get(subtask_status)
+        if mapped is None:
+            return 0
+        subtask = await self.db.fetch_one(
+            "SELECT error_type,error_reason FROM swe_cron_subtasks "
+            "WHERE trace_id=%s AND task_id=%s ORDER BY id DESC LIMIT 1",
+            (trace_id, task_id),
+        )
+        rows = await self.db.fetch_all(
+            "SELECT id, sap_id, source_id, trace_id, task_id "
+            "FROM swe_cron_report_pool_tasks "
+            "WHERE trace_id=%s AND task_id=%s AND status='running'",
+            (trace_id, task_id),
+        )
+        settled = 0
+        for row in rows:
+            changed = await self._settle_report_row(
+                row["id"],
+                mapped,
+                subtask or {},
+            )
+            settled += changed
+            if changed and mapped == "success":
+                await self._sync_report_index(row)
+        return settled
+
+    async def _settle_report_row(
+        self,
+        report_id: int,
+        status: str,
+        details: dict,
+    ) -> int:
+        return await self.db.execute(
+            "UPDATE swe_cron_report_pool_tasks SET status=%s, "
+            "finished_at=NOW(), error_type=%s, error_reason=%s, updated_at=NOW() "
+            "WHERE id=%s AND status='running'",
+            (
+                status,
+                details.get("error_type"),
+                (details.get("error_reason") or "")[:2048] or None,
+                report_id,
+            ),
+        )
+
+    async def _sync_report_index(self, row: dict) -> bool:
+        try:
+            await self.index_report_pool_plan(
+                report_task_id=row["id"],
+                trace_id=row["trace_id"],
+                task_id=row["task_id"],
+                sap_id=row["sap_id"],
+                source_id=row["source_id"],
+            )
+            await self.db.execute(
+                "UPDATE swe_cron_report_pool_tasks SET index_synced=1, "
+                "updated_at=NOW() WHERE id=%s AND status='success'",
+                (row["id"],),
+            )
+        except LookupError as exc:
+            logger.info(
+                "Report pool plan index not ready: report_task_id=%s reason=%s",
+                row["id"],
+                exc,
+            )
+            return False
+        except Exception:
+            logger.exception(
+                "Report pool plan index failed: report_task_id=%s",
+                row["id"],
+            )
+            return False
+        return True
+
+    async def compensate_report_pool_indexes(self, *, limit: int = 100) -> int:
+        rows = await self.db.fetch_all(
+            "SELECT id, trace_id, task_id, sap_id, source_id "
+            "FROM swe_cron_report_pool_tasks "
+            "WHERE status='success' AND index_synced=0 "
+            "ORDER BY id LIMIT %s",
+            (limit,),
+        )
+        synced = 0
+        for row in rows:
+            synced += await self._sync_report_index(row)
+        return synced
+
+    async def reconcile_report_pool_tasks(self, *, limit: int = 100) -> int:
+        rows = await self.db.fetch_all(
+            "SELECT DISTINCT r.trace_id, r.task_id, s.status "
+            "FROM swe_cron_report_pool_tasks r "
+            "JOIN swe_cron_subtasks s ON s.trace_id=r.trace_id "
+            "AND s.task_id=r.task_id AND s.task_type='plan' "
+            "WHERE r.status='running' AND s.status IN "
+            "('SUC','FAIL','PART_SUC','TIMEOUT') "
+            "ORDER BY r.trace_id,r.task_id LIMIT %s",
+            (limit,),
+        )
+        settled = 0
+        for row in rows:
+            settled += await self.settle_report_pool_task(
+                trace_id=row["trace_id"],
+                task_id=row["task_id"],
+                subtask_status=row["status"],
+            )
+        return settled
 
 
 # Global service instance

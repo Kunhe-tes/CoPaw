@@ -478,7 +478,7 @@ describe("WealthWorkbench store", () => {
     ]);
   });
 
-  it("经营视角按所选场景查询，各名单与角标携带对应客户数，未配置则省略", async () => {
+  it("经营视角排除不展示技能，各名单与角标携带对应客户数", async () => {
     useIframeStore.setState({ userId: "10086" });
     const plan = makeTodayPlan();
     useWealthStore.setState({
@@ -492,6 +492,12 @@ describe("WealthWorkbench store", () => {
               id: FINANCE,
               sceneName: "理财场景",
               custNum: 500,
+            },
+            {
+              ...plan.items[0],
+              id: "hidden-skill",
+              sceneName: "不在工作台展示的场景",
+              showInWorkbench: false,
             },
           ],
         },
@@ -907,6 +913,21 @@ describe("WealthWorkbench store", () => {
     });
   });
 
+  it("已完成名单请求失败时保留今日客户总数并结束加载", async () => {
+    useWealthStore.setState({ plans: [makeTodayPlan()] });
+    const { loadTodayCustomerCount, loadDoneCustomers } =
+      useWealthStore.getState();
+    await loadTodayCustomerCount();
+    mockRequest.mockRejectedValueOnce(new Error("offline"));
+    await loadDoneCustomers();
+    expect(useWealthStore.getState()).toMatchObject({
+      todayCustomerCountLoaded: true,
+      todayCustomerCount: 2,
+      doneCustomers: [],
+      doneCounts: expect.any(Object),
+    });
+  });
+
   it("侧栏总人数使用客户聚合查询，保留页面经营名单及视角", async () => {
     useIframeStore.setState({ userId: "10086" });
     const customers = [{ id: "business-1" }] as Customer[];
@@ -1053,6 +1074,68 @@ describe("WealthWorkbench store", () => {
     expect(done[0].touched).toBe(1);
     expect(done.every((c) => c.done)).toBe(true);
   });
+
+  it.each(["today", "pending"] as const)(
+    "从 %s 移除客户后重新查询三个侧栏角标，旧响应不覆盖新人数",
+    async (page) => {
+      planViews = [makeTodayPlanView()];
+      useWealthStore.setState({ plans: [makeTodayPlan()] });
+      const store = useWealthStore.getState();
+      const oldList = { items: NAME_LIST_FIXTURE };
+      mockRequest.mockResolvedValueOnce(oldList);
+      mockRequest.mockResolvedValueOnce(oldList);
+      mockRequest.mockResolvedValueOnce(oldList);
+      await Promise.all([
+        store.loadTodayCustomerCount(),
+        store.loadPendingCustomers(),
+        store.loadDoneCustomers(),
+      ]);
+
+      expect(useWealthStore.getState().todayCustomerCount).toBe(2);
+      let resolveStale!: (result: typeof oldList) => void;
+      const stale = new Promise<typeof oldList>((resolve) => {
+        resolveStale = resolve;
+      });
+      mockRequest.mockImplementationOnce(() => stale);
+      mockRequest.mockImplementationOnce(() => stale);
+      mockRequest.mockImplementationOnce(() => stale);
+      const priorRefresh = Promise.all([
+        store.loadTodayCustomerCount(),
+        store.loadPendingCustomers(),
+        store.loadDoneCustomers(),
+      ]);
+      vi.mocked(request).mockResolvedValueOnce({ code: 200, data: true });
+      mockRequest.mockImplementation(async (path, options) =>
+        path === "/api/agent/workspace/name-list"
+          ? { items: [NAME_LIST_FIXTURE[1]] }
+          : requestHandler(path, options),
+      );
+
+      await store.removeCustomer(
+        {
+          custUid: NAME_LIST_FIXTURE[0].custUid,
+          custName: NAME_LIST_FIXTURE[0].custNm,
+          reasonType: "recently_contacted",
+          reasonName: "近期联系过",
+        },
+        page,
+        "business",
+        LOAN,
+      );
+      resolveStale(oldList);
+      await priorRefresh;
+
+      const updated = useWealthStore.getState();
+      expect(updated.todayCustomerCount).toBe(1);
+      expect(
+        updated.pendingCustomers.map((customer) => customer.custUid),
+      ).toEqual([NAME_LIST_FIXTURE[1].custUid]);
+      expect(updated.doneCustomers.map((customer) => customer.custUid)).toEqual(
+        [NAME_LIST_FIXTURE[1].custUid],
+      );
+      if (page === "today") expect(updated.customers).toHaveLength(1);
+    },
+  );
 
   it("标签页切回直接刷新三个名单，沿用今日客户视角和登录人", async () => {
     planViews = [makeTodayPlanView()];

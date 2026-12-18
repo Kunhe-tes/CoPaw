@@ -1,6 +1,5 @@
 /**
  * 智能财富工作台 —— 侧边导航
- * 已按需求移除「业绩分析」入口与「今日完成率」圆环。
  * 任务导航组仅客户经理角色可见（原型 canAccessPage 门禁）。
  */
 import { useEffect, useState } from "react";
@@ -9,6 +8,60 @@ import cx from "classnames";
 import styles from "../index.module.less";
 import { useCanAccess, useWealthStore } from "../store";
 import { Icon } from "./Icon";
+
+function TodayCompletion({ done, total }: { done: number; total: number }) {
+  const loading = useWealthStore(
+    (s) => !s.todayCustomerCountLoaded || s.doneCounts === null,
+  );
+  const available = !loading && (total === 0 || done <= total);
+  const percent = total ? Math.round((done / total) * 100) : 0;
+
+  return (
+    <section
+      className={styles.completion}
+      aria-label="今日完成率"
+      aria-busy={loading}
+    >
+      <strong>今日完成率</strong>
+      <div
+        className={styles.completionRing}
+        style={{
+          background: `conic-gradient(from -30deg, var(--blue) ${
+            available ? percent : 0
+          }%, var(--line) 0)`,
+        }}
+      >
+        {loading && (
+          <svg
+            className={styles.completionLoader}
+            viewBox="0 0 100 100"
+            aria-hidden="true"
+          >
+            <circle
+              cx="50"
+              cy="50"
+              r="45.5"
+              pathLength="100"
+              transform="rotate(-90 50 50)"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="9"
+              strokeLinecap="round"
+            />
+          </svg>
+        )}
+        <span>{available ? `${percent}%` : "--"}</span>
+      </div>
+      <div className={styles.completionSummary}>
+        {available
+          ? `已完成 ${done} / 计划 ${total}`
+          : loading
+          ? "加载中…"
+          : "数据暂不可用"}
+      </div>
+    </section>
+  );
+}
 
 export function Sidebar({
   collapsed,
@@ -155,6 +208,12 @@ export function Sidebar({
         )}
       </nav>
       <div className={styles.sidebarBottom}>
+        {hasTasks && !collapsed && (
+          <TodayCompletion
+            done={doneCustomers.length}
+            total={todayCustomerCount}
+          />
+        )}
         <button
           className={styles.collapse}
           onClick={onToggleCollapse}

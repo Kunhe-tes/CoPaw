@@ -20,6 +20,13 @@ _Avoid_: conversation run, Goal lifetime, SDK trace, Execution Trace ID
 One continuous execution within an Observability Run. Agent-level re-execution or continuation after approval starts a new Attempt; model-request retries remain within their current Attempt, and reconnecting creates none.
 _Avoid_: model retry, HTTP request, conversation turn, new Run
 
+**Run Distribution (Run 分布)**:
+A breakdown of measurements for one **Observability Run**, covering all of its **Observability Attempts**. Other Runs in the same Chat are outside its scope.
+_Avoid_: whole-session distribution
+
+**Run Input Token Distribution (Run 输入 Token 分布)**:
+A **Run Distribution** of model input Tokens that distinguishes system prompts, developer messages, tool descriptions, user messages, assistant messages, tool calls, and tool results. Input repeated across model requests is counted for each request.
+
 **Observability Approval Wait (可观测审批等待)**:
 The non-terminal state of an Observability Run while its user question awaits an approval decision, even when the business Answer Turn carrying the approval prompt has completed. Approval continuation belongs to a new Observability Attempt in the same Run.
 _Avoid_: successful Run, completed task, model retry
@@ -228,6 +235,10 @@ _Avoid_: lazy template creation, tenant self-service initialization, request-tim
 **SubAgent Definition**:
 A named, versioned worker profile that describes what kind of delegated work a SubAgent can perform. One **SubAgent Definition** can be used by many **SubAgent Runs**.
 _Avoid_: custom subagent, subagent template, agent config
+
+**运行预算（Execution Budget）**:
+SubAgent 运行预算由最大轮数和最长运行时间组成，不配置工具调用次数上限。专家定义保存的运行预算用于该专家作为 SubAgent 运行时；专家被明确选为聊天主 Agent 时，使用主 Agent 的最大轮数和单次请求超时。
+_Avoid_: 开发预算、模型 token 上下文预算
 
 **Run-scoped SubAgent Definition**:
 A temporary **SubAgent Definition** supplied by the Main Agent for one **SubAgent Run**. It is validated like other SubAgent Definitions but is not stored for reuse, versioned as a reusable profile, or visible as a long-lived registry entry.
@@ -2477,7 +2488,7 @@ Resolved as limited to the Source System Configuration page and runtime resoluti
 Resolved as **Persisted Context Occupancy**, meaning the estimated persisted session context divided by the configured **Context Window**. Its user-facing breakdown is System Context, Active Tool Definitions, and Online Conversation Messages. It excludes the current unsent composer text and does not mean cumulative token usage across completed calls.
 
 **"Context Window Capacity"**:
-Resolved as the Main Agent running configuration `max_input_length`, not provider-reported model metadata. The indicator follows Swe's runtime budget because compaction and fit checks are governed by that configuration.
+Resolved as the selected model's configured input token limit, falling back to 131,072 tokens when the model has no configured limit. Context compaction and input fit checks follow this capacity.
 
 **"System Self-Check"**:
 Resolved as **System Runtime Diagnostic**. The existing lightweight health endpoint remains a liveness probe, while the scheduled `HEARTBEAT.md` run remains an Agent Heartbeat.

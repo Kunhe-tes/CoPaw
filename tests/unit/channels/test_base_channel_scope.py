@@ -3,6 +3,12 @@
 
 from types import SimpleNamespace
 
+from agentscope_runtime.engine.schemas.agent_schemas import (
+    AgentResponse,
+    Error,
+)
+
+from swe.app.answer_turn.models import DUPLICATE_QUESTION_CODE
 from swe.app.channels.base import BaseChannel
 from swe.config.context import encode_scope_id
 
@@ -12,6 +18,29 @@ def _new_base_channel() -> BaseChannel:
     channel = object.__new__(BaseChannel)
     channel._pending_content_by_session = {}
     return channel
+
+
+def test_response_error_message_localizes_duplicate_question() -> None:
+    channel = _new_base_channel()
+    response = AgentResponse().failed(
+        Error(code=DUPLICATE_QUESTION_CODE, message=DUPLICATE_QUESTION_CODE),
+    )
+    assert (
+        channel._get_response_error_message(
+            response,
+            default_prefix="Error: ",
+        )
+        == "这条消息已提交，请勿重复提交。"
+    )
+
+    response.failed(Error(code="OTHER_ERROR", message="original error"))
+    assert (
+        channel._get_response_error_message(
+            response,
+            default_prefix="Error: ",
+        )
+        == "Error: original error"
+    )
 
 
 def test_resolve_bound_identity_uses_payload_source_meta() -> None:

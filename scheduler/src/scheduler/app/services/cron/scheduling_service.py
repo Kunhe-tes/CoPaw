@@ -24,7 +24,6 @@ from scheduler.config.constant import (
     DEFAULT_CAPACITY_CHECK_INTERVAL_SECONDS,
     DEFAULT_SCHEDULER_LOOP_INTERVAL_SECONDS,
     DISPATCHED_STALE_SECONDS_ENV,
-    DISPATCH_INTENTS_ENABLED_ENV,
     SWE_API_BASE_URL,
 )
 
@@ -61,7 +60,6 @@ B3_HEADER_NAMES = {
 }
 PASSTHROUGH_HEADERS_PAYLOAD_KEY = "passthrough_headers"
 SWE_SERVER_DOMAIN_PAYLOAD_KEY = "swe_server_domain"
-_TRUE_ENV_VALUES = {"1", "true", "yes", "on"}
 BROADCAST_DISPATCH_INTENTS_ENABLED_META_KEY = (
     "broadcast_dispatch_intents_enabled"
 )
@@ -265,6 +263,14 @@ class SweCronCallbackClient:
         return _callback_skip_outcome(response)
 
 
+LEGACY_DISPATCH_RETIRED = "cron_legacy_dispatch_retired"
+
+
+class LegacyDispatchRetired(RuntimeError):
+    def __init__(self):
+        super().__init__(LEGACY_DISPATCH_RETIRED)
+
+
 class CronSchedulingService:
     """Dispatch queued cron intents and adjust worker capacity separately."""
 
@@ -282,11 +288,13 @@ class CronSchedulingService:
         capacity_adjust_interval_seconds: int = (
             DEFAULT_CAPACITY_ADJUST_INTERVAL_SECONDS
         ),
+        managed_only: bool = False,
     ) -> None:
         self._dispatch_store = (
             dispatch_store or get_cron_dispatch_intent_service()
         )
         self._managed_feedback: ManagedCapacityFeedback | None = None
+        self._managed_only = managed_only
         self._callback_client = callback_client or SweCronCallbackClient()
         self._worker_id = worker_id or _default_worker_id()
         self._fallback_strategy = WorkerStrategy(
@@ -327,7 +335,7 @@ class CronSchedulingService:
     def bind_managed_feedback(self, feedback: ManagedCapacityFeedback) -> None:
         """新结构只读校验完成后接入共库反馈，仍只使用本容量调整器。"""
         self._managed_feedback = feedback
-        logger.info("新旧执行反馈已接入同一模型池容量调整器")
+        logger.info("新版执行反馈已接入模型池容量调整器")
 
     async def _managed_capacity_call(self, name: str, **kwargs: Any) -> Any:
         try:
@@ -341,6 +349,9 @@ class CronSchedulingService:
             raise RuntimeError("cron_managed_feedback_unavailable") from None
 
     async def _capacity_scopes(self, now: datetime) -> list[WorkerScope]:
+        if self._managed_only:
+            raw = await self._managed_capacity_call("scopes", now_utc=now)
+            return [WorkerScope.model_validate(item) for item in raw]
         scopes = await self._list_dispatch_scopes(
             now,
             None,
@@ -369,6 +380,14 @@ class CronSchedulingService:
         *,
         unused_only: bool = False,
     ) -> dict[str, Any]:
+        if self._managed_only:
+            return await self._managed_capacity_call(
+                "summarize",
+                since=since,
+                now_utc=now,
+                scope=scope.model_dump(),
+                unused_only=unused_only,
+            )
         old_request = (
             self._dispatch_store.summarize_recent_completion_feedback(
                 since=since,
@@ -428,6 +447,8 @@ class CronSchedulingService:
         now_utc: datetime | None = None,
     ) -> dict[str, Any]:
         """Handle an external scheduler callback for a batch parent."""
+        if self._managed_only:
+            raise LegacyDispatchRetired()
         context = await _prepare_parent_callback_context(
             params=params,
             headers=headers,
@@ -521,6 +542,8 @@ class CronSchedulingService:
         scopes: list[WorkerScope | Mapping[str, Any]] | None = None,
     ) -> int:
         """Dispatch ready work without adjusting worker capacity."""
+        if self._managed_only:
+            return 0
         now = _ensure_aware_utc(now_utc or datetime.now(timezone.utc))
         total_dispatched = 0
         dispatch_scopes = _normalize_worker_scopes(scopes)
@@ -619,6 +642,12 @@ class CronSchedulingService:
         source_ids: list[str] | None = None,
     ) -> None:
         """Run independent dispatch and capacity loops until stopped."""
+        if self._managed_only:
+            await self._run_capacity_loop(
+                stop_event=stop_event,
+                interval_seconds=capacity_interval_seconds,
+            )
+            return
         await asyncio.gather(
             self._run_dispatch_loop(
                 stop_event=stop_event,
@@ -849,6 +878,8 @@ class CronSchedulingService:
         now_utc: datetime | None = None,
     ) -> bool:
         """Adjust worker capacity when each scope's strategy interval elapsed."""
+        if self._managed_only and self._managed_feedback is None:
+            return False
         now = _ensure_aware_utc(now_utc or datetime.now(timezone.utc))
         if self._managed_feedback is not None:
             await self._managed_capacity_call("tick")
@@ -2146,11 +2177,14 @@ def _match_error_rate_rule(
         min_rate = float(rule.get("min_error_rate", 0) or 0)
         raw_max = rule.get("max_error_rate")
         max_rate = None if raw_max is None else float(raw_max)
-        if error_rate < min_rate:
-            continue
-        if max_rate is not None and error_rate > max_rate:
-            continue
-        return dict(rule)
+        # Equal bounds encode an exact match in existing strategies, including 0%.
+        if max_rate == min_rate:
+            if error_rate == min_rate:
+                return dict(rule)
+        elif error_rate >= min_rate and (
+            max_rate is None or error_rate < max_rate
+        ):
+            return dict(rule)
     return {"operation": "hold", "value": 0, "reason": "no_matching_rule"}
 
 
@@ -2184,11 +2218,6 @@ def _default_worker_id() -> str:
     return f"scheduler:{socket.gethostname()}:{os.getpid()}:{uuid4()}"
 
 
-def cron_scheduling_runtime_enabled() -> bool:
-    raw_value = os.environ.get(DISPATCH_INTENTS_ENABLED_ENV, "")
-    return raw_value.strip().lower() in _TRUE_ENV_VALUES
-
-
 def configured_dispatched_stale_seconds() -> int:
     return _positive_int_env(
         DISPATCHED_STALE_SECONDS_ENV,
@@ -2217,5 +2246,6 @@ def get_cron_scheduling_service() -> CronSchedulingService:
     if _scheduling_service is None:
         _scheduling_service = CronSchedulingService(
             dispatched_stale_seconds=configured_dispatched_stale_seconds(),
+            managed_only=True,
         )
     return _scheduling_service

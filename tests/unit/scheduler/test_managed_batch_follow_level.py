@@ -7,7 +7,10 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from tests.fakes.managed_board_schema import add_board_tables
+from tests.fakes.managed_board_schema import (
+    add_board_tables,
+    add_candidate_sort_columns,
+)
 from tests.unit.scheduler.test_managed_cron_management import (
     ManagementDatabase,
 )
@@ -21,6 +24,9 @@ class FollowLevelDatabase(ManagementDatabase):
     def __init__(self):
         super().__init__()
         add_board_tables(self.conn)
+        self.conn.execute(
+            "CREATE TABLE swe_cron_subtasks (trace_id TEXT, status TEXT)",
+        )
         self.conn.create_function("JSON_UNQUOTE", 1, lambda value: value)
         for column, definition in (
             ("dispatch_meta_json", "TEXT"),
@@ -40,6 +46,7 @@ class FollowLevelDatabase(ManagementDatabase):
             ("error_code", "TEXT"),
             ("settled_error_code", "TEXT"),
             ("history_execution_id", "TEXT"),
+            ("trace_id", "TEXT"),
             ("dispatch_attempt", "INTEGER DEFAULT 0"),
             ("enqueued_state_version", "INTEGER DEFAULT 1"),
             ("kind", "TEXT DEFAULT 'batch'"),
@@ -49,6 +56,7 @@ class FollowLevelDatabase(ManagementDatabase):
             self.conn.execute(
                 f"ALTER TABLE swe_cron_execution_runs ADD COLUMN {column} {definition}",
             )
+        add_candidate_sort_columns(self.conn)
 
     async def fetch_all(self, query, params=None):
         # SQLite 没有 JSON 列类型；只替换类型转换，仍执行真实聚合。
@@ -253,10 +261,18 @@ async def test_dispatch_orders_urgent_then_level_descending(database):
     )
 
     db = database
-    _, low = seed_batch(db, "b-low", 0, batch_order=1)
+    low_parent, low = seed_batch(db, "b-low", 0, batch_order=1)
     _, mid = seed_batch(db, "b-mid", 3, batch_order=2)
     _, high = seed_batch(db, "b-high", 5, batch_order=3)
     _, urgent = seed_batch(db, "b-urgent", 0, batch_order=4, lane="urgent")
+    db.conn.execute(
+        "INSERT INTO swe_cron_managed_dispatch_events "
+        "(event_id,event_key,tenant_id,source_id,agent_id,job_id,batch_id,"
+        "event_type,actor_id,occurred_at,details_json) "
+        "VALUES ('past-priority','past-priority','alice','bank','default',?,"
+        "'b-low','batch_worker_preemption','manager','2026-10-27 01:00:00','{}')",
+        (low_parent,),
+    )
     rows = await ManagedWorkQuery(db, 10).rows(running=False)
     order = [row["execution_id"] for row in rows]
     assert order == [
@@ -285,6 +301,13 @@ async def test_level_change_reorders_already_queued_batches(database):
     ]
     assert before == [first[0], second[0]]
     await set_batch_follow_level(db, manager(), "b-second", 5)
+    assert tuple(
+        db.conn.execute(
+            "SELECT dispatch_sort_follow,dispatch_sort_complete "
+            "FROM swe_cron_execution_runs WHERE execution_id=?",
+            (second[0],),
+        ).fetchone(),
+    ) == (5, 1)
     after = [
         row["execution_id"]
         for row in await ManagedWorkQuery(db, 10).rows(running=False)

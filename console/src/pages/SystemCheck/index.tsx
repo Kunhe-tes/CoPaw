@@ -21,7 +21,7 @@ const TENANT_ID_SPLIT_PATTERN = /[\n\r,，;\s]+/;
 const STATUS_COLORS: Record<CronAuthExpiryStatus, string> = {
   valid: "green",
   expired: "red",
-  missing_file: "gold",
+  missing_state: "gold",
   invalid_content: "volcano",
   unknown: "default",
 };

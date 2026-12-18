@@ -348,6 +348,29 @@ async def test_missing_attempt_cannot_bypass_current_attempt_check(db):
 
 
 @pytest.mark.asyncio
+async def test_worker_cleared_callback_stays_fenced_while_manual_retry_is_pending(
+    db,
+):
+    db.connection.create_function("JSON_UNQUOTE", 1, lambda value: value)
+    db.connection.executescript("""
+        CREATE TABLE swe_cron_dispatch_events (
+            source_id TEXT, batch_id TEXT, intent_id INTEGER, event_type TEXT, details TEXT
+        );
+        INSERT INTO swe_cron_dispatch_events VALUES
+          ('source-1','batch-1',7,'manual_retry_requested','{"error":"worker清理","previous_attempt":1}');
+        UPDATE swe_cron_dispatch_intents SET status='pending';
+    """)
+    service = module.ExecutionSyncService()
+    assert await service.record_dispatch_execution(request()) is None
+    assert db.finals() == []
+    db.attempt(2)
+    db.connection.execute(
+        "UPDATE swe_cron_dispatch_intents SET status='dispatched'"
+    )
+    assert await service.record_dispatch_execution(request(2)) is not None
+
+
+@pytest.mark.asyncio
 async def test_higher_persisted_attempt_cannot_be_replaced(db):
     service = module.ExecutionSyncService()
     await service.record_execution(request(3))

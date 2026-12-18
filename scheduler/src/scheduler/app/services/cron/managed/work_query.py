@@ -5,7 +5,10 @@ from .executions import RUN_TABLE
 from .batch_worker_ratio import BATCH_LINK, EXECUTION_LINK, PARENT_FIELDS
 from .operations import IDENTITY_FIELDS, utc_now
 from .run_accounting import (
+    ModelWork,
+    REDELIVERY_STATUSES,
     RUN_NOT_IN_PAUSED_BATCH_SQL,
+    WAITING_STATUSES,
     direct_dispatch_sql,
     occupied_run_sql,
     standalone_direct_sql,
@@ -26,12 +29,46 @@ INVALIDATED = (
     f"OR (r.{GENERATION} IS NULL AND (d.run_start_date IS NOT NULL OR d.run_end_date IS NOT NULL) AND "
     "(d.run_start_date IS NULL OR d.run_end_date IS NULL OR d.run_start_date>%s OR d.run_end_date<%s)))"
 )
+_LANE_ORDER = "CASE WHEN r.dispatch_lane='urgent' THEN 0 ELSE 1 END"
+_FOLLOW_ORDER = (
+    "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT("
+    "r.dispatch_meta_json,'$.batch_follow_level')) AS SIGNED),0)"
+)
+_BATCH_RECEIVED = "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.batch_created_at')),(SELECT MIN(t.created_at) FROM swe_cron_managed_batch_members m JOIN swe_cron_managed_trigger_receipts t ON t.batch_id=m.batch_id AND t.source_id=m.source_id WHERE m.current_execution_id=r.execution_id AND m.source_id=r.source_id AND t.kind='batch' AND t.status='accepted'),'1000-01-01')"
+_BATCH_FIRST = "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.batch_queue_order')) AS UNSIGNED),(SELECT MIN(i.queue_order) FROM swe_cron_managed_batch_members m JOIN swe_cron_managed_batch_members b ON b.batch_id=m.batch_id JOIN swe_cron_execution_runs i ON i.execution_id=b.initial_execution_id WHERE m.current_execution_id=r.execution_id AND m.source_id=r.source_id),r.queue_order)"
+_SORT_COLUMNS = (
+    "dispatch_sort_lane",
+    "dispatch_sort_follow",
+    "dispatch_sort_batch_at",
+    "dispatch_sort_batch_order",
+    "dispatch_order",
+    "queue_order",
+)
+_SORT_EXPRESSIONS = (
+    _LANE_ORDER,
+    _FOLLOW_ORDER,
+    _BATCH_RECEIVED,
+    _BATCH_FIRST,
+    "r.dispatch_order",
+    "r.queue_order",
+)
+_COMPLETE_SORT = "r.dispatch_sort_complete=1"
+_REFILL_INDEX_HINT = (
+    "/*+ JOIN_PREFIX(r) INDEX(r idx_managed_execution_waiting_sort) */ "
+)
+# 找池只扫生成列的等值前缀，投影列全部被索引覆盖，不再逐行判断候选资格；
+# 具体某条能否派发由随后的候选查询过滤，这里放宽不会漏派。
+_POOL_INDEX_HINT = "/*+ INDEX(r idx_managed_execution_waiting_pool) */ "
+_SCOPE_PROJECTION = ",".join(f"r.{name}" for name in SCOPE_FIELDS)
+
+
+def _order_by(expressions):
+    lane, follow, *rest = expressions
+    return f"{lane},{follow} DESC," + ",".join(rest)
 
 
 def _batch_order(*, direct=False):
     """新工作使用冻结元数据，存量工作仍由真实回执和成员关系确定顺序。"""
-    received = "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.batch_created_at')),(SELECT MIN(t.created_at) FROM swe_cron_managed_batch_members m JOIN swe_cron_managed_trigger_receipts t ON t.batch_id=m.batch_id AND t.source_id=m.source_id WHERE m.current_execution_id=r.execution_id AND m.source_id=r.source_id AND t.kind='batch' AND t.status='accepted'),'1000-01-01')"
-    first = "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.batch_queue_order')) AS UNSIGNED),(SELECT MIN(i.queue_order) FROM swe_cron_managed_batch_members m JOIN swe_cron_managed_batch_members b ON b.batch_id=m.batch_id JOIN swe_cron_execution_runs i ON i.execution_id=b.initial_execution_id WHERE m.current_execution_id=r.execution_id AND m.source_id=r.source_id),r.queue_order)"
     standalone_order = ""
     if direct:
         standalone = standalone_direct_sql("r")
@@ -40,15 +77,7 @@ def _batch_order(*, direct=False):
             f"CASE WHEN {standalone} THEN r.updated_at END,"
             f"CASE WHEN {standalone} THEN r.queue_order END,"
         )
-    level = (
-        "COALESCE(CAST(JSON_UNQUOTE(JSON_EXTRACT("
-        "r.dispatch_meta_json,'$.batch_follow_level')) AS SIGNED),0)"
-    )
-    return (
-        f" ORDER BY {standalone_order}CASE WHEN r.dispatch_lane='urgent' THEN 0 ELSE 1 END,"
-        f"{level} DESC,"
-        f"{received},{first},r.dispatch_order,r.queue_order"
-    )
+    return f" ORDER BY {standalone_order}{_order_by(_SORT_EXPRESSIONS)}"
 
 
 def _identity_match(left, right):
@@ -65,12 +94,23 @@ def _occupied_for_job():
     )
 
 
-def _base(running, now=None, *, direct=False, with_parent=False):
-    status = (
-        "('running')"
-        if running
-        else "('queued','dispatching','accepted','dispatch_failed')"
-    )
+def _base(
+    running,
+    now=None,
+    *,
+    direct=False,
+    with_parent=False,
+    model_work=None,
+):
+    if running:
+        status = "r.status IN ('running')"
+    elif model_work is ModelWork.REDELIVERY:
+        status = f"r.status IN {REDELIVERY_STATUSES}"
+    elif model_work is not None:
+        # 生成列与 queued/dispatch_failed 严格等价，作为索引等值前缀保证排序有序。
+        status = "r.dispatch_waiting=1"
+    else:
+        status = f"r.status IN {WAITING_STATUSES + REDELIVERY_STATUSES}"
     parent_join = (
         " LEFT JOIN swe_cron_managed_trigger_receipts parent ON parent.receipt_id=("
         f"SELECT c.receipt_id FROM {BATCH_LINK} WHERE {EXECUTION_LINK} AND c.origin='cron' "
@@ -81,7 +121,7 @@ def _base(running, now=None, *, direct=False, with_parent=False):
     sql = (
         f" FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {_identity_match('r', 'd')} "
         f"JOIN swe_cron_job_states s ON {_identity_match('r', 's')}{parent_join} "
-        f"WHERE d.management_owner='scheduler' AND r.status IN {status} "
+        f"WHERE d.management_owner='scheduler' AND {status} "
         "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1' "
         "AND (r.dispatch_lease_until IS NULL OR r.dispatch_lease_until<=%s)"
     )
@@ -114,6 +154,12 @@ def _base(running, now=None, *, direct=False, with_parent=False):
             "< CAST(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.runtime.max_concurrency')) AS UNSIGNED))"
         )
         params.extend((today, today))
+        if model_work is ModelWork.REFILL:
+            sql += f" AND {_COMPLETE_SORT} AND NOT {INVALIDATED}"
+            params.extend((today, today))
+        elif model_work is ModelWork.INVALIDATED:
+            sql += f" AND {INVALIDATED}"
+            params.extend((today, today))
     return sql, params
 
 
@@ -128,14 +174,17 @@ def priority_candidates(scope, now, *, with_parent=False):
         f"AND NOT {INVALIDATED} AND "
         + " AND ".join(f"r.{name}=%s" for name in SCOPE_FIELDS)
     )
-    fields = ",".join(f"r.{name}" for name in IDENTITY_FIELDS)
+    # 与 legacy_available_capacity 的取值顺序保持一致：父任务列必须排在
+    # occupied_count/max_concurrency 之后，否则默认游标的 tuple 行会错位。
+    fields = (
+        ",".join(f"r.{name}" for name in IDENTITY_FIELDS)
+        + f", {_occupied_for_job()} AS occupied_count, "
+        "CAST(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.runtime.max_concurrency')) AS UNSIGNED) AS max_concurrency"
+    )
     if with_parent:
         fields += "," + PARENT_PROJECTION
     return (
-        f"SELECT {fields}, {_occupied_for_job()} AS occupied_count, "
-        "CAST(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.runtime.max_concurrency')) AS UNSIGNED) AS max_concurrency"
-        + sql
-        + _batch_order(),
+        f"SELECT {fields}" + sql + _batch_order(),
         (*params, today, today, *scope),
     )
 
@@ -157,13 +206,16 @@ class ManagedWorkQuery:
         return rows
 
     async def _scope_page(self, after):
-        sql, params = _base(False)
-        fields = ",".join(f"r.{name}" for name in SCOPE_FIELDS)
+        """只按生成列等值前缀找池，避免把整段排队行逐条做候选资格判断。"""
+        where = "WHERE r.dispatch_waiting=1 AND r.dispatch_sort_complete=1"
+        params = []
         if after is not None:
-            sql += f" AND ({fields})>(%s,%s,%s)"
+            where += f" AND ({_SCOPE_PROJECTION})>(%s,%s,%s)"
             params.extend(after)
         return await self.db.fetch_all(
-            f"SELECT DISTINCT {fields}{sql} ORDER BY {fields} LIMIT %s",
+            f"SELECT {_POOL_INDEX_HINT}DISTINCT {_SCOPE_PROJECTION} "
+            f"FROM {RUN_TABLE} r {where} "
+            f"ORDER BY {_SCOPE_PROJECTION} LIMIT %s",
             (*params, self.limit),
         )
 
@@ -177,7 +229,7 @@ class ManagedWorkQuery:
         attempted=(),
         limit=None,
         with_parent=False,
-        pool_full=False,
+        model_work=ModelWork.REFILL,
     ):
         now = utc_now()
         sql, params = _base(
@@ -185,6 +237,7 @@ class ManagedWorkQuery:
             now,
             direct=direct,
             with_parent=with_parent,
+            model_work=None if running or direct else model_work,
         )
         fields = "r.execution_id"
         today = (
@@ -204,10 +257,7 @@ class ManagedWorkQuery:
                 f"r.{name}=%s" for name in SCOPE_FIELDS
             )
             params.extend(scope[name] for name in SCOPE_FIELDS)
-        if pool_full:
-            sql += f" AND (r.status NOT IN ('queued','dispatch_failed') OR {INVALIDATED})"
-            params.extend((today, today))
-        elif full_parents:
+        if full_parents:
             keys = ",".join("(%s,%s,%s,%s)" for _ in full_parents)
             identity = ",".join(
                 f"{field} COLLATE utf8mb4_bin"
@@ -229,14 +279,19 @@ class ManagedWorkQuery:
             marks = ",".join("%s" for _ in attempted)
             sql += f" AND r.execution_id NOT IN ({marks})"
             params.extend(attempted)
-        return await self.db.fetch_all(
-            f"SELECT {fields}"
-            + sql
-            + (
-                " ORDER BY r.updated_at,r.queue_order"
-                if running
-                else _batch_order(direct=direct)
+        hint = ""
+        if running or (not direct and model_work is not ModelWork.REFILL):
+            order = " ORDER BY r.updated_at,r.queue_order"
+        elif direct:
+            order = _batch_order(direct=True)
+        else:
+            order = " ORDER BY " + _order_by(
+                tuple(f"r.{name}" for name in _SORT_COLUMNS),
             )
-            + " LIMIT %s",
+            if scope is not None:
+                # 固定模型池时从顺序索引取前一页，避免从任务状态表驱动后全量排序。
+                hint = _REFILL_INDEX_HINT
+        return await self.db.fetch_all(
+            f"SELECT {hint}{fields}{sql}{order} LIMIT %s",
             (*params, self.limit if limit is None else limit),
         )

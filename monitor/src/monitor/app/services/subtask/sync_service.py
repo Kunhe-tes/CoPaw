@@ -49,8 +49,8 @@ BATCH_SIZE = 100
 # 有效状态值
 VALID_SUBTASK_STATUSES = ("SUC", "FAIL", "PART_SUC")
 
-# 兜底超时小时数
-FALLBACK_TIMEOUT_HOURS = 2
+# 兜底超时分钟数
+FALLBACK_TIMEOUT_MINUTES = 30
 
 
 class SyncService:
@@ -195,6 +195,8 @@ class SyncService:
             return "FAIL", "No body"
 
         status = body.get("status", "")
+        if status == "RUNNING":
+            return None, None
         if status not in VALID_SUBTASK_STATUSES:
             return None, f"Invalid status={status}"
 
@@ -257,7 +259,17 @@ class SyncService:
             data = api_response.json()
             body = data.get("body")
             if subtask is not None and isinstance(body, dict):
-                factory_trace_id = body.get("traceId")
+                action_results = body.get("actionResults")
+                first_action = (
+                    action_results[0]
+                    if isinstance(action_results, list) and action_results
+                    else None
+                )
+                factory_trace_id = (
+                    first_action.get("traceId")
+                    if isinstance(first_action, dict)
+                    else None
+                )
                 if (
                     isinstance(factory_trace_id, str)
                     and factory_trace_id.strip()
@@ -287,7 +299,7 @@ class SyncService:
         subtask: SubtaskModel,
         now: datetime,
     ) -> bool:
-        """Check if pending subtask exceeds fallback timeout hours.
+        """Check if pending subtask exceeds fallback timeout minutes.
 
         Args:
             subtask: Subtask to check
@@ -298,8 +310,8 @@ class SyncService:
         """
         if not subtask.created_at:
             return False
-        hours_pending = (now - subtask.created_at).total_seconds() / 3600
-        return hours_pending > FALLBACK_TIMEOUT_HOURS
+        minutes_pending = (now - subtask.created_at).total_seconds() / 60
+        return minutes_pending > FALLBACK_TIMEOUT_MINUTES
 
     async def _process_pending_subtask(
         self,
@@ -322,6 +334,24 @@ class SyncService:
             old_status=subtask.status,
         )
 
+        async def settle_report_pool_status(status: str) -> None:
+            if subtask.task_type != "plan":
+                return
+            try:
+                await self.query_service.settle_report_pool_task(
+                    trace_id=subtask.trace_id,
+                    task_id=subtask.task_id,
+                    subtask_status=status,
+                )
+            except Exception as exc:
+                if exc.args and exc.args[0] == 1146:
+                    return
+                logger.exception(
+                    "Failed to reconcile report-pool task trace_id=%s task_id=%s",
+                    subtask.trace_id,
+                    subtask.task_id,
+                )
+
         # 固定 task_id="default" 的子任务直接标记成功
         if subtask.task_id == "default":
             if subtask.has_main_task == 0:
@@ -335,6 +365,7 @@ class SyncService:
                     "SUC",
                     "",
                 )
+            await settle_report_pool_status("SUC")
             detail.new_status = "SUC"
             logger.info(
                 "Auto-marked default subtask as SUC: trace_id=%s",
@@ -342,18 +373,18 @@ class SyncService:
             )
             return detail
 
-        # 兜底检查：超过2小时的pending子任务标记TIMEOUT
+        # 兜底检查：超过30分钟的pending子任务标记TIMEOUT
         if self._check_pending_timeout(subtask, now):
             created_at = subtask.created_at
             assert created_at is not None
-            hours_pending = int(
-                (now - created_at).total_seconds() / 3600,
+            minutes_pending = int(
+                (now - created_at).total_seconds() / 60,
             )
             logger.warning(
-                "Subtask pending over %dh, marking TIMEOUT: task_id=%s hours=%d",
-                FALLBACK_TIMEOUT_HOURS,
+                "Subtask pending over %dmin, marking TIMEOUT: task_id=%s minutes=%d",
+                FALLBACK_TIMEOUT_MINUTES,
                 subtask.task_id,
-                hours_pending,
+                minutes_pending,
             )
             await self.query_service.update_subtask_status(
                 subtask.task_id,
@@ -361,9 +392,10 @@ class SyncService:
                 "TIMEOUT",
                 "",
             )
+            await settle_report_pool_status("TIMEOUT")
             detail.new_status = "TIMEOUT"
             detail.error = (
-                f"Pending over {FALLBACK_TIMEOUT_HOURS}h, fallback TIMEOUT"
+                f"Pending over {FALLBACK_TIMEOUT_MINUTES}min, fallback TIMEOUT"
             )
             return detail
 
@@ -391,14 +423,15 @@ class SyncService:
                     error_reason=subtask.error_reason,
                     factory_trace_id=subtask.factory_trace_id,
                 )
+            await settle_report_pool_status(status)
             detail.new_status = status
             logger.info(
                 "Synced subtask status: task_id=%s status=%s",
                 subtask.task_id[:20],
                 status,
             )
-        else:
-            detail.error = error or "Unknown error"
+        elif error:
+            detail.error = error
             logger.warning(
                 "Failed to query task %s: %s",
                 subtask.task_id[:20],
@@ -413,7 +446,7 @@ class SyncService:
         """Sync subtask statuses from external API.
 
         只查询无状态的子任务，查询API并更新。
-        过2小时的pending子任务标记TIMEOUT（兜底）。
+        超过30分钟的pending子任务标记TIMEOUT（兜底）。
         FAIL/PART_SUC/TIMEOUT/SUC 视为终态，不再查询。
         """
         now = datetime.now()
@@ -444,7 +477,7 @@ class SyncService:
             response.details.append(detail)
             if detail.new_status:
                 response.total_updated += 1
-            else:
+            elif detail.error:
                 response.total_failed += 1
 
         return response
@@ -469,12 +502,24 @@ class SyncService:
             indexed_users,
         ) = await self.query_service.batch_update_execution_async_status()
         self._schedule_result_index_user_push(indexed_users)
+        report_settled_count = report_indexed_count = 0
+        try:
+            report_settled_count = (
+                await self.query_service.reconcile_report_pool_tasks()
+            )
+            report_indexed_count = (
+                await self.query_service.compensate_report_pool_indexes()
+            )
+        except Exception as exc:
+            if not exc.args or exc.args[0] != 1146:
+                logger.exception("报告池同步失败，将在下次同步重试")
 
         total_updated = success_count + error_count
         logger.info(
-            "Execution async_status sync completed: updated=%d indexed=%d",
+            "Execution async_status sync completed: updated=%d indexed=%d report_settled=%d",
             total_updated,
-            indexed_count,
+            indexed_count + report_indexed_count,
+            report_settled_count,
         )
 
         return ExecutionAsyncStatusResponse(

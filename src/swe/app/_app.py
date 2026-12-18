@@ -812,9 +812,17 @@ async def _shutdown_lifespan_resources(
     app: FastAPI,
     db_connection: Any | None,
 ) -> None:
-    from .crons.auth_mirror import set_cron_auth_repository
+    from .crons.auth_storage import set_cron_auth_repository
 
     try:
+        auth_refresh_tasks = tuple(
+            getattr(app.state, "cron_auth_refresh_tasks", ()),
+        )
+        for auth_refresh_task in auth_refresh_tasks:
+            if not auth_refresh_task.done():
+                auth_refresh_task.cancel()
+        if auth_refresh_tasks:
+            await asyncio.gather(*auth_refresh_tasks, return_exceptions=True)
         auth_migration_tasks = getattr(
             app.state,
             "cron_auth_migration_tasks",
@@ -1022,7 +1030,7 @@ def _detach_lifespan_skill_scan_history() -> None:
 
 
 async def _close_lifespan_observability(app: FastAPI) -> None:
-    from .crons.auth_mirror import set_cron_auth_repository
+    from .crons.auth_storage import set_cron_auth_repository
 
     set_cron_auth_repository(None)
     agent_observability_connection = getattr(
@@ -1150,9 +1158,9 @@ async def lifespan(
     # --- Initialize database connection (required for tracing and instance modules) ---
     db_connection = await _initialize_database_connection()
     app.state.db_connection = db_connection
-    from .crons.auth_mirror import configure_cron_auth_mirror
+    from .crons.auth_storage import configure_cron_auth_repository
 
-    configure_cron_auth_mirror(db_connection)
+    configure_cron_auth_repository(db_connection)
 
     from ..content.store import start_content_store, stop_content_store
 

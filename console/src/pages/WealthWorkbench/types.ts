@@ -33,7 +33,7 @@ export interface Scene {
   name: string;
   /** 产品大类中文名：保险 / 贷款 / 存款 / 理财 / 基金 / 代发 */
   category: string;
-  /** 产品大类英文 code：insurance / loan / deposit / finance / fund / payroll */
+  /** 产品大类英文 code，已知分类见 SCENE_CATEGORIES */
   categoryCode: string;
   icon: string;
   desc: string;
@@ -60,6 +60,8 @@ export interface PlanItem {
   direction: string;
   /** 选填的推送客户数；缺省不限制。 */
   custNum?: number;
+  /** 是否在工作台展示；缺省按展示处理。 */
+  showInWorkbench?: boolean;
   /** 任务周期（有效期）：本月 / 本季 / 今日 / T+1日 / 自定义 */
   cycle: string;
   start?: string;

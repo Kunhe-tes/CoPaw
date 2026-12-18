@@ -135,6 +135,33 @@ class CronAuthRepository:
             params,
         )
 
+    async def update_issued_token(
+        self,
+        scope_id: bytes,
+        row: Mapping[str, Any],
+        state: CronAuthState,
+    ) -> bool:
+        """Persist a batch refresh only if the scanned row is still current."""
+        expires_at = ensure_utc(state.auth_token_expires_at)
+        affected = await self._query(
+            "execute",
+            f"UPDATE `{TABLE_NAME}` SET `auth_token` = %s, "
+            "`auth_token_expires_at` = %s, `cookie_header` = %s, "
+            "`last_error` = NULL, `updated_at` = %s "
+            "WHERE `storage_scope_id` = %s AND `created_at` = %s "
+            "AND `updated_at` = %s",
+            (
+                state.auth_token,
+                expires_at.replace(tzinfo=None) if expires_at else None,
+                state.cookie_header,
+                datetime.now(timezone.utc).replace(tzinfo=None),
+                scope_id,
+                row["created_at"],
+                row["updated_at"],
+            ),
+        )
+        return affected == 1
+
     async def delete(self, storage_scope_id: str) -> None:
         await self._query(
             "execute",
@@ -142,14 +169,69 @@ class CronAuthRepository:
             (storage_scope_id.encode("utf-8"),),
         )
 
-    async def get(self, storage_scope_id: str) -> dict[str, Any] | None:
+    async def get(
+        self,
+        storage_scope_id: str | bytes,
+    ) -> dict[str, Any] | None:
+        key = (
+            storage_scope_id.encode("utf-8")
+            if isinstance(storage_scope_id, str)
+            else storage_scope_id
+        )
         row = await self._query(
             "fetch_one",
             f"SELECT {SELECT_COLUMNS} FROM `{TABLE_NAME}` "
             "WHERE `storage_scope_id` = %s",
-            (storage_scope_id.encode("utf-8"),),
+            (key,),
         )
         return _public_row(row) if row is not None else None
+
+    async def list_scope_ids(
+        self,
+        after_scope_id: bytes | None,
+        limit: int,
+    ) -> list[bytes]:
+        """Scan the binary primary key without reading credential columns."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        where = ""
+        params: tuple = (limit,)
+        if after_scope_id is not None:
+            where = " WHERE `storage_scope_id` > %s"
+            params = (after_scope_id, limit)
+        rows = await self._query(
+            "fetch_all",
+            f"SELECT `storage_scope_id` FROM `{TABLE_NAME}`{where} "
+            "ORDER BY `storage_scope_id` LIMIT %s",
+            params,
+        )
+        return [bytes(row["storage_scope_id"]) for row in rows]
+
+    async def list_refresh_scope_ids(
+        self,
+        after_scope_id: bytes | None,
+        limit: int,
+        expires_before: datetime,
+    ) -> list[bytes]:
+        """Select non-empty tokens expiring before a UTC cutoff."""
+        if limit < 1:
+            raise ValueError("limit must be positive")
+        where = (
+            " WHERE `auth_token` IS NOT NULL AND `auth_token` <> '' "
+            "AND `auth_token_expires_at` IS NOT NULL "
+            "AND `auth_token_expires_at` <= %s"
+        )
+        params: tuple = (expires_before, limit)
+        if after_scope_id is not None:
+            where += " AND `storage_scope_id` > %s"
+            params = (expires_before, after_scope_id, limit)
+        rows = await self._query(
+            "fetch_all",
+            f"SELECT `storage_scope_id` FROM `{TABLE_NAME}`{where} "
+            "ORDER BY `storage_scope_id` LIMIT %s",
+            params,
+        )
+        return [bytes(row["storage_scope_id"]) for row in rows]
 
     async def list_rows(
         self,

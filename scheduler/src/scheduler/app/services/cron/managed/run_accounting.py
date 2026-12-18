@@ -2,8 +2,21 @@
 """共用运行占位定义，不将主执行完成误当作异步链路已结束。"""
 
 import json
+from enum import Enum
 
 DIRECT_DISPATCH_KINDS = ("ordinary", "manual")
+WAITING_STATUSES = ("queued", "dispatch_failed")
+REDELIVERY_STATUSES = ("dispatching", "accepted")
+
+
+class ModelWork(Enum):
+    """模型池补派与已登记执行的恢复工作。"""
+
+    REFILL = "refill"
+    REDELIVERY = "redelivery"
+    INVALIDATED = "invalidation"
+
+
 RUN_NOT_IN_PAUSED_BATCH_SQL = (
     "NOT EXISTS (SELECT 1 FROM swe_cron_managed_trigger_receipts p "
     "JOIN swe_cron_managed_batch_members pm ON pm.batch_id=p.batch_id AND pm.source_id=p.source_id "

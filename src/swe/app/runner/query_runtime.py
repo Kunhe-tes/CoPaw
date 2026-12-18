@@ -32,6 +32,7 @@ from .query_contracts import (
     _RuntimeStartResult,
     QueryRuntimeOwner,
 )
+from .request_model_override import resolve_request_model_override
 
 logger = logging.getLogger(__name__)
 
@@ -442,6 +443,8 @@ async def finalize_query_runtime(
         "hook_overlay": inputs.hook_overlay,
         "auth_token": inputs.auth_token,
         "approved_tool_call": preflight.approved_tool_call,
+        "jev_context": getattr(preflight, "jev_context", None),
+        "jev_resume": getattr(preflight, "jev_resume", None),
         "current_user_text": query or get_last_user_text(msgs) or "",
         "workspace_skill_snapshot": workspace_skill_snapshot,
         "prepared_model_config": getattr(
@@ -522,8 +525,12 @@ async def prepare_query_runtime(
         lease = getattr(owner, "_get_expert_main_execution", lambda _: None)(
             request,
         )
-        model_kwargs = {}
+        model_kwargs = resolve_request_model_override(request, manager)
         if lease is not None:
+            if model_kwargs:
+                raise ValueError(
+                    "model_override conflicts with the expert model",
+                )
             model_kwargs["model_slot_override"] = lease.prepared.model_slot
         inputs.prepared_model_config = await prepare_model_config_async(
             agent_id=inputs.agent_config.id,

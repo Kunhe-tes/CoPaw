@@ -17,6 +17,7 @@ export interface HtmlPreviewClickOptions {
   getTemplateName?: (templateId: number) => string | undefined;
   triggerHtmlGeneration?: (
     payload: HtmlPreviewGenerateHtmlParams,
+    hideLoading: () => void
   ) => Promise<{ needsGeneration: boolean } | null>;
 }
 

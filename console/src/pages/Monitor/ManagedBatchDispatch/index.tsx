@@ -25,12 +25,17 @@ import {
   type ManagedBatch,
   type ManagedRetryResult,
 } from "../../../api/modules/managedBatchBoard";
+import {
+  batchRunMessage,
+  schedulerCronApi,
+} from "../../../api/modules/schedulerCron";
 import { useIframeStore } from "../../../stores/iframeStore";
 import { DEFAULT_SOURCE_ID } from "../../../constants/identity";
 import { getUserId } from "../../../utils/identity";
 import { loadWorkerHistory } from "../CronBatchDispatch/workerHistory";
 import styles from "../CronBatchDispatch/index.module.less";
 import actionStyles from "./batchActions.module.less";
+import workerStyles from "./workers.module.less";
 import { batchPriority, batchStatusTag, timeText } from "./format";
 import { followLevelOptions } from "@/constants/batchFollow";
 import BatchWorkerRatioEditor from "@/components/BatchWorkerRatioEditor";
@@ -38,6 +43,8 @@ import { useBoardResource } from "./useBoardResource";
 import BatchDetail from "./BatchDetail";
 import SharedWorkers from "./SharedWorkers";
 import WorkerOccupants from "./WorkerOccupants";
+import ReportPoolWorkers from "./ReportPoolWorkers";
+import WorkerPolicyPanel from "./WorkerPolicyPanel";
 import FailureSummary from "./FailureSummary";
 
 const followFilterOptions = [
@@ -55,11 +62,19 @@ function editableWorkerRatio(item: ManagedBatch) {
   return item.batch_worker_ratio_editable ? item.batch_worker_ratio : undefined;
 }
 
+function canReschedule(item: ManagedBatch) {
+  return (
+    item.origin !== "temp_queue" &&
+    Boolean(item.job_id && item.tenant_id && item.agent_id)
+  );
+}
+
 function canOpenBatchMenu(item: ManagedBatch, temporary: boolean) {
   return (
     !temporary &&
     (typeof item.batch_follow_level === "number" ||
-      typeof editableWorkerRatio(item) === "number")
+      typeof editableWorkerRatio(item) === "number" ||
+      canReschedule(item))
   );
 }
 
@@ -90,6 +105,9 @@ function batchMenuItems(item: ManagedBatch): MenuProps["items"] {
       extra: <span className={actionStyles.ratio}>{ratio}%</span>,
     });
   }
+  if (canReschedule(item)) {
+    items.push({ key: "reschedule", label: "重新调度" });
+  }
   return items;
 }
 
@@ -116,6 +134,9 @@ function buildRange(key: string): [Dayjs, Dayjs] {
 }
 function Board({ source, actor }: { source: string; actor: string }) {
   const [tab, setTab] = useState<"cron" | "temp_queue">("cron");
+  const [workerView, setWorkerView] = useState<"model" | "report">(
+    source === "RMASSIST" ? "report" : "model",
+  );
   const temporary = tab === "temp_queue";
   const [controlSaving, setControlSaving] = useState(false);
   const [ratioEditor, setRatioEditor] = useState<{
@@ -123,6 +144,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
     ratio: number;
   } | null>(null);
   const [ratioSaving, setRatioSaving] = useState(false);
+  const [rescheduleTarget, setRescheduleTarget] = useState<ManagedBatch | null>(
+    null,
+  );
+  const [rescheduling, setRescheduling] = useState(false);
   const [menuBatch, setMenuBatch] = useState<string | null>(null);
   const [shortcut, setShortcut] = useState("today");
   const [range, setRange] = useState<[Dayjs, Dayjs]>(() => buildRange("today"));
@@ -138,6 +163,30 @@ function Board({ source, actor }: { source: string; actor: string }) {
     null,
   );
   const reload = useCallback(() => setRefresh((value) => value + 1), []);
+  const reschedule = async () => {
+    if (!rescheduleTarget || rescheduling) return;
+    setRescheduling(true);
+    try {
+      const result = await schedulerCronApi.runBatch(
+        {
+          actor_id: actor,
+          source_id: source,
+          tenant_id: rescheduleTarget.tenant_id,
+          agent_id: rescheduleTarget.agent_id,
+        },
+        rescheduleTarget.job_id,
+      );
+      message.success(
+        `整批运行已受理，已登记 ${result.enqueued_intents} 条执行`,
+      );
+      reload();
+    } catch (error) {
+      message.error(batchRunMessage(error));
+    } finally {
+      setRescheduleTarget(null);
+      setRescheduling(false);
+    }
+  };
   // 右键菜单设置关注等级：成功后刷新列表，失败保留原状态。
   const setFollowLevel = useCallback(
     async (batchId: string, level: number) => {
@@ -233,6 +282,30 @@ function Board({ source, actor }: { source: string; actor: string }) {
     [source, start, end, refresh],
   );
   const workers = useBoardResource(loadWorkers);
+  const loadReportPolicy = useCallback(
+    async (signal: AbortSignal) => {
+      void refresh;
+      const pool = { provider_id: "report_pool", model_id: "default" };
+      try {
+        const settings = await managedBatchBoard.workerPolicy(
+          source,
+          pool,
+          signal,
+        );
+        return { ...pool, enabled: settings.enabled };
+      } catch (error) {
+        if (
+          error instanceof Error &&
+          error.message === "worker_policy_not_found"
+        ) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    [source, refresh],
+  );
+  const reportPolicy = useBoardResource(loadReportPolicy);
   const items = batches.value?.items || [];
   const batch = items.find((item) => item.batch_id === selected) || items[0];
   const stats = batches.value?.stats;
@@ -258,9 +331,24 @@ function Board({ source, actor }: { source: string; actor: string }) {
   return (
     <div className={styles.page}>
       <header className={styles.header}>
-        <div>
-          <h1>批调度看板（新）</h1>
-        </div>
+        <Space align="center" size={16} wrap>
+          <h1>批调度看板</h1>
+          <Segmented
+            aria-label="批次来源"
+            value={tab}
+            options={[
+              { value: "cron", label: "正常批次" },
+              { value: "temp_queue", label: "临时任务" },
+            ]}
+            onChange={(value) => {
+              setTab(value === "temp_queue" ? value : "cron");
+              setSelected("");
+              setMenuBatch(null);
+              setStatus("");
+              setPage(1);
+            }}
+          />
+        </Space>
         <Space>
           <Tag color="blue" className={styles.sourceTag}>
             当前渠道 {source}
@@ -270,46 +358,29 @@ function Board({ source, actor }: { source: string; actor: string }) {
           </Button>
         </Space>
       </header>
-      <Space wrap>
-        <Segmented
-          aria-label="批次来源"
-          value={tab}
-          options={[
-            { value: "cron", label: "正常批次" },
-            { value: "temp_queue", label: "临时任务" },
-          ]}
-          onChange={(value) => {
-            setTab(value === "temp_queue" ? value : "cron");
-            setSelected("");
-            setMenuBatch(null);
-            setStatus("");
-            setPage(1);
-          }}
-        />
-        {temporary && (
-          <>
-            {tempControl.error && (
-              <Alert type="error" message={tempControl.error} />
-            )}
-            <Button
-              disabled={!tempControl.value || controlSaving}
-              onClick={() => void changeTempQueue("pause")}
-            >
-              {tempControl.value?.paused ? "恢复临时队列" : "暂停临时队列"}
+      {temporary && (
+        <Space wrap>
+          {tempControl.error && (
+            <Alert type="error" message={tempControl.error} />
+          )}
+          <Button
+            disabled={!tempControl.value || controlSaving}
+            onClick={() => void changeTempQueue("pause")}
+          >
+            {tempControl.value?.paused ? "恢复临时队列" : "暂停临时队列"}
+          </Button>
+          <Popconfirm
+            title="清空之前受理的未开始临时任务？"
+            okText="确认清空"
+            cancelText="返回"
+            onConfirm={() => changeTempQueue("clear")}
+          >
+            <Button danger disabled={!tempControl.value || controlSaving}>
+              清空未开始任务
             </Button>
-            <Popconfirm
-              title="清空之前受理的未开始临时任务？"
-              okText="确认清空"
-              cancelText="返回"
-              onConfirm={() => changeTempQueue("clear")}
-            >
-              <Button danger disabled={!tempControl.value || controlSaving}>
-                清空未开始任务
-              </Button>
-            </Popconfirm>
-          </>
-        )}
-      </Space>
+          </Popconfirm>
+        </Space>
+      )}
       <section className={styles.toolbar}>
         <Segmented
           value={shortcut}
@@ -396,7 +467,10 @@ function Board({ source, actor }: { source: string; actor: string }) {
           }}
         />
       </section>
-      <section className={styles.summaryStrip} aria-label="新版批调度概览">
+      <section
+        className={`${styles.summaryStrip} ${workerStyles.subtaskSummary}`}
+        aria-label="新版批调度概览"
+      >
         {metrics.map(([title, value]) => (
           <div className={styles.summaryMetric} key={title}>
             <span>{title}</span>
@@ -478,7 +552,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
               {items.map((item) => (
                 <Dropdown
                   key={item.batch_id}
-                  trigger={["contextMenu"]}
+                  trigger={
+                    canOpenBatchMenu(item, temporary) ? ["contextMenu"] : []
+                  }
                   autoFocus
                   destroyOnHidden
                   overlayClassName={actionStyles.menu}
@@ -495,7 +571,6 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         : current,
                     )
                   }
-                  disabled={!canOpenBatchMenu(item, temporary)}
                   menu={{
                     "aria-label": item.job_name || "未命名任务",
                     items: batchMenuItems(item),
@@ -515,7 +590,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                     },
                     onClick: ({ key }: { key: string }) => {
                       setMenuBatch(null);
-                      if (
+                      if (key === "reschedule") {
+                        setRescheduleTarget(item);
+                      } else if (
                         key === "worker-ratio" &&
                         typeof item.batch_worker_ratio === "number"
                       ) {
@@ -595,12 +672,18 @@ function Board({ source, actor }: { source: string; actor: string }) {
                       </em>
                     </span>
                     <span className={styles.batchProgress}>
-                      {batchStatusTag(item)}
+                      {batchStatusTag(
+                        item.status === "failed"
+                          ? { ...item, status: "completed" }
+                          : item,
+                      )}
                       {item.dependency_status === "waiting" &&
                         item.dependency_next_check_at && (
                           <small
                             className={styles.batchDependencyTime}
-                            title={`下次检查 ${timeText(item.dependency_next_check_at)}`}
+                            title={`下次检查 ${timeText(
+                              item.dependency_next_check_at,
+                            )}`}
                           >
                             下次{" "}
                             {dayjs(item.dependency_next_check_at).format(
@@ -612,7 +695,9 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         item.dependency_ready_at && (
                           <small
                             className={styles.batchDependencyTime}
-                            title={`依赖就绪 ${timeText(item.dependency_ready_at)}`}
+                            title={`依赖就绪 ${timeText(
+                              item.dependency_ready_at,
+                            )}`}
                           >
                             就绪{" "}
                             {dayjs(item.dependency_ready_at).format("HH:mm:ss")}
@@ -625,28 +710,25 @@ function Board({ source, actor }: { source: string; actor: string }) {
                         item.done_count < item.member_count && (
                           <Tag color="warning">批调度入口已暂停</Tag>
                         )}
-                      {(item.skipped_count ?? 0) > 0 && (
-                        <strong>跳过／取消 {item.skipped_count} 个</strong>
-                      )}
-                      {item.status === "failed" ? (
-                        <strong className={styles.batchOutcome}>
-                          <span>成功 {item.success_count ?? "-"} 个</span>
-                          <span>失败 {item.failed_count} 个</span>
-                        </strong>
-                      ) : item.completion_rate === null ? (
-                        <small>无可执行成员</small>
+                      <strong
+                        className={styles.batchCounts}
+                        title="成功数量 / 失败数量 / 总数"
+                      >
+                        <span>{item.success_count ?? "-"}</span>/
+                        <span>{item.failed_count}</span>/{item.member_count}
+                      </strong>
+                      {item.status === "running" &&
+                      item.completion_rate !== null ? (
+                        <Progress
+                          percent={Math.round(item.completion_rate * 100)}
+                          size="small"
+                          showInfo={false}
+                          status={item.failed_count ? "exception" : "normal"}
+                        />
                       ) : (
-                        <>
-                          <strong>
-                            {item.done_count}/{item.member_count}
-                          </strong>
-                          <Progress
-                            percent={Math.round(item.completion_rate * 100)}
-                            size="small"
-                            showInfo={false}
-                            status={item.failed_count ? "exception" : "normal"}
-                          />
-                        </>
+                        (item.skipped_count ?? 0) > 0 && (
+                          <strong>跳过／取消 {item.skipped_count} 个</strong>
+                        )
                       )}
                     </span>
                   </button>
@@ -690,6 +772,25 @@ function Board({ source, actor }: { source: string; actor: string }) {
           )}
         </article>
       </section>
+      {rescheduleTarget && (
+        <Modal
+          open
+          title={`重新调度「${
+            rescheduleTarget.job_name || rescheduleTarget.job_id
+          }」整批？`}
+          okText="重新调度"
+          cancelText="取消"
+          confirmLoading={rescheduling}
+          cancelButtonProps={{ disabled: rescheduling }}
+          closable={!rescheduling}
+          maskClosable={!rescheduling}
+          keyboard={!rescheduling}
+          onOk={() => void reschedule()}
+          onCancel={() => setRescheduleTarget(null)}
+        >
+          符合条件的父任务和分发子任务将按批调度规则入队。
+        </Modal>
+      )}
       {ratioEditor && (
         <Modal
           open
@@ -715,22 +816,58 @@ function Board({ source, actor }: { source: string; actor: string }) {
           />
         </Modal>
       )}
-      <SharedWorkers
-        scope={{ source, start, end, refresh }}
-        value={workers.value}
-        loading={workers.loading}
-        error={workers.error}
-        occupants={
-          <WorkerOccupants
-            source={source}
-            refresh={refresh}
-            onCleared={reload}
-            pools={[
-              ...(workers.value?.policies ?? []),
-              ...(workers.value?.current_capacity ?? []),
-            ]}
-          />
-        }
+      <Segmented
+        aria-label="Worker 池类型"
+        value={workerView}
+        options={[
+          {
+            label: source === "RMASSIST" ? "客户列表池" : "模型池",
+            value: "model",
+          },
+          { label: "个人报告池", value: "report" },
+        ]}
+        onChange={(value) => setWorkerView(value as "model" | "report")}
+      />
+      {workerView === "model" ? (
+        <SharedWorkers
+          scope={{ source, start, end, refresh }}
+          value={workers.value}
+          loading={workers.loading}
+          error={workers.error}
+          occupants={
+            <WorkerOccupants
+              source={source}
+              refresh={refresh}
+              onCleared={reload}
+              pools={[
+                ...(workers.value?.policies ?? []),
+                ...(workers.value?.current_capacity ?? []),
+              ]}
+            />
+          }
+        />
+      ) : (
+        <ReportPoolWorkers
+          source={source}
+          start={start}
+          end={end}
+          refresh={refresh}
+        />
+      )}
+      {reportPolicy.error && (
+        <Alert
+          type="error"
+          message={`个人报告池配置加载失败：${reportPolicy.error}`}
+        />
+      )}
+      <WorkerPolicyPanel
+        source={source}
+        policies={[
+          ...(workers.value?.policies ?? []),
+          ...(reportPolicy.value ? [reportPolicy.value] : []),
+        ]}
+        loading={workers.loading || reportPolicy.loading}
+        onSaved={reload}
       />
     </div>
   );
@@ -747,7 +884,7 @@ export default function ManagedBatchDispatchPage() {
         <Alert
           type="warning"
           showIcon
-          message="仅管理员可访问批调度看板（新）"
+          message="仅管理员可访问批调度看板"
         />
       </div>
     );

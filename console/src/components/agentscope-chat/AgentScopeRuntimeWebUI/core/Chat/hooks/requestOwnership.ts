@@ -1,6 +1,6 @@
 export interface ChatRequestOwner {
   requestId: string;
-  kind: "submit" | "reconnect" | "regenerate" | "approval";
+  kind: "submit" | "reconnect" | "approval";
   sessionId: string;
   logicalSessionId: string;
   chatId: string | null;

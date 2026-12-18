@@ -27,12 +27,17 @@ export function workerSampleRows(record: CronDispatchCapacityItem) {
   ];
 }
 
-export async function loadWorkerHistory(
-  loadPage: (cursor?: string) => Promise<CronDispatchWorkersResponse>,
+export async function loadWorkerHistory<
+  T extends Pick<
+    CronDispatchWorkersResponse,
+    "source_id" | "capacity_events" | "capacity_events_next_cursor"
+  >,
+>(
+  loadPage: (cursor?: string) => Promise<T>,
   isCurrent: () => boolean,
   onProgress: (count: number) => void = () => {},
-): Promise<CronDispatchWorkersResponse | null> {
-  let first: CronDispatchWorkersResponse | undefined;
+): Promise<T | null> {
+  let first: T | undefined;
   let cursor: string | undefined;
   const seen = new Set<string>();
   const records = new Map<number, CronDispatchCapacityItem>();

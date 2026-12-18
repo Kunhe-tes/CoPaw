@@ -120,7 +120,11 @@ export function Calendar({
           </button>
         </div>
         <div className={styles.calendarControls}>
-          <div className={styles.calendarLegend}>
+          <div
+            className={styles.calendarLegend}
+            role="group"
+            aria-label="关注来源图例"
+          >
             <span>
               <i></i>分行关注
             </span>
@@ -217,11 +221,10 @@ export function Calendar({
                           <div className={styles.calendarEventTooltip}>
                             <div>规划名称：{p.name}</div>
                             <div>经营场景：{sceneNames}</div>
-                            {dimension === "month" && (
-                              <div>创建人：{planCreator(p)}</div>
-                            )}
+                            <div>创建人：{planCreator(p)}</div>
+                            <div>关注来源：{p.source}</div>
                             <div>执行频率：{planFrequency(p)}</div>
-                            <div>{planPublishLabel(p)} · 点击查看详情</div>
+                            <div>发布状态：{planPublishLabel(p)}</div>
                           </div>
                         }
                       >
@@ -257,21 +260,34 @@ export function Calendar({
                             )}
                           </span>
                           {dimension === "week" && (
-                            <span className={styles.calendarEventScenes}>
-                              经营场景：{sceneNames}
-                            </span>
-                          )}
-                          {dimension === "week" && (
-                            <small>
-                              <span>创建人：{planCreator(p)}</span>
-                              <br />
-                              {p.source} · {stat?.customers ?? "--"} 位目标客户
-                              <br />
-                              已生成 {stat?.tasks ?? "--"} 项任务
-                              <span className={styles.calendarPublishStatus}>
+                            <>
+                              <span className={styles.calendarEventScenes}>
+                                经营场景：{sceneNames}
+                              </span>
+                              <span className={styles.calendarPlanDetails}>
+                                <span>目标客户</span>
+                                <span>
+                                  <b>{stat?.customers ?? "--"}</b> 位
+                                </span>
+                                <span>已生成任务</span>
+                                <span>
+                                  <b>{stat?.tasks ?? "--"}</b> 项
+                                </span>
+                                <span>创建人</span>
+                                <span className={styles.calendarCreator}>
+                                  {planCreator(p)}
+                                </span>
+                              </span>
+                              <span
+                                className={cx(
+                                  styles.calendarPublishStatus,
+                                  p.publishStatus === "publish_failed" &&
+                                    styles.calendarPublishFailed,
+                                )}
+                              >
                                 {planPublishLabel(p)}
                               </span>
-                            </small>
+                            </>
                           )}
                         </button>
                       </Tooltip>

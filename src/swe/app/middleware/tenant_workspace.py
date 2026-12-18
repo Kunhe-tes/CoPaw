@@ -478,6 +478,8 @@ class TenantWorkspaceMiddleware(BaseHTTPMiddleware):
                 "/api/auth/register",
                 "/api/auth/refresh",
                 "/api/auth/logout",
+                # Token refresh needs tenant identity, but no workspace setup.
+                "/api/auth/cron-auth/refresh-token",
                 "/api/zhaohu/callback",
                 "/logo.png",
                 "/dark-logo.png",

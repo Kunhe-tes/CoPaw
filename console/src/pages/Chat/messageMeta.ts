@@ -11,6 +11,7 @@ export interface ChatMessageHeaderMeta {
 
 export interface ChatRuntimeRequestCardData extends IAgentScopeRuntimeRequest {
   headerMeta?: ChatMessageHeaderMeta;
+  jevStatus?: string;
 }
 
 export interface ChatRuntimeResponseCardData

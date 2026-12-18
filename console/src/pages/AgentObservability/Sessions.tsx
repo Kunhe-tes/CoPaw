@@ -14,6 +14,7 @@ import { useIframeStore } from "../../stores/iframeStore";
 import { useAgentStore } from "../../stores/agentStore";
 import { DEFAULT_SOURCE_ID } from "../../constants/identity";
 import ObservabilityNav from "./ObservabilityNav";
+import { formatListDuration, formatListTokens } from "./formatListMetrics";
 import styles from "./index.module.less";
 
 type SessionItem = {
@@ -25,6 +26,11 @@ type SessionItem = {
   source_id: string;
   updated_at: string;
   status: string;
+  duration_us: number | null;
+  llm_calls: number | null;
+  tool_calls: number | null;
+  input_tokens: number | null;
+  output_tokens: number | null;
 };
 type SessionList = {
   items: SessionItem[];
@@ -32,6 +38,10 @@ type SessionList = {
   history_total: number | null;
 };
 const date = (v: string | null) => (v ? new Date(v).toLocaleString() : "—");
+const calls = (item: SessionItem) =>
+  item.llm_calls == null && item.tool_calls == null
+    ? "—"
+    : `模型 ${item.llm_calls ?? "—"} / 工具 ${item.tool_calls ?? "—"}`;
 const sessionKey = (item: SessionItem) =>
   JSON.stringify([item.tenant_id, item.agent_id, item.chat_id]);
 
@@ -402,7 +412,8 @@ function SessionListView({
                 rowKey={sessionKey}
                 dataSource={list.items}
                 pagination={false}
-                scroll={{ x: 760 }}
+                tableLayout="fixed"
+                scroll={{ x: 1040 }}
                 onRow={(item) => ({
                   tabIndex: 0,
                   "aria-label": `打开会话 ${item.chat_id}`,
@@ -434,12 +445,14 @@ function SessionListView({
                 columns={[
                   {
                     title: "会话 / Session ID",
+                    width: 300,
                     render: (_, item) => (
                       <div className={styles.sessionIdentity}>
                         <MessagesSquare size={16} aria-hidden="true" />
                         <div>
                           <Link
                             to={timelineUrl(item, embedded, listSearch)}
+                            title={item.title || "未命名会话"}
                             onClick={(event) => event.stopPropagation()}
                           >
                             {item.title || "未命名会话"}
@@ -458,10 +471,22 @@ function SessionListView({
                     ellipsis: true,
                   },
                   {
-                    title: "Agent",
-                    dataIndex: "agent_id",
-                    width: 140,
-                    ellipsis: true,
+                    title: "耗时（秒）",
+                    width: 135,
+                    className: styles.metricColumn,
+                    render: (_, item) => formatListDuration(item.duration_us),
+                  },
+                  {
+                    title: "调用",
+                    width: 160,
+                    render: (_, item) => calls(item),
+                  },
+                  {
+                    title: "Tokens",
+                    width: 160,
+                    className: styles.metricColumn,
+                    render: (_, item) =>
+                      formatListTokens(item.input_tokens, item.output_tokens),
                   },
                   {
                     title: "最近更新",

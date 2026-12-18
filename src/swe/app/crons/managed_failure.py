@@ -43,7 +43,14 @@ def public_error_message(error_code, metadata):
 
 
 RULES = (
-    ("auth_expired", ("cron auth user_info is expired",)),
+    (
+        "auth_expired",
+        (
+            "cron auth user_info is expired",
+            "workflow sapid does not match target user",
+            "获取token失败: 系统限流",
+        ),
+    ),
     ("subtask_timeout", ("获取子任务状态超时",)),
     ("subtask_failed", ("子任务执行失败",)),
     (

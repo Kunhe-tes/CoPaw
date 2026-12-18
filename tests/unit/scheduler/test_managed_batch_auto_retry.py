@@ -113,6 +113,60 @@ async def test_auto_retry_waits_five_minutes_and_replaces_history_on_completion(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("detail", "category", "expected_counts"),
+    [
+        ("获取token失败: 系统限流", "auth_expired", (1, 0)),
+        ("Output token rate limit exceeded", "model_rate_limit", (0, 1)),
+    ],
+)
+async def test_token_fetch_rate_limit_retries_without_worker_penalty(
+    callback_setup,
+    detail,
+    category,
+    expected_counts,
+):
+    from scheduler.app.services.cron.managed.feedback import (
+        ManagedCapacityFeedback,
+    )
+    from scheduler.app.services.cron.managed.operations import utc_now
+    from swe.app.crons.managed_failure import error_metadata
+
+    db, _, _, original, _, retry = await failed_setup(callback_setup, detail)
+    metadata = error_metadata(ValueError(detail))
+    assert metadata["failure_type"] == category
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET result_json=%s WHERE execution_id=%s",
+        (
+            json.dumps({**metadata, "error_detail": detail}),
+            original["execution_id"],
+        ),
+    )
+    await db.execute(
+        "UPDATE swe_cron_execution_runs "
+        "SET spec_json=JSON_SET(spec_json,'$.task_type','agent') "
+        "WHERE execution_id=%s",
+        (original["execution_id"],),
+    )
+    feedback = ManagedCapacityFeedback(db)
+    assert await feedback.tick() == 1
+    now = utc_now()
+    counts = await feedback.summarize(
+        since=now - timedelta(minutes=1),
+        now_utc=now,
+        unused_only=True,
+    )
+    assert counts["feedback_samples"]["managed_runs"] == [
+        original["execution_id"],
+    ]
+    assert await retry.tick() == 1
+    assert (
+        counts["success_count"],
+        counts["failure_count"],
+    ) == expected_counts
+
+
+@pytest.mark.asyncio
 async def test_auto_retry_stops_after_three_business_attempts(callback_setup):
     db, _, _, _, _, worker = await failed_setup(callback_setup)
     for _ in range(2):

@@ -557,6 +557,13 @@ class MemoryCompactionHook:
                 tenant_id=getattr(self.memory_manager, "tenant_id", None),
             )
             running_config = agent_config.running
+            runtime_config = getattr(agent, "_agent_config", None)
+            if runtime_config is not None:
+                running_config = running_config.model_copy(
+                    update={
+                        "max_input_length": runtime_config.running.max_input_length,
+                    },
+                )
             token_counter = get_swe_token_counter(agent_config)
             memory = agent.memory
 
@@ -623,64 +630,14 @@ class MemoryCompactionHook:
                 remeasure_projected_tokens,
             ):
                 return None
-            # A candidate or emergency record may have changed online memory
-            # during the re-measurement. Derive the one permitted legacy ReMe
-            # fallback from that current snapshot, never a stale prefix.
-            messages = await memory.get_memory(prepend_summary=False)
-            messages_to_compact = await self._get_messages_to_compact(
-                messages,
+            await self._run_legacy_compaction(
+                agent,
+                memory,
                 running_config,
                 token_counter,
                 left_compact_threshold,
+                projected_tokens,
             )
-            if not messages_to_compact:
-                return None
-
-            self._add_summary_task_if_enabled(
-                agent,
-                running_config,
-                messages_to_compact,
-            )
-            span = Observability().span(
-                "Context",
-                "compact",
-                compaction_strategy="summary",
-            )
-            before_tokens = projected_tokens
-            with span or nullcontext():
-                compact_content = await self._run_context_compaction(
-                    agent,
-                    messages_to_compact,
-                    running_config,
-                )
-                if not compact_content:
-                    if span is not None:
-                        span.end(
-                            status="failed",
-                            technical_status="ERROR",
-                            has_error=True,
-                            metrics={"context_before_tokens": before_tokens},
-                        )
-                    return None
-
-                boundary = await self._persist_compaction_result(
-                    memory,
-                    messages_to_compact,
-                    compact_content,
-                )
-                if span is not None:
-                    span.end(
-                        status="succeeded",
-                        metrics={"context_before_tokens": before_tokens},
-                    )
-            if boundary is not None:
-                await self._print_status_message(
-                    agent,
-                    "",
-                    metadata={
-                        "conversation_compaction_boundary": boundary.to_dict(),
-                    },
-                )
 
         except Exception as e:
             logger.exception(
@@ -690,3 +647,69 @@ class MemoryCompactionHook:
             )
 
         return None
+
+    async def _run_legacy_compaction(
+        self,
+        agent: ReActAgent,
+        memory: Any,
+        running_config: Any,
+        token_counter: Any,
+        left_compact_threshold: int,
+        projected_tokens: int,
+    ) -> None:
+        # The checkpoint stage can change online memory. Recompute the legacy
+        # candidate from that current snapshot rather than using a stale prefix.
+        messages = await memory.get_memory(prepend_summary=False)
+        messages_to_compact = await self._get_messages_to_compact(
+            messages,
+            running_config,
+            token_counter,
+            left_compact_threshold,
+        )
+        if not messages_to_compact:
+            return
+
+        self._add_summary_task_if_enabled(
+            agent,
+            running_config,
+            messages_to_compact,
+        )
+        span = Observability().span(
+            "Context",
+            "compact",
+            compaction_strategy="summary",
+        )
+        with span or nullcontext():
+            compact_content = await self._run_context_compaction(
+                agent,
+                messages_to_compact,
+                running_config,
+            )
+            if not compact_content:
+                if span is not None:
+                    span.end(
+                        status="failed",
+                        technical_status="ERROR",
+                        has_error=True,
+                        metrics={"context_before_tokens": projected_tokens},
+                    )
+                return
+
+            boundary = await self._persist_compaction_result(
+                memory,
+                messages_to_compact,
+                compact_content,
+            )
+            if span is not None:
+                span.end(
+                    status="succeeded",
+                    metrics={"context_before_tokens": projected_tokens},
+                )
+        if boundary is not None:
+            await self._print_status_message(
+                agent,
+                "",
+                metadata={
+                    "conversation_compaction_boundary": boundary.to_dict(),
+                },
+            )

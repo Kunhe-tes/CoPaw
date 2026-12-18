@@ -4,6 +4,7 @@ import styles from "../CronBatchDispatch/index.module.less";
 import { managedBatchBoard, type ManagedMemberAttempt } from "@/api/modules/managedBatchBoard";
 import { labels, timeText } from "./format";
 import { useBoardResource } from "./useBoardResource";
+import MemberSubtasks from "./MemberSubtasks";
 
 type Target = { source: string; batchId: string; memberId: string };
 
@@ -33,7 +34,29 @@ function History({ source, batchId, memberId }: Target) {
         return labels[status] || status;
       } },
       { title: "错误类型", render: (_, row) => row.error_type || "—" },
-      { title: "错误详情", render: (_, row) => row.error_message || "—" },
+      {
+        title: "错误详情",
+        render: (_, row) => {
+          const subtaskFailure =
+            row.settled_error_code === "cron_async_subtasks_failed" ||
+            row.error_message.trimStart().startsWith("子任务执行失败");
+          return subtaskFailure ? (
+            <MemberSubtasks
+              label={`查看第 ${row.business_attempt} 次尝试的子任务列表`}
+              target={{
+                source,
+                batchId,
+                memberId,
+                executionId: row.execution_id,
+              }}
+            >
+              {row.error_message || "子任务执行失败"}
+            </MemberSubtasks>
+          ) : (
+            row.error_message || "—"
+          );
+        },
+      },
     ]}
     pagination={{ defaultPageSize: 10, hideOnSinglePage: true }}
   />;

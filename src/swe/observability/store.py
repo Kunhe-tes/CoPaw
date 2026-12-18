@@ -570,6 +570,75 @@ class ObservabilityStore:
                 error_span_count=summary.get("error_span_count") or 0,
             )
 
+    async def session_summaries(
+        self,
+        *,
+        service_unit_id: str,
+        source_id: str,
+        sessions: list[tuple[str, str, str]],
+    ) -> list[dict[str, Any]]:
+        if not sessions:
+            return []
+
+        def scope_filter(alias: str) -> tuple[str, list[Any]]:
+            clauses = []
+            params: list[Any] = []
+            for tenant_id, agent_id, chat_key in sessions:
+                tenants = sorted(tenant_scope_aliases(tenant_id, source_id))
+                placeholders = ",".join(["%s"] * len(tenants))
+                clauses.append(
+                    f"({alias}.tenant_key IN ({placeholders}) "
+                    f"AND {alias}.agent_key=%s AND {alias}.chat_key=%s)",
+                )
+                params.extend(
+                    [
+                        *(tenant.encode() for tenant in tenants),
+                        agent_id.encode(),
+                        chat_key.encode(),
+                    ],
+                )
+            return "(" + " OR ".join(clauses) + ")", params
+
+        run_scope, run_params = scope_filter("scoped")
+        result_scope, result_params = scope_filter("r")
+        query = (
+            "SELECT /*+ MAX_EXECUTION_TIME(5000) */ r.tenant_key,r.agent_key,"
+            "r.chat_key,SUM(r.duration_us) AS duration_us,"
+            "SUM(COALESCE(summary.llm_calls,0)) AS llm_calls,"
+            "SUM(COALESCE(summary.tool_calls,0)) AS tool_calls,"
+            "SUM(summary.input_tokens) AS input_tokens,"
+            "SUM(summary.output_tokens) AS output_tokens "
+            "FROM swe_agentobs_runs r LEFT JOIN ("
+            "SELECT spans.run_id,"
+            "COUNT(CASE WHEN spans.span_type='LLM' AND spans.operation='chat' "
+            "THEN 1 END) AS llm_calls,"
+            "COUNT(CASE WHEN spans.span_type='Tool' THEN 1 END) AS tool_calls,"
+            "SUM(CASE WHEN spans.span_type='LLM' "
+            "AND spans.operation='request_attempt' AND spans.ended_at IS NOT NULL "
+            "THEN spans.input_tokens END) AS input_tokens,"
+            "SUM(CASE WHEN spans.span_type='LLM' "
+            "AND spans.operation='request_attempt' AND spans.ended_at IS NOT NULL "
+            "THEN spans.output_tokens END) AS output_tokens "
+            "FROM swe_agentobs_spans spans JOIN swe_agentobs_runs scoped "
+            "ON scoped.run_id=spans.run_id "
+            "WHERE scoped.service_unit_key=%s AND scoped.source_key=%s AND "
+            f"{run_scope} GROUP BY spans.run_id"
+            ") summary ON summary.run_id=r.run_id "
+            "WHERE r.service_unit_key=%s AND r.source_key=%s AND "
+            f"{result_scope} "
+            "GROUP BY r.tenant_key,r.agent_key,r.chat_key"
+        )
+        params = (
+            service_unit_id.encode(),
+            source_id.encode(),
+            *run_params,
+            service_unit_id.encode(),
+            source_id.encode(),
+            *result_params,
+        )
+        async with self.connection.acquire() as session:
+            return await session.fetch_all(query, params)
+
     async def list_attempts(self, *, run_id: str) -> list[dict[str, Any]]:
         async with self.connection.acquire() as session:
             return await session.fetch_all(
@@ -780,11 +849,14 @@ class ObservabilityStore:
         self,
         *,
         run_id: str,
-        span_id: str,
+        span_id: str | None = None,
         source_ids: list[str],
+        attempt_id: str | None = None,
         limit: int = 32,
+        after: tuple[Any, str] | None = None,
+        content_types: tuple[str, ...] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return only bounded, metadata-only evidence locators for a Span."""
+        """Return bounded metadata-only evidence locators for a Run or Span."""
         if not source_ids:
             return []
         placeholders = ",".join(["%s"] * len(source_ids))
@@ -812,6 +884,41 @@ class ObservabilityStore:
             "JSON_UNQUOTE(JSON_EXTRACT(linked.metadata_text,"
             "'$.occurrence_id')) COLLATE utf8mb4_bin)"
         )
+        span_filter = ""
+        span_params: list[Any] = []
+        if span_id is not None:
+            span_filter = " AND candidate.span_id=%s"
+            span_params.append(span_id)
+        attempt_filter = ""
+        attempt_params: list[Any] = []
+        if attempt_id is not None:
+            attempt_filter = (
+                " AND EXISTS (SELECT 1 FROM swe_agentobs_spans scoped_span "
+                "WHERE scoped_span.run_id=candidate.run_id "
+                "AND scoped_span.span_id=candidate.span_id "
+                "AND scoped_span.attempt_id=%s)"
+            )
+            attempt_params.append(attempt_id)
+        content_type_filter = ""
+        content_type_params: list[str] = []
+        if content_types:
+            content_type_filter = (
+                " AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,"
+                "'$.content_ref.content_type')) COLLATE utf8mb4_bin,"
+                "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.content_type')) "
+                "COLLATE utf8mb4_bin) IN ("
+                + ",".join(["%s"] * len(content_types))
+                + ")"
+            )
+            content_type_params.extend(content_types)
+        after_filter = ""
+        after_params: list[Any] = []
+        if after is not None:
+            after_filter = (
+                " AND (occurred_at > %s OR "
+                "(occurred_at = %s AND event_id > %s))"
+            )
+            after_params.extend((after[0], after[0], after[1]))
         legacy_linked_match = (
             "EXISTS (SELECT 1 FROM swe_agentobs_events legacy_linked "
             "WHERE legacy_linked.run_id=candidate.run_id "
@@ -848,7 +955,7 @@ class ObservabilityStore:
         )
         query = (
             "WITH ranked_evidence AS ("
-            "SELECT event_id,occurred_at,metadata_text,"
+            "SELECT event_id,occurred_at,metadata_text,candidate.span_id AS span_id,"
             "IF(JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.event_type'))="
             "'evidence.pending' AND "
             "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.reference_id')) "
@@ -869,10 +976,16 @@ class ObservabilityStore:
             "ORDER BY IF(JSON_UNQUOTE(JSON_EXTRACT(metadata_text,'$.event_type'))="
             "'evidence.linked',0,1),occurred_at,event_id) AS locator_rank "
             "FROM swe_agentobs_events candidate WHERE candidate.run_id=%s "
-            "AND candidate.span_id=%s AND candidate.event_name='span.event' "
+            "AND candidate.event_name='span.event' "
             "AND JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.event_type')) "
             "IN ('evidence.pending','evidence.linked') "
-            "AND candidate.source_key IN (" + placeholders + ") AND ("
+            "AND candidate.source_key IN ("
+            + placeholders
+            + ")"
+            + content_type_filter
+            + span_filter
+            + attempt_filter
+            + " AND ("
             "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.event_type'))="
             "'evidence.linked' OR NOT EXISTS (SELECT 1 FROM swe_agentobs_events linked "
             "WHERE linked.run_id=candidate.run_id AND linked.span_id=candidate.span_id "
@@ -904,9 +1017,9 @@ class ObservabilityStore:
             "JSON_UNQUOTE(JSON_EXTRACT(linked.metadata_text,'$.content_type')) COLLATE utf8mb4_bin) <=> "
             "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.content_ref.content_type')) COLLATE utf8mb4_bin,"
             "JSON_UNQUOTE(JSON_EXTRACT(candidate.metadata_text,'$.content_type')) COLLATE utf8mb4_bin))) "
-            ") SELECT event_id,occurred_at,metadata_text,"
+            ") SELECT event_id,occurred_at,metadata_text,span_id,"
             "legacy_pending_ambiguous "
-            "FROM ranked_evidence WHERE locator_rank=1 "
+            "FROM ranked_evidence WHERE locator_rank=1" + after_filter + " "
             "ORDER BY occurred_at,event_id LIMIT %s"
         )
         async with self.connection.acquire() as session:
@@ -915,9 +1028,12 @@ class ObservabilityStore:
                 (
                     *[item.encode() for item in source_ids],
                     run_id,
-                    span_id,
                     *[item.encode() for item in source_ids],
+                    *content_type_params,
+                    *span_params,
+                    *attempt_params,
                     *[item.encode() for item in source_ids],
+                    *after_params,
                     limit,
                 ),
             )
@@ -942,6 +1058,26 @@ class ObservabilityStore:
                 ):
                     refs_by_identity[identity] = safe
         return list(refs_by_identity.values())
+
+    async def list_run_evidence_refs(
+        self,
+        *,
+        run_id: str,
+        source_ids: list[str],
+        attempt_id: str | None = None,
+        limit: int = 128,
+        after: tuple[Any, str] | None = None,
+        content_types: tuple[str, ...] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return the bounded evidence locators for one Run or Attempt."""
+        return await self.list_span_evidence_refs(
+            run_id=run_id,
+            source_ids=source_ids,
+            attempt_id=attempt_id,
+            limit=limit,
+            after=after,
+            content_types=content_types,
+        )
 
     async def list_run_assets(
         self,
@@ -1441,6 +1577,12 @@ def _evidence_ref_for_row(row: dict[str, Any]) -> dict[str, Any] | None:
         if key in reference
         and (isinstance(reference[key], str) or type(reference[key]) is int)
     }
+    if isinstance(row.get("span_id"), str):
+        safe["span_id"] = row["span_id"]
+    if isinstance(row.get("event_id"), str):
+        safe["event_id"] = row["event_id"]
+    if isinstance(row.get("occurred_at"), datetime):
+        safe["occurred_at"] = row["occurred_at"]
     if safe:
         safe["evidence_ref"] = f"event:{row['event_id']}"
     return safe
@@ -1536,6 +1678,7 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
                 f"tool_{direction}_es_doc_id",
             ) or metadata.get(f"tool_{direction}_es_doc_id")
     if span_type in {"Tool", "Guard"}:
+        _add_jev_span_metadata(result, metadata)
         _add_tool_span_metadata(result, metadata, span_type)
         return result
 
@@ -1550,6 +1693,52 @@ def _span_for_api(row: dict[str, Any]) -> dict[str, Any]:
     if projected:
         result["subagent"] = projected
     return result
+
+
+def _split_metadata_tokens(value: Any) -> list[str]:
+    if not isinstance(value, str) or not value:
+        return []
+    return [item for item in value.split(",") if item]
+
+
+def _add_jev_span_metadata(
+    result: dict[str, Any],
+    metadata: dict[str, Any],
+) -> None:
+    stage = metadata.get("jev_stage")
+    action = metadata.get("jev_action")
+    if not isinstance(stage, str) and not isinstance(action, str):
+        return
+    summary: dict[str, Any] = {}
+    if isinstance(stage, str) and stage:
+        summary["stage"] = stage
+    if isinstance(action, str) and action:
+        summary["action"] = action
+    if metadata.get("jev_failed") is True:
+        summary["failed"] = True
+    if metadata.get("jev_skipped") is True:
+        summary["skipped"] = True
+    reason_codes = _split_metadata_tokens(metadata.get("jev_reason_codes"))
+    if reason_codes:
+        summary["reason_codes"] = reason_codes
+    invalid_risks = _split_metadata_tokens(metadata.get("jev_invalid_risks"))
+    if invalid_risks:
+        summary["invalid_risks"] = invalid_risks
+    raw_scores = metadata.get("jev_scores")
+    if isinstance(raw_scores, str) and raw_scores:
+        scores: dict[str, float] = {}
+        for item in raw_scores.split(","):
+            risk, separator, value = item.partition(":")
+            if not separator or not risk:
+                continue
+            try:
+                scores[risk] = float(value)
+            except ValueError:
+                continue
+        if scores:
+            summary["scores"] = scores
+    if summary:
+        result["jev"] = summary
 
 
 def _add_hook_span_metadata(

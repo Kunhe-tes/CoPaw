@@ -572,6 +572,7 @@ function buildUserCard(msg: Message): IAgentScopeRuntimeWebUIMessage {
   const timestamp = resolveMessageTimestamp({
     timestamp: msg.timestamp,
   });
+  const jevStatus = getMessageMetadata(msg)?.jev_status;
   return {
     id: (msg.id as string) || generateId(),
     role: "user",
@@ -589,6 +590,9 @@ function buildUserCard(msg: Message): IAgentScopeRuntimeWebUIMessage {
           headerMeta: {
             timestamp,
           },
+          ...(typeof jevStatus === "string" && jevStatus
+            ? { jevStatus }
+            : {}),
         } as unknown as ChatRuntimeRequestCardData,
       },
     ],

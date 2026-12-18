@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactElement } from "react";
+import { useIframeStore } from "@/stores/iframeStore";
 import Tasks from "./index";
 import { fetchInsuranceTracking } from "./InsuranceTracking/api";
 import type { DialogState } from "../store";
@@ -54,7 +55,11 @@ vi.mock("./InsuranceTracking/api", async (original) => ({
   fetchInsuranceTracking: vi.fn(),
 }));
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  useIframeStore.getState().clearContext();
+  vi.unstubAllGlobals();
+});
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(fetchInsuranceTracking).mockRejectedValue(
@@ -195,6 +200,9 @@ describe("今日任务加载", () => {
       expect(screen.getByText(/目标客户/).querySelector("b")).toHaveTextContent(
         "99",
       );
+      const hint = screen.queryByText("当日电访多少，次日补齐同等数量新客户");
+      if (page === "today") expect(hint).toBeInTheDocument();
+      else expect(hint).not.toBeInTheDocument();
       expect(
         screen.getByText(/今日已触达/).querySelector("b"),
       ).toHaveTextContent("0");
@@ -210,6 +218,7 @@ describe("今日任务加载", () => {
           <Tasks page={page} />
         </MemoryRouter>,
       );
+      expect(screen.queryByText(/当日电访多少/)).not.toBeInTheDocument();
       expect(screen.getByText(/目标客户/).querySelector("b")).toHaveTextContent(
         "--",
       );
@@ -218,6 +227,22 @@ describe("今日任务加载", () => {
       ).toHaveTextContent("--");
     },
   );
+
+  it("今日任务两个视角在目标为零时隐藏补齐提示，保留汇总零值", () => {
+    state.todayCounts = { ...state.todayCounts!, targetCusCount: 0 };
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    for (const name of ["经营视角", "客户视角"]) {
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(screen.queryByText(/当日电访多少/)).not.toBeInTheDocument();
+      expect(screen.getByText(/目标客户/).querySelector("b")).toHaveTextContent(
+        /^0$/,
+      );
+    }
+  });
 
   it("空名单显示所选场景执行时间，切换场景与刷新保留对应技能", () => {
     state.plans = [
@@ -432,6 +457,7 @@ describe("今日任务加载", () => {
           .getByRole("table")
           .querySelectorAll('tbody tr[aria-hidden="true"]'),
       ).toHaveLength(5);
+      expect(screen.queryByText(/当日电访多少/)).not.toBeInTheDocument();
       expect(screen.queryByText("缓存客户0")).not.toBeInTheDocument();
       expect(screen.getByText("共 -- 条记录")).toBeInTheDocument();
       const loaded = cached
@@ -460,6 +486,11 @@ describe("今日任务加载", () => {
       expect(screen.getByText(/目标客户/).querySelector("b")).toHaveTextContent(
         "24",
       );
+      if (page === "today") {
+        expect(
+          screen.getByText("当日电访多少，次日补齐同等数量新客户"),
+        ).toBeInTheDocument();
+      }
       expect(screen.getByText("共 24 条记录")).toBeInTheDocument();
       expect(screen.getByText("返回客户0")).toBeInTheDocument();
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
@@ -543,7 +574,9 @@ it("当天没有保险场景也补充固定保险入口，点击后不按虚构�
   expect(screen.getByText("保险", { selector: "summary" })).toBeInTheDocument();
   state.refreshTodayCustomers.mockClear();
   state.loadTodayCustomers.mockClear();
-  fireEvent.click(screen.getByRole("button", { name: "保险核心跟踪" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /我的关注\s*保险核心跟踪/ }),
+  );
   await screen.findByText("保险跟踪加载失败");
   expect(state.refreshTodayCustomers).not.toHaveBeenCalled();
   expect(state.loadTodayCustomers).not.toHaveBeenCalled();
@@ -609,11 +642,17 @@ it("已有保险分类时复用分组，空态引导跳转保险分类下第一�
     .closest("details")!;
   expect(
     [...group.querySelectorAll("button")].map((button) => button.textContent),
-  ).toEqual(["保险核心跟踪", "我的关注保险初筛识别", "我的关注保险需求沟通"]);
+  ).toEqual([
+    "我的关注保险核心跟踪",
+    "我的关注保险初筛识别",
+    "我的关注保险需求沟通",
+  ]);
   fireEvent.click(screen.getByRole("button", { name: /我的关注保险初筛识别/ }));
   expect(screen.getByText("当前任务：保险初筛识别")).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: /我的关注保险需求沟通/ }));
-  fireEvent.click(screen.getByRole("button", { name: "保险核心跟踪" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /我的关注\s*保险核心跟踪/ }),
+  );
   const viewTasks = await screen.findByRole("button", { name: "查看保险任务" });
   expect(
     screen.queryByRole("button", { name: "客户视角" }),
@@ -627,10 +666,9 @@ it("已有保险分类时复用分组，空态引导跳转保险分类下第一�
   expect(screen.getByRole("button", { name: "客户视角" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "经营视角" })).toBeInTheDocument();
   expect(screen.getByText("当前任务：保险初筛识别")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "保险核心跟踪" })).toHaveAttribute(
-    "aria-pressed",
-    "false",
-  );
+  expect(
+    screen.getByRole("button", { name: /我的关注\s*保险核心跟踪/ }),
+  ).toHaveAttribute("aria-pressed", "false");
   expect(state.loadTodayCustomers).toHaveBeenCalledWith(
     "business",
     "insurance-skill",
@@ -660,7 +698,9 @@ it.each([
       <Tasks page="today" />
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "保险核心跟踪" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /我的关注\s*保险核心跟踪/ }),
+  );
   const button = await screen.findByRole("button", { name: "查看经营方案" });
   fireEvent.click(button);
   const first = state.openDialog.mock.calls[0][0] as DialogState;
@@ -694,13 +734,22 @@ it.each([
 });
 
 it.each([
-  { category: "保险", traced: 0, label: "加入跟踪", disabled: false },
-  { category: "保险", traced: 1, label: "已加入跟踪", disabled: true },
-  { category: "保险", traced: undefined, label: "加入跟踪", disabled: true },
-  { category: "理财", traced: 0, label: null, disabled: false },
-])(
-  "$category 技能 traced=$traced 的加入跟踪入口状态",
-  ({ category, traced, label, disabled }) => {
+  ["名单内可加入", "保险", 0, "000123", ["000123"], "加入跟踪"],
+  ["名单内已加入", "保险", 1, "000123", ["000123"], "已加入跟踪"],
+  ["名单内状态缺失", "保险", undefined, "000123", ["000123"], "加入跟踪"],
+  ["名单内的理财技能", "理财", 0, "000123", ["000123"], null],
+  ["名单外可加入", "保险", 0, "000123", ["123"], null],
+  ["名单外已加入", "保险", 1, "000123", ["123"], null],
+  ["名单为空", "保险", 0, "000123", [], null],
+  ["名单缺失", "保险", 0, "000123", undefined, null],
+  ["名单格式错误", "保险", 0, "000123", "000123", null],
+  ["通配符不开放", "保险", 0, "000123", ["*"], null],
+  ["身份缺失", "保险", 0, null, ["000123"], null],
+] as const)(
+  "%s 的加入跟踪入口状态",
+  (_scenario, category, traced, userId, users, label) => {
+    useIframeStore.getState().setContext({ userId });
+    vi.stubGlobal("__env__", { wealthInsuranceJoinTrackingUsers: users });
     state.plans = [
       {
         id: "plan",
@@ -755,11 +804,11 @@ it.each([
     );
     if (label) {
       const button = screen.getByRole("button", { name: label });
-      if (disabled) expect(button).toBeDisabled();
+      if (traced !== 0) expect(button).toBeDisabled();
       else expect(button).toBeEnabled();
     } else {
       expect(
-        screen.queryByRole("button", { name: "加入跟踪" }),
+        screen.queryByRole("button", { name: /加入跟踪/ }),
       ).not.toBeInTheDocument();
     }
   },
@@ -775,7 +824,9 @@ it("无保险技能时空态不显示查看保险任务按钮", async () => {
       <Tasks page="today" />
     </MemoryRouter>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "保险核心跟踪" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /我的关注\s*保险核心跟踪/ }),
+  );
   await screen.findByText("暂未添加跟踪客户");
   expect(
     screen.queryByRole("button", { name: "查看保险任务" }),

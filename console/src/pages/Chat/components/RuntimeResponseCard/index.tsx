@@ -63,7 +63,6 @@ function resolveResponseExecutionName(
 
 export default function RuntimeResponseCard(props: {
   data: ChatRuntimeResponseCardData;
-  isLast?: boolean;
 }) {
   const hideMenu = useIframeStore((state) => state.hideMenu);
   const source = useIframeStore((state) => state.source);
@@ -88,7 +87,6 @@ export default function RuntimeResponseCard(props: {
           )
         }
         data={props.data}
-        isLast={props.isLast}
       />
     </div>
   );

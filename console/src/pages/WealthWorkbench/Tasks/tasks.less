@@ -6,10 +6,64 @@
   }
   .tasksLayout.business {
     grid-template-columns: 250px minmax(0, 1fr);
+    align-items: start;
   }
   .taskTree {
     padding: 16px 10px;
-    align-self: stretch;
+    align-self: start;
+    // 左栏高度不随右侧客户数增长，任务超出后在栏内滚动。
+    height: calc(100vh - var(--tasks-viewport-offset));
+    overflow-y: auto;
+  }
+  @media (width > 650px) {
+    .taskPanel {
+      min-height: calc(100vh - var(--tasks-viewport-offset));
+    }
+
+    .tasksLayout.business .taskPanel {
+      display: flex;
+      flex-direction: column;
+      height: calc(100vh - var(--tasks-viewport-offset));
+
+      > .insuranceTracking {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+
+      > :not(.customerListScroll, .insuranceTracking),
+      .insuranceTracking > :not(.customerListScroll) {
+        flex-shrink: 0;
+      }
+
+      .customerListScroll {
+        min-height: 0;
+        overflow: auto;
+
+        &:focus-visible {
+          outline: 2px solid var(--blue);
+        }
+
+        // 分组表格共享滚动容器，横向固定列和纵向固定表头使用同一滚动区域。
+        .tableWrap {
+          overflow: visible;
+          border: 0;
+        }
+        .customerTable {
+          border-collapse: separate;
+          border-spacing: 0;
+        }
+        thead {
+          position: sticky;
+          top: 0;
+          z-index: 2;
+        }
+      }
+
+      .customerGroups .customerTable {
+        border: 1px solid var(--line);
+      }
+    }
   }
   .taskTree h2 {
     margin: 0;
@@ -241,16 +295,48 @@
   }
   .contactActions {
     display: flex;
+    flex-wrap: wrap;
     gap: 7px;
   }
+  @media (hover: hover) and (prefers-reduced-motion: no-preference) {
+    .contactActions .btn:enabled:hover {
+      .dialIcon {
+        animation: dialRing 360ms ease-in-out;
+      }
+
+      .insightIcon {
+        animation: insightPulse 360ms ease-in-out;
+      }
+    }
+  }
+  .btn.schemeButton,
   .contactActions .btn {
     min-height: 31px;
     padding: 5px 11px;
     font-size: 12px;
     background: #f1f8ff;
   }
+  .btn.schemeButton.primary,
   .contactActions .btn.primary {
     background: linear-gradient(110deg, #1489ff, #0772ff);
+  }
+  .contactActions .btn.removeCustomerButton {
+    min-width: 0;
+    padding: 4px 12px;
+    color: var(--red);
+    background: #fff5f5;
+    border-color: #edc7c9;
+
+    &:hover:enabled {
+      background: #ffeded;
+    }
+    &:focus-visible {
+      box-shadow: inset 0 0 0 1px var(--blue);
+    }
+    @media (min-width: 1600px) {
+      padding: 6px 12px;
+      font-size: 14px;
+    }
   }
   .contactActions .icon {
     width: 15px;
@@ -331,5 +417,27 @@
     font-size: 13px;
     line-height: 1.6;
     overflow-wrap: anywhere;
+  }
+}
+
+@keyframes dialRing {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-12deg);
+  }
+  50% {
+    transform: rotate(10deg);
+  }
+  75% {
+    transform: rotate(-6deg);
+  }
+}
+
+@keyframes insightPulse {
+  50% {
+    transform: scale(1.18);
   }
 }

@@ -20,6 +20,8 @@ _POLICY_REASON_CODES = frozenset(
         "hook_denied",
         "hook_stop",
         "hook_waiting_approval",
+        "jev_approval",
+        "jev_block",
         "policy_denied",
         "shell_policy_denied",
         "tool_guard_denied",

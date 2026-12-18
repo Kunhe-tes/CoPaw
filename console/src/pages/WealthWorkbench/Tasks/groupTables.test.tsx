@@ -64,6 +64,7 @@ const state = vi.hoisted(() => ({
   loadPendingCustomers: vi.fn().mockResolvedValue(undefined),
   loadDoneCustomers: vi.fn().mockResolvedValue(undefined),
   openDialog: vi.fn(),
+  removeCustomer: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock("../store", () => ({
@@ -262,6 +263,89 @@ describe("经营分类独立表格", () => {
     expect(screen.queryByText("第二场景客户")).not.toBeInTheDocument();
   });
 
+  it("客户经营清单组内按 AUM 数值降序，同额沿用触达顺序，缺失和非法值排最后", () => {
+    const template = state.customers[0];
+    state.customers = [
+      { name: "缺失", value: undefined },
+      { name: "小额", value: "99.9" },
+      { name: "大额已触达", value: "736136.17", touched: 1 },
+      { name: "无效", value: "未提供" },
+      { name: "零值", value: "0" },
+      { name: "大额未触达", value: "736136.17" },
+      { name: "另一组", value: "900000" },
+    ].map(({ name, value, touched }) => ({
+      ...template,
+      id: name,
+      name,
+      touched: touched ?? 0,
+      groupFields: name === "另一组" ? [] : template.groupFields,
+      dynamicFields:
+        value === undefined
+          ? [{ name: "other", label: "AUM", value: "999999" }]
+          : [{ name: "AUM", label: "资产", value }],
+    }));
+    const original = state.customers.map((customer) => customer.name);
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    const names = (table: HTMLElement) =>
+      within(table)
+        .getAllByRole("row")
+        .slice(1)
+        .map((row) => within(row).getAllByRole("cell")[0].textContent);
+    expect(screen.getAllByRole("table").map(names)).toEqual([
+      ["大额未触达", "大额已触达", "小额", "零值", "缺失", "无效"],
+      ["另一组"],
+    ]);
+    expect(state.customers.map((customer) => customer.name)).toEqual(original);
+    fireEvent.click(screen.getByRole("button", { name: "客户视角" }));
+    expect(names(screen.getByRole("table"))).toEqual([
+      "另一组",
+      "大额未触达",
+      "大额已触达",
+      "小额",
+      "零值",
+      "缺失",
+      "无效",
+    ]);
+  });
+
+  it.each(["pending", "done"] as const)(
+    "%s 按 AUM 降序，同额及没有 AUM 时保持接口顺序",
+    (page) => {
+      const customers = state.customers.map((customer, index) => ({
+        ...customer,
+        done: page === "done",
+        touched: index === 1 ? 1 : 0,
+      }));
+      state.pendingCustomers = state.doneCustomers = customers;
+      const table = () => (
+        <MemoryRouter>
+          <Tasks page={page} />
+        </MemoryRouter>
+      );
+      const { rerender } = render(table());
+      const names = () =>
+        screen
+          .getAllByRole("row")
+          .slice(1)
+          .map((row) => within(row).getAllByRole("cell")[0].textContent);
+      expect(names()).toEqual(["客户0", "客户1", "客户2"]);
+      state.pendingCustomers = state.doneCustomers = customers.map(
+        (customer, index) => ({
+          ...customer,
+          dynamicFields: [
+            { name: "AUM", label: "资产", value: index === 0 ? "9" : "100.50" },
+          ],
+        }),
+      );
+      rerender(table());
+      expect(names()).toEqual(["客户1", "客户2", "客户0"]);
+    },
+  );
+
   it("今日任务各分类内待处理优先，同状态保持原顺序，不改变分类和缓存顺序", () => {
     const template = state.customers[0];
     state.customers = [
@@ -400,7 +484,7 @@ describe("经营分类独立表格", () => {
         within(dialog).getByRole("button", { name: /^全部状态/ }),
       ).toHaveTextContent("4");
       expect(
-        within(dialog).getByRole("button", { name: /^--/ }),
+        within(dialog).getByRole("button", { name: /^未知/ }),
       ).toHaveTextContent("2");
       fireEvent.click(within(dialog).getByRole("button", { name: /^已接触/ }));
       expect(screen.getAllByRole("row")).toHaveLength(2);
@@ -418,9 +502,10 @@ describe("经营分类独立表格", () => {
       fireEvent.click(
         within(screen.getByRole("dialog", { name: "筛选接触状态" })).getByRole(
           "button",
-          { name: /^--/ },
+          { name: /^未知/ },
         ),
       );
+      expect(screen.getAllByRole("cell", { name: "未知" })).toHaveLength(2);
       expect(screen.getAllByRole("row")).toHaveLength(3);
       expect(screen.getByText(/^待处理/)).toHaveTextContent("待处理 37 人");
       if (view === "customer") {
@@ -458,6 +543,11 @@ describe("经营分类独立表格", () => {
       </MemoryRouter>,
     );
     fireEvent.click(screen.getByRole("button", { name: "筛选接触状态" }));
+    expect(
+      within(screen.getByRole("dialog")).queryByRole("button", {
+        name: /^未知/,
+      }),
+    ).not.toBeInTheDocument();
     fireEvent.click(
       within(screen.getByRole("dialog", { name: "筛选接触状态" })).getByRole(
         "button",
@@ -625,11 +715,11 @@ describe("经营分类独立表格", () => {
         .map((row) => within(row).getAllByRole("cell")[statusColumn]);
       expect(cells.map((cell) => cell.textContent)).toEqual([
         "未接触",
-        "--",
-        "--",
-        "--",
-        "--",
-        "--",
+        "未知",
+        "未知",
+        "未知",
+        "未知",
+        "未知",
         "已接触",
       ]);
       cells.forEach((cell, index) => {
@@ -802,6 +892,100 @@ describe("经营分类独立表格", () => {
       screen.getByRole("columnheader", { name: "客户姓名" }),
     ).toBeInTheDocument();
     expect(screen.getByText(/暂无客户名单/)).toBeInTheDocument();
+  });
+});
+
+describe("移除客户", () => {
+  it.each(["today", "pending"] as const)(
+    "%s 选择原因后提交英文类型和中文文案",
+    (page) => {
+      state.pendingCustomers = state.customers;
+      render(
+        <MemoryRouter>
+          <Tasks page={page} />
+        </MemoryRouter>,
+      );
+      fireEvent.click(screen.getAllByRole("button", { name: "移除" })[0]);
+      const initial = state.openDialog.mock.calls[0][0];
+      expect(initial.title).toBe(
+        page === "pending" ? "移出待触达名单" : "移出客户清单",
+      );
+      expect(initial.titleHint).toBe(
+        page === "today"
+          ? "客户本次移出后，30天内不再纳入推荐客户清单"
+          : undefined,
+      );
+      expect(initial.buttons[1].disabled).toBe(true);
+
+      const { unmount } = render(initial.body);
+      expect(screen.getByText("客户姓名：客户0")).toBeInTheDocument();
+      const reasons = screen.getAllByRole("radio");
+      expect(reasons).toHaveLength(8);
+      expect(reasons[6]).toHaveAccessibleName("近期联系过");
+      expect(reasons[7]).toHaveAccessibleName("其他");
+      fireEvent.click(screen.getByLabelText("AI经营建议不准"));
+      unmount();
+      const selected = state.openDialog.mock.calls[1][0];
+      expect(selected.buttons[1].disabled).toBe(false);
+      selected.buttons[1].onClick();
+      expect(state.removeCustomer).toHaveBeenCalledWith(
+        {
+          custUid: "c0",
+          custName: "客户0",
+          reasonType: "inaccurate_ai_advice",
+          reasonName: "AI经营建议不准",
+        },
+        page,
+        "business",
+        "skill",
+      );
+    },
+  );
+
+  it("选择其他时要求填写自定义原因，并提交去除首尾空格的内容", () => {
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getAllByRole("button", { name: "移除" })[0]);
+    const initial = state.openDialog.mock.calls[0][0];
+    const { unmount } = render(initial.body);
+    fireEvent.click(screen.getByLabelText("其他"));
+    unmount();
+
+    const other = state.openDialog.mock.calls[1][0];
+    expect(other.buttons[1].disabled).toBe(true);
+    const otherForm = render(other.body);
+    const input = otherForm.getByLabelText("请输入不联系这位客户的原因");
+    expect(input).toHaveAttribute("maxlength", "100");
+    fireEvent.change(input, { target: { value: "  客户要求月底再联系  " } });
+    otherForm.unmount();
+
+    const custom = state.openDialog.mock.calls[2][0];
+    expect(custom.buttons[1].disabled).toBe(false);
+    custom.buttons[1].onClick();
+    expect(state.removeCustomer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        reasonType: "other",
+        reasonName: "客户要求月底再联系",
+      }),
+      "today",
+      "business",
+      "skill",
+    );
+  });
+
+  it("已完成名单不展示移除入口", () => {
+    state.doneCustomers = state.customers;
+    render(
+      <MemoryRouter>
+        <Tasks page="done" />
+      </MemoryRouter>,
+    );
+    expect(
+      screen.queryByRole("button", { name: "移除" }),
+    ).not.toBeInTheDocument();
   });
 });
 

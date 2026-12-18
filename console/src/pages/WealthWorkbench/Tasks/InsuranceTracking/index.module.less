@@ -125,9 +125,23 @@
     width: 100%;
     gap: 12px;
   }
+  .records,
+  .emptyPreview {
+    width: 100%;
+  }
   .records {
     min-height: calc(3em + 3px);
-    width: 100%;
+  }
+  .table .emptyPreview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .emptyRow .records {
+    min-height: 0;
+  }
+  .table .emptyRow .emptyPreview {
+    padding-top: 0;
   }
   .record + .record {
     padding-top: 12px;
@@ -282,14 +296,6 @@
       width: 13px;
       height: 13px;
     }
-    .remove {
-      color: var(--red);
-      border-color: #edc7c9;
-      background: #fff5f5;
-      &:hover:enabled {
-        background: #ffeded;
-      }
-    }
   }
   @media (min-width: 1600px) {
     .table .executionActions button {
@@ -333,6 +339,9 @@
   .table td.contactPlan {
     padding-left: 6px;
     padding-right: 6px;
+  }
+  .table td.scheme button {
+    padding-inline: 5px;
   }
   .table td.scheme {
     padding-left: 4px;

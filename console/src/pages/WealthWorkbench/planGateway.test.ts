@@ -3,7 +3,8 @@ import * as api from "./api";
 import { request } from "../../api/request";
 import { useIframeStore } from "../../stores/iframeStore";
 import { useAgentStore } from "../../stores/agentStore";
-import { planItemScheduledOn, scheduleLabel } from "./utils";
+import { taskCategoryIcon } from "./mock/data";
+import { buildTaskTree, planItemScheduledOn, scheduleLabel } from "./utils";
 import type { Account, Draft } from "./types";
 
 vi.mock("../../api/request", async (importOriginal) => {
@@ -107,6 +108,30 @@ afterEach(() => {
 });
 
 describe("Java 规划网关契约", () => {
+  it.each([
+    ["customer_segment", undefined, "客群", "users"],
+    ["personal_loan", null, "个贷", "bank"],
+    ["asset_allocation", "  ", "资配", "pie"],
+    ["loan", "分行贷款", "贷款", "bank"],
+    ["personal_loan", "保险", "个贷", "bank"],
+    ["asset_allocation", "asset_allocation", "资配", "pie"],
+    ["unknown", "分行特色", "分行特色", "layer"],
+    ["unknown", "", "其他", "layer"],
+    ["finance", "", "理财", "money"],
+    ["payroll", "", "代发", "user"],
+  ] as const)(
+    "今日任务按规划分类 %s 分组并显示图标",
+    async (category, categoryLabel, label, icon) => {
+      const scenes = [{ ...view.scenes[0], category, categoryLabel }];
+      vi.mocked(fetch).mockResolvedValueOnce(
+        ok({ items: [{ ...view, scenes }] }),
+      );
+      const tree = buildTaskTree(await api.fetchPlanList(true), "2026-10-19");
+      expect(tree.map((group) => group.category)).toEqual([label]);
+      expect(taskCategoryIcon(tree[0].category)).toBe(icon);
+    },
+  );
+
   it("工作日发布后按周一至周五回显与展示日历", async () => {
     const cronExpr = "0 8 * * mon-fri";
     vi.mocked(fetch)
@@ -133,6 +158,31 @@ describe("Java 规划网关契约", () => {
     expect(planItemScheduledOn(plan, item, "2026-10-24")).toBe(false);
     expect(planItemScheduledOn(plan, item, "2026-10-25")).toBe(false);
     expect(planItemScheduledOn(plan, item, "2026-10-26")).toBe(true);
+  });
+
+  it("工作台展示开关随规划提交，缺省回显为开启", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(ok({ id: "plan-a" }))
+      .mockResolvedValueOnce(ok({ items: [view] }));
+    const { plans } = await api.publishPlan(
+      account,
+      {
+        ...draft,
+        items: [{ ...draft.items[0], showInWorkbench: false }],
+      },
+      null,
+      [],
+    );
+    const body = JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body));
+    expect(body.scenes[0].unShow).toBe(1);
+    expect(body.scenes[0]).not.toHaveProperty("showInWorkbench");
+    expect(plans[0].items![0].showInWorkbench).toBe(true);
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      ok({ items: [{ ...view, scenes: [{ ...view.scenes[0], unShow: 1 }] }] }),
+    );
+    const hiddenPlans = await api.fetchPlanList(true);
+    expect(hiddenPlans[0].items![0].showInWorkbench).toBe(false);
   });
 
   it.each(["daily", "weekly"] as const)(
@@ -258,6 +308,7 @@ describe("Java 规划网关契约", () => {
             category: "finance",
             itemId: "item-a",
             direction: "方向",
+            unShow: 0,
             cycle: "自定义",
             startDate: "2026-10-19",
             endDate: "2026-10-31",

@@ -47,12 +47,26 @@ const CAPABILITIES: CapabilityDefinition[] = [
       ["feature_switches", "chat_task_progress_enabled"],
       ["feature_switches", "normal_mode_plan_interaction_tools_enabled"],
       ["feature_switches", "expert_as_main_enabled"],
+      ["feature_switches", "jev_user_input_check_enabled"],
+      ["feature_switches", "jev_shell_check_enabled"],
       ["system_prompt_injections"],
     ],
     summary: (config) => {
       const prompts = Array.isArray(config.system_prompt_injections)
         ? config.system_prompt_injections.length
         : 0;
+      const switches = (
+        config.feature_switches as Record<string, unknown> | undefined
+      );
+      const jevChecks = [
+        switches?.jev_user_input_check_enabled,
+        switches?.jev_shell_check_enabled,
+      ].filter((value) => value === true).length;
+      if (jevChecks > 0) {
+        return prompts > 0
+          ? `Jev ${jevChecks} 项检查开启 · ${prompts} 段提示词`
+          : `Jev ${jevChecks} 项检查开启`;
+      }
       return prompts > 0 ? `${prompts} 段提示词` : "任务进度默认开启";
     },
   },

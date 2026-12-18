@@ -26,11 +26,20 @@ export function ContactStatusFilter({
   const id = useId();
   const active = value !== "全部";
 
+  const counts = { 全部: customers.length, 未接触: 0, 已接触: 0, 未知: 0 };
+  if (open) {
+    for (const customer of customers) {
+      counts[contactStatusOf(customer.touched)]++;
+    }
+  }
+
   useEffect(() => {
     if (!open) return;
-    popoverRef.current
-      ?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
-      ?.focus();
+    const popover = popoverRef.current;
+    const selected = popover?.querySelector<HTMLButtonElement>(
+      '[aria-pressed="true"]',
+    );
+    (selected ?? popover?.querySelector("button"))?.focus();
     const closeOutside = (event: MouseEvent) => {
       if (
         !triggerRef.current?.contains(event.target as Node) &&
@@ -141,7 +150,9 @@ export function ContactStatusFilter({
             {FILTER_LABEL}
             <span>单选</span>
           </div>
-          {CONTACT_STATUS_OPTIONS.map((option) => (
+          {CONTACT_STATUS_OPTIONS.filter(
+            (option) => option !== "未知" || counts.未知 > 0,
+          ).map((option) => (
             <button
               type="button"
               key={option}
@@ -165,12 +176,7 @@ export function ContactStatusFilter({
                 {option === "全部" ? "全部状态" : option}
               </span>
               <span className={styles.tagFilterChoiceCount}>
-                {option === "全部"
-                  ? customers.length
-                  : customers.filter(
-                      (customer) =>
-                        contactStatusOf(customer.touched) === option,
-                    ).length}
+                {counts[option]}
               </span>
               <span className={styles.tagFilterChoiceCheck} aria-hidden="true">
                 {value === option ? "✓" : ""}

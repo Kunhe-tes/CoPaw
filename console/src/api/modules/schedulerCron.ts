@@ -122,6 +122,44 @@ async function allPages<T>(
   return items;
 }
 
+const BATCH_RUN_ERRORS: Record<string, string> = {
+  cron_job_not_found: "父任务不存在、已删除或无权操作",
+  cron_batch_run_requires_parent: "请选择批调度父任务",
+  job_not_in_batch_mode: "任务尚未开启批调度",
+  batch_paused: "批入口已暂停",
+  job_outside_date_range: "当前日期不在任务可执行区间",
+  job_not_eligible: "当前没有符合条件的批成员",
+  job_not_ready: "任务尚未就绪",
+  cron_broadcast_in_progress: "子任务分发中，请在分发结束后重试",
+  cron_batch_delete_in_progress: "子任务删除中，请在删除处理结束后重试",
+  cron_managed_runtime_not_ready: "Scheduler 后台未就绪",
+  cron_batch_run_unavailable: "批调度服务暂不可用",
+  cron_dependency_not_ready: "任务依赖尚未就绪",
+  cron_dependency_reference_unavailable: "任务引用的依赖已停用或不可用",
+  cron_batch_manager_required: "需要任务管理权限",
+};
+
+export function batchRunMessage(error: unknown): string {
+  const data =
+    error && typeof error === "object" && "data" in error ? error.data : null;
+  const detail =
+    data && typeof data === "object" && "detail" in data ? data.detail : null;
+  if (
+    detail &&
+    typeof detail === "object" &&
+    "code" in detail &&
+    detail.code === "cron_batch_already_active"
+  ) {
+    const id =
+      "batch_id" in detail && typeof detail.batch_id === "string"
+        ? detail.batch_id
+        : "";
+    return `该父任务已有未结束批次${id ? `（${id}）` : ""}`;
+  }
+  const message = error instanceof Error ? error.message : "新版任务请求失败";
+  return BATCH_RUN_ERRORS[message] ?? message;
+}
+
 /** 新任务协议独立封装，失败只抛错，不调用 SWE 旧任务写接口。 */
 export const schedulerCronApi = {
   listRechecks: (

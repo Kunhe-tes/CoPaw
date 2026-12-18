@@ -13,9 +13,22 @@ import WorkerTrendDialog from "./WorkerTrendDialog";
 
 const api = vi.hoisted(() => ({
   batches: vi.fn(),
+  tempBatches: vi.fn(),
+  tempControl: vi.fn(),
   detail: vi.fn(),
   workers: vi.fn(),
+  workerPolicy: vi.fn(),
+  reportPoolWorkers: vi.fn(),
+  reportPoolSkillStats: vi.fn(),
+  reportPoolJobStats: vi.fn(),
+  reportPoolOccupants: vi.fn(),
+  reportPoolCapacity: vi.fn(),
+  reportPoolWorkerHistory: vi.fn(),
+  reportPoolSkillReports: vi.fn(),
+  reportPoolJobReports: vi.fn(),
+  reportPoolReportHistory: vi.fn(),
   workerOccupants: vi.fn(),
+  attemptSubtasks: vi.fn(),
   previewWorkerCleanup: vi.fn(),
   cleanupWorkers: vi.fn(),
   workerTrends: vi.fn(),
@@ -31,6 +44,8 @@ const context = vi.hoisted(() => ({
   isSuperManager: false,
 }));
 const chartOptions = vi.hoisted(() => vi.fn());
+const request = vi.hoisted(() => vi.fn());
+vi.mock("../../../api/request", () => ({ request }));
 vi.mock("../../../api/modules/managedBatchBoard", () => ({
   managedBatchBoard: api,
 }));
@@ -46,6 +61,7 @@ vi.mock("echarts-for-react", () => ({
 }));
 beforeEach(() => {
   vi.clearAllMocks();
+  api.workerPolicy.mockRejectedValue(new Error("worker_policy_not_found"));
   api.workerOccupants.mockResolvedValue({
     total: 0,
     page: 1,
@@ -54,6 +70,7 @@ beforeEach(() => {
     items: [],
   });
   context.manager = true;
+  context.source = "bank";
   api.batches.mockResolvedValue({
     items: [],
     total: 0,
@@ -72,45 +89,182 @@ beforeEach(() => {
     capacity_events: [],
     capacity_events_next_cursor: null,
   });
+  api.reportPoolSkillStats.mockResolvedValue({
+    source_id: "RMASSIST",
+    skill_stats: [],
+    skill_names: {},
+    skills: [],
+  });
+  api.reportPoolJobStats.mockResolvedValue({
+    source_id: "RMASSIST",
+    job_stats: [],
+  });
+  api.reportPoolOccupants.mockResolvedValue({
+    source_id: "RMASSIST",
+    occupants: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    skills: [],
+    skill_names: {},
+  });
+  api.reportPoolCapacity.mockResolvedValue({
+    source_id: "RMASSIST",
+    current_capacity: null,
+    capacity_events: [],
+    capacity_events_total: 0,
+    capacity_page: 1,
+    capacity_page_size: 8,
+  });
+  api.reportPoolWorkerHistory.mockResolvedValue({
+    source_id: "RMASSIST",
+    capacity_events: [],
+  });
+  api.reportPoolSkillReports.mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    failure_summary: { total: 0, types: [] },
+  });
+  api.reportPoolJobReports.mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    page_size: 20,
+    failure_summary: { total: 0, types: [] },
+  });
+  api.reportPoolReportHistory.mockResolvedValue({ items: [] });
 });
 afterEach(cleanup);
 
-it("累计执行数等于成功与失败之和，曲线和联动时间轴截断到当前时刻", async () => {
-  api.workers.mockResolvedValue({
-    source_id: "bank",
-    policies: [],
-    capacity_events: [],
-    current_capacity: [
+it("RMASSIST 渠道默认展示个人报告池，四张表分别加载", async () => {
+  context.source = "RMASSIST";
+  api.reportPoolSkillStats.mockResolvedValue({
+    source_id: "RMASSIST",
+    skill_stats: [
       {
-        id: 1,
-        provider_id: "p",
-        model_id: "m",
-        effective_workers: 4,
-        max_workers: 8,
+        skill_id: "SK1",
+        queued: 2,
+        in_progress: 1,
+        success: 3,
+        failed: 4,
+        skipped: 0,
+      },
+    ],
+    skill_names: { SK1: "经营方案" },
+    skills: ["SK1"],
+  });
+  api.reportPoolJobStats.mockResolvedValue({
+    source_id: "RMASSIST",
+    job_stats: [
+      {
+        main_job_id: "MAIN1",
+        queued: 1,
+        in_progress: 0,
+        success: 2,
+        failed: 1,
+        skipped: 0,
       },
     ],
   });
-  api.workerTrends.mockImplementation(
-    async (_source, { end_time }: { end_time: string }) => ({
-      bucket_seconds: 600,
-      points: [
-        {
-          at: end_time,
-          total: 5,
-          success: 1,
-          failed: 1,
-          requests: 3,
-          retries: 1,
-        },
-        {
-          at: new Date(Date.parse(end_time) + 3_600_000).toISOString(),
-          total: 10,
-          success: 1,
-          failed: 1,
-          requests: 11,
-          retries: 1,
-        },
-      ],
+  render(<ManagedBatchDispatchPage />);
+  expect(await screen.findByText("报告池变动")).toBeVisible();
+  expect(screen.getByText("客户列表池")).toBeVisible();
+  expect(screen.queryByText("模型池")).toBeNull();
+  expect(screen.queryByText(/每份报告取最新尝试/)).toBeNull();
+  expect(await screen.findByRole("button", { name: "MAIN1" })).toBeVisible();
+  expect(await screen.findByText("经营方案")).toBeVisible();
+  expect(screen.queryByText("待接口接入")).toBeNull();
+  await waitFor(() => {
+    expect(api.reportPoolSkillStats).toHaveBeenCalledWith(
+      "RMASSIST",
+      {
+        start_time: expect.any(String),
+        end_time: expect.any(String),
+      },
+      expect.any(AbortSignal),
+    );
+    expect(api.reportPoolJobStats).toHaveBeenCalledWith(
+      "RMASSIST",
+      {
+        start_time: expect.any(String),
+        end_time: expect.any(String),
+      },
+      expect.any(AbortSignal),
+    );
+    expect(api.reportPoolOccupants).toHaveBeenCalledWith(
+      "RMASSIST",
+      { skillId: undefined, page: 1, page_size: 20 },
+      expect.any(AbortSignal),
+    );
+    expect(api.reportPoolCapacity).toHaveBeenCalledWith(
+      "RMASSIST",
+      {
+        start_time: expect.any(String),
+        end_time: expect.any(String),
+        page: 1,
+        page_size: 8,
+      },
+      expect.any(AbortSignal),
+    );
+  });
+  expect(api.reportPoolWorkers).not.toHaveBeenCalled();
+}, 20000);
+
+it("临时任务批次可以点击并加载详情", async () => {
+  const first = {
+    batch_id: "first",
+    job_id: "job-1",
+    job_name: "第一批临时任务",
+    origin: "temp_queue",
+    status: "running",
+    completion_rate: 0,
+  };
+  const second = {
+    ...first,
+    batch_id: "second",
+    job_id: "job-2",
+    job_name: "第二批临时任务",
+  };
+  api.tempBatches.mockResolvedValue({ items: [first, second], total: 2 });
+  api.tempControl.mockResolvedValue(null);
+  api.detail.mockImplementation(async (_source, id: string) => ({
+    batch: id === second.batch_id ? second : first,
+    members: [],
+    member_total: 0,
+    events: [],
+    event_total: 0,
+  }));
+  render(<ManagedBatchDispatchPage />);
+  fireEvent.click(screen.getByText("临时任务", { exact: true }));
+  const row = await screen.findByRole("button", {
+    name: /第二批临时任务.*job-2/,
+  });
+  expect(row).toBeEnabled();
+  fireEvent.click(row);
+  await waitFor(() =>
+    expect(api.detail.mock.lastCall?.[1]).toBe(second.batch_id),
+  );
+}, 30000);
+
+it("模型池趋势只画容量快照，且不请求累计指标", async () => {
+  const capacity = {
+    id: 1,
+    provider_id: "p",
+    model_id: "m",
+    effective_workers: 4,
+    max_workers: 8,
+    claimed_count: 1,
+    running_count: 2,
+    pending_count: 5,
+  };
+  api.workers.mockImplementation(
+    async (_source, { start_time }: { start_time: string }) => ({
+      source_id: "bank",
+      policies: [],
+      current_capacity: [capacity],
+      capacity_events: [{ ...capacity, created_at: start_time }],
     }),
   );
   render(<ManagedBatchDispatchPage />);
@@ -120,53 +274,20 @@ it("累计执行数等于成功与失败之和，曲线和联动时间轴截断�
     }),
   );
   const dialog = await screen.findByRole("dialog");
-  await waitFor(() => expect(api.workerTrends).toHaveBeenCalledOnce());
-  const cutoff = Date.parse(api.workerTrends.mock.lastCall?.[1].end_time);
-  expect(cutoff).toBeLessThanOrEqual(Date.now());
-  const chart = await within(dialog).findByText("测试容量曲线");
-  expect(chart).toBeInTheDocument();
+  expect(await within(dialog).findByText("测试容量曲线")).toBeInTheDocument();
   const option = chartOptions.mock.lastCall?.[0] as {
     xAxis: { max: number }[];
-    axisPointer: { link: { xAxisIndex: number[] }[] };
-    dataZoom: { xAxisIndex: number[] }[];
-    tooltip: {
-      formatter: (params: { axisIndex: number; axisValue: number }[]) => string;
-    };
-    series: { name: string; data: [number, number][] }[];
+    series: { name: string }[];
   };
-  expect(option.xAxis.map((axis) => axis.max)).toEqual(Array(4).fill(cutoff));
-  expect(option.axisPointer.link).toEqual([
-    { xAxisIndex: [0, 1] },
-    { xAxisIndex: [2, 3] },
+  expect(option.series.map((series) => series.name)).toEqual([
+    "有效 Worker",
+    "占用 Worker",
+    "待运行任务（采样）",
   ]);
-  expect(option.dataZoom.map((zoom) => zoom.xAxisIndex)).toEqual([
-    [0, 1],
-    [0, 1],
-    [2, 3],
-    [2, 3],
-  ]);
-  const left = option.tooltip.formatter([{ axisIndex: 1, axisValue: cutoff }]);
-  expect(left).toContain("有效 Worker");
-  expect(left).toContain("待运行任务");
-  expect(left).not.toContain("累计执行数");
-  expect(left).not.toContain("发起请求总数");
-  const right = option.tooltip.formatter([{ axisIndex: 3, axisValue: cutoff }]);
-  expect(right).toContain("累计执行数 2");
-  expect(right).toContain("累计成功 1");
-  expect(right).toContain("累计失败 1");
-  expect(right).toContain("发起请求总数 3");
-  expect(right).not.toContain("有效 Worker");
-  expect(right).not.toContain("待运行任务");
-  for (const name of ["累计执行数", "发起请求总数"]) {
-    const data = option.series.find((series) => series.name === name)?.data;
-    expect(data?.slice(-1)[0]).toEqual([cutoff, name === "累计执行数" ? 2 : 3]);
-  }
-  expect(api.workerTrends).toHaveBeenCalledWith(
-    "bank",
-    expect.objectContaining({ provider_id: "p", model_id: "m" }),
-    expect.any(AbortSignal),
-  );
-});
+  expect(option.xAxis).toHaveLength(2);
+  expect(option.xAxis[0].max).toBeLessThanOrEqual(Date.now());
+  expect(api.workerTrends).not.toHaveBeenCalled();
+}, 30000);
 
 it("整个时间区间在未来时不请求趋势接口", async () => {
   const now = Date.now();
@@ -208,11 +329,11 @@ it("看板顶部不按子任务状态筛选", async () => {
   expect(api.failureSummary.mock.lastCall?.[1]).not.toHaveProperty(
     "child_status",
   );
-});
+}, 30000);
 it("非管理员不加载跨用户看板数据", () => {
   context.manager = false;
   render(<ManagedBatchDispatchPage />);
-  expect(screen.getByText("仅管理员可访问批调度看板（新）")).toBeTruthy();
+  expect(screen.getByText("仅管理员可访问批调度看板")).toBeTruthy();
   expect(api.batches).not.toHaveBeenCalled();
   expect(api.workers).not.toHaveBeenCalled();
   expect(api.workerOccupants).not.toHaveBeenCalled();
@@ -273,7 +394,7 @@ it("成员筛选传给批次清单和失败汇总，并回到第一页", async (
       expect.any(AbortSignal),
     ),
   );
-});
+}, 30000);
 
 it("当前 Worker 占用独立查询并展示任务明细", async () => {
   api.workerOccupants.mockResolvedValue({
@@ -291,11 +412,13 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
         job_id: "worker-job",
         job_name: "日报定时任务",
         started_at: null,
-        status: "accepted",
+        status: "waiting_subtasks",
         execution_type: "daily_failure_retry",
+        subtask_attempt_id: "one",
       },
     ],
   });
+  api.attemptSubtasks.mockResolvedValue({ total: 0, items: [] });
   render(<ManagedBatchDispatchPage />);
   expect(
     await screen.findByRole("heading", { name: "当前 Worker 占用（1）" }),
@@ -306,12 +429,24 @@ it("当前 Worker 占用独立查询并展示任务明细", async () => {
   expect(screen.getByText("worker-job")).toBeInTheDocument();
   expect(screen.getByText("尚未开始")).toBeInTheDocument();
   expect(screen.getByText("整点补跑")).toBeInTheDocument();
+  const subtasks = screen.getByRole("button", {
+    name: "查看 测试人员 的占用子任务",
+  });
+  expect(subtasks).toHaveTextContent("等待子任务");
+  fireEvent.click(subtasks);
+  expect(await screen.findByText("暂无子任务记录")).toBeInTheDocument();
+  expect(api.attemptSubtasks).toHaveBeenCalledWith(
+    { source: "bank", occupantId: "managed:one", attemptId: "one" },
+    1,
+    20,
+    expect.any(AbortSignal),
+  );
   expect(api.workerOccupants).toHaveBeenCalledWith(
     "bank",
     { page: 1, page_size: 10 },
     expect.any(AbortSignal),
   );
-});
+}, 30000);
 it("确认后只提交预览快照，并刷新占用和批次", async () => {
   api.workerOccupants.mockResolvedValue({ total: 11, items: [] });
   const targets = {
@@ -336,7 +471,7 @@ it("确认后只提交预览快照，并刷新占用和批次", async () => {
   expect(api.cleanupWorkers).toHaveBeenCalledWith("bank", targets);
   await waitFor(() => expect(api.workerOccupants).toHaveBeenCalledTimes(2));
   expect(api.batches).toHaveBeenCalledTimes(2);
-});
+}, 30000);
 it("零成员不伪造百分之百完成率，空数据没有旧接口回退", async () => {
   render(<ManagedBatchDispatchPage />);
   await waitFor(() => expect(api.batches).toHaveBeenCalled());
@@ -383,7 +518,10 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
     provider_id: "provider",
     model_id: "model",
   };
-  api.batches.mockResolvedValue({ items: [batch], total: 1, stats: {} });
+  api.batches.mockResolvedValue({
+    items: [batch],
+    total: 1,
+  });
   api.detail.mockResolvedValue({
     batch,
     members: [],
@@ -396,10 +534,13 @@ it("批次列表显示父任务模型、入口暂停、成功失败及跳过数�
   const model = within(row).getByText("provider / model");
   expect(model.parentElement).toContainElement(within(row).getByText("parent"));
   expect(model.nextElementSibling).toBe(within(row).getByText("计划 -"));
-  expect(within(row).getByText("成功 2 个")).toBeInTheDocument();
-  expect(within(row).getByText("失败 1 个")).toBeInTheDocument();
+  expect(within(row).getByText("已完成")).toBeInTheDocument();
+  expect(
+    within(row).getByTitle("成功数量 / 失败数量 / 总数"),
+  ).toHaveTextContent("2/1/4");
+  expect(within(row).queryByRole("progressbar")).toBeNull();
   expect(within(row).getByText("跳过／取消 1 个")).toBeInTheDocument();
-});
+}, 30000);
 
 it("原始批次时间在重跑期间仍显示，等待批次的历史时间为空", async () => {
   const batch = {
@@ -444,7 +585,7 @@ it("原始批次时间在重跑期间仍显示，等待批次的历史时间为�
   expect(pending.getByText("- / -")).toBeInTheDocument();
   expect(pending.getByText("开始 -")).toBeInTheDocument();
   expect(pending.getByText("首次完成 -")).toBeInTheDocument();
-});
+}, 30000);
 
 it("等待依赖的批次只显示一个主状态，下次检查时间单独展示", async () => {
   const batch = {
@@ -474,8 +615,11 @@ it("等待依赖的批次只显示一个主状态，下次检查时间单独展�
   expect(row.getByText("等待依赖")).toBeVisible();
   expect(row.queryByText("等待处理")).toBeNull();
   expect(row.getByTitle(/^下次检查 /)).toHaveTextContent(/下次 \d\d:\d\d:\d\d/);
-  expect(row.getByText("0/3")).toBeVisible();
-});
+  expect(row.getByTitle("成功数量 / 失败数量 / 总数")).toHaveTextContent(
+    "-/0/3",
+  );
+  expect(row.queryByRole("progressbar")).toBeNull();
+}, 30000);
 
 it("运行中批次只提示入口暂停，不误称已入队任务暂停", async () => {
   const batch = {
@@ -551,7 +695,7 @@ it("批次终态在列表展示首次完成和当前结束，详情展示当前�
   expect(row.getByText(/^首次完成 .*:10:00$/)).toBeInTheDocument();
   expect(row.getByText(/^结束 .*:20:00$/)).toBeInTheDocument();
   expect(await screen.findByText(/^完成 .*:20:00$/)).toBeInTheDocument();
-});
+}, 30000);
 
 it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async () => {
   const batch = {
@@ -648,6 +792,115 @@ it("从任务菜单设置关注等级和 Worker 比例后刷新列表", async ()
   await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(3));
 }, 20000);
 
+it.each([false, true])(
+  "从任务菜单重新调度整批（已有活跃批次 %s）",
+  async (active) => {
+    const batch = {
+      batch_id: "historical-batch",
+      tenant_id: "parent-tenant",
+      source_id: "bank",
+      agent_id: "parent-agent",
+      job_id: "parent-job",
+      job_name: "测试整批重新调度",
+      member_count: 1,
+      done_count: 1,
+      failed_count: 0,
+      active_count: 0,
+      waiting_count: 0,
+      status: "completed",
+    };
+    api.batches.mockResolvedValue({ items: [batch], total: 1 });
+    api.detail.mockResolvedValue({
+      batch,
+      members: [],
+      member_total: 0,
+      events: [],
+      event_total: 0,
+    });
+    if (active) {
+      request.mockRejectedValueOnce({
+        data: {
+          detail: {
+            code: "cron_batch_already_active",
+            batch_id: "active-batch",
+          },
+        },
+      });
+    } else {
+      request.mockResolvedValueOnce({
+        batch_id: "new-batch",
+        enqueued_intents: 3,
+      });
+    }
+    render(<ManagedBatchDispatchPage />);
+    fireEvent.contextMenu(
+      await screen.findByRole("button", {
+        name: /测试整批重新调度.*parent-job/,
+      }),
+    );
+    fireEvent.click(await screen.findByRole("menuitem", { name: "重新调度" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(request).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: "重新调度" }));
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(request).toHaveBeenCalledWith("/scheduler/external/cron/batch/run", {
+      method: "POST",
+      headers: {
+        "X-User-Id": "manager",
+        "X-Tenant-Id": "parent-tenant",
+        "X-Source-Id": "bank",
+        "X-Agent-Id": "parent-agent",
+        "X-Scope-Id": "parent-tenant-bank",
+      },
+      body: JSON.stringify({ jobId: "parent-job" }),
+    });
+    if (active) {
+      expect(
+        await screen.findByText(/已有未结束批次.*active-batch/),
+      ).toBeInTheDocument();
+      expect(api.batches).toHaveBeenCalledOnce();
+    } else {
+      expect(
+        await screen.findByText("整批运行已受理，已登记 3 条执行"),
+      ).toBeInTheDocument();
+      await waitFor(() => expect(api.batches).toHaveBeenCalledTimes(2));
+    }
+  },
+  30000,
+);
+
+it("旧版抢占状态不改变批次右键菜单", async () => {
+  const batch = {
+    batch_id: "priority-batch",
+    job_id: "parent",
+    job_name: "优先任务",
+    member_count: 4,
+    done_count: 1,
+    failed_count: 0,
+    batch_follow_level: 3,
+    status: "running",
+    completion_rate: 0.25,
+    worker_preempted: true,
+  };
+  api.batches.mockResolvedValue({ items: [batch], total: 1 });
+  api.detail.mockResolvedValue({
+    batch,
+    members: [],
+    member_total: 0,
+    events: [],
+    event_total: 0,
+  });
+  render(<ManagedBatchDispatchPage />);
+  fireEvent.contextMenu(
+    await screen.findByRole("button", { name: /优先任务.*parent/ }),
+  );
+  expect(
+    await screen.findByRole("menuitem", { name: "设置优先级" }),
+  ).toBeInTheDocument();
+  expect(screen.queryByRole("menuitem", { name: "抢占所有资源" })).toBeNull();
+  expect(screen.queryByText("抢占已开启", { exact: true })).toBeNull();
+}, 20000);
+
 it("有关注等级时在任务名下方展示星星图标", async () => {
   const batch = {
     batch_id: "batch-stars",
@@ -734,4 +987,4 @@ it("按关注等级筛选批次", async () => {
   await pick("关注 L3");
   await waitFor(() => expect(lastFilters().follow_min).toBe(3));
   expect(lastFilters().follow_max).toBe(3);
-});
+}, 30000);

@@ -1,7 +1,7 @@
 export type CronAuthExpiryStatus =
   | "valid"
   | "expired"
-  | "missing_file"
+  | "missing_state"
   | "invalid_content"
   | "unknown";
 

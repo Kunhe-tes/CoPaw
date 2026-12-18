@@ -1352,10 +1352,10 @@ async def test_subagent_guard_approval_is_rejected_without_interactive_approval(
 
 
 @pytest.mark.asyncio
-async def test_subagent_tool_call_budget_denies_extra_calls(
+async def test_subagent_tool_calls_are_not_limited_by_call_count(
     tmp_path: Path,
 ) -> None:
-    """Readonly SubAgents stop tool execution after max_tool_calls."""
+    """Readonly SubAgents may execute tools without a call-count limit."""
     agent = _FakeGuardAgent(
         tmp_path,
         PermissionPolicy.readonly(),
@@ -1378,8 +1378,8 @@ async def test_subagent_tool_call_budget_denies_extra_calls(
     )
 
     assert first == {"content": {"command": "git status --short"}}
-    assert second is None
-    assert "budget exceeded" in str(agent.printed[0].content)
+    assert second == {"content": {"command": "git status --short"}}
+    assert agent._request_context["_subagent_tool_calls_used"] == 2
 
 
 @pytest.mark.asyncio

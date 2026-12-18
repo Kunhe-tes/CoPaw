@@ -1,4 +1,6 @@
-# 定位路径
+# 代码定位方法
+
+本页记录稳定的调查方式，不维护易过期的文件清单。
 
 ## 运营看板技能调用人数
 
@@ -15,9 +17,13 @@
 - Chat search / content store：`src/swe/app/runner/chat_search.py`、`chat_index.py`、`src/swe/content/{search,store}.py`；接口 `/-/search`、`/-/search-capability`；Console `ChatSidebar/ChatSearchModal.tsx`；决策见 ADR 0053。
 - 正文写入或查询异常时，检查 `SWE_CONTENT_ELASTICSEARCH_INDEX_TEMPLATE` 是否对应平台注册的模板名，核对 `partition_at` UTC 分区规则。跨天复核时，用同一文档 ID 检查模板名读写路径、外部版本和平台路由。[部署验收](../../observa_deploy.md#3-elasticsearch-索引)
 
-## Console 轮次身份
-- 排查两个轮次复用同一 `msgid` 时，检查 `answer_turn/coordinator.py::start_or_attach`。Console 在进入协调器前生成新轮次 ID，协调器持有 Chat 锁时核对请求先前看到的轮次身份。仍是同一轮时允许挂接，另一轮抢先开始时返回忙碌，Chat 无活跃轮次时使用新 ID。响应头 `X-Swe-Msgid` 使用协调器返回的轮次身份。
+1. 从用户可见症状或请求标识出发，搜索错误文本、API 路径、事件名或数据字段。
+2. 仓库有 CodeGraph 索引时，先用 CodeGraph 查符号、调用关系和影响范围。对配置、文档、日志样例等非代码内容，再用 `rg` 定位。
+3. 从实际入口向下追踪，确认身份与 scope 如何传递、状态在哪里改变、数据在哪里确认写入，以及结果如何投影到调用方。
+4. 用同一请求标识关联客户端请求、服务端日志、持久化记录和页面请求。无法贯通时，明确缺失的是哪个观测点。
+5. 用当前测试和最小复现证伪假设。若结论依赖多 Pod、真实数据库、NAS 或浏览器行为，单独标记环境验收。
 
+先查 [开发指南](../../docs/agents/development-guide.md) 了解仓库边界，再读对应目录的 `AGENTS.md`、规格或 ADR。
 ## 会话迁移与历史读取性能
 - 已完成的一次性会话元数据迁移工具已移除，历史背景见 [会话元数据迁移](conversation-metadata-migration.md)。
 - 当前实现入口：`src/swe/app/conversation_storage/{metadata_repository,metadata_catalog,runtime,tenant_admission,chat_mutations,paths}.py`；其他离线格式维护代码位于 `conversation_storage/migration/`。
@@ -125,6 +131,18 @@
 - Monitor 查询入口仍为 `/api/monitor/cron/dispatch/workers`。`capacity_events_next_cursor` 非空时继续携带 `capacity_cursor` 请求相同 source/时间范围；第一页有策略和当前容量，续页仅取历史。
 - 分页 SQL 在 `monitor/src/monitor/app/services/cron/capacity_history.py`：每页 100 条、created_at/id keyset、固定 max(id)；不要把单页条数误认为历史总量限制。
 - Console `CronBatchDispatch/workerHistory.ts` 拉取完整分页链并按 provider/model 构造阶梯线；`WorkerHistoryChart.tsx` 渲染图表。加载失败不展示不完整历史，切换范围使旧请求失效。
+- 新版 Worker 变动卡片保留桌面外框高度，按收起的记录高度和当前剩余空间决定每页数量。展开详情时只滚动记录区，分页控制留在底部。
+- 新版批调度用执行记录中的 `spec_json.task_type` 确定取样口径。Workflow 主执行不计入 Worker 调容，有已结算的子任务时按子任务明细取样。
+- 参与 Worker 调容的新版 Agent 主任务报 `获取token失败: 系统限流` 时，`scheduler/src/scheduler/app/services/cron/managed/failure_policy.py` 将该执行计入调容成功样本。业务结算为失败，按批次自动重试规则处理。
+- 取 Token 限流、Workflow SAPID 与目标用户不匹配、Cron 凭证过期都显示为「认证失效」。统计、筛选和明细均按补齐执行历史后的错误分类。批自动重试和当日补跑保留取 Token 限流的资格，排除另外两类。
+- 新版看板的「模型配置」页签直接显示当前渠道模型的默认策略、每日时段和 Scheduler 此刻解析出的有效参数。页面以北京时间显示，`strategy_schedule` 仍以 UTC 存储。
+- 「调度策略」页签集中查看全局策略，任务管理者可添加、编辑和删除。`default` 是系统保留策略 ID。删除前检查所有渠道的默认策略和时段引用。添加后可在模型配置中选用并保存。
+- 默认策略和时段策略均可预览已启用策略的参数及失败率规则。预览中的「选用该策略」只更新当前表单字段，提交配置才应用。
+- 新版看板子任务明细按渠道、批成员和执行尝试定位 `swe_cron_execution_runs.trace_id`。子任务时间展示登记时间和终态同步时间；技能从执行的结果索引读取，缺少索引时仅回退到冻结定义中的唯一技能。
+- 子任务计数按 `swe_cron_subtasks.trace_id` 索引聚合。批次卡片与顶部概览统计筛选范围的当前成员尝试，趋势按模型池内子任务登记时间累计，Worker 占用只聚合当前页的在途执行。占用详情校验占用行和尝试标识，待确认等非终态子任务计入运行中。
+- 旧版 `batch_worker_preemption` 事件仅保留用于审计。派发候选按原有加急通道、关注等级和批次顺序排序。
+- Worker 清理后的批成员仍排除自动重试。管理员可在失败列表确认原执行及其子任务已停止后手动重试；旧版在新尝试领取前仍拦截被清理尝试的迟到反馈。
+- 调容失败率区间含下限、不含上限。上限为空时包含其上所有失败率，等上下限继续表示精确匹配（如 0%）。
 
 ## 批调度优先名单 / 人工重试
 
@@ -404,15 +422,21 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 今日任务经营视角以场景 ID 作为唯一选中依据，高亮、名单查询、客户筛选和分类折叠状态均关联该 ID，名称仅用于展示。同分类同名但 ID 不同的场景可独立选择；场景改名或调整分类保留选择，选中 ID 失效后回退首个场景。入口为 `Tasks/index.tsx`，回归入口为 `Tasks/groupTables.test.tsx`。
 
 - 侧栏“今日任务”红色数字角标与客户视角口径一致：`fetchTodayCustomers(..., "customer")` 查询 `/api/agent/workspace/name-list`，传当前用户 sapId、当天工作任务树全部去重技能 ID 数组与 touched=2，统计该范围内聚合名单总人数（包含已接触客户），为 0 时隐藏。store 独立保存 `todayCustomerCount`，避免经营视角按技能查询影响总数；侧栏首次加载及今日名单刷新时更新。待触达和已完成角标分别来自对应客户名单长度。入口为 `components/Sidebar.tsx` 和 `store.ts`，回归入口为 `components/Sidebar.test.tsx` 和 `store.test.ts`。
+- 财富工作台移除客户成功后重查今日、待触达和已完成三个角标。从今日任务操作时刷新当前名单与今日汇总；从待触达操作时独立查询今日汇总。旧的在途响应不会覆盖移除后的结果。独立 `/customerListView` 无工作台侧栏，仅刷新当前视角的名单。回归入口为 `store.test.ts`。
+- 今日任务和待触达共用 `Tasks/RemoveCustomerForm.tsx` 展示移除弹窗。客户姓名带「客户姓名：」前缀，原因列表末尾依次为「近期联系过」「其他」。回归入口为 `Tasks/groupTables.test.tsx`。
+- 智拓独立 `/customerListView` 默认进入经营视角，按选中场景查名单，切换到客户视角后汇总当天所有场景。两个视角均使用独立入口的 iframe 或 URL 来源参数。回归入口为 `CustomerListView/index.test.tsx`。
 
 - 今日任务在 `Tasks/index.tsx` 分组后对每个分类的名单稳定排序：`touched === 1` 的已接触客户排后，其余待处理（未接触及未知状态）排前。同类状态保持接口顺序，分类顺序和 store 原始名单不变；客户视角同样适用，待触达/已完成不参与此排序。回归入口为 `Tasks/groupTables.test.tsx`。
 - 今日任务、待触达和已完成页均展示“目标客户 / 今日已触达 / 七日内已触达 / 待处理”，使用各自名单响应的后端统计，搜索和筛选不重算汇总；已完成页不展示“累计已完成 / 今日已完成”，也不读取今日任务缓存统计。触达日期与人数由外部接口计算。
 - Console 直接请求 `POST /api/agent/workspace/name-list`，由前端 Nginx 转发；前端把外部 `data.list`、统计及字段配置转换为 `items`、四项计数、`skillFieldList`、`allFields`。
-- 今日任务、待触达和已完成分别查询客户名单，均传 `sapId` 与 `skillIds` 数组：经营视角只传当前选中场景，客户视角、待触达、已完成及今日人数角标均传当天工作任务树全部去重场景 ID。前端使用统一 `request("/agent/workspace/name-list")` POST `{API base}/api/agent/workspace/name-list`，由部署方前端 Nginx 转发外部服务，不再经过 Python 名单代理。JSON 直接传 `skillIds: ["a", "b"]`、`sapId`、`touched`，并从 iframe 上下文补充 `bbkId`、可选 `subBbkId/posId` 及固定 `platformSource/pageSource`；不显式设置 `credentials`，沿用 fetch 默认的同源 Cookie 行为；鉴权和上下文请求头由统一 request 构建。前端读取外部 `code` 与 `data.list`，转换为页面 `items`；HTTP/业务失败、网络异常或六十秒超时返回空名单。旧 Python 名单代理已移除。当天无场景时前端直接清空名单，不请求接口。触达状态保持今日任务 `2`、待触达 `0`、已完成 `1`，直接使用接口返回的名单。场景切换只重查选中技能，手动刷新与标签切回保持该选择，旧场景响应不覆盖新选择。回归入口为 `api.test.ts`、`store.test.ts`、`Tasks/loading.test.tsx`。
+- `insurance-merge-755` 在名单查询时展开为 `api.ts` 中配置的八个保险技能。经营视角一次查询这八项，名单仍归属选中的合并场景。客户视角、待触达和已完成将展开项与当天其他场景一并查询，按技能 ID 去重。展开项不继承合并场景的 `custNum`，同一个技能若另有独立场景，保留该独立场景的配置。回归入口为 `api.test.ts`。
+- 今日任务、待触达和已完成分别查询客户名单，均传 `sapId` 与 `skillIds` 数组：经营视角只传当前选中场景，客户视角、待触达、已完成及今日人数角标均传当天工作任务树全部去重场景 ID。前端使用统一 `request("/agent/workspace/name-list")` POST `{API base}/api/agent/workspace/name-list`，由部署方前端 Nginx 转发外部服务，不再经过 Python 名单代理。JSON 直接传 `skillIds: [{ skillId: "a", custNum: 20 }, { skillId: "b" }]`、`sapId`、`touched`，并从 iframe 上下文补充 `bbkId`、可选 `subBbkId/posId` 及固定 `platformSource/pageSource`；不显式设置 `credentials`，沿用 fetch 默认的同源 Cookie 行为；鉴权和上下文请求头由统一 request 构建。前端读取外部 `code` 与 `data.list`，转换为页面 `items`；HTTP/业务失败、网络异常或六十秒超时返回空名单。旧 Python 名单代理已移除。当天无场景时前端直接清空名单，不请求接口。触达状态保持今日任务 `2`、待触达 `0`、已完成 `1`，直接使用接口返回的名单。切换经营场景时，页面名单查询只传选中技能；工作台同时按当天全部场景查询侧栏人数，独立入口仅查询页面名单。手动刷新与标签切回保持当前选择，旧场景响应不覆盖新选择。回归入口为 `api.test.ts`、`store.test.ts`、`Tasks/loading.test.tsx`。
 - 客户动态值数组的正式字段名是 `fieldList`；属性仍为 `filedName / filedNameCn / filedValue`。数组名拼错会导致模型丢弃明细，前端即使收到 `allFields` 也显示“暂无指标”。
 - 指标丢失先检查外部名单服务是否返回客户明细及顶层字段配置，再检查 `console/src/pages/WealthWorkbench/api.ts` 的映射。
 - `allFields` 提供中文名称；经营视角按技能的 `fields` 顺序与客户实际字段取交集，客户视角按全局字段顺序展示客户实际字段。不为其他客户的字段生成占位。
 - 只有今日任务经营视角使用 `groupField`。组合值完全一致才合并，空数组不分组；把客户姓名配置为分组字段可能导致每人一组。每个分类对应独立表格，分类标题、人数和折叠按钮放在表格上方；多个字段以 ` / ` 分隔。
+- 今日任务经营视角在视口宽度大于 650px 时，任务树和右侧面板从视口高度扣除主内容区的实际上下留白 `--tasks-viewport-offset`，显示页头时上方留白包含信息播报区。标题、统计和记录总数留在名单滚动区之外，多个客户分组共用 `.customerListScroll`，各组表头在本组内吸顶。排查表头不吸顶时，检查分组的 `.tableWrap` 是否重新引入了 `overflow`，吸顶表头与固定列必须共用实际的滚动容器。入口为 `Tasks/tasks.less`，窄屏继续使用单列和页面纵向滚动。
+- 今日任务客户视角、待触达和已完成在同一桌面断点下，白色名单面板按 `--tasks-viewport-offset` 设置最小高度。空名单和短名单的背景延伸至可视区域底部，长名单由内容撑高，继续使用页面纵向滚动。
 - `touched=1` 标记客户已触达；客户字段缺失不展示、返回空值显示“未提供”、数值 `0` 正常展示。
 - 今日任务的经营/客户双视角在客户指标之后展示“接触状态”：保留接口原始 `Customer.touched`，`0` 显示灰色“未接触”，`1` 显示绿色“已接触”，其余或缺失显示灰色 `--`。顶部汇总使用后端独立计数字段，不按明细 `touched` 或 `done` 计算；不要由 `done` 布尔值反推接触状态 `0`。今日任务表格的状态列宽 110px，标题及筛选图标保持单行，指标空间和执行列保持可用；回归入口为 `api.test.ts`、`Tasks/groupTables.test.tsx`。
 - 接触状态表头通过 `Tasks/ContactStatusFilter.tsx` 单选筛选“全部 / 未接触 / 已接触 / --”，复用重点标签浮层和已选条件的样式，支持一键清除、方向键、Escape、外部点击及滚动/缩放关闭。选项人数基于其他筛选条件下的名单（排除接触状态自身），筛选与经营任务/重点标签叠加，表格和分类人数同步更新，顶部四项后端汇总保持不变。状态列需容纳筛选图标，长筛选值不得反向撑宽表格。回归入口增加 `Tasks/ContactStatusFilter.test.tsx`。
@@ -488,17 +512,18 @@ kubectl wait --for=condition=complete job/swe-session-nas-lock-verification --ti
 - 保险核心跟踪客户列表不分页，直接展示接口返回的全部客户；搜索仅过滤当前列表，底部保留筛选后的记录总数。顶部统计依次仅展示“跟踪客户”和“高意向客户”，移除重复的“客户数量”。
 - “加入保险跟踪”弹窗局部为 input、select、textarea、button 提供 `:focus-visible` 蓝色轮廓，便于键盘定位，不改变控件常态样式。
 - 今日任务经营视角在 `console/src/pages/WealthWorkbench/Tasks/index.tsx` 的保险分类首项展示固定入口；当天无保险场景时单独补分组。该入口不是技能，不加入 `buildTaskTree()`、`skillIds` 或原有任务角标统计。
+- 规划场景的后端字段 `unShow=1` 在 `api.ts` 映射为 `showInWorkbench=false`。`utils.ts` 的 `buildTaskTree()` 统一过滤这些场景，因此“工作任务”不展示，Store 的今日任务、客户视角、待触达、已完成及角标请求也不会把对应 `skillId` 传给 `name-list`；缺省或 `unShow=0` 均展示。回归入口为 `utils.test.ts`、`store.test.ts` 和 `planGateway.test.ts`。
 - 保险列表复用工作台 `index.module.less` 的 `customerTable`、`tableWrap`、`taskSummary`、`summaryMetrics`、`contactActions`、`btn` 和 `link`；局部样式只维护列宽、内容折行和编辑入口，避免表头配色、字体、边框及执行按钮另起一套。
 - 保险表格“客户姓名”列仅展示姓名，不展示支行；在途“保存中”状态放在执行列。保险计划、接触安排、沟通记录三个文本框统一限制 1000 字，展示实时计数及上限提示；原生输入上限与提交校验采用相同的字符串长度口径，历史超长数据保持原文，必须删减至上限后才能提交。
 - 保险名单在“执行”左侧增加“经营方案”列，按钮复用原表格 `link` 样式和任务页同一个 `showScheme` 处理函数。外部 `filename` 在保险适配层映射至 `link`；有地址时使用原 `CustomerSchemePreview` 弹窗、每次打开附加 `_t` 并重新挂载，iframe 继续透传登录上下文；无地址显示“暂无经营方案”，不改为新窗口跳转；cust-trace 查询返回 filename；加入跟踪时从原清单 Customer.link 原样携带到 batch-create.items[].filename，不传预览弹窗临时追加的时间戳。原清单无地址时不构造字段，查询无地址仍保留空态。
 - 页面、基础弹窗和接口适配位于 `Tasks/InsuranceTracking/`。`api.ts` 中 `API_PREFIX` 统一定义全部跟踪接口的服务前缀 `/agent/workspace`，`ENDPOINTS` 配置 `/cust-trace/` 下正式路径。`query` 发送当前客户经理及二级分行组合，解包 sapId 分组；跟踪人数为全量客户条数，高意向人数为 custIntention=3 的客户数。主表 bxPlan/custIntention 更新使用 update，仅发送 id 与本次字段。接触计划使用 touchList/touch*，跟进使用 traceList/trace*；跟进触达结果优先读取单条 touched，未返回时按已确认口径带入主表 touched，二者都使用 ext/add 或 ext/update，字段组互斥；时间在接口边界转换为本地 `yyyy-MM-dd HH:mm:ss`，不转 UTC。统一 `request()` 沿用今日任务服务的网关、鉴权和用户机构上下文。
 - 客户意向度使用 number：0=待了解、1=低意向、2=中意向、3=高意向；按客户锁定在途提交，乐观调整高意向人数，失败只回滚该客户及对应人数差值。三类弹窗共用工作台原生 `dialog` 的标题、正文、底栏及按钮样式。保险计划使用文本框；接触计划维护接触日期、触达方式和安排；新增跟进展示客户及经营场景，并提交本地触达时间（不转 UTC）、方式、结果（0=待跟进、1=已完成）和必填沟通记录。新增记录不复用上一条内容；保存失败保留草稿，在途锁定该客户的编辑及意向度操作；字段与枚举按 cust-trace 文档适配。
-- 跟进记录的触达结果使用 number：0=待跟进、1=已完成；触达方式使用 number：0=企微、1=招乎、2=电访、3=面访，新增默认企微（0）和已完成（1）。原生 select 的 change 事件在表单入口转为 number，意向度选项同样使用数值，列表渲染统一通过枚举映射中文，零值不按空值处理；接触计划与跟进记录统一使用“触达方式”名称及同一套 number 枚举。三类弹窗校验通过后立即关闭并按客户 ID 乐观更新对应字段，行内显示“保存中”；接触计划、跟进记录分别维护 `contactPlans` / `followUps` 全量数组（每条有稳定 ID），首次加载沿用接口返回顺序；默认各显示数组首条，正文优先展示，日期和方式为次要信息，正文与右侧 22px PencilLine 图标按钮顶部对齐，按钮高度保留 26px、左右内边距为 3px；编辑按钮保留悬停／聚焦提示及明确的 aria-label，与正文间距为 4px，正文占用剩余空间；保险计划与每条接触计划、跟进记录采用相同布局，日期和方式另起一行。底部左侧为无边框蓝色“＋新增”文字按钮，右侧将展开／收起与查看全部归为一组次要文字操作；展开／收起带对应方向的箭头，保持同一行左右对齐。单元格不设人为最小高度，操作跟随内容自然排列，与正文区保持 12px 间距，空态同样紧凑。展开显示最近三条，超过三条可通过“全部 N 条”在原生弹窗内阅读完整内容、编辑单条或新增；单条正文预览两行省略，悬停或聚焦可查看全文。新增在数组插入、编辑按记录 ID 替换，按实际记录时间倒序重排（分钟与零秒视为同一时刻），同时间优先展示本次新增／编辑记录；即时展示、单条保存回填及全量记录回查均遵循该规则，全量回查中新增记录按相对保存前数组新出现的 ID 识别。首次加载／手动刷新仍沿用接口返回顺序；ext/add 成功返回 null 后回查 query，取得正式记录数组及 ID 并只替换本客户的对应字段，避免覆盖其他在途修改；接触计划 ext/update 成功返回 null 后按已有 ID 保留本次值；跟进 ext/update 成功后同样回查并只同步该客户的跟进列表，及时更新从主表 touched 回填的结果，避免编辑其他记录时把旧状态写回。触达结果弹窗默认带入当前列表值，允许用户修改；记录保存不改动人数统计。失败只恢复该数组旧值，按客户、类型及目标记录（或新增）保留草稿；页面提供“重试保存”和“修改后重试”，正常编辑入口也会回填对应失败草稿，其他客户及已成功字段不受影响。失败提示使用单行布局，正文省略且悬停或键盘聚焦可查看完整原因，重试操作保持可见。失败草稿保留在当前页内存中。意向度继续使用独立的乐观更新逻辑。记录保存成功但回查失败属于同步失败，不回滚乐观内容，也不提供再次保存；标记该客户为已保存待刷新，禁止继续编辑，手动刷新成功后解除。API 不支持 requestId 幂等键；前端 UUID 仅作为临时记录标识，不传接口。网络响应失败后的新增重试不承诺服务端幂等，失败草稿仍按既有交互保留。
+- 跟进记录的触达结果使用 number：0=待跟进、1=已完成；触达方式使用 number：0=企微、1=招乎、2=电访、3=面访，新增默认企微（0）和已完成（1）。原生 select 的 change 事件在表单入口转为 number，意向度选项同样使用数值，列表渲染统一通过枚举映射中文，零值不按空值处理；接触计划与跟进记录统一使用“触达方式”名称及同一套 number 枚举。三类弹窗校验通过后立即关闭并按客户 ID 乐观更新对应字段，行内显示“保存中”；接触计划、跟进记录分别维护 `contactPlans` / `followUps` 全量数组（每条有稳定 ID），首次加载沿用接口返回顺序；默认各显示数组首条，正文优先展示，日期和方式为次要信息，正文与右侧 22px PencilLine 图标按钮顶部对齐，按钮高度保留 26px、左右内边距为 3px；编辑按钮保留悬停／聚焦提示及明确的 aria-label，与正文间距为 4px，正文占用剩余空间；保险计划与每条接触计划、跟进记录采用相同布局，日期和方式另起一行。底部左侧为无边框蓝色“＋新增”文字按钮，右侧将展开／收起与查看全部归为一组次要文字操作；展开／收起带对应方向的箭头，保持同一行左右对齐。保险计划、接触计划和跟进记录三列都为空态时，客户行只保留一行内容高度；任一列有内容时，三列保留两行预览高度，其余空态文字在预留区底部对齐。两种场景下操作按钮均独占一行并按客户行对齐，距空态文字 12px。展开显示最近三条，超过三条可通过“全部 N 条”在原生弹窗内阅读完整内容、编辑单条或新增；单条正文预览两行省略，悬停或聚焦可查看全文。新增在数组插入、编辑按记录 ID 替换，按实际记录时间倒序重排（分钟与零秒视为同一时刻），同时间优先展示本次新增／编辑记录；即时展示、单条保存回填及全量记录回查均遵循该规则，全量回查中新增记录按相对保存前数组新出现的 ID 识别。首次加载／手动刷新仍沿用接口返回顺序；ext/add 成功返回 null 后回查 query，取得正式记录数组及 ID 并只替换本客户的对应字段，避免覆盖其他在途修改；接触计划 ext/update 成功返回 null 后按已有 ID 保留本次值；跟进 ext/update 成功后同样回查并只同步该客户的跟进列表，及时更新从主表 touched 回填的结果，避免编辑其他记录时把旧状态写回。触达结果弹窗默认带入当前列表值，允许用户修改；记录保存不改动人数统计。失败只恢复该数组旧值，按客户、类型及目标记录（或新增）保留草稿；页面提供“重试保存”和“修改后重试”，正常编辑入口也会回填对应失败草稿，其他客户及已成功字段不受影响。失败提示使用单行布局，正文省略且悬停或键盘聚焦可查看完整原因，重试操作保持可见。失败草稿保留在当前页内存中。意向度继续使用独立的乐观更新逻辑。记录保存成功但回查失败属于同步失败，不回滚乐观内容，也不提供再次保存；标记该客户为已保存待刷新，禁止继续编辑，手动刷新成功后解除。API 不支持 requestId 幂等键；前端 UUID 仅作为临时记录标识，不传接口。网络响应失败后的新增重试不承诺服务端幂等，失败草稿仍按既有交互保留。
 - 回归入口为 `Tasks/loading.test.tsx` 和 `Tasks/InsuranceTracking/index.test.tsx`。真实服务未联调前，页面可见及测试通过不代表服务已接入。
 
 ## 保险技能清单加入跟踪
 
-- `Customer.traced` 原样接收名单接口的数值状态，在经营视角的保险分类技能中显示加入入口；0 可加入，1 显示禁用的“已加入跟踪”，缺失或未知状态不按 0 处理。其他产品、客户视角和完成清单不增加该操作。
+- 经营视角的保险分类技能中，仅当登录 SAP 用户 ID 精确命中 `console/public/env-grey-control.js` 的 `wealthInsuranceJoinTrackingUsers`，才显示加入跟踪按钮。配置填写字符串 ID 并保留前导零。名单为空、缺失或格式错误时隐藏按钮，不支持通配符，修改部署配置后重新加载页面生效。`Customer.traced` 原样接收名单接口状态，0 可加入，1 显示禁用的“已加入跟踪”，缺失或未知状态不能提交。其他产品、客户视角和完成清单不增加该操作。
 - `InsuranceTracking/JoinTracking.tsx` 按客户姓名展示加入弹窗，资产从客户指标的资产／AUM 字段读取，缺失显示占位；客户姓名与资产各自标签和值同一行，超长省略并提供完整 title；各表单标题加粗，保险计划隐藏重复的“最多可输入1000字”默认提示但保留计数及超限校验，接触计划无“可按需添加”说明；弹窗挂载到工作台根节点，避免执行列的紧凑按钮样式穿透。
 - `ContactPlansEditor.tsx` 独立维护多条接触计划，使用 Form.List 稳定 key 支持新增、删除与单条校验；每条按序号／删除、日期／触达方式、安排／文本框三层排列，各标签与控件横排，窄屏再换行；安排输入区随内容增高，保持 1000 字校验与计数；“触达方式”统一为 0 企微、1 招乎、2 电访、3 面访。保险计划必填，接触计划可按需添加；已添加的计划日期、方式和安排完整校验，所有文本域最多 1000 字。
 - 加入使用 POST `/agent/workspace/cust-trace/batch-create`，`items` 单条携带 sapId、请求二级 bbkId、custUid、客户归属一级 custBbkOrgId（从原名单 bbkOrgId 直传）、custName、原始 aum、skillId、skillName、原清单经营方案 filename、bxPlan、数值 custIntention、原清单 touched（缺失默认 0），以及 type=0 的 extList（touchPlan/touchType/touchDate）。code=200 后检查 successCount/skipCount；已存在时提示已在跟踪中，不伪造新条目。
@@ -735,3 +760,7 @@ React 18 的 ref 转发，也未修复重复页面、自引用或编辑器实现
 
 报告、财富工作台与 Console 入口在 App 中共用 Suspense 占位。等待分包时立即
 显示居中的入口图标、对应文案和细线加载指示。启用减少动态效果时细线保持静止。
+
+## 会话诊断中一轮关联多个 Run
+
+按服务单元、Source、租户、Agent、Chat 和提问 ID 核对 MySQL 的 `swe_agentobs_runs`。历史记录可通过 `predecessor_run_id` 辅助识别重复执行。新执行在会话事务内按 `question_id` 拒绝重复受理，入口见[执行受理](../../src/swe/app/runner/query_execution/admission.py)。审批续跑和 Runner 自动重试沿用原 Run。

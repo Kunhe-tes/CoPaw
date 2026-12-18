@@ -1,5 +1,9 @@
 # Independent Cron Scheduling Service Owns Batch Dispatch
 
+## Managed model pool cutover (2026-12-09)
+
+Scheduler's production service dispatches batches from the managed execution queue. The old batch callback and retry write endpoints report retirement, and the old dispatch loop is no longer started. Model pool claims and capacity feedback use managed executions. Worker strategy, pool lease, and capacity snapshot storage retain their existing ownership. Before switching all Scheduler instances, stop old admissions and resolve the old pending and in-flight intents. See the [cutover steps](../deployment/cron_phase2_deployment.md#切换新版领取并增加候选索引).
+
 ## Independent batch run state (2026-09-09)
 
 Batch mode, job enablement and batch run state are separate. Scheduler owns `swe_cron_dispatch_controls`, keyed by source/parent tenant/parent job. Only current batch parents are initialized; ordinary jobs and broadcast children are excluded. Missing controls conservatively inherit parent enablement once, without overwriting existing state. A separate table prevents replicated job metadata and old clients from overwriting pause state.

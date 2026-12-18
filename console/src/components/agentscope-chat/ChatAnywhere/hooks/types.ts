@@ -282,11 +282,6 @@ export interface IChatAnywhereConfig {
    */
   onStop?(): void;
   /**
-   * @description 重新生成消息的回调函数
-   * @descriptionEn Callback function for regenerating messages
-   */
-  onRegenerate?(msg: Partial<TMessage>): void;
-  /**
    * @description 会话切换时的回调函数
    * @descriptionEn Callback function when switching sessions
    */

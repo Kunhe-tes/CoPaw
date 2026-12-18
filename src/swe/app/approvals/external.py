@@ -385,6 +385,11 @@ async def notify_cron_approval_pending(
     workflow boundary in place so the real rich card implementation can fill
     it later.
     """
+    extra = pending.extra if isinstance(pending.extra, dict) else {}
+    if extra.get("approval_kind") in {"jev_user_input", "jev_shell"}:
+        # Jev approvals are confirmed only in the originating Console chat;
+        # never forward their tool input (shell command) to other channels.
+        return
     if not await _should_notify_zhaohu_for_approval(pending):
         return
     zhaohu = await _get_channel(channel_manager, ZHAOHU_CHANNEL)

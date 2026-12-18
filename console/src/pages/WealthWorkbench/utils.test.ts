@@ -88,6 +88,27 @@ describe("buildTaskTree", () => {
     expect(tree[1].nodes[0].sceneName).toBe("产品到期承接");
   });
 
+  it("不展示的场景不进入工作任务树，缺省字段仍展示", () => {
+    const plan = makePlan({
+      items: [
+        makeItem({ showInWorkbench: false }),
+        makeItem({
+          id: "skill-wealth-finance-3",
+          sceneName: "产品到期承接",
+          categoryLabel: "理财",
+          categoryCode: "finance",
+        }),
+      ],
+    });
+
+    const tree = buildTaskTree([plan], MONDAY);
+
+    expect(tree).toHaveLength(1);
+    expect(tree[0].nodes.map((node) => node.sceneId)).toEqual([
+      "skill-wealth-finance-3",
+    ]);
+  });
+
   it("发布中与发布失败的规划不产生任务", () => {
     const publishing = makePlan({ id: "p1", publishStatus: "publishing" });
     const failed = makePlan({ id: "p2", publishStatus: "publish_failed" });

@@ -15,6 +15,16 @@ class TransactionConnection:
             await cursor.execute(query, params)
             return cursor.rowcount
 
+    async def execute_with_lastrowid(self, query, params=None):
+        async with self.connection.cursor() as cursor:
+            await cursor.execute(query, params)
+            return cursor.lastrowid
+
+    async def execute_many(self, query, params_list):
+        async with self.connection.cursor() as cursor:
+            await cursor.executemany(query, params_list)
+            return cursor.rowcount
+
     async def fetch_all(self, query, params=None):
         import aiomysql
 

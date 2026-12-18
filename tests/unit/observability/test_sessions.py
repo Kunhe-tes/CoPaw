@@ -616,9 +616,24 @@ async def test_list_sessions_uses_scoped_summaries(monkeypatch):
         monkeypatch,
         SimpleNamespace(chat_manager=summaries),
     )
+    store = _store([])
+    store.session_summaries = AsyncMock(
+        return_value=[
+            {
+                "tenant_key": b"tenant-a",
+                "agent_key": b"agent-a",
+                "chat_key": chat.id.encode(),
+                "duration_us": 1_250_000,
+                "llm_calls": 3,
+                "tool_calls": 2,
+                "input_tokens": 1_234,
+                "output_tokens": 567,
+            },
+        ],
+    )
 
     page = await sessions.list_sessions(
-        _request(_store([])),
+        _request(store),
         session_id="session-a",
         cursor=None,
         limit=10,
@@ -627,6 +642,16 @@ async def test_list_sessions_uses_scoped_summaries(monkeypatch):
     assert page.items[0].chat_id == chat.id
     assert page.items[0].source_id == "source-a"
     assert page.items[0].agent_id == "agent-a"
+    assert page.items[0].duration_us == 1_250_000
+    assert page.items[0].llm_calls == 3
+    assert page.items[0].tool_calls == 2
+    assert page.items[0].input_tokens == 1_234
+    assert page.items[0].output_tokens == 567
+    store.session_summaries.assert_awaited_once_with(
+        service_unit_id=ANY,
+        source_id="source-a",
+        sessions=[("tenant-a", "agent-a", chat.id)],
+    )
     summaries.list_summaries.assert_awaited_once_with(
         page_size=10,
         cursor=None,
@@ -811,6 +836,42 @@ async def test_session_runs_sql_uses_chat_and_workspace_scope():
     }
     assert session.params[4:7] == (b"source-a", b"agent-a", b"chat-a")
     assert session.params[-1] == 101
+
+
+@pytest.mark.asyncio
+async def test_session_summaries_aggregate_scoped_run_metrics():
+    class Session:
+        query = ""
+        params = ()
+
+        async def fetch_all(self, query, params):
+            self.query = query
+            self.params = params
+            return []
+
+    session = Session()
+
+    @asynccontextmanager
+    async def acquire():
+        yield session
+
+    store = ObservabilityStore(SimpleNamespace(acquire=acquire))
+    await store.session_summaries(
+        service_unit_id="swe",
+        source_id="source-a",
+        sessions=[("tenant-a", "agent-a", "chat-a")],
+    )
+
+    assert "MAX_EXECUTION_TIME(5000)" in session.query
+    assert "SUM(r.duration_us) AS duration_us" in session.query
+    assert "AS llm_calls" in session.query
+    assert "AS tool_calls" in session.query
+    assert "AS input_tokens" in session.query
+    assert "AS output_tokens" in session.query
+    assert "scoped.source_key=%s" in session.query
+    assert "r.source_key=%s" in session.query
+    assert session.params.count(b"source-a") == 2
+    assert session.params.count(b"chat-a") == 2
 
 
 @pytest.mark.asyncio

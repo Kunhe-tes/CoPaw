@@ -351,7 +351,7 @@ export function InsuranceTracking({
   };
 
   return (
-    <div className={styles.root}>
+    <div className={`${styles.root} ${workbenchStyles.insuranceTracking}`}>
       <div
         className={workbenchStyles.taskSummary}
         aria-label="保险跟踪统计"
@@ -515,7 +515,7 @@ export function InsuranceTracking({
             </span>
           )}
           <div
-            className={`${workbenchStyles.tableWrap} ${styles.tableScroll}`}
+            className={`${workbenchStyles.tableWrap} ${styles.tableScroll} ${workbenchStyles.customerListScroll}`}
             tabIndex={0}
             role="region"
             aria-label="保险核心跟踪客户表，可横向滚动"
@@ -591,7 +591,16 @@ export function InsuranceTracking({
               <tbody>
                 {loading && <InsuranceListSkeleton />}
                 {rows.map((customer) => (
-                  <tr key={customer.id}>
+                  <tr
+                    key={customer.id}
+                    className={
+                      !customer.insurancePlan &&
+                      !customer.contactPlans?.length &&
+                      !customer.followUps?.length
+                        ? styles.emptyRow
+                        : undefined
+                    }
+                  >
                     <td className={workbenchStyles.name}>{customer.name}</td>
                     <td>
                       <strong>
@@ -608,7 +617,11 @@ export function InsuranceTracking({
                           trigger={["hover", "focus"]}
                         >
                           <p
-                            className={styles.preview}
+                            className={
+                              customer.insurancePlan
+                                ? styles.preview
+                                : styles.emptyPreview
+                            }
                             tabIndex={customer.insurancePlan ? 0 : undefined}
                           >
                             {customer.insurancePlan || "暂无保险计划"}
@@ -696,7 +709,7 @@ export function InsuranceTracking({
                     <td className={styles.scheme}>
                       <button
                         type="button"
-                        className={workbenchStyles.link}
+                        className={`${workbenchStyles.btn} ${workbenchStyles.primary} ${workbenchStyles.schemeButton}`}
                         onClick={() => onShowScheme(customer)}
                       >
                         查看经营方案
@@ -714,7 +727,10 @@ export function InsuranceTracking({
                             void onExecute("dial", customer);
                           }}
                         >
-                          <Icon name="phone" />
+                          <Icon
+                            name="phone"
+                            className={workbenchStyles.dialIcon}
+                          />
                           电访
                         </button>
                         <button
@@ -725,12 +741,15 @@ export function InsuranceTracking({
                             void onExecute("insight", customer);
                           }}
                         >
-                          <Icon name="user" />
+                          <Icon
+                            name="user"
+                            className={workbenchStyles.insightIcon}
+                          />
                           客户洞察
                         </button>
                         <button
                           type="button"
-                          className={`${workbenchStyles.btn} ${workbenchStyles.danger} ${styles.remove}`}
+                          className={`${workbenchStyles.btn} ${workbenchStyles.removeCustomerButton}`}
                           aria-label={`移除${customer.name}的跟踪`}
                           disabled={
                             pending.has(customer.id) ||

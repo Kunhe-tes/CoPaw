@@ -4,6 +4,7 @@ import type {
   HtmlPreviewTemplateType,
   HtmlPreviewListSnapshotPayload,
 } from "@/api/types/htmlPreviewEvents";
+import type { ModuleResultItem } from "@/api/modules/moduleStreamGenerate";
 
 export interface HtmlPreviewClickMetadata {
   cronTaskId?: string | null;
@@ -38,6 +39,8 @@ export interface NestedHtmlPreviewRequest {
   listName: string;
   customerInfo: Record<string, string> | null;
   custUid: string;
+  /** 待在线生成的模块清单（needRerun=true 的模块需前端调用流式接口生成并回填占位节点） */
+  moduleResultList?: ModuleResultItem[] | null;
 }
 
 const CLICKABLE_SELECTOR = "button,a,[role='button'],[data-track-id]";
@@ -412,6 +415,13 @@ export function buildHtmlPreviewListSnapshotPayload(
 
 export interface HtmlPreviewGenerateHtmlParams {
   resultId: string;
+  forceRerun?: boolean;
+}
+
+/** generate-html 触发生成的返回：needsGeneration + 待在线生成的模块清单 */
+export interface HtmlPreviewGenerateHtmlResult {
+  needsGeneration: boolean;
+  moduleResultList?: ModuleResultItem[] | null;
 }
 
 export function attachHtmlPreviewClickTracker(params: {
@@ -422,10 +432,12 @@ export function attachHtmlPreviewClickTracker(params: {
   onOpenNestedPreview?: (preview: NestedHtmlPreviewRequest) => void;
   getTemplateName?: (templateId: number) => string | undefined;
   /** 动态渲染链接：打开嵌套预览前触发生成报告接口；
-   * 返回 needsGeneration=true 表示报告需后台重新生成，应提示用户且不打开嵌套预览 */
+   * 返回 needsGeneration=true 表示报告需后台重新生成，应提示用户且不打开嵌套预览；
+   * moduleResultList 为待在线生成的模块清单（needRerun=true 的模块需流式生成并回填） */
   triggerHtmlGeneration?: (
     payload: HtmlPreviewGenerateHtmlParams,
-  ) => Promise<{ needsGeneration: boolean } | null>;
+    hideLoading: () => void
+  ) => Promise<HtmlPreviewGenerateHtmlResult | null>;
 }): () => void {
   const doc = params.iframe.contentDocument;
   const view = doc?.defaultView;
@@ -566,6 +578,7 @@ export function attachHtmlPreviewClickTracker(params: {
       resultId: string | null;
     },
     payload: HtmlTrackerPayloadType,
+    moduleResultList?: ModuleResultItem[] | null,
   ) => {
     params.onOpenNestedPreview?.({
       fileUrl: target.url,
@@ -574,6 +587,7 @@ export function attachHtmlPreviewClickTracker(params: {
       listName: payload.list_name || getListName(params.metadata),
       customerInfo: payload.customer_info || null,
       custUid: target.customerInfo?.customer_id || null,
+      moduleResultList: moduleResultList ?? null,
     });
   };
 
@@ -594,6 +608,10 @@ export function attachHtmlPreviewClickTracker(params: {
       element.style.removeProperty("pointer-events");
     }
   };
+
+  // 携带待生成模块清单时，延后打开嵌套预览的等待时长（毫秒）：
+  // 给报告 HTML 预留加载/首屏渲染时间，避免嵌套预览打开后模块占位节点尚未就绪
+  const MODULE_STREAM_PREVIEW_DELAY = 2000;
 
   // 动态渲染链接：先调用 /cust-business/cust/generate-html 检查/触发生成，
   // 请求期间给点击元素加 loading 态并防止重复点击，并展示外层全局 loading（antd message）；
@@ -616,12 +634,32 @@ export function attachHtmlPreviewClickTracker(params: {
 
     // 请求期间禁用点击元素并防止重复点击
     setLoadingState(clickedElement, true);
-    // 展示外层全局 loading（antd message），接口返回后关闭
-    const hideLoading = message.loading("正在为您生成报告，请稍候…", 0);
+    // 展示外层全局 loading（antd message），接口返回后关闭。
+    // 注意：message.loading 返回的是 MessageType（可调用函数 + PromiseLike），
+    // 关闭消息需直接调用该返回值（closeLoading()），不能当作 (show: boolean) => void 使用，
+    // 否则会误调用 message 实例本身并触发 "Cannot read properties of null (reading 'message')"。
+    const closeLoading = message.loading("正在为您生成报告，请稍候…", 0);
+    const hideLoading = () => {
+      closeLoading();
+    };
+    // 是否已安排「延后打开嵌套预览」：为 true 时 loading 态交由延后的
+    // setTimeout 解除，finally 中不再提前解除，以保持延后期间的加载状态
+    let delayedOpenScheduled = false;
     void params
-      .triggerHtmlGeneration({ resultId: target.resultId })
+      .triggerHtmlGeneration({ resultId: target.resultId }, hideLoading)
       .then((result) => {
         if (result?.needsGeneration) {
+          // 携带待生成模块清单时，延后打开嵌套预览并在线流式生成模块内容；
+          // 延后期间继续保持点击元素 loading 态，避免用户重复点击
+          if (result.moduleResultList?.length) {
+            delayedOpenScheduled = true;
+            window.setTimeout(() => {
+              openNestedPreview(target, payload, result.moduleResultList);
+              // 嵌套预览已打开，解除点击元素 loading 态
+              setLoadingState(clickedElement, false);
+            }, MODULE_STREAM_PREVIEW_DELAY);
+            return;
+          }
           message.info("正在为您生成报告，预计3-5分钟完成。请稍后返回查看！");
           return;
         }
@@ -632,8 +670,11 @@ export function attachHtmlPreviewClickTracker(params: {
         openNestedPreview(target, payload);
       })
       .finally(() => {
-        hideLoading();
-        setLoadingState(clickedElement, false);
+        // 已安排延后打开时，loading 态由延后的 setTimeout 负责解除，
+        // 此处不解除，以保持延后期间的加载状态
+        if (!delayedOpenScheduled) {
+          setLoadingState(clickedElement, false);
+        }
       });
   };
 
@@ -729,7 +770,7 @@ export function buildHtmlPreviewExposurePayload(
     event_target_name: metadata.sectionName || null,
     template_type: metadata.templateType || template_type,
     page_source: metadata.pageSource || 'default',
-    platform_source: metadata.platformSource || 'default',
+    platform_source: metadata.platformSource || 'default'
   };
 }
 
@@ -849,7 +890,7 @@ export function buildHtmlPreviewLoadPayload(
     result_id: metadata.resultId || null,
     template_type: metadata.templateType || template_type,
     page_source: metadata.pageSource || 'default',
-    platform_source: metadata.platformSource || 'default',
+    platform_source: metadata.platformSource || 'default'
   };
 }
 
