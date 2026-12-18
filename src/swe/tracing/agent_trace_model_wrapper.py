@@ -12,7 +12,7 @@ from .agent_trace_capture import (
     record_chat_input,
     write_payload,
 )
-from .chat_projection import project_chat_input
+from .chat_projection import latest_message_window, project_chat_input
 
 logger = logging.getLogger(__name__)
 
@@ -42,13 +42,15 @@ class AgentTraceModelWrapper:
                 "tool_choice",
                 args[1] if len(args) > 1 else None,
             )
-            payload = project_chat_input(messages[-1:], tools, choice)
-            record_chat_input(payload)
-            write_payload(
-                capture.span,
-                "cmb.input.arguments",
-                payload,
-            )
+            latest_messages = latest_message_window(messages)
+            if latest_messages is not None:
+                payload = project_chat_input(latest_messages, tools, choice)
+                record_chat_input(payload)
+                write_payload(
+                    capture.span,
+                    "cmb.input.arguments",
+                    payload,
+                )
         except Exception:
             logger.warning("Agent chat input projection failed", exc_info=True)
         result = await self._model(messages, *args, **kwargs)

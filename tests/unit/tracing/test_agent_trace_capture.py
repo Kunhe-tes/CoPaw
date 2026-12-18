@@ -663,6 +663,324 @@ async def test_turn_cancellation_scope_is_task_owned_and_resets():
     assert parent.cancelled is False
 
 
+@pytest.mark.asyncio
+async def test_chat_input_holder_is_task_owned_and_authorized_child_can_write():
+    from swe.providers.retry_chat_model import (
+        _invoke_model_in_capture_task,
+    )
+    from swe.tracing.agent_trace_capture import (
+        chat_input_capture_holder,
+        current_chat_input_payload,
+        model_call_capture_handoff_scope,
+    )
+
+    reset()
+    messages = [
+        {"role": "system", "content": "system prompt"},
+        {"role": "user", "content": "latest model input"},
+    ]
+    calls = []
+
+    async def model(actual_messages, **kwargs):
+        calls.append(asyncio.current_task())
+        assert actual_messages is messages
+        return Msg("assistant", "done", "assistant")
+
+    parent_task = asyncio.current_task()
+    with chat_input_capture_holder() as holder:
+        assert holder["task"] is parent_task
+        async with global_tracer.start_as_current_span(
+            "chat",
+            operation_name="chat",
+        ):
+            with chat_capture_scope():
+                with model_call_capture_handoff_scope():
+                    child = asyncio.create_task(
+                        _invoke_model_in_capture_task(
+                            AgentTraceModelWrapper(model),
+                            messages,
+                            tools=[{"name": "lookup"}],
+                            tool_choice="auto",
+                        ),
+                    )
+                    assert child is not parent_task
+                    await child
+            observed = current_chat_input_payload()
+
+    assert calls and calls[0] is child
+    assert observed is not None
+    assert observed["messages"] == [
+        {"role": "user", "content": "latest model input"},
+    ]
+    assert observed["tools"] == [{"name": "lookup"}]
+    assert observed["tool_choice"] == "auto"
+    captured = json.loads(spans[0]["attributes"]["cmb.input.arguments"])
+    assert captured["messages"] == observed["messages"]
+
+
+@pytest.mark.asyncio
+async def test_retry_model_wait_for_populates_parent_chat_input_holder():
+    from swe.providers.retry_chat_model import RateLimitConfig, RetryChatModel
+    from swe.tracing.agent_trace_capture import (
+        chat_input_capture_holder,
+        current_chat_input_payload,
+    )
+
+    reset()
+    messages = [{"role": "user", "content": "latest model input"}]
+
+    class Model:
+        model_name = "test-model"
+        stream = False
+
+        async def __call__(self, actual_messages, **kwargs):
+            assert actual_messages is messages
+            return Msg("assistant", "done", "assistant")
+
+    retry_model = RetryChatModel(
+        AgentTraceModelWrapper(Model()),
+        rate_limit_config=RateLimitConfig(max_qpm=0),
+    )
+
+    with chat_input_capture_holder():
+        async with global_tracer.start_as_current_span(
+            "chat",
+            operation_name="chat",
+        ):
+            with chat_capture_scope():
+                await retry_model(messages, tools=[], tool_choice=None)
+            assert current_chat_input_payload()["messages"] == [
+                {"role": "user", "content": "latest model input"},
+            ]
+
+    captured = json.loads(spans[0]["attributes"]["cmb.input.arguments"])
+    assert captured["messages"] == [
+        {"role": "user", "content": "latest model input"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_background_task_cannot_write_parent_chat_input_holder():
+    from swe.tracing.agent_trace_capture import (
+        chat_input_capture_holder,
+        current_chat_input_payload,
+        record_chat_input,
+    )
+
+    reset()
+
+    async def model(*args, **kwargs):
+        return Msg("assistant", "background", "assistant")
+
+    with chat_input_capture_holder():
+        async with global_tracer.start_as_current_span(
+            "chat",
+            operation_name="chat",
+        ):
+            with chat_capture_scope():
+
+                async def forged_record():
+                    record_chat_input(
+                        {"messages": [{"role": "user", "content": "forged"}]},
+                    )
+                    return current_chat_input_payload()
+
+                async def forged_model():
+                    await AgentTraceModelWrapper(model)(
+                        [{"role": "user", "content": "forged model"}],
+                    )
+
+                assert await asyncio.create_task(forged_record()) is None
+                await asyncio.create_task(forged_model())
+                assert current_chat_input_payload() is None
+            assert current_chat_input_payload() is None
+    assert "cmb.input.arguments" not in spans[0]["attributes"]
+
+
+@pytest.mark.asyncio
+async def test_concurrent_chat_input_holders_do_not_share_state():
+    from swe.tracing.agent_trace_capture import (
+        chat_input_capture_holder,
+        current_chat_input_payload,
+        record_chat_input,
+    )
+
+    async def run(text):
+        with chat_input_capture_holder() as holder:
+            assert holder["task"] is asyncio.current_task()
+            record_chat_input(
+                {"messages": [{"role": "user", "content": f"{text}-first"}]},
+            )
+            await asyncio.sleep(0)
+            first = current_chat_input_payload()["messages"][0]["content"]
+            record_chat_input(
+                {"messages": [{"role": "user", "content": f"{text}-second"}]},
+            )
+            await asyncio.sleep(0)
+            return (
+                first,
+                current_chat_input_payload()["messages"][0]["content"],
+            )
+
+    results = await asyncio.gather(run("one"), run("two"), run("three"))
+    assert sorted(results) == [
+        ("one-first", "one-second"),
+        ("three-first", "three-second"),
+        ("two-first", "two-second"),
+    ]
+    assert current_chat_input_payload() is None
+
+
+@pytest.mark.asyncio
+async def test_chat_input_holder_resets_after_error_and_cancellation():
+    from swe.tracing.agent_trace_capture import (
+        chat_input_capture_holder,
+        current_chat_input_payload,
+        record_chat_input,
+    )
+
+    with pytest.raises(RuntimeError, match="boom"):
+        with chat_input_capture_holder():
+            record_chat_input(
+                {"messages": [{"role": "user", "content": "before error"}]},
+            )
+            raise RuntimeError("boom")
+    assert current_chat_input_payload() is None
+
+    with pytest.raises(asyncio.CancelledError):
+        with chat_input_capture_holder():
+            record_chat_input(
+                {"messages": [{"role": "user", "content": "before cancel"}]},
+            )
+            raise asyncio.CancelledError()
+    assert current_chat_input_payload() is None
+
+    with chat_input_capture_holder():
+        record_chat_input(
+            {"messages": [{"role": "user", "content": "after"}]},
+        )
+        assert current_chat_input_payload()["messages"] == [
+            {"role": "user", "content": "after"},
+        ]
+    assert current_chat_input_payload() is None
+
+
+def test_projection_does_not_consume_tools_generator_or_mapping():
+    tools = ({"name": f"tool-{n}"} for n in range(2))
+    output = project_chat_input(
+        [{"role": "user", "content": "question"}],
+        tools,
+        None,
+    )
+    assert output["tools"] == []
+    assert list(tools) == [{"name": "tool-0"}, {"name": "tool-1"}]
+
+    mapping = {"lookup": {"name": "lookup"}}
+    output = project_chat_input(
+        [{"role": "user", "content": "question"}],
+        mapping,
+        None,
+    )
+    assert output["tools"] == []
+    assert mapping == {"lookup": {"name": "lookup"}}
+    assert project_chat_input([], ({"name": "lookup"},), None)["tools"] == [
+        {"name": "lookup"},
+    ]
+
+
+def test_projection_does_not_consume_messages_generator():
+    messages = ({"role": "user", "content": f"message {n}"} for n in range(2))
+    output = project_chat_input(messages, [], None)
+    assert output["messages"] == []
+    assert list(messages) == [
+        {"role": "user", "content": "message 0"},
+        {"role": "user", "content": "message 1"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_wrapper_does_not_consume_tools_generator_and_passes_originals():
+    reset()
+    messages = [{"role": "user", "content": "question"}]
+    tools = ({"name": "lookup"} for _ in range(1))
+    received = {}
+
+    async def model(actual_messages, *args, **kwargs):
+        received["messages"] = actual_messages
+        received["tools"] = kwargs.get("tools")
+        return Msg("assistant", "done", "assistant")
+
+    async with global_tracer.start_as_current_span(
+        "chat",
+        operation_name="chat",
+    ):
+        with chat_capture_scope():
+            await AgentTraceModelWrapper(model)(
+                messages,
+                tools=tools,
+                tool_choice=None,
+            )
+
+    assert received["messages"] is messages
+    assert received["tools"] is tools
+    assert list(tools) == [{"name": "lookup"}]
+    captured = json.loads(spans[0]["attributes"]["cmb.input.arguments"])
+    assert captured["messages"] == [{"role": "user", "content": "question"}]
+    assert captured["tools"] == []
+
+
+@pytest.mark.asyncio
+async def test_wrapper_skips_projection_for_non_sliceable_messages():
+    reset()
+    messages = ({"role": "user", "content": f"message {n}"} for n in range(2))
+    received = []
+
+    async def model(actual_messages, *args, **kwargs):
+        received.append(actual_messages)
+        return Msg("assistant", "done", "assistant")
+
+    async with global_tracer.start_as_current_span(
+        "chat",
+        operation_name="chat",
+    ):
+        with chat_capture_scope():
+            await AgentTraceModelWrapper(model)(messages, tools=[])
+
+    assert received == [messages]
+    assert list(messages) == [
+        {"role": "user", "content": "message 0"},
+        {"role": "user", "content": "message 1"},
+    ]
+    assert "cmb.input.arguments" not in spans[0]["attributes"]
+
+
+@pytest.mark.asyncio
+async def test_wrapper_accepts_tuple_messages_without_mutating_them():
+    reset()
+    messages = (
+        {"role": "system", "content": "old"},
+        {"role": "user", "content": "latest question"},
+    )
+    received = []
+
+    async def model(actual_messages, *args, **kwargs):
+        received.append(actual_messages)
+        return Msg("assistant", "done", "assistant")
+
+    async with global_tracer.start_as_current_span(
+        "chat",
+        operation_name="chat",
+    ):
+        with chat_capture_scope():
+            await AgentTraceModelWrapper(model)(messages, tools=[])
+
+    assert received == [messages]
+    captured = json.loads(spans[0]["attributes"]["cmb.input.arguments"])
+    assert captured["messages"] == [
+        {"role": "user", "content": "latest question"},
+    ]
+
+
 @pytest.mark.parametrize(
     "text",
     [
