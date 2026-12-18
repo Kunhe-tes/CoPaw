@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -11,6 +12,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Callable, Iterator, Mapping, TypeVar
 
+logger = logging.getLogger(__name__)
 _ALLOW_MISSING_TRACE_SDK_ENV = "SWE_ALLOW_MISSING_TRACE_SDK"
 _F = TypeVar("_F", bound=Callable[..., Any])
 
@@ -24,7 +26,6 @@ try:
         OperationName,
         SpanKind,
         TraceFields,
-        chat_traced,
         execute_tool_traced,
         extract_trace_context,
         global_tracer,
@@ -89,7 +90,6 @@ except ModuleNotFoundError as exc:
 
         return decorate
 
-    chat_traced = _noop_decorator
     execute_tool_traced = _noop_decorator
 
     def extract_trace_context(*_args: Any, **_kwargs: Any) -> None:
@@ -141,7 +141,7 @@ def sdk_capture_policy(enabled: bool):
         _capture_disabled.reset(token)
 
 
-def _scoped_decorator(decorator, *, capture_chat_input: bool = False):
+def _scoped_decorator(decorator):
     def configure(**config):
         def decorate(function):
             traced_function = decorator(**config)(function)
@@ -150,12 +150,7 @@ def _scoped_decorator(decorator, *, capture_chat_input: bool = False):
             async def call(*args, **kwargs):
                 if _capture_disabled.get():
                     return await function(*args, **kwargs)
-                if not capture_chat_input:
-                    return await traced_function(*args, **kwargs)
-                from .agent_trace_capture import chat_input_capture_holder
-
-                with chat_input_capture_holder():
-                    return await traced_function(*args, **kwargs)
+                return await traced_function(*args, **kwargs)
 
             return call
 
@@ -164,7 +159,121 @@ def _scoped_decorator(decorator, *, capture_chat_input: bool = False):
     return configure
 
 
-chat_traced = _scoped_decorator(chat_traced, capture_chat_input=True)
+def _safe_config_value(name: str, config: dict[str, Any], args, kwargs):
+    static_value = config.get(name)
+    if static_value is not None:
+        return static_value
+    factory = config.get(f"{name}_factory")
+    if factory is None:
+        return None
+    try:
+        return factory(*args, **kwargs)
+    except Exception:
+        logger.warning("Chat trace factory failed: %s", name, exc_info=True)
+        return None
+
+
+def _set_span_attribute(span: Any, key: str, value: Any) -> None:
+    try:
+        span.set_attribute(key, value)
+    except Exception:
+        logger.warning("Chat trace attribute failed: %s", key, exc_info=True)
+
+
+def chat_traced(**config: Any) -> Callable[[_F], _F]:
+    """Wrap chat reasoning with a manually managed SDK chat Span.
+
+    The SDK semantic decorator owns ``cmb.input.arguments`` based on the
+    decorated method arguments. Chat input is only known at the model boundary
+    inside the method, so this wrapper manages the Span directly and records
+    the projected model input/output without the decorator overwriting it.
+    """
+
+    def decorate(function: _F) -> _F:
+        @wraps(function)
+        async def call(*args: Any, **kwargs: Any):
+            if _capture_disabled.get():
+                return await function(*args, **kwargs)
+            from .agent_trace_capture import (
+                chat_input_capture_holder,
+                current_chat_input_payload,
+                write_payload,
+            )
+
+            model = _safe_config_value(
+                "request_model",
+                config,
+                args,
+                kwargs,
+            )
+            provider = _safe_config_value(
+                "provider_name",
+                config,
+                args,
+                kwargs,
+            )
+            span_name = f"chat {model}" if model else "chat"
+            with chat_input_capture_holder():
+                async with global_tracer.start_as_current_span(
+                    span_name,
+                    kind=SpanKind.CLIENT,
+                    operation_name=OperationName.CHAT,
+                ) as span:
+                    if provider:
+                        _set_span_attribute(
+                            span,
+                            "gen_ai.provider.name",
+                            provider,
+                        )
+                    if model:
+                        _set_span_attribute(
+                            span,
+                            "gen_ai.request.model",
+                            model,
+                        )
+                    result = await function(*args, **kwargs)
+                    input_payload = current_chat_input_payload()
+                    if input_payload is None:
+                        input_factory = config.get(
+                            "input_arguments_factory",
+                        )
+                        if input_factory is not None:
+                            try:
+                                input_payload = input_factory(*args, **kwargs)
+                            except Exception:
+                                logger.warning(
+                                    "Chat input arguments factory failed",
+                                    exc_info=True,
+                                )
+                    if input_payload is not None:
+                        write_payload(
+                            span,
+                            "cmb.input.arguments",
+                            input_payload,
+                        )
+                    output_factory = config.get("output_arguments_factory")
+                    if output_factory is not None:
+                        try:
+                            output_payload = output_factory(result)
+                        except Exception:
+                            logger.warning(
+                                "Chat output arguments factory failed",
+                                exc_info=True,
+                            )
+                        else:
+                            write_payload(
+                                span,
+                                "cmb.output.arguments",
+                                output_payload,
+                            )
+                    return result
+
+        call._trace_sdk_config = config  # type: ignore[attr-defined]
+        return call  # type: ignore[return-value]
+
+    return decorate
+
+
 execute_tool_traced = _scoped_decorator(execute_tool_traced)
 
 

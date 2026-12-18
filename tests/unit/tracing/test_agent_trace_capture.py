@@ -116,6 +116,50 @@ async def test_chat_input_factory_survives_sdk_finalization():
 
 
 @pytest.mark.asyncio
+async def test_chat_span_records_latest_message_and_output_attributes():
+    from swe.tracing.agent_trace_sdk import chat_traced
+
+    reset()
+
+    async def model(*args, **kwargs):
+        return Msg("assistant", "done", "assistant")
+
+    @chat_traced(
+        request_model_factory=lambda self, *args, **kwargs: "model-1",
+        provider_name_factory=lambda self, *args, **kwargs: "provider-1",
+        input_arguments_factory=lambda self, tool_choice=None: {},
+        output_arguments_factory=lambda result: {"answer": result.content},
+    )
+    async def reasoning(self, tool_choice=None):
+        with chat_capture_scope():
+            return await AgentTraceModelWrapper(model)(
+                [
+                    {"role": "system", "content": "system prompt"},
+                    {"role": "user", "content": "latest question"},
+                ],
+                tools=[{"name": "lookup"}],
+                tool_choice=tool_choice,
+            )
+
+    await reasoning(SimpleNamespace(), tool_choice="auto")
+
+    span = spans[0]
+    assert span["name"] == "chat model-1"
+    assert span["kind"] == "CLIENT"
+    attrs = span["attributes"]
+    assert attrs["gen_ai.operation.name"] == "chat"
+    assert attrs["gen_ai.request.model"] == "model-1"
+    assert attrs["gen_ai.provider.name"] == "provider-1"
+    captured = json.loads(attrs["cmb.input.arguments"])
+    assert captured["messages"] == [
+        {"role": "user", "content": "latest question"},
+    ]
+    assert captured["tools"] == [{"name": "lookup"}]
+    assert captured["tool_choice"] == "auto"
+    assert json.loads(attrs["cmb.output.arguments"]) == {"answer": "done"}
+
+
+@pytest.mark.asyncio
 async def test_stream_failure_preserves_last_snapshot_and_original_error():
     reset()
     chunk = SimpleNamespace(content=[{"type": "text", "text": "partial"}])
