@@ -8,13 +8,12 @@ import os
 import re
 import tempfile
 from copy import copy
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
-from openpyxl.formula.tokenizer import Tokenizer
 from openpyxl.styles.numbers import is_date_format
 from openpyxl.utils import (
     coordinate_to_tuple,
@@ -37,6 +36,30 @@ _DEFINED_NAME_RE = re.compile(
     re.UNICODE,
 )
 _MAX_DEFINED_NAME_DEPTH = 16
+_CELL_ENDPOINT_SCAN_RE = re.compile(r"\$?[A-Za-z]{1,3}\$?\d+")
+_FULL_ROW_RANGE_SCAN_RE = re.compile(r"\$?\d+:\$?\d+")
+_FULL_COL_RANGE_SCAN_RE = re.compile(
+    r"\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}",
+)
+_FORMULA_NAME_SCAN_RE = re.compile(
+    r"(?:[^\W\d_]|[_\\])[\w.\\]*",
+    re.UNICODE,
+)
+_NUMBER_SCAN_RE = re.compile(
+    r"(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?",
+)
+_ERROR_LITERAL_SCAN_RE = re.compile(
+    r"#(?:GETTING_DATA|UNKNOWN!|BLOCKED!|CONNECT!|SPILL!|VALUE!"
+    r"|FIELD!|BUSY!|CALC!|DIV/0!|NULL!|NAME\?|NUM!|N/A|REF!)",
+    re.IGNORECASE,
+)
+
+
+def _strip_implicit_intersection(text):
+    text = text.strip()
+    while text.startswith("@"):
+        text = text[1:].lstrip()
+    return text
 
 
 def _split_sheet_qualifier(operand):
@@ -143,9 +166,7 @@ def _split_unquoted_colon(text):
 def _coordinate_rows(coord):
     if not isinstance(coord, str):
         return None
-    text = coord.strip()
-    if text.startswith("@"):
-        text = text[1:].strip()
+    text = _strip_implicit_intersection(coord)
     if not text:
         return None
     if _FULL_COLUMN_RE.fullmatch(text):
@@ -238,20 +259,218 @@ def _lookup_name_definition(book, scope_title, name):
     return None, None
 
 
-def _fallback_formula_operands(formula):
-    text = re.sub(r'"(?:[^"]|"")*"', " ", formula)
+def _scan_quoted_formula(text, index, quote):
+    length = len(text)
+    position = index + 1
+    while position < length:
+        if text[position] == quote:
+            if position + 1 < length and text[position + 1] == quote:
+                position += 2
+                continue
+            return position + 1, True
+        position += 1
+    return length, False
+
+
+def _skip_bracket_formula(text, index):
+    length = len(text)
+    position = index
+    depth = 0
+    while position < length:
+        char = text[position]
+        if char == "'":
+            position += 2
+            continue
+        if char == "[":
+            depth += 1
+        elif char == "]":
+            depth -= 1
+            if depth <= 0:
+                return position + 1
+        position += 1
+    return length
+
+
+def _is_formula_word_char(char):
+    return char.isalnum() or char in "_.\\$"
+
+
+def _is_sheet_name_char(char):
+    return char.isalnum() or char in "_.[]\\$"
+
+
+def _scan_sheet_prefix(text, index):
+    length = len(text)
+    position = index
+    segment_started = False
+    while position < length:
+        char = text[position]
+        if char == "'":
+            end, closed = _scan_quoted_formula(text, position, "'")
+            if not closed:
+                return None
+            segment_started = True
+            position = end
+            continue
+        if char == "!":
+            if not segment_started:
+                return None
+            return position + 1
+        if char == ":":
+            if not segment_started:
+                return None
+            segment_started = False
+            position += 1
+            continue
+        if _is_sheet_name_char(char):
+            segment_started = True
+            position += 1
+            continue
+        return None
+    return None
+
+
+def _is_function_call_ahead(text, index):
+    length = len(text)
+    position = index
+    while position < length and text[position].isspace():
+        position += 1
+    return position < length and text[position] == "("
+
+
+def _scan_reference_base(text, index):
+    length = len(text)
+    if index >= length:
+        return None
+    match = _FULL_ROW_RANGE_SCAN_RE.match(text, index)
+    if match is not None:
+        end = match.end()
+        if (
+            end >= length or not _is_formula_word_char(text[end])
+        ) and not _is_function_call_ahead(text, end):
+            return end
+    match = _FULL_COL_RANGE_SCAN_RE.match(text, index)
+    if match is not None:
+        end = match.end()
+        if (
+            end >= length or not _is_formula_word_char(text[end])
+        ) and not _is_function_call_ahead(text, end):
+            return end
+    match = _CELL_ENDPOINT_SCAN_RE.match(text, index)
+    if match is not None:
+        end = match.end()
+        if (
+            end >= length or not _is_formula_word_char(text[end])
+        ) and not _is_function_call_ahead(text, end):
+            if end < length and text[end] == ":":
+                second = _CELL_ENDPOINT_SCAN_RE.match(text, end + 1)
+                if second is not None:
+                    second_end = second.end()
+                    if (
+                        second_end >= length
+                        or not _is_formula_word_char(text[second_end])
+                    ) and not _is_function_call_ahead(text, second_end):
+                        return second_end
+            return end
+    match = _FORMULA_NAME_SCAN_RE.match(text, index)
+    if match is not None:
+        end = match.end()
+        if end < length and _is_formula_word_char(text[end]):
+            return None
+        if _is_function_call_ahead(text, end):
+            return None
+        if end < length and text[end] == "[":
+            end = _skip_bracket_formula(text, end)
+        return end
+    return None
+
+
+def _scan_operand(text, index):
+    length = len(text)
+    start = index
+    position = index
+    while position < length and text[position] == "@":
+        position += 1
+        while position < length and text[position].isspace():
+            position += 1
+    if position >= length:
+        return None
+    cell_at_start = _CELL_ENDPOINT_SCAN_RE.match(text, position)
+    is_cell_range_prefix = (
+        cell_at_start is not None
+        and cell_at_start.end() < length
+        and text[cell_at_start.end()] == ":"
+    )
+    prefix_end = None
+    if not is_cell_range_prefix:
+        prefix_end = _scan_sheet_prefix(text, position)
+    prefix_found = False
+    if prefix_end is not None:
+        prefix_found = True
+        position = prefix_end
+        while position < length and text[position] == "@":
+            position += 1
+            while position < length and text[position].isspace():
+                position += 1
+    base_end = _scan_reference_base(text, position)
+    if base_end is None:
+        return None
+    if not prefix_found:
+        base_text = text[position:base_end].strip()
+        if base_text.casefold() in ("true", "false"):
+            return None
+    return base_end, text[start:base_end]
+
+
+def _scan_formula_operands(formula):
     operands = []
-    qualified = re.compile(
-        r"(?:(?:'(?:[^']|'')+')|(?:[^'!,\s()+\-*/^&<>=;{}\[\]]+))!"
-        r"[^\s,()+\-*/^&<>=;{}\[\]]+",
-    )
-    operands.extend(qualified.findall(text))
-    bare = re.compile(
-        r"(?<![\w.$!])\$?[A-Za-z]{1,3}\$?\d+"
-        r"(?::\$?[A-Za-z]{1,3}\$?\d+)?(?![\w.])",
-    )
-    operands.extend(bare.findall(text))
+    length = len(formula)
+    index = 0
+    while index < length:
+        char = formula[index]
+        if char == '"':
+            end, _ = _scan_quoted_formula(formula, index, '"')
+            index = max(end, index + 1)
+            continue
+        if char == "#":
+            match = _ERROR_LITERAL_SCAN_RE.match(formula, index)
+            index = match.end() if match is not None else index + 1
+            continue
+        if char in "'@[$_.\\" or char.isalpha() or char.isdigit():
+            result = _scan_operand(formula, index)
+            if result is not None:
+                end, operand = result
+                if operand:
+                    operands.append(operand)
+                index = max(end, index + 1)
+                continue
+            if char == "'":
+                end, _ = _scan_quoted_formula(formula, index, "'")
+                index = max(end, index + 1)
+            elif char == "[":
+                index = max(_skip_bracket_formula(formula, index), index + 1)
+            elif char == "@":
+                index += 1
+            elif char.isdigit() or char == ".":
+                match = _NUMBER_SCAN_RE.match(formula, index)
+                index = match.end() if match is not None else index + 1
+                while index < length and _is_formula_word_char(formula[index]):
+                    index += 1
+            else:
+                index += 1
+                while index < length and _is_formula_word_char(formula[index]):
+                    index += 1
+                if index < length and formula[index] == "[":
+                    index = _skip_bracket_formula(formula, index)
+            continue
+        index += 1
     return operands
+
+
+def _fallback_formula_operands(formula):
+    if not isinstance(formula, str):
+        return []
+    return _scan_formula_operands(formula.strip())
 
 
 def _parse_formula_operands(formula):
@@ -260,18 +479,10 @@ def _parse_formula_operands(formula):
     text = formula.strip()
     if not text:
         return []
-    probe = text if text.startswith("=") else "=" + text
     try:
-        tokens = Tokenizer(probe).items
+        return _scan_formula_operands(text)
     except Exception:  # pylint: disable=broad-except
         return _fallback_formula_operands(text)
-    return [
-        token.value
-        for token in tokens
-        if token.type == "OPERAND"
-        and token.subtype == "RANGE"
-        and isinstance(token.value, str)
-    ]
 
 
 def _iter_coordinate_refs(
@@ -311,7 +522,7 @@ def _iter_coordinate_refs(
 
 
 def _iter_operand_refs(operand, book, context_title, seen, depth):
-    operand = operand.strip()
+    operand = _strip_implicit_intersection(operand)
     if not operand:
         return
     prefix, rest = _split_sheet_qualifier(operand)
@@ -321,15 +532,18 @@ def _iter_operand_refs(operand, book, context_title, seen, depth):
         if not parsed:
             return
         base_span = parsed
+    rest = _strip_implicit_intersection(rest)
     parts = _split_unquoted_colon(rest)
     if len(parts) > 1 and any(
-        _split_sheet_qualifier(part)[0] is not None for part in parts[1:]
+        _split_sheet_qualifier(_strip_implicit_intersection(part))[0]
+        is not None
+        for part in parts[1:]
     ):
         endpoints = parts
     else:
         endpoints = [rest]
     for endpoint in endpoints:
-        endpoint = endpoint.strip()
+        endpoint = _strip_implicit_intersection(endpoint)
         if not endpoint:
             continue
         endpoint_prefix, endpoint_rest = _split_sheet_qualifier(endpoint)
@@ -341,9 +555,7 @@ def _iter_operand_refs(operand, book, context_title, seen, depth):
                 continue
             span = parsed
             coord = endpoint_rest
-        coord = coord.strip()
-        if coord.startswith("@"):
-            coord = coord[1:].strip()
+        coord = _strip_implicit_intersection(coord)
         if not coord:
             continue
         yield from _iter_coordinate_refs(
@@ -453,6 +665,35 @@ def _formula_references_target_rows(
             continue
         if rows[1] >= insertion_row:
             return True
+    return False
+
+
+def _formula_references_other_sheet(
+    formula,
+    sheet_title,
+    book=None,
+    current_sheet=None,
+):
+    if not isinstance(formula, str) or not formula.strip():
+        return False
+    context_title = getattr(current_sheet, "title", current_sheet)
+    target_title = sheet_title.casefold()
+    try:
+        for context, span, _, _ in _iter_formula_refs(
+            formula,
+            book,
+            context_title,
+        ):
+            if span is None:
+                if (
+                    isinstance(context, str)
+                    and context.casefold() != target_title
+                ):
+                    return True
+            elif any(name.casefold() != target_title for name in span):
+                return True
+    except Exception:  # pylint: disable=broad-except
+        return True
     return False
 
 
@@ -680,7 +921,12 @@ def validate_total_row_insertion(book, target_sheet, total_row):
                     f"待插入行下方存在公式 {cell.coordinate}，插入会改变其引用",
                 )
             if cell.row < total_row:
-                if "!" in formula or _formula_references_target_rows(
+                if _formula_references_other_sheet(
+                    formula,
+                    target_sheet.title,
+                    book=book,
+                    current_sheet=sheet,
+                ) or _formula_references_target_rows(
                     formula,
                     target_sheet.title,
                     book,
@@ -693,7 +939,9 @@ def validate_total_row_insertion(book, target_sheet, total_row):
 
     _validate_defined_names(book, target_sheet)
 
-    for sheet in book.worksheets:
+    for sheet in list(book.worksheets) + list(
+        getattr(book, "chartsheets", []),
+    ):
         for chart in sheet._charts:
             if sheet is target_sheet:
                 raise ValueError(
@@ -931,11 +1179,64 @@ def apply_cell_value(cell, value):
 
 
 def _serial_for_loaded(value, epoch=None):
+    if isinstance(value, timedelta):
+        return float(value.total_seconds()) / 86400.0
     if isinstance(value, (datetime, date, time)):
         if epoch is None:
             return to_excel(value)
         return to_excel(value, epoch=epoch)
     return None
+
+
+def _is_windows_epoch(epoch):
+    if epoch is None:
+        return True
+    if isinstance(epoch, datetime):
+        epoch = epoch.date()
+    return epoch == date(1899, 12, 30)
+
+
+def _serial_candidates(value, epoch=None):
+    if isinstance(value, timedelta):
+        return (_serial_for_loaded(value, epoch),)
+    if isinstance(value, datetime):
+        if value.tzinfo is not None:
+            return None
+        serial = float(_serial_for_loaded(value, epoch))
+        if _is_windows_epoch(epoch) and value.date() == date(1900, 2, 28):
+            return (serial, serial + 1.0)
+        return (serial,)
+    if isinstance(value, date):
+        serial = float(_serial_for_loaded(value, epoch))
+        if _is_windows_epoch(epoch) and value == date(1900, 2, 28):
+            return (serial, serial + 1.0)
+        return (serial,)
+    if isinstance(value, time):
+        return (float(_serial_for_loaded(value, epoch)),)
+    return None
+
+
+def _serial_candidates_match(
+    left,
+    right,
+    epoch=None,
+    rel_tol=0.0,
+    abs_tol=1e-9,
+):
+    left_candidates = _serial_candidates(left, epoch)
+    right_candidates = _serial_candidates(right, epoch)
+    if left_candidates is None or right_candidates is None:
+        return False
+    return any(
+        math.isclose(
+            left_value,
+            right_value,
+            rel_tol=rel_tol,
+            abs_tol=abs_tol,
+        )
+        for left_value in left_candidates
+        for right_value in right_candidates
+    )
 
 
 def _values_match(expected, actual, epoch=None):
@@ -949,69 +1250,96 @@ def _values_match(expected, actual, epoch=None):
             and isinstance(actual, bool)
             and expected == actual
         )
+    if isinstance(expected, str) or isinstance(actual, str):
+        return expected == actual
+    temporal_types = (datetime, date, time, timedelta)
     if isinstance(expected, (int, float)) and isinstance(
         actual,
-        (datetime, date, time),
+        temporal_types,
     ):
-        try:
-            serial = _serial_for_loaded(actual, epoch)
-        except Exception:  # pylint: disable=broad-except
+        actual_candidates = _serial_candidates(actual, epoch)
+        if actual_candidates is None:
             return False
-        if serial is None:
-            return False
-        return math.isclose(
-            float(expected),
-            float(serial),
-            rel_tol=1e-9,
-            abs_tol=1e-9,
+        return any(
+            math.isclose(
+                float(expected),
+                candidate,
+                rel_tol=1e-9,
+                abs_tol=1e-9,
+            )
+            for candidate in actual_candidates
         )
-    if isinstance(expected, datetime):
-        if isinstance(actual, (int, float)):
-            try:
-                serial = float(_serial_for_loaded(expected, epoch))
-            except Exception:  # pylint: disable=broad-except
-                return False
-            return math.isclose(
-                serial,
+    if isinstance(actual, (int, float)) and isinstance(
+        expected,
+        temporal_types,
+    ):
+        expected_candidates = _serial_candidates(expected, epoch)
+        if expected_candidates is None:
+            return False
+        return any(
+            math.isclose(
+                candidate,
                 float(actual),
                 rel_tol=1e-9,
                 abs_tol=1e-9,
             )
+            for candidate in expected_candidates
+        )
+    if isinstance(expected, datetime):
         if isinstance(actual, datetime):
             if expected.tzinfo is None and actual.tzinfo is None:
                 return abs((expected - actual).total_seconds()) <= 0.001
             return expected == actual
-        if isinstance(actual, date):
+        if isinstance(actual, date) and not isinstance(actual, datetime):
             return expected.date() == actual and expected.time() == time(0)
+        if isinstance(actual, (time, timedelta)):
+            return _serial_candidates_match(
+                expected,
+                actual,
+                epoch,
+            )
         return False
     if isinstance(expected, date):
-        if isinstance(actual, (int, float)):
-            try:
-                serial = float(_serial_for_loaded(expected, epoch))
-            except Exception:  # pylint: disable=broad-except
-                return False
-            return math.isclose(
-                serial,
-                float(actual),
-                rel_tol=1e-9,
-                abs_tol=1e-9,
-            )
         if isinstance(actual, datetime):
             return actual.time() == time(0) and expected == actual.date()
         if isinstance(actual, date):
             return expected == actual
+        if isinstance(actual, (time, timedelta)):
+            return _serial_candidates_match(
+                expected,
+                actual,
+                epoch,
+            )
         return False
     if isinstance(expected, time):
         if isinstance(actual, time):
-            try:
-                return math.isclose(
-                    float(_serial_for_loaded(expected)),
-                    float(_serial_for_loaded(actual)),
-                    rel_tol=1e-9,
-                    abs_tol=1e-9,
-                )
-            except Exception:  # pylint: disable=broad-except
-                return expected == actual
+            return _serial_candidates_match(
+                expected,
+                actual,
+                epoch,
+                rel_tol=1e-9,
+                abs_tol=1e-9,
+            )
+        if isinstance(actual, (datetime, date, timedelta)):
+            return _serial_candidates_match(
+                expected,
+                actual,
+                epoch,
+            )
+        return False
+    if isinstance(expected, timedelta):
+        if isinstance(actual, (datetime, date, time)):
+            return _serial_candidates_match(
+                expected,
+                actual,
+                epoch,
+            )
+        if isinstance(actual, timedelta):
+            return _serial_candidates_match(
+                expected,
+                actual,
+                epoch,
+            )
         return False
     return expected == actual
 
