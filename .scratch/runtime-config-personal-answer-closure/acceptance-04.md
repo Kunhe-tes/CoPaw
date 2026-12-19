@@ -16,3 +16,5 @@ Local checks passed.
 The final commit skipped the Black hook because it reformatted pre-existing sections of the touched API test file. The add-trailing-comma hook and the remaining commit hooks passed.
 
 The Python API tests use an isolated in-memory database fake and source-config service. No shared MySQL or live conversation was available, so neither was exercised. Browser acceptance was unavailable. The current browser, Chromium 108 or the 360极速模式 kernel, the actual running console, keyboard focus in a real browser, and the `hideMenu=true` embedded layout remain unverified. Vitest page tests provide DOM-level checks only.
+
+Recheck on December 19, 2026. The frontend dev server returned HTTP 200, and the browser access host reported no available browsers. The standard backend launch failed to import trace_sdk. With the repository test fake and a temporary working directory, the backend started but resolved the shared development database. The server was stopped without calling the feature endpoints or running a feature write test. Real browser and live conversation acceptance remain open.
