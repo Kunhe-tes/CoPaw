@@ -16,5 +16,6 @@ export * from "./feedback";
 export * from "./approval";
 export * from "./htmlPreviewEvents";
 export * from "./systemCheck";
+export * from "./personalConfig";
 export * from "./claw";
 export * from "./skillReadiness";

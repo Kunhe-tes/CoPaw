@@ -17,6 +17,24 @@ const mocks = vi.hoisted(() => ({
   handleSave: vi.fn(),
   scope: { tenant_id: "alice", source_id: "bank" },
   loadModelData: vi.fn(),
+  personalPreference: {
+    assessment: {
+      preference: "inherit" as const,
+      source_default: false,
+      effective: false,
+    },
+    preference: "inherit" as const,
+    loading: false,
+    saving: false,
+    error: null,
+    setPreference: vi.fn(),
+    load: vi.fn(),
+    save: vi.fn(),
+  },
+}));
+
+vi.mock("./usePersonalAnswerClosure", () => ({
+  usePersonalAnswerClosure: () => mocks.personalPreference,
 }));
 
 vi.mock("@/stores/providerModelStore", () => ({
@@ -235,12 +253,28 @@ describe("AgentConfigPage", () => {
     expect(screen.getByText("LLM 重试配置")).toBeTruthy();
   });
 
-  it("keeps a personal answer preference insertion point in the conversation drawer", () => {
+  it("opens the personal preference in its own drawer", () => {
     render(<AgentConfigPage />);
 
-    fireEvent.click(screen.getByRole("button", { name: /最大迭代次数/ }));
+    fireEvent.click(screen.getByRole("button", { name: /回答闭环判定/ }));
     expect(
       document.querySelector('[data-personal-answer-slot="true"]'),
     ).toBeTruthy();
+    expect(
+      (
+        document.querySelector(
+          'aside[aria-label="回答闭环判定"]',
+        ) as HTMLElement | null
+      )?.hidden,
+    ).toBe(false);
+    expect(
+      (
+        document.querySelector(
+          'aside[aria-label="对话与执行配置"]',
+        ) as HTMLElement | null
+      )?.hidden,
+    ).toBe(true);
+    expect(screen.getByRole("heading", { name: "回答闭环判定" })).toBeTruthy();
+    expect(screen.getAllByText(/来源默认：关闭/)).toHaveLength(2);
   });
 });
