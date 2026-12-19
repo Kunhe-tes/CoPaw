@@ -14,6 +14,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
+from openpyxl.formula.tokenizer import Tokenizer
 from openpyxl.styles.numbers import is_date_format
 from openpyxl.utils import (
     coordinate_to_tuple,
@@ -26,24 +27,441 @@ _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$",
 )
+_CELL_RANGE_RE = re.compile(
+    r"^\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?$",
+)
+_FULL_COLUMN_RE = re.compile(r"^\$?[A-Za-z]{1,3}:\$?[A-Za-z]{1,3}$")
+_FULL_ROW_RE = re.compile(r"^\$?(\d+):\$?(\d+)$")
+_DEFINED_NAME_RE = re.compile(
+    r"^(?:[^\W\d_]|[_\\])[\w.\\]*$",
+    re.UNICODE,
+)
+_MAX_DEFINED_NAME_DEPTH = 16
 
 
-def _formula_references_sheet(formula, sheet_title):
-    if not isinstance(formula, str) or "!" not in formula:
+def _split_sheet_qualifier(operand):
+    in_quote = False
+    index = 0
+    while index < len(operand):
+        char = operand[index]
+        if char == "'":
+            if (
+                in_quote
+                and index + 1 < len(operand)
+                and operand[index + 1] == "'"
+            ):
+                index += 2
+                continue
+            in_quote = not in_quote
+        elif char == "!" and not in_quote:
+            return operand[:index], operand[index + 1 :]
+        index += 1
+    return None, operand
+
+
+def _parse_sheet_prefix(prefix):
+    if not prefix:
+        return None
+    parts = []
+    index = 0
+    length = len(prefix)
+    while index < length:
+        if prefix[index] == "'":
+            index += 1
+            buffer = []
+            closed = False
+            while index < length:
+                if prefix[index] == "'":
+                    if index + 1 < length and prefix[index + 1] == "'":
+                        buffer.append("'")
+                        index += 2
+                    else:
+                        index += 1
+                        closed = True
+                        break
+                else:
+                    buffer.append(prefix[index])
+                    index += 1
+            if not closed:
+                return None
+            segment = "".join(buffer)
+            if ":" in segment:
+                pieces = segment.split(":")
+                if any(not piece for piece in pieces):
+                    return None
+                parts.extend(pieces)
+            else:
+                parts.append(segment)
+            if index < length:
+                if prefix[index] != ":":
+                    return None
+                index += 1
+                if index == length:
+                    return None
+        else:
+            end = index
+            while end < length and prefix[end] != ":":
+                if prefix[end] == "'":
+                    return None
+                end += 1
+            segment = prefix[index:end]
+            if not segment:
+                return None
+            parts.append(segment)
+            index = end
+            if index < length:
+                index += 1
+                if index == length:
+                    return None
+    if not parts:
+        return None
+    if any("[" in part or "]" in part for part in parts):
+        return []
+    return parts
+
+
+def _split_unquoted_colon(text):
+    parts = []
+    in_quote = False
+    start = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "'":
+            if in_quote and index + 1 < len(text) and text[index + 1] == "'":
+                index += 2
+                continue
+            in_quote = not in_quote
+        elif char == ":" and not in_quote:
+            parts.append(text[start:index])
+            start = index + 1
+        index += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _coordinate_rows(coord):
+    if not isinstance(coord, str):
+        return None
+    text = coord.strip()
+    if text.startswith("@"):
+        text = text[1:].strip()
+    if not text:
+        return None
+    if _FULL_COLUMN_RE.fullmatch(text):
+        try:
+            min_col, _, max_col, _ = range_boundaries(
+                text.replace("$", "").upper(),
+            )
+        except (ValueError, TypeError):
+            return None
+        if not (
+            isinstance(min_col, int)
+            and isinstance(max_col, int)
+            and 1 <= min_col <= 16384
+            and 1 <= max_col <= 16384
+        ):
+            return None
+        return (1, 1048576)
+    full_row = _FULL_ROW_RE.fullmatch(text)
+    if full_row:
+        try:
+            min_row = int(full_row.group(1))
+            max_row = int(full_row.group(2))
+        except ValueError:
+            return None
+        if 1 <= min_row <= max_row <= 1048576:
+            return (min_row, max_row)
+        return None
+    if _CELL_RANGE_RE.fullmatch(text):
+        try:
+            min_col, min_row, max_col, max_row = range_boundaries(
+                text.replace("$", "").upper(),
+            )
+        except (ValueError, TypeError):
+            return None
+        if not all(
+            isinstance(value, int)
+            for value in (min_col, min_row, max_col, max_row)
+        ):
+            return None
+        if not (
+            1 <= min_col <= 16384
+            and 1 <= max_col <= 16384
+            and 1 <= min_row <= 1048576
+            and 1 <= max_row <= 1048576
+        ):
+            return None
+        return (min(min_row, max_row), max(min_row, max_row))
+    return None
+
+
+def _lookup_defined_name(defined_names, name):
+    if not defined_names or not isinstance(name, str):
+        return None
+    try:
+        if name in defined_names:
+            return defined_names[name]
+        folded = name.casefold()
+        for key in defined_names:
+            if isinstance(key, str) and key.casefold() == folded:
+                return defined_names[key]
+    except Exception:  # pylint: disable=broad-except
+        return None
+    return None
+
+
+def _find_sheet_by_title(book, title):
+    if book is None or not isinstance(title, str):
+        return None
+    for sheet in book.worksheets:
+        if sheet.title.casefold() == title.casefold():
+            return sheet
+    return None
+
+
+def _lookup_name_definition(book, scope_title, name):
+    scope_sheet = _find_sheet_by_title(book, scope_title)
+    if scope_sheet is not None:
+        defined_name = _lookup_defined_name(scope_sheet.defined_names, name)
+        if defined_name is not None:
+            return defined_name, scope_sheet.title
+    if book is not None:
+        defined_name = _lookup_defined_name(book.defined_names, name)
+        if defined_name is not None:
+            local_index = getattr(defined_name, "localSheetId", None)
+            if isinstance(local_index, int) and 0 <= local_index < len(
+                book.worksheets,
+            ):
+                return defined_name, book.worksheets[local_index].title
+            return defined_name, scope_title
+    return None, None
+
+
+def _fallback_formula_operands(formula):
+    text = re.sub(r'"(?:[^"]|"")*"', " ", formula)
+    operands = []
+    qualified = re.compile(
+        r"(?:(?:'(?:[^']|'')+')|(?:[^'!,\s()+\-*/^&<>=;{}\[\]]+))!"
+        r"[^\s,()+\-*/^&<>=;{}\[\]]+",
+    )
+    operands.extend(qualified.findall(text))
+    bare = re.compile(
+        r"(?<![\w.$!])\$?[A-Za-z]{1,3}\$?\d+"
+        r"(?::\$?[A-Za-z]{1,3}\$?\d+)?(?![\w.])",
+    )
+    operands.extend(bare.findall(text))
+    return operands
+
+
+def _parse_formula_operands(formula):
+    if not isinstance(formula, str):
+        return []
+    text = formula.strip()
+    if not text:
+        return []
+    probe = text if text.startswith("=") else "=" + text
+    try:
+        tokens = Tokenizer(probe).items
+    except Exception:  # pylint: disable=broad-except
+        return _fallback_formula_operands(text)
+    return [
+        token.value
+        for token in tokens
+        if token.type == "OPERAND"
+        and token.subtype == "RANGE"
+        and isinstance(token.value, str)
+    ]
+
+
+def _iter_coordinate_refs(
+    coord,
+    span,
+    book,
+    context_title,
+    seen,
+    depth,
+):
+    if span is None:
+        scope_title = context_title
+    elif len(span) == 1:
+        scope_title = span[0]
+    else:
+        scope_title = None
+    if _DEFINED_NAME_RE.fullmatch(coord):
+        defined_name, owner_title = _lookup_name_definition(
+            book,
+            scope_title,
+            coord,
+        )
+        if defined_name is not None:
+            key = ((owner_title or "").casefold(), coord.casefold())
+            if depth < _MAX_DEFINED_NAME_DEPTH and key not in seen:
+                formula = getattr(defined_name, "attr_text", None)
+                if isinstance(formula, str):
+                    yield from _iter_formula_refs(
+                        formula,
+                        book,
+                        owner_title,
+                        seen | {key},
+                        depth + 1,
+                    )
+            return
+    yield (context_title, span, _coordinate_rows(coord), span is not None)
+
+
+def _iter_operand_refs(operand, book, context_title, seen, depth):
+    operand = operand.strip()
+    if not operand:
+        return
+    prefix, rest = _split_sheet_qualifier(operand)
+    base_span = None
+    if prefix is not None:
+        parsed = _parse_sheet_prefix(prefix)
+        if not parsed:
+            return
+        base_span = parsed
+    parts = _split_unquoted_colon(rest)
+    if len(parts) > 1 and any(
+        _split_sheet_qualifier(part)[0] is not None for part in parts[1:]
+    ):
+        endpoints = parts
+    else:
+        endpoints = [rest]
+    for endpoint in endpoints:
+        endpoint = endpoint.strip()
+        if not endpoint:
+            continue
+        endpoint_prefix, endpoint_rest = _split_sheet_qualifier(endpoint)
+        span = base_span
+        coord = endpoint
+        if endpoint_prefix is not None:
+            parsed = _parse_sheet_prefix(endpoint_prefix)
+            if not parsed:
+                continue
+            span = parsed
+            coord = endpoint_rest
+        coord = coord.strip()
+        if coord.startswith("@"):
+            coord = coord[1:].strip()
+        if not coord:
+            continue
+        yield from _iter_coordinate_refs(
+            coord,
+            span,
+            book,
+            context_title,
+            seen,
+            depth,
+        )
+
+
+def _iter_formula_refs(
+    formula,
+    book,
+    context_title,
+    seen=None,
+    depth=0,
+):
+    if depth > _MAX_DEFINED_NAME_DEPTH:
+        return
+    if seen is None:
+        seen = frozenset()
+    for operand in _parse_formula_operands(formula):
+        yield from _iter_operand_refs(
+            operand,
+            book,
+            context_title,
+            seen,
+            depth,
+        )
+
+
+def _span_includes_sheet(span, sheet_title, book):
+    if not span:
         return False
     target = sheet_title.casefold()
-    pattern = re.compile(
-        r"""(?:(?:'((?:[^']|'')+)')|([^'!,\s()+\-*/^&<>=;{}\[\]]+))!""",
-    )
-    for match in pattern.finditer(formula):
-        quoted, unquoted = match.groups()
-        name = quoted.replace("''", "'") if quoted is not None else unquoted
-        if name.casefold() == target:
+    folded = [name.casefold() for name in span]
+    if any(name == target for name in folded):
+        return True
+    if len(folded) == 2 and book is not None:
+        order = [sheet.title.casefold() for sheet in book.worksheets]
+        if target not in order:
+            return False
+        try:
+            left = order.index(folded[0])
+            right = order.index(folded[1])
+        except ValueError:
+            return False
+        if left > right:
+            left, right = right, left
+        return left <= order.index(target) <= right
+    return False
+
+
+def _ref_matches_target(context_title, span, sheet_title, book):
+    if span is None:
+        return (
+            isinstance(context_title, str)
+            and context_title.casefold() == sheet_title.casefold()
+        )
+    return _span_includes_sheet(span, sheet_title, book)
+
+
+def _formula_references_sheet(
+    formula,
+    sheet_title,
+    book=None,
+    current_sheet=None,
+):
+    if not isinstance(formula, str) or not formula.strip():
+        return False
+    context_title = getattr(current_sheet, "title", current_sheet)
+    try:
+        for context, span, _, _ in _iter_formula_refs(
+            formula,
+            book,
+            context_title,
+        ):
+            if _ref_matches_target(context, span, sheet_title, book):
+                return True
+    except Exception:  # pylint: disable=broad-except
+        return False
+    return False
+
+
+def _formula_references_target_rows(
+    formula,
+    sheet_title,
+    book,
+    current_sheet,
+    insertion_row,
+):
+    if not isinstance(formula, str) or not formula.strip():
+        return False
+    context_title = getattr(current_sheet, "title", current_sheet)
+    for context, span, rows, explicit in _iter_formula_refs(
+        formula,
+        book,
+        context_title,
+    ):
+        if not _ref_matches_target(context, span, sheet_title, book):
+            continue
+        if rows is None:
+            if explicit:
+                return True
+            continue
+        if rows[1] >= insertion_row:
             return True
     return False
 
 
-def _chart_references_sheet(chart, sheet_title):
+def _chart_references_sheet(
+    chart,
+    sheet_title,
+    book=None,
+    current_sheet=None,
+):
     try:
         tree = chart.to_tree()
     except Exception:  # pylint: disable=broad-except
@@ -59,24 +477,83 @@ def _chart_references_sheet(chart, sheet_title):
     for element in elements:
         tag = element.tag if isinstance(element.tag, str) else ""
         if tag == "f" or tag.endswith("}f"):
-            if _formula_references_sheet(element.text, sheet_title):
+            if _formula_references_sheet(
+                element.text,
+                sheet_title,
+                book=book,
+                current_sheet=current_sheet,
+            ):
                 return True
     return False
+
+
+def _is_literal_list_validation(validation, attribute, formula):
+    validation_type = getattr(validation, "type", None)
+    if (
+        attribute != "formula1"
+        or not isinstance(validation_type, str)
+        or validation_type.casefold() != "list"
+    ):
+        return False
+    text = formula.strip()
+    if text.startswith('"'):
+        return True
+    return (
+        not text.startswith("=")
+        and "," in text
+        and not any(char in text for char in "!:$()[]{}\"'")
+    )
+
+
+def _validation_formulas(validation):
+    for attribute in ("formula1", "formula2"):
+        formula = getattr(validation, attribute, None)
+        if not isinstance(formula, str) or not formula.strip():
+            continue
+        if _is_literal_list_validation(validation, attribute, formula):
+            continue
+        yield formula
+
+
+def _conditional_formatting_formulas(conditional):
+    for rule in getattr(conditional, "rules", None) or []:
+        for attribute in ("formula", "formula1", "formula2"):
+            formula = getattr(rule, attribute, None)
+            if isinstance(formula, str):
+                if formula.strip():
+                    yield formula
+            elif isinstance(formula, (list, tuple)):
+                for item in formula:
+                    if isinstance(item, str) and item.strip():
+                        yield item
 
 
 def _span_bottom_row(sheet, row_index, row_off_emu, height_emu):
     if height_emu <= 0:
         return row_index + 1
     default_height = sheet.sheet_format.defaultRowHeight
-    if not isinstance(default_height, (int, float)) or default_height <= 0:
+    if (
+        not isinstance(default_height, (int, float))
+        or not math.isfinite(default_height)
+        or default_height <= 0
+    ):
         default_height = 15.0
     current = row_index
     remaining = row_off_emu + height_emu
     while current < 1048576:
         dimension = sheet.row_dimensions.get(current + 1)
-        height_pt = getattr(dimension, "height", None) if dimension else None
-        if not isinstance(height_pt, (int, float)) or height_pt <= 0:
-            height_pt = default_height
+        if dimension is not None and bool(getattr(dimension, "hidden", False)):
+            height_pt = 0.0
+        else:
+            height_pt = (
+                getattr(dimension, "height", None) if dimension else None
+            )
+            if (
+                not isinstance(height_pt, (int, float))
+                or not math.isfinite(height_pt)
+                or height_pt < 0
+            ):
+                height_pt = default_height
         row_emu = height_pt * 12700.0
         if remaining <= row_emu:
             return current + 1
@@ -90,7 +567,7 @@ def _image_bottom_row(sheet, image):
     if isinstance(anchor, str):
         try:
             row, _ = coordinate_to_tuple(anchor)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, UnboundLocalError):
             return None
         height = getattr(image, "height", None)
         if not isinstance(height, (int, float)) or height <= 0:
@@ -153,43 +630,68 @@ def _ranges_above_total_row(sqref, total_row):
     return True
 
 
+def _validate_defined_names(book, target_sheet):
+    for defined_name in book.defined_names.values():
+        formula = getattr(defined_name, "attr_text", None)
+        if isinstance(formula, str) and _formula_references_sheet(
+            formula,
+            target_sheet.title,
+            book=book,
+        ):
+            raise ValueError("工作簿定义名称引用了目标工作表，请先复核引用")
+    if target_sheet.defined_names:
+        raise ValueError("目标工作表包含局部定义名称，需先复核引用")
+    for sheet in book.worksheets:
+        if sheet is target_sheet:
+            continue
+        for defined_name in sheet.defined_names.values():
+            formula = getattr(defined_name, "attr_text", None)
+            if isinstance(formula, str) and _formula_references_sheet(
+                formula,
+                target_sheet.title,
+                book=book,
+                current_sheet=sheet,
+            ):
+                raise ValueError(
+                    f"工作表 {sheet.title} 的局部定义名称引用了目标工作表，"
+                    "请先复核引用",
+                )
+
+
 def validate_total_row_insertion(book, target_sheet, total_row):
-    target_name = target_sheet.title.casefold()
-    cell_reference = re.compile(r"(?<![A-Z0-9_])\$?[A-Z]{1,3}\$?(\d+)", re.I)
     for sheet in book.worksheets:
         for cell in sheet._cells.values():
             formula = cell.value
             if cell.data_type != "f" or not isinstance(formula, str):
                 continue
             if sheet is not target_sheet:
-                if target_name in formula.casefold() and "!" in formula:
+                if _formula_references_sheet(
+                    formula,
+                    target_sheet.title,
+                    book=book,
+                    current_sheet=sheet,
+                ):
                     raise ValueError(
                         f"{sheet.title}!{cell.coordinate} 引用了待插入行的工作表，无法安全调整",
                     )
                 continue
             if cell.row > total_row:
                 raise ValueError(
-                    f"合计行下方存在公式 {cell.coordinate}，插入会改变其引用",
+                    f"待插入行下方存在公式 {cell.coordinate}，插入会改变其引用",
                 )
             if cell.row < total_row:
-                if "!" in formula or any(
-                    int(row) >= total_row
-                    for row in cell_reference.findall(formula)
+                if "!" in formula or _formula_references_target_rows(
+                    formula,
+                    target_sheet.title,
+                    book,
+                    sheet,
+                    total_row,
                 ):
                     raise ValueError(
                         f"{cell.coordinate} 引用了待插入行或其他工作表，无法安全调整",
                     )
 
-    for defined_name in book.defined_names.values():
-        formula = getattr(defined_name, "attr_text", None)
-        if (
-            isinstance(formula, str)
-            and target_name in formula.casefold()
-            and "!" in formula
-        ):
-            raise ValueError("工作簿定义名称引用了目标工作表，请先复核引用")
-    if target_sheet.defined_names:
-        raise ValueError("目标工作表包含局部定义名称，需先复核引用")
+    _validate_defined_names(book, target_sheet)
 
     for sheet in book.worksheets:
         for chart in sheet._charts:
@@ -200,6 +702,8 @@ def validate_total_row_insertion(book, target_sheet, total_row):
             references_target = _chart_references_sheet(
                 chart,
                 target_sheet.title,
+                book=book,
+                current_sheet=sheet,
             )
             if references_target is None:
                 raise ValueError(
@@ -231,6 +735,18 @@ def validate_total_row_insertion(book, target_sheet, total_row):
                 f"工作表 {target_sheet.title} 包含跨越或位于待插入行的"
                 "数据验证规则，需先复核引用",
             )
+        for formula in _validation_formulas(validation):
+            if _formula_references_target_rows(
+                formula,
+                target_sheet.title,
+                book,
+                target_sheet,
+                total_row,
+            ):
+                raise ValueError(
+                    f"工作表 {target_sheet.title} 的数据验证规则引用了"
+                    "待插入行或其下方，需先复核引用",
+                )
     for conditional in target_sheet.conditional_formatting:
         if not _ranges_above_total_row(
             getattr(conditional, "sqref", None),
@@ -240,12 +756,53 @@ def validate_total_row_insertion(book, target_sheet, total_row):
                 f"工作表 {target_sheet.title} 包含跨越或位于待插入行的"
                 "条件格式规则，需先复核引用",
             )
+        for formula in _conditional_formatting_formulas(conditional):
+            if _formula_references_target_rows(
+                formula,
+                target_sheet.title,
+                book,
+                target_sheet,
+                total_row,
+            ):
+                raise ValueError(
+                    f"工作表 {target_sheet.title} 的条件格式规则引用了"
+                    "待插入行或其下方，需先复核引用",
+                )
+    for sheet in book.worksheets:
+        if sheet is target_sheet:
+            continue
+        for validation in sheet.data_validations.dataValidation:
+            for formula in _validation_formulas(validation):
+                if _formula_references_sheet(
+                    formula,
+                    target_sheet.title,
+                    book=book,
+                    current_sheet=sheet,
+                ):
+                    raise ValueError(
+                        f"工作表 {sheet.title} 的数据验证规则引用了"
+                        f"待插入行的工作表 {target_sheet.title}，"
+                        "无法确认插入后的引用",
+                    )
+        for conditional in sheet.conditional_formatting:
+            for formula in _conditional_formatting_formulas(conditional):
+                if _formula_references_sheet(
+                    formula,
+                    target_sheet.title,
+                    book=book,
+                    current_sheet=sheet,
+                ):
+                    raise ValueError(
+                        f"工作表 {sheet.title} 的条件格式规则引用了"
+                        f"待插入行的工作表 {target_sheet.title}，"
+                        "无法确认插入后的引用",
+                    )
     if target_sheet.merged_cells.ranges:
         if any(
             cell_range.max_row >= total_row
             for cell_range in target_sheet.merged_cells.ranges
         ):
-            raise ValueError("合计行及其下方包含合并单元格，无法安全插入")
+            raise ValueError("待插入行及其下方包含合并单元格，无法安全插入")
 
 
 def shift_row_dimensions(sheet, start_row, amount):
@@ -325,6 +882,14 @@ def _maybe_convert_iso(value, cell):
     return None
 
 
+def _set_preserving_number_format(cell, value):
+    number_format = cell.number_format
+    cell.value = value
+    if cell.number_format != number_format:
+        cell.number_format = number_format
+    return value
+
+
 def apply_cell_value(cell, value):
     if isinstance(value, dict):
         keys = set(value)
@@ -340,16 +905,14 @@ def apply_cell_value(cell, value):
             return formula
         if keys == {"date"}:
             parsed = _parse_date_value(value["date"])
-            cell.value = parsed
-            return parsed
+            return _set_preserving_number_format(cell, parsed)
         if keys == {"datetime"}:
             parsed = _parse_datetime_value(value["datetime"])
-            cell.value = parsed
-            return parsed
+            return _set_preserving_number_format(cell, parsed)
         if keys == {"text"}:
             text = value["text"]
-            if not isinstance(text, str):
-                raise ValueError("text 需要字符串")
+            if not isinstance(text, str) or text == "":
+                raise ValueError("text 需要非空字符串")
             cell.value = text
             cell.data_type = "s"
             return text
@@ -360,8 +923,7 @@ def apply_cell_value(cell, value):
     if isinstance(value, str) and is_date_format(cell.number_format):
         converted = _maybe_convert_iso(value, cell)
         if converted is not None:
-            cell.value = converted
-            return converted
+            return _set_preserving_number_format(cell, converted)
     cell.value = value
     if isinstance(value, str):
         cell.data_type = "s"
@@ -404,6 +966,17 @@ def _values_match(expected, actual, epoch=None):
             abs_tol=1e-9,
         )
     if isinstance(expected, datetime):
+        if isinstance(actual, (int, float)):
+            try:
+                serial = float(_serial_for_loaded(expected, epoch))
+            except Exception:  # pylint: disable=broad-except
+                return False
+            return math.isclose(
+                serial,
+                float(actual),
+                rel_tol=1e-9,
+                abs_tol=1e-9,
+            )
         if isinstance(actual, datetime):
             if expected.tzinfo is None and actual.tzinfo is None:
                 return abs((expected - actual).total_seconds()) <= 0.001
@@ -412,6 +985,17 @@ def _values_match(expected, actual, epoch=None):
             return expected.date() == actual and expected.time() == time(0)
         return False
     if isinstance(expected, date):
+        if isinstance(actual, (int, float)):
+            try:
+                serial = float(_serial_for_loaded(expected, epoch))
+            except Exception:  # pylint: disable=broad-except
+                return False
+            return math.isclose(
+                serial,
+                float(actual),
+                rel_tol=1e-9,
+                abs_tol=1e-9,
+            )
         if isinstance(actual, datetime):
             return actual.time() == time(0) and expected == actual.date()
         if isinstance(actual, date):
@@ -653,6 +1237,8 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
                         formula,
                         origin=cell.coordinate,
                     ).translate_formula(cell.coordinate)
+        else:
+            validate_total_row_insertion(book, sheet, start)
         previous_row = start - 1
         if total_row is None:
             extend_auto_filter(sheet, start + len(values) - 1)
@@ -691,7 +1277,12 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
     for key, value in values.items():
         try:
             row, column = coordinate_to_tuple(key)
-        except (ValueError, TypeError) as exc:
+        except (
+            ValueError,
+            TypeError,
+            UnboundLocalError,
+            AttributeError,
+        ) as exc:
             raise ValueError(f"无效坐标 {key}") from exc
         if row < 1 or row > 1048576 or column < 1 or column > 16384:
             raise ValueError(f"无效坐标 {key}")

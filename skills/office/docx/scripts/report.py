@@ -28,6 +28,7 @@ def report(title, context):
             "w:asciiTheme",
             "w:hAnsiTheme",
             "w:eastAsiaTheme",
+            "w:cstheme",
         ):
             if qn(attribute) in rFonts.attrib:
                 del rFonts.attrib[qn(attribute)]

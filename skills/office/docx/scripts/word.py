@@ -283,7 +283,7 @@ def main():
     parser.add_argument(
         "--table",
         type=int,
-        help="仅编辑指定表格，编号从 1 开始",
+        help="指定表格，编号从 1 开始（读取时过滤，编辑时限定）",
     )
     parser.add_argument(
         "--row",
