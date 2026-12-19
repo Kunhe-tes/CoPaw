@@ -293,4 +293,42 @@ describe("AgentConfigPage", () => {
     expect(screen.getByRole("heading", { name: "回答闭环判定" })).toBeTruthy();
     expect(screen.getAllByText(/来源默认：关闭/)).toHaveLength(2);
   });
+
+  it("keeps the existing distribution groups available from their drawers", () => {
+    render(<AgentConfigPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /最大迭代次数/ }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "agentConfig.distributeTooltip React Agent 配置",
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /重试与限流/ }));
+    for (const group of ["LLM 重试配置", "Query 重试配置", "LLM 限流配置"]) {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: `agentConfig.distributeTooltip ${group}`,
+        }),
+      );
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: /压缩与记忆摘要/ }));
+    for (const group of ["上下文压缩配置", "记忆摘要配置"]) {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: `agentConfig.distributeTooltip ${group}`,
+        }),
+      );
+    }
+
+    expect(mocks.openDistributeModal.mock.calls).toEqual([
+      ["react_agent", "React Agent 配置"],
+      ["llm_retry", "LLM 重试配置"],
+      ["query_retry", "Query 重试配置"],
+      ["llm_rate_limiter", "LLM 限流配置"],
+      ["context_compact", "上下文压缩配置"],
+      ["memory_summary", "记忆摘要配置"],
+    ]);
+  });
 });

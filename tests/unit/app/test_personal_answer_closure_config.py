@@ -43,8 +43,11 @@ def _db_key(source_id, tenant_id, user_id):
 
 
 class _SourceConfigService:
+    def __init__(self):
+        self.defaults = {}
+
     async def resolve_config(self, source_id):
-        enabled = source_id == "source-on"
+        enabled = self.defaults.get(source_id, source_id == "source-on")
         if len(source_id) > 64:
             return {
                 "feature_switches": {
@@ -128,6 +131,48 @@ def test_personal_config_http_is_scoped_and_returns_effective_value():
         other_tenant.json()["answer_closure_assessment"]["preference"]
         == "inherit"
     )
+
+
+def test_source_default_changes_affect_inherited_users_only():
+    client, _db = _client()
+    explicit_headers = _headers(user="user-a")
+    inherited_headers = _headers(user="user-b")
+    saved = client.put(
+        "/api/agent/personal-config",
+        headers=explicit_headers,
+        json={"answer_closure_assessment": "on"},
+    )
+    before_change = client.get(
+        "/api/agent/personal-config",
+        headers=inherited_headers,
+    )
+    client.app.state.source_system_config_service.defaults["source-on"] = False
+
+    explicit_after_change = client.get(
+        "/api/agent/personal-config",
+        headers=explicit_headers,
+    )
+    inherited_after_change = client.get(
+        "/api/agent/personal-config",
+        headers=inherited_headers,
+    )
+
+    assert saved.status_code == 200
+    assert before_change.json()["answer_closure_assessment"] == {
+        "preference": "inherit",
+        "source_default": True,
+        "effective": True,
+    }
+    assert explicit_after_change.json()["answer_closure_assessment"] == {
+        "preference": "on",
+        "source_default": False,
+        "effective": True,
+    }
+    assert inherited_after_change.json()["answer_closure_assessment"] == {
+        "preference": "inherit",
+        "source_default": False,
+        "effective": False,
+    }
 
 
 def test_personal_config_accepts_maximum_raw_identity_components_over_http():
@@ -265,6 +310,7 @@ def test_runner_resolves_personal_value_once_for_continuations(monkeypatch):
         0,
         result=None,
     )
+
     runtime = SimpleNamespace(
         agent=SimpleNamespace(
             model=None,
@@ -314,6 +360,115 @@ def test_runner_resolves_personal_value_once_for_continuations(monkeypatch):
     ]
     assert db.rows == {_db_key(source_id, tenant_id, user_id): "on"}
     assert outcome.answer_closure_assessment_enabled is True
+
+
+def test_answer_turn_keeps_its_snapshot_and_next_turn_reloads(monkeypatch):
+    from swe.app.runner.runner import AgentRunner, _QueryTurnOutcome
+    from swe.config.context import encode_scope_id
+    from agentscope.message import Msg
+
+    calls = []
+    assessments = []
+    tenant_id = "tenant-a"
+    source_id = "source-a"
+    user_id = "user-a"
+    db = _PersonalConfigDb()
+    key = _db_key(source_id, tenant_id, user_id)
+    db.rows[key] = "on"
+    from swe.app.personal_config import PersonalConfigStore
+
+    store = PersonalConfigStore(db)
+
+    class PersonalConfigService:
+        async def get_preference(
+            self,
+            requested_source,
+            requested_tenant,
+            requested_user,
+        ):
+            calls.append((requested_source, requested_tenant, requested_user))
+            return await store.get_preference(
+                requested_source,
+                requested_tenant,
+                requested_user,
+            )
+
+    runner = AgentRunner(agent_id="agent-a")
+    runner._workspace = SimpleNamespace(
+        _personal_answer_closure_config_service=PersonalConfigService(),
+    )
+    runner._request_goal_id = lambda _request: None
+    runner._emit_stop_hook_if_needed = lambda **_kwargs: asyncio.sleep(
+        0,
+        result=None,
+    )
+
+    async def add_memory(_message):
+        return None
+
+    runtime = SimpleNamespace(
+        agent=SimpleNamespace(
+            model=None,
+            memory=SimpleNamespace(
+                content=[],
+                add=add_memory,
+            ),
+            _request_context={
+                "source_id": source_id,
+                "tenant_id": encode_scope_id(tenant_id, source_id),
+                "user_id": user_id,
+                "agent_role": "main",
+            },
+        ),
+        agent_config=SimpleNamespace(running=SimpleNamespace()),
+        chat=SimpleNamespace(id="chat-a"),
+        session_id="session-a",
+    )
+    first_outcome = _QueryTurnOutcome()
+    first_outcome.max_automatic_follow_up_turns = 1
+    stream_count = 0
+
+    async def stream_turn(**kwargs):
+        nonlocal stream_count
+        stream_count += 1
+        kwargs["outcome"].assistant_response = f"candidate-{stream_count}"
+        if stream_count == 1:
+            db.rows[key] = "off"
+        yield Msg(name="Friday", role="assistant", content="answer"), True
+
+    runner._stream_agent_turns = stream_turn
+    runner._build_answer_closure_follow_up_msg = lambda _gap: Msg(
+        name="user",
+        role="user",
+        content="follow up",
+    )
+
+    async def assess(**_kwargs):
+        assessments.append(True)
+        return "unresolved", "gap"
+
+    monkeypatch.setattr(
+        "swe.app.runner.turn_lifecycle._assess_answer_closure",
+        assess,
+    )
+    first_events = asyncio.run(
+        _collect_lifecycle(runner, runtime, first_outcome),
+    )
+
+    second_outcome = _QueryTurnOutcome()
+    second_events = asyncio.run(
+        _collect_lifecycle(runner, runtime, second_outcome),
+    )
+
+    assert len(first_events) == 2
+    assert len(second_events) == 1
+    assert calls == [
+        (source_id, encode_scope_id(tenant_id, source_id), user_id),
+        (source_id, encode_scope_id(tenant_id, source_id), user_id),
+    ]
+    assert first_outcome.answer_closure_assessment_enabled is True
+    assert second_outcome.answer_closure_assessment_enabled is False
+    assert len(assessments) == 2
 
 
 def test_personal_config_migration_uses_full_width_binary_identity():

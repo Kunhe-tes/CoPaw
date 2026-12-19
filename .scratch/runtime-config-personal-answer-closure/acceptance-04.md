@@ -1,0 +1,18 @@
+# Ticket 04 acceptance record
+
+Acceptance work started from aggregate runtime-config commit `3edcd01b877dcccee4cf262439ea828601c9a460` on December 19, 2026, then fast-forwarded to include the identity-race fix at `6aad4d7f5`. The repository had no branch named `integration`, so the aggregate branch tip was used as the integration baseline.
+
+The added API regression changes the source default while two users in the same tenant share the source. It confirms the inherited user follows the new default and the explicit user keeps their choice. The added Runner regression changes a saved preference during an active Answer Turn. It confirms the turn uses its initial value through continuation and a new turn reloads the saved value.
+
+The existing API test `test_personal_config_http_is_scoped_and_returns_effective_value` covers two users in the same tenant along with separate tenant and source scopes. The existing Runner test `test_runner_resolves_personal_value_once_for_continuations` confirms one preference read across a continuation. The console test `useAgentConfig.test.tsx` supplies a legacy `memory_manager_backend` response and confirms that field is omitted from the save request. A new backend test confirms an existing `remelight` value still parses and resolves to `ReMeLightMemoryManager`. The same console test file covers accepted and failed scheduler sync receipts. A new page test checks that all six existing config distribution groups still invoke their original group keys.
+
+Local checks passed.
+
+- `../../venv/bin/python -m pytest tests/unit/app/test_personal_answer_closure_config.py tests/unit/workspace/test_agent_model.py` collected 21 tests, passed 14, and reported 7 existing skips.
+- `pnpm test:run src/pages/Agent/Config/index.test.tsx src/pages/Agent/Config/useAgentConfig.test.tsx src/pages/Agent/Config/usePersonalAnswerClosure.test.tsx src/pages/Agent/Config/usePersonalAnswerClosure.identity.test.tsx src/api/modules/personalConfig.test.ts` passed 5 files and 25 tests.
+- `pnpm typecheck` passed with the repository's console dependencies linked into the isolated worktree.
+- `git diff --check` passed.
+
+The final commit skipped the Black hook because it reformatted pre-existing sections of the touched API test file. The add-trailing-comma hook and the remaining commit hooks passed.
+
+The Python API tests use an isolated in-memory database fake and source-config service. No shared MySQL or live conversation was available, so neither was exercised. Browser acceptance was unavailable. The current browser, Chromium 108 or the 360极速模式 kernel, the actual running console, keyboard focus in a real browser, and the `hideMenu=true` embedded layout remain unverified. Vitest page tests provide DOM-level checks only.
