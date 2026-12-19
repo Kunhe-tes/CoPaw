@@ -198,6 +198,55 @@
   min-height: 0;
 }
 
+.capabilityCard + .capabilityCard {
+  margin-top: 12px;
+}
+
+.personalAnswerControl {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid #e5e9f0;
+  border-radius: 10px;
+
+  h3 {
+    margin: 0 0 8px;
+    font-size: 15px;
+  }
+
+  p {
+    overflow-wrap: anywhere;
+  }
+
+  fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 0;
+    border: 0;
+  }
+}
+
+.personalAnswerChoice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.personalAnswerSave {
+  margin-top: 16px;
+  padding: 6px 14px;
+  color: #fff;
+  background: #315efb;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
 .configDrawer {
   max-width: 100vw;
 

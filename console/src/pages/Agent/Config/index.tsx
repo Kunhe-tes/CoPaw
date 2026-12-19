@@ -19,6 +19,9 @@ import {
   type ProviderModelData,
 } from "@/stores/providerModelStore";
 import styles from "./index.module.less";
+import { usePersonalAnswerClosure } from "./usePersonalAnswerClosure";
+import { PersonalAnswerClosureControl } from "./PersonalAnswerClosureControl";
+import { getPersonalAnswerClosureSummary } from "./personalAnswerClosureSummary";
 
 /** 配置组 key → 中文显示名称映射 */
 const CONFIG_GROUP_LABELS: Record<string, string> = {
@@ -53,8 +56,9 @@ function AgentConfigPage() {
     clearValidationTarget,
   } = useAgentConfig();
   const [activeSection, setActiveSection] = useState<
-    "conversation" | "model" | "context" | null
+    "conversation" | "answerClosure" | "model" | "context" | null
   >(null);
+  const personalAnswerClosure = usePersonalAnswerClosure();
 
   const loadModelData = useProviderModelStore((state) => state.loadModelData);
   const modelScopeKey = JSON.stringify([
@@ -199,6 +203,23 @@ function AgentConfigPage() {
                 </span>
                 <span className={styles.cardAction}>查看与编辑 ›</span>
               </button>
+              <button
+                type="button"
+                className={styles.capabilityCard}
+                onClick={() => setActiveSection("answerClosure")}
+              >
+                <span className={styles.capabilityTitle}>回答闭环判定</span>
+                <span className={styles.capabilityDescription}>
+                  设置本人新回答是否进行闭环判定。
+                </span>
+                <span className={styles.capabilitySummary}>
+                  {getPersonalAnswerClosureSummary(
+                    personalAnswerClosure.assessment,
+                    personalAnswerClosure.loading,
+                  )}
+                </span>
+                <span className={styles.cardAction}>查看与编辑 ›</span>
+              </button>
             </section>
             <section aria-labelledby="runtime-model-heading">
               <h2 id="runtime-model-heading" className={styles.sectionHeading}>
@@ -261,10 +282,34 @@ function AgentConfigPage() {
               编辑当前工作区的智能体执行参数。
             </p>
             <ReactAgentCard extra={distributionAction("react_agent")} />
+          </Drawer>
+          <Drawer
+            open={activeSection === "answerClosure"}
+            title="回答闭环判定"
+            width={560}
+            className={styles.configDrawer}
+            destroyOnClose={false}
+            forceRender
+            onClose={() => setActiveSection(null)}
+          >
+            <p className={styles.drawerDescription}>
+              管理个人回答闭环判定偏好。
+            </p>
             <div
               className={styles.personalAnswerInsertion}
               data-personal-answer-slot="true"
-            />
+            >
+              <PersonalAnswerClosureControl
+                assessment={personalAnswerClosure.assessment}
+                preference={personalAnswerClosure.preference}
+                loading={personalAnswerClosure.loading}
+                saving={personalAnswerClosure.saving}
+                error={personalAnswerClosure.error}
+                onPreferenceChange={personalAnswerClosure.setPreference}
+                onSave={() => void personalAnswerClosure.save()}
+                onRetry={() => void personalAnswerClosure.load()}
+              />
+            </div>
           </Drawer>
           <Drawer
             open={activeSection === "model"}
