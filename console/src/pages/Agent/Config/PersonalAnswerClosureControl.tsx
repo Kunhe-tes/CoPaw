@@ -70,8 +70,14 @@ export function PersonalAnswerClosureControl({
       <button
         type="button"
         className={styles.personalAnswerSave}
-        disabled={loading || saving || !assessment}
-        onClick={onSave}
+        disabled={loading || !assessment}
+        aria-disabled={saving}
+        onClick={(event) => {
+          if (saving) return;
+          // Pointer activation may leave focus on a radio disabled during save.
+          event.currentTarget.focus();
+          onSave();
+        }}
       >
         {saving ? "保存中…" : "保存个人设置"}
       </button>
