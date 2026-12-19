@@ -22,7 +22,15 @@ def report(title, context):
     ]:
         style = doc.styles[name]
         style.font.name = "Calibri"
-        style.element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
+        rFonts = style.element.rPr.rFonts
+        rFonts.set(qn("w:eastAsia"), "微软雅黑")
+        for attribute in (
+            "w:asciiTheme",
+            "w:hAnsiTheme",
+            "w:eastAsiaTheme",
+        ):
+            if qn(attribute) in rFonts.attrib:
+                del rFonts.attrib[qn(attribute)]
         style.font.size = Pt(size)
         style.font.color.rgb = RGBColor.from_string(color)
         style.paragraph_format.line_spacing = 1.35

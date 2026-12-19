@@ -57,7 +57,7 @@ def attribute_value(element, name):
         return None
     try:
         return getattr(element, name, None)
-    except InvalidXmlError:
+    except (InvalidXmlError, ValueError, TypeError):
         return None
 
 
@@ -86,12 +86,23 @@ def axis_transform(offset, extent, child_offset, child_extent, flipped):
 
 def shape_rotation(shape):
     """Return effective clockwise rotation, including placeholder inheritance."""
-    rotation = getattr(shape, "rotation", 0) or 0
+    element = getattr(shape, "_element", None)
+    xfrm = getattr(element, "xfrm", None) if element is not None else None
+    if xfrm is not None and xfrm.get("rot") is not None:
+        try:
+            return getattr(shape, "rotation", 0) or 0
+        except (InvalidXmlError, ValueError, TypeError):
+            return 0
+    if xfrm is not None:
+        # An xfrm without an explicit rot attribute inherits placeholder rotation.
+        base = getattr(shape, "_base_placeholder", None)
+        return 0 if base is None else shape_rotation(base)
+    try:
+        rotation = getattr(shape, "rotation", 0) or 0
+    except (InvalidXmlError, ValueError, TypeError):
+        rotation = 0
     if rotation:
         return rotation
-    element = getattr(shape, "_element", None)
-    if element is None or getattr(element, "xfrm", None) is not None:
-        return 0
     base = getattr(shape, "_base_placeholder", None)
     if base is None:
         return 0
@@ -121,18 +132,18 @@ def group_matrix(transform):
         ext_cx,
         ch_off_x,
         ch_ext_cx,
-        getattr(transform, "flipH", False),
+        bool(attribute_value(transform, "flipH")),
     )
     d, f = axis_transform(
         off_y,
         ext_cy,
         ch_off_y,
         ch_ext_cy,
-        getattr(transform, "flipV", False),
+        bool(attribute_value(transform, "flipV")),
     )
     matrix = (a, 0, 0, d, e, f)
     # python-pptx exposes rot in degrees; positive values rotate clockwise.
-    rotation = getattr(transform, "rot", 0) or 0
+    rotation = attribute_value(transform, "rot") or 0
     if rotation:
         matrix = compose(
             rotation_matrix(
@@ -189,8 +200,12 @@ def walk_with_matrix(shapes, matrix):
             )
             yield from walk_with_matrix(shape.shapes, child_matrix)
             continue
-        left, top = shape.left, shape.top
-        width, height = shape.width, shape.height
+        try:
+            left, top = shape.left, shape.top
+            width, height = shape.width, shape.height
+        except (InvalidXmlError, ValueError, TypeError):
+            yield shape, None, None, None, None
+            continue
         if None in (left, top, width, height):
             yield shape, None, None, None, None
             continue
@@ -262,14 +277,62 @@ def contents(deck):
                 }
 
 
+def is_text_shape(shape):
+    return bool(getattr(shape, "has_text_frame", False)) and bool(
+        (shape.text or "").strip(),
+    )
+
+
+def is_non_text_content_shape(shape):
+    """Return True for content objects such as pictures, media, tables or charts."""
+    if getattr(shape, "has_text_frame", False):
+        return False
+    if getattr(shape, "has_table", False) or getattr(
+        shape,
+        "has_chart",
+        False,
+    ):
+        return True
+    element = getattr(shape, "_element", None)
+    tag = getattr(element, "tag", "") if element is not None else ""
+    local_name = tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+    if local_name in ("pic", "graphicFrame", "oleObj", "contentPart"):
+        return True
+    try:
+        shape_type = shape.shape_type
+    except (InvalidXmlError, ValueError, TypeError):
+        return False
+    return shape_type in {
+        MSO_SHAPE_TYPE.PICTURE,
+        MSO_SHAPE_TYPE.LINKED_PICTURE,
+        MSO_SHAPE_TYPE.MEDIA,
+        MSO_SHAPE_TYPE.WEB_VIDEO,
+        MSO_SHAPE_TYPE.CHART,
+        MSO_SHAPE_TYPE.TABLE,
+        MSO_SHAPE_TYPE.DIAGRAM,
+        MSO_SHAPE_TYPE.IGX_GRAPHIC,
+        MSO_SHAPE_TYPE.EMBEDDED_OLE_OBJECT,
+        MSO_SHAPE_TYPE.LINKED_OLE_OBJECT,
+    }
+
+
 def has_text_overlap(first, second, overlap_width, overlap_height):
     return (
         overlap_width > 0
         and overlap_height > 0
-        and first.has_text_frame
-        and second.has_text_frame
-        and bool(first.text.strip())
-        and bool(second.text.strip())
+        and is_text_shape(first)
+        and is_text_shape(second)
+    )
+
+
+def has_text_content_overlap(first, second, overlap_width, overlap_height):
+    return (
+        overlap_width > 0
+        and overlap_height > 0
+        and (
+            (is_text_shape(first) and is_non_text_content_shape(second))
+            or (is_text_shape(second) and is_non_text_content_shape(first))
+        )
     )
 
 
@@ -299,6 +362,77 @@ def save(deck, output):
             temporary.unlink(missing_ok=True)
 
 
+def remove_run(run):
+    """Remove an emptied run unless it carries non-text content."""
+    element = run._r
+    if any(
+        child.tag.rsplit("}", 1)[-1] not in ("rPr", "t") for child in element
+    ):
+        run.text = ""
+        return
+    parent = element.getparent()
+    if parent is not None:
+        parent.remove(element)
+
+
+def update_runs(runs, after):
+    """Replace paragraph text while preserving formatting of unchanged runs."""
+    before = "".join(run.text for run in runs)
+    if len(runs) <= 1:
+        runs[0].text = after
+        return
+    limit = min(len(before), len(after))
+    prefix = 0
+    while prefix < limit and before[prefix] == after[prefix]:
+        prefix += 1
+    suffix = 0
+    while (
+        suffix < limit - prefix
+        and before[len(before) - 1 - suffix] == after[len(after) - 1 - suffix]
+    ):
+        suffix += 1
+    spans = []
+    owners = []
+    start = 0
+    for index, run in enumerate(runs):
+        end = start + len(run.text)
+        spans.append((start, end))
+        owners.extend([index] * (end - start))
+        start = end
+    middle_owner = None
+    for index, (run_start, run_end) in enumerate(spans):
+        if run_start <= prefix < run_end:
+            middle_owner = index
+            break
+    if middle_owner is None:
+        for index in range(len(runs) - 1, -1, -1):
+            if spans[index][0] < spans[index][1]:
+                middle_owner = index
+                break
+    if middle_owner is None:
+        middle_owner = 0
+    new_owners = list(owners[:prefix])
+    new_owners.extend(
+        [middle_owner] * (len(after) - prefix - suffix),
+    )
+    if suffix:
+        new_owners.extend(owners[len(before) - suffix :])
+    assigned = [[] for _ in runs]
+    for character, owner in zip(after, new_owners):
+        assigned[owner].append(character)
+    pieces = [
+        (run, "".join(characters)) for run, characters in zip(runs, assigned)
+    ]
+    keep_any = any(text for _, text in pieces)
+    for index, (run, text) in enumerate(pieces):
+        if text:
+            run.text = text
+        elif keep_any or index > 0:
+            remove_run(run)
+        else:
+            run.text = ""
+
+
 def replace(deck, edits):
     if not isinstance(edits, list) or not edits:
         raise ValueError("请提供非空修改列表")
@@ -308,13 +442,17 @@ def replace(deck, edits):
         if not 1 <= page <= len(deck.slides) or (page, number) in targets:
             raise ValueError("页码越界或重复目标")
         targets.add((page, number))
-        shapes = walk(deck.slides[page - 1].shapes)
-        matches = [
-            s for s in shapes if s.shape_id == number and s.has_text_frame
-        ]
-        if len(matches) != 1 or matches[0].text != edit["before"]:
+        shapes = list(walk(deck.slides[page - 1].shapes))
+        matches = [s for s in shapes if s.shape_id == number]
+        if len(matches) != 1:
             raise ValueError(f"核对第 {page} 页的文本框 {number} 及原文")
         shape = matches[0]
+        if not shape.has_text_frame:
+            raise ValueError(
+                f"第 {page} 页的对象 {number} 不是文本框，不支持替换文本",
+            )
+        if shape.text != edit["before"]:
+            raise ValueError(f"核对第 {page} 页的文本框 {number} 及原文")
         paragraphs = shape.text_frame.paragraphs
         if len(paragraphs) != 1 or "\n" in edit["after"]:
             raise ValueError("仅支持单段文本框")
@@ -322,9 +460,7 @@ def replace(deck, edits):
         if "".join(run.text for run in p.runs) != shape.text:
             raise ValueError("文本包含特殊域或换行")
         runs = p.runs or (p.add_run(),)
-        runs[0].text = edit["after"]
-        for run in runs[1:]:
-            run.text = ""
+        update_runs(runs, edit["after"])
 
 
 def main():
@@ -422,6 +558,32 @@ def main():
                                     first_shape.shape_id,
                                     second_shape.shape_id,
                                 ],
+                            },
+                            ensure_ascii=False,
+                        ),
+                    )
+                elif has_text_content_overlap(
+                    first_shape,
+                    second_shape,
+                    overlap_width,
+                    overlap_height,
+                ):
+                    if is_text_shape(first_shape):
+                        object_ids = [
+                            first_shape.shape_id,
+                            second_shape.shape_id,
+                        ]
+                    else:
+                        object_ids = [
+                            second_shape.shape_id,
+                            first_shape.shape_id,
+                        ]
+                    print(
+                        json.dumps(
+                            {
+                                "warning": "文本对象与其他对象几何重叠，请检查是否有意叠放",
+                                "page": page_number,
+                                "objects": object_ids,
                             },
                             ensure_ascii=False,
                         ),

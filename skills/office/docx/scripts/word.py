@@ -28,6 +28,32 @@ def paragraphs(container):
                         yield from paragraphs(cell)
 
 
+def located_paragraphs(container, path=()):
+    """Yield (paragraph, location) with 1-based table coordinates."""
+    table_number = 0
+    for block in container.iter_inner_content():
+        if isinstance(block, Paragraph):
+            yield block, path
+        else:
+            table_number += 1
+            label = "嵌套表" if path else "表"
+            seen = set()
+            for row_number, row in enumerate(block.rows, 1):
+                for column_number, cell in enumerate(row.cells, 1):
+                    if cell._tc in seen:
+                        continue
+                    seen.add(cell._tc)
+                    location = (
+                        f"{label}{table_number} "
+                        f"第{row_number}行 "
+                        f"第{column_number}列"
+                    )
+                    yield from located_paragraphs(
+                        cell,
+                        path + (location,),
+                    )
+
+
 def content_text(child):
     if child.tag == qn("w:t"):
         return child.text or ""
@@ -217,6 +243,36 @@ def target_paragraphs(
             yield from paragraphs(row.cells[column_number])
 
 
+def show_paragraphs(document, args):
+    """Print read-mode paragraphs, optionally scoped to a table."""
+    allowed = None
+    if args.table is not None:
+        allowed = {
+            p._p
+            for p in target_paragraphs(
+                document,
+                args.table,
+                args.row,
+                args.column,
+            )
+        }
+    located = (
+        (p, path)
+        for p, path in located_paragraphs(document)
+        if allowed is None or p._p in allowed
+    )
+    for index, (p, path) in enumerate(located, 1):
+        if index >= args.start + args.limit:
+            print("下一段", index)
+            break
+        if index >= args.start:
+            fields = [index, p.style.name]
+            if path:
+                fields.append(f"[{' > '.join(path)}]")
+            fields.append(json.dumps(p.text, ensure_ascii=False))
+            print(*fields)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("input")
@@ -245,18 +301,16 @@ def main():
         help="要求标记命中次数与此值一致",
     )
     args = parser.parse_args()
+    if (
+        args.row is not None or args.column is not None
+    ) and args.table is None:
+        parser.error("--row 和 --column 需要同时指定 --table")
     document = Document(args.input)
     if not args.fields and not args.out:
-        for index, p in enumerate(paragraphs(document), 1):
-            if index >= args.start + args.limit:
-                print("下一段", index)
-                break
-            if index >= args.start:
-                print(
-                    index,
-                    p.style.name,
-                    json.dumps(p.text, ensure_ascii=False),
-                )
+        try:
+            show_paragraphs(document, args)
+        except ValueError as exc:
+            parser.error(str(exc))
         return
     if not args.fields or not args.out:
         parser.error("请同时提供 --fields 和 --out")
@@ -269,10 +323,6 @@ def main():
         )
     ):
         parser.error("需要非空的占位符到文本的映射")
-    if (
-        args.row is not None or args.column is not None
-    ) and args.table is None:
-        parser.error("--row 和 --column 需要同时指定 --table")
     counts = dict.fromkeys(values, 0)
     pattern = re.compile(
         "|".join(map(re.escape, sorted(values, key=len, reverse=True))),

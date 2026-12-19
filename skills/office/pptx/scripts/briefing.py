@@ -1,13 +1,20 @@
 # -*- coding: utf-8 -*-
 """Editable 16:9 briefing layouts with native PowerPoint objects."""
 
+from lxml import etree
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
 from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION
-from pptx.enum.shapes import MSO_SHAPE
+from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 from slides import save
+
+FONT_NAME = "微软雅黑"
+# Reserved picture area on image_evidence slides: below the title and above
+# the source label, left of the observation column.
+IMAGE_BOX = (0.8, 1.65, 7.1, 4.7)
 
 NAVY = "102C43"
 TEAL = "007572"
@@ -37,6 +44,23 @@ def presentation(theme="business"):
     return deck
 
 
+def _apply_font(font, size=None, color=None, bold=None):
+    """Apply size, color, weight and explicit East Asian typefaces."""
+    font.name = FONT_NAME
+    if size is not None:
+        font.size = Pt(size)
+    if bold is not None:
+        font.bold = bold
+    if color is not None:
+        font.color.rgb = RGBColor.from_string(color)
+    rPr = font._rPr
+    for tag in ("a:ea", "a:cs"):
+        element = rPr.find(qn(tag))
+        if element is None:
+            element = etree.SubElement(rPr, qn(tag))
+        element.set("typeface", FONT_NAME)
+
+
 def label(slide, name, text, rect, size, color=NAVY, bold=False):
     box = slide.shapes.add_textbox(*(Inches(n) for n in rect))
     box.name = name
@@ -46,9 +70,9 @@ def label(slide, name, text, rect, size, color=NAVY, bold=False):
     frame.margin_left = frame.margin_right = 0
     frame.text = text
     for paragraph in frame.paragraphs:
-        font = paragraph.font
-        font.name, font.size, font.bold = "微软雅黑", Pt(size), bold
-        font.color.rgb = RGBColor.from_string(color)
+        _apply_font(paragraph.font, size, color, bold)
+        for run in paragraph.runs:
+            _apply_font(run.font, size, color, bold)
 
 
 def cover(deck, title, subtitle, period):
@@ -97,8 +121,7 @@ def comparison(deck, title, series, pairs, note):
         data,
     ).chart
     chart.has_legend = False
-    chart.font.size = Pt(15)
-    chart.font.name = "微软雅黑"
+    _apply_font(chart.font, 15)
     chart.value_axis.visible = False
     chart.value_axis.has_major_gridlines = False
     plot = chart.plots[0]
@@ -127,10 +150,14 @@ def trend(deck, title, series, pairs, note):
         data,
     ).chart
     chart.has_legend = False
-    chart.font.size = Pt(15)
-    chart.font.name = "微软雅黑"
+    _apply_font(chart.font, 15)
     chart.value_axis.has_major_gridlines = True
-    chart.plots[0].has_data_labels = True
+    plot = chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.position = XL_LABEL_POSITION.ABOVE
+    line = chart.series[0].format.line
+    line.color.rgb = RGBColor.from_string(accent)
+    line.width = Pt(3)
     label(slide, "口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
     return slide
 
@@ -220,15 +247,21 @@ def milestones(deck, title, steps, note):
         raise ValueError("里程碑页支持 1 至 5 个步骤")
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    width = min(2.8, (11.6 - 0.35 * (len(steps) - 1)) / len(steps))
+    count = len(steps)
+    gap = 0.32
+    width = min(2.8, (11.6 - gap * (count - 1)) / count)
+    card_top, card_height = 2.15, 3.25
+    title_size = 16 if count >= 5 else (17 if count == 4 else 18)
+    meta_size = 12 if count >= 5 else 13
+    positions = []
     for index, (name, date, owner) in enumerate(steps):
-        left = 0.8 + index * (width + 0.35)
+        left = 0.8 + index * (width + gap)
         shape = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
             Inches(left),
-            Inches(2.6),
+            Inches(card_top),
             Inches(width),
-            Inches(1.25),
+            Inches(card_height),
         )
         shape.fill.solid()
         shape.fill.fore_color.rgb = RGBColor.from_string("E5F3F1")
@@ -237,8 +270,8 @@ def milestones(deck, title, steps, note):
             slide,
             f"步骤{index + 1}",
             name,
-            (left + 0.12, 2.75, width - 0.24, 0.45),
-            17,
+            (left + 0.14, card_top + 0.21, width - 0.28, 1.75),
+            title_size,
             NAVY,
             True,
         )
@@ -246,10 +279,32 @@ def milestones(deck, title, steps, note):
             slide,
             f"时间{index + 1}",
             f"{date} / {owner}",
-            (left + 0.12, 3.35, width - 0.24, 0.35),
-            13,
+            (left + 0.14, card_top + 2.13, width - 0.28, 0.9),
+            meta_size,
             "466176",
         )
+        positions.append(left)
+    for index in range(count - 1):
+        begin_x = positions[index] + width + 0.03
+        end_x = positions[index + 1] - 0.03
+        mid_y = card_top + card_height / 2
+        connector = slide.shapes.add_connector(
+            MSO_CONNECTOR.STRAIGHT,
+            Inches(begin_x),
+            Inches(mid_y),
+            Inches(end_x),
+            Inches(mid_y),
+        )
+        connector.name = f"连接线{index + 1}"
+        connector.line.color.rgb = RGBColor.from_string(TEAL)
+        connector.line.width = Pt(1.5)
+        tail = etree.SubElement(
+            connector.line._get_or_add_ln(),
+            qn("a:tailEnd"),
+        )
+        tail.set("type", "triangle")
+        tail.set("w", "med")
+        tail.set("len", "med")
     label(slide, "来源口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
     return slide
 
@@ -300,13 +355,28 @@ def chapter(deck, title, subtitle):
 def image_evidence(deck, title, image_path, observation, source):
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "证据标题", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    left, top, box_width, box_height = IMAGE_BOX
+    box_left, box_top = Inches(left), Inches(top)
+    box_w, box_h = Inches(box_width), Inches(box_height)
     picture = slide.shapes.add_picture(
         image_path,
-        Inches(0.8),
-        Inches(1.65),
-        width=Inches(7.1),
+        box_left,
+        box_top,
+        width=box_w,
     )
     picture.name = "证据图片"
+    # Preserve the source aspect ratio and fit the whole image inside the
+    # reserved region, centered, so any aspect ratio stays on the slide and
+    # clear of the title, observation and source labels.
+    image_w, image_h = picture.width, picture.height
+    if image_w and image_h:
+        scale = min(box_w / image_w, box_h / image_h)
+        fitted_w = int(round(image_w * scale))
+        fitted_h = int(round(image_h * scale))
+        picture.width = fitted_w
+        picture.height = fitted_h
+        picture.left = int(box_left + (box_w - fitted_w) // 2)
+        picture.top = int(box_top + (box_h - fitted_h) // 2)
     label(slide, "观察要点", observation, (8.25, 1.8, 4.1, 2.5), 20, TEAL)
     label(slide, "图片来源", source, (0.8, 6.55, 11.7, 0.6), 15, "466176")
     return slide
