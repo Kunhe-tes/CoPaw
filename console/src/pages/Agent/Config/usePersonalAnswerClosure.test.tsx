@@ -20,7 +20,14 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/api/modules/personalConfig", () => ({
   personalConfigApi: { get: mocks.get, update: mocks.update },
 }));
-vi.mock("@/utils/identity", () => ({ getUserId: () => mocks.userId }));
+vi.mock("@/utils/identity", () => ({
+  getUserId: () => mocks.userId,
+  subscribeCurrentUserId: (callback: () => void) => {
+    window.addEventListener("swe:current-user-id-change", callback);
+    return () =>
+      window.removeEventListener("swe:current-user-id-change", callback);
+  },
+}));
 vi.mock("@/stores/iframeStore", () => ({
   useIframeStore: (selector: (state: Record<string, string>) => string) =>
     selector({
@@ -82,7 +89,12 @@ describe("personal Answer Closure preference", () => {
     fireEvent.click(screen.getByLabelText("关闭"));
     fireEvent.click(screen.getByRole("button", { name: "保存个人设置" }));
 
-    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith("off"));
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith("off", {
+        userId: "alice",
+        sourceId: "bank",
+      }),
+    );
     await waitFor(() =>
       expect(screen.getByTestId("summary").textContent).toBe("off"),
     );

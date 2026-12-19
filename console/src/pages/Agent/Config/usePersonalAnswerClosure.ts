@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { personalConfigApi } from "@/api/modules/personalConfig";
 import type {
   PersonalAnswerClosureAssessment,
@@ -6,7 +13,7 @@ import type {
 } from "@/api/types/personalConfig";
 import { DEFAULT_SOURCE_ID } from "@/constants/identity";
 import { useIframeStore } from "@/stores/iframeStore";
-import { getUserId } from "@/utils/identity";
+import { getUserId, subscribeCurrentUserId } from "@/utils/identity";
 
 interface ScopedAssessment {
   scopeKey: string;
@@ -28,11 +35,17 @@ function errorMessage(error: unknown, fallback: string): string {
 export function usePersonalAnswerClosure() {
   const iframeUserId = useIframeStore((state) => state.userId);
   const iframeSourceId = useIframeStore((state) => state.source);
+  const fallbackUserId = useSyncExternalStore(
+    subscribeCurrentUserId,
+    getUserId,
+    getUserId,
+  );
   // Match buildAuthHeaders: tenant and user both come from getUserId(), while
   // source falls back to DEFAULT_SOURCE_ID when the iframe omits it.
-  const userId = iframeUserId || getUserId();
+  const userId = iframeUserId || fallbackUserId;
   const tenantId = userId;
   const sourceId = iframeSourceId || DEFAULT_SOURCE_ID;
+  const identity = useMemo(() => ({ userId, sourceId }), [userId, sourceId]);
   const scopeKey = JSON.stringify([sourceId, tenantId, userId]);
   const currentScope = useRef(scopeKey);
   currentScope.current = scopeKey;
@@ -62,7 +75,7 @@ export function usePersonalAnswerClosure() {
     setLoadingState({ scopeKey: scope, value: true });
     setErrorState({ scopeKey: scope, value: null });
     try {
-      const response = await personalConfigApi.get();
+      const response = await personalConfigApi.get(identity);
       if (
         currentScope.current !== scope ||
         requestSequence.current !== sequence
@@ -94,7 +107,7 @@ export function usePersonalAnswerClosure() {
         setLoadingState({ scopeKey: scope, value: false });
       }
     }
-  }, [scopeKey]);
+  }, [identity, scopeKey]);
 
   useEffect(() => {
     void load();
@@ -111,7 +124,7 @@ export function usePersonalAnswerClosure() {
     setSavingState({ scopeKey: scope, value: true });
     setErrorState({ scopeKey: scope, value: null });
     try {
-      const response = await personalConfigApi.update(preference);
+      const response = await personalConfigApi.update(preference, identity);
       if (
         currentScope.current !== scope ||
         requestSequence.current !== sequence
@@ -143,7 +156,7 @@ export function usePersonalAnswerClosure() {
         setSavingState({ scopeKey: scope, value: false });
       }
     }
-  }, [scopeKey, selectionState]);
+  }, [identity, scopeKey, selectionState]);
 
   const setPreference = useCallback(
     (value: PersonalAnswerClosurePreference) =>
