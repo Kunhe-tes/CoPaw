@@ -18,6 +18,9 @@ const mocks = vi.hoisted(() => ({
   scope: { tenant_id: "alice", source_id: "bank" },
   loadModelData: vi.fn(),
   watchedValues: {} as Record<string, unknown>,
+  validationTarget: null as Array<string | number> | null,
+  clearValidationTarget: vi.fn(),
+  form: { scrollToField: vi.fn() },
   personalPreference: {
     assessment: {
       preference: "inherit" as const,
@@ -75,18 +78,28 @@ vi.mock("antd", () => ({
     title,
     children,
     onClose,
+    afterOpenChange,
   }: React.PropsWithChildren<{
     open: boolean;
     title: string;
     onClose: () => void;
-  }>) => (
-    <aside aria-label={title} hidden={!open}>
-      <button type="button" onClick={onClose}>
-        关闭抽屉
-      </button>
-      {children}
-    </aside>
-  ),
+    afterOpenChange?: (open: boolean) => void;
+  }>) => {
+    const previousOpen = React.useRef(open);
+    React.useEffect(() => {
+      if (previousOpen.current === open) return;
+      previousOpen.current = open;
+      afterOpenChange?.(open);
+    }, [afterOpenChange, open]);
+    return (
+      <aside aria-label={title} hidden={!open}>
+        <button type="button" onClick={onClose}>
+          关闭抽屉
+        </button>
+        {children}
+      </aside>
+    );
+  },
 }));
 
 vi.mock("@ant-design/icons", () => ({
@@ -105,7 +118,9 @@ vi.mock("@/components/PageHeader", () => ({
 
 vi.mock("./useAgentConfig.tsx", () => ({
   useAgentConfig: () => ({
-    form: {},
+    form: mocks.form,
+    validationTarget: mocks.validationTarget,
+    clearValidationTarget: mocks.clearValidationTarget,
     loading: false,
     saving: false,
     error: null,
@@ -175,6 +190,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.scope = { tenant_id: "alice", source_id: "bank" };
   mocks.watchedValues = {};
+  mocks.validationTarget = null;
   mocks.loadModelData.mockResolvedValue(modelData());
 });
 
@@ -268,6 +284,34 @@ describe("AgentConfigPage", () => {
     expect(drawer.hidden).toBe(false);
     expect(screen.getByText("LLM 重试配置")).toBeTruthy();
   });
+
+  it.each([false, true])(
+    "scrolls to the validation error and consumes it (drawer already open: %s)",
+    async (alreadyOpen) => {
+      const { rerender } = render(<AgentConfigPage />);
+      if (alreadyOpen) {
+        fireEvent.click(screen.getByRole("button", { name: /重试与限流/ }));
+      }
+      mocks.clearValidationTarget.mockClear();
+      mocks.validationTarget = ["llm_max_retries"];
+      rerender(<AgentConfigPage />);
+
+      expect(
+        screen.getByRole("complementary", { name: "模型调用配置" }),
+      ).toBeVisible();
+      await waitFor(() =>
+        expect(mocks.form.scrollToField).toHaveBeenCalledWith(
+          mocks.validationTarget,
+        ),
+      );
+      expect(mocks.clearValidationTarget).toHaveBeenCalledTimes(1);
+
+      mocks.validationTarget = null;
+      rerender(<AgentConfigPage />);
+      fireEvent.click(screen.getByRole("button", { name: /压缩与记忆摘要/ }));
+      expect(mocks.form.scrollToField).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("opens the personal preference in its own drawer", () => {
     render(<AgentConfigPage />);

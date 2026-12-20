@@ -60,10 +60,7 @@ export function usePersonalAnswerClosure() {
     scopeKey: string;
     value: boolean;
   } | null>(null);
-  const [savingState, setSavingState] = useState<{
-    scopeKey: string;
-    value: boolean;
-  } | null>(null);
+  const [savingScopes, setSavingScopes] = useState(() => new Set<string>());
   const [errorState, setErrorState] = useState<{
     scopeKey: string;
     value: string | null;
@@ -121,7 +118,7 @@ export function usePersonalAnswerClosure() {
     const preference =
       selectionState?.scopeKey === scope ? selectionState.value : "inherit";
     const sequence = ++requestSequence.current;
-    setSavingState({ scopeKey: scope, value: true });
+    setSavingScopes((scopes) => new Set(scopes).add(scope));
     setErrorState({ scopeKey: scope, value: null });
     try {
       const response = await personalConfigApi.update(preference, identity);
@@ -149,12 +146,11 @@ export function usePersonalAnswerClosure() {
         value: errorMessage(error, "保存个人设置失败"),
       });
     } finally {
-      if (
-        currentScope.current === scope &&
-        requestSequence.current === sequence
-      ) {
-        setSavingState({ scopeKey: scope, value: false });
-      }
+      setSavingScopes((scopes) => {
+        const pending = new Set(scopes);
+        pending.delete(scope);
+        return pending;
+      });
     }
   }, [identity, scopeKey, selectionState]);
 
@@ -171,7 +167,7 @@ export function usePersonalAnswerClosure() {
       selectionState?.scopeKey === scopeKey ? selectionState.value : "inherit",
     setPreference,
     loading: loadingState?.scopeKey === scopeKey ? loadingState.value : true,
-    saving: savingState?.scopeKey === scopeKey ? savingState.value : false,
+    saving: savingScopes.has(scopeKey),
     error: errorState?.scopeKey === scopeKey ? errorState.value : null,
     load,
     save,

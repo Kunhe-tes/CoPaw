@@ -22,11 +22,14 @@ export function useAgentConfig() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [validationTarget, setValidationTarget] = useState<Array<
-    string | number
-  > | null>(null);
+  const [validationError, setValidationError] = useState<{
+    scope: string;
+    field: Array<string | number>;
+  } | null>(null);
+  const clearValidationTarget = useCallback(() => setValidationError(null), []);
 
   const fetchConfig = useCallback(async () => {
+    clearValidationTarget();
     setLoading(true);
     setSaving(false);
     setError(null);
@@ -46,7 +49,7 @@ export function useAgentConfig() {
       if (JSON.stringify(getCurrentCronContext()) === scopeKey)
         setLoading(false);
     }
-  }, [form, t, scopeKey]);
+  }, [clearValidationTarget, form, t, scopeKey]);
 
   useEffect(() => {
     fetchConfig();
@@ -57,7 +60,7 @@ export function useAgentConfig() {
       const values = await form.validateFields();
       delete (values as Record<string, unknown>).max_input_length;
       delete (values as Record<string, unknown>).memory_manager_backend;
-      setValidationTarget(null);
+      clearValidationTarget();
       setSaving(true);
       const saved = await api.updateAgentRunningConfig(
         values as AgentsRunningConfig,
@@ -80,7 +83,8 @@ export function useAgentConfig() {
           }
         ).errorFields;
         const firstField = errorFields?.[0]?.name;
-        if (firstField?.length) setValidationTarget(firstField);
+        if (firstField?.length)
+          setValidationError({ scope: scopeKey, field: firstField });
         return;
       }
       const errMsg =
@@ -90,7 +94,7 @@ export function useAgentConfig() {
       if (JSON.stringify(getCurrentCronContext()) === scopeKey)
         setSaving(false);
     }
-  }, [form, t, scopeKey, message]);
+  }, [clearValidationTarget, form, t, scopeKey, message]);
 
   // 分发相关状态
   const [distributeModalOpen, setDistributeModalOpen] = useState(false);
@@ -118,8 +122,9 @@ export function useAgentConfig() {
 
   return {
     syncContext,
-    validationTarget,
-    clearValidationTarget: () => setValidationTarget(null),
+    validationTarget:
+      validationError?.scope === scopeKey ? validationError.field : null,
+    clearValidationTarget,
     syncSubmission:
       syncReceipt?.scope === scopeKey ? syncReceipt.value : undefined,
     form,

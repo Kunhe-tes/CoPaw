@@ -136,7 +136,7 @@
 
 .sectionHeading {
   margin: 0 0 10px;
-  color: #344054;
+  color: var(--console-management-text);
   font-size: 14px;
   font-weight: 600;
 }
@@ -147,10 +147,10 @@
   min-height: 126px;
   gap: 8px;
   padding: 16px 18px;
-  color: #344054;
+  color: var(--console-management-text);
   text-align: left;
-  background: #fff;
-  border: 1px solid #e5e9f0;
+  background: var(--console-management-surface);
+  border: 1px solid var(--console-management-border);
   border-radius: 10px;
   cursor: pointer;
   transition:
@@ -158,12 +158,12 @@
     box-shadow 140ms ease;
 
   &:hover {
-    border-color: #b9c8ff;
-    box-shadow: 0 2px 8px rgba(49, 94, 251, 0.08);
+    border-color: var(--console-management-border-strong);
+    box-shadow: var(--console-management-shadow);
   }
 
   &:focus-visible {
-    outline: 2px solid #315efb;
+    outline: 2px solid var(--console-management-primary);
     outline-offset: 2px;
   }
 }
@@ -175,21 +175,21 @@
 
 .capabilityDescription,
 .capabilitySummary {
-  color: #667085;
+  color: var(--console-management-text-secondary);
   font-size: 12px;
   line-height: 19px;
   overflow-wrap: anywhere;
 }
 
 .cardAction {
-  color: #315efb;
+  color: var(--console-management-primary);
   font-size: 12px;
   font-weight: 500;
 }
 
 .drawerDescription {
   margin: 0 0 16px;
-  color: #667085;
+  color: var(--console-management-text-secondary);
   font-size: 12px;
   line-height: 19px;
 }
@@ -205,7 +205,7 @@
 .personalAnswerControl {
   margin-top: 20px;
   padding: 16px;
-  border: 1px solid #e5e9f0;
+  border: 1px solid var(--console-management-border);
   border-radius: 10px;
 
   h3 {
@@ -235,8 +235,8 @@
 .personalAnswerSave {
   margin-top: 16px;
   padding: 6px 14px;
-  color: #fff;
-  background: #315efb;
+  color: var(--console-management-surface);
+  background: var(--console-management-primary);
   border: 0;
   border-radius: 6px;
   cursor: pointer;
