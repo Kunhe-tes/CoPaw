@@ -53,6 +53,13 @@ _ERROR_LITERAL_SCAN_RE = re.compile(
     r"|FIELD!|BUSY!|CALC!|DIV/0!|NULL!|NAME\?|NUM!|N/A|REF!)",
     re.IGNORECASE,
 )
+_NUMERIC_LITERAL_SCAN_RE = re.compile(
+    r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?",
+)
+# openpyxl rounds date/time serials to 1 ms when reading a workbook back.
+# Keep the tolerance just under 1 ms so rounding noise is accepted while
+# distinct 1 ms values remain distinguishable.
+_SERIAL_MATCH_TOLERANCE_DAYS = 0.000999 / 86400.0
 
 
 def _strip_implicit_intersection(text):
@@ -331,11 +338,7 @@ def _scan_sheet_prefix(text, index):
 
 
 def _is_function_call_ahead(text, index):
-    length = len(text)
-    position = index
-    while position < length and text[position].isspace():
-        position += 1
-    return position < length and text[position] == "("
+    return index < len(text) and text[index] == "("
 
 
 def _scan_reference_base(text, index):
@@ -395,23 +398,15 @@ def _scan_operand(text, index):
             position += 1
     if position >= length:
         return None
-    cell_at_start = _CELL_ENDPOINT_SCAN_RE.match(text, position)
-    is_cell_range_prefix = (
-        cell_at_start is not None
-        and cell_at_start.end() < length
-        and text[cell_at_start.end()] == ":"
-    )
-    prefix_end = None
-    if not is_cell_range_prefix:
-        prefix_end = _scan_sheet_prefix(text, position)
+    prefix_end = _scan_sheet_prefix(text, position)
     prefix_found = False
     if prefix_end is not None:
         prefix_found = True
         position = prefix_end
-        while position < length and text[position] == "@":
+        while position < length and (
+            text[position].isspace() or text[position] == "@"
+        ):
             position += 1
-            while position < length and text[position].isspace():
-                position += 1
     base_end = _scan_reference_base(text, position)
     if base_end is None:
         return None
@@ -485,7 +480,7 @@ def _parse_formula_operands(formula):
         return _fallback_formula_operands(text)
 
 
-def _iter_coordinate_refs(
+def _iter_coordinate_items(
     coord,
     span,
     book,
@@ -510,7 +505,7 @@ def _iter_coordinate_refs(
             if depth < _MAX_DEFINED_NAME_DEPTH and key not in seen:
                 formula = getattr(defined_name, "attr_text", None)
                 if isinstance(formula, str):
-                    yield from _iter_formula_refs(
+                    yield from _iter_formula_items(
                         formula,
                         book,
                         owner_title,
@@ -518,10 +513,33 @@ def _iter_coordinate_refs(
                         depth + 1,
                     )
             return
-    yield (context_title, span, _coordinate_rows(coord), span is not None)
+    yield (
+        "ref",
+        (context_title, span, _coordinate_rows(coord), span is not None),
+    )
 
 
-def _iter_operand_refs(operand, book, context_title, seen, depth):
+def _iter_coordinate_refs(
+    coord,
+    span,
+    book,
+    context_title,
+    seen,
+    depth,
+):
+    for kind, payload in _iter_coordinate_items(
+        coord,
+        span,
+        book,
+        context_title,
+        seen,
+        depth,
+    ):
+        if kind == "ref":
+            yield payload
+
+
+def _iter_operand_items(operand, book, context_title, seen, depth):
     operand = _strip_implicit_intersection(operand)
     if not operand:
         return
@@ -558,7 +576,7 @@ def _iter_operand_refs(operand, book, context_title, seen, depth):
         coord = _strip_implicit_intersection(coord)
         if not coord:
             continue
-        yield from _iter_coordinate_refs(
+        yield from _iter_coordinate_items(
             coord,
             span,
             book,
@@ -568,7 +586,331 @@ def _iter_operand_refs(operand, book, context_title, seen, depth):
         )
 
 
-def _iter_formula_refs(
+def _iter_operand_refs(operand, book, context_title, seen, depth):
+    for kind, payload in _iter_operand_items(
+        operand,
+        book,
+        context_title,
+        seen,
+        depth,
+    ):
+        if kind == "ref":
+            yield payload
+
+
+def _match_formula_paren(text, open_index):
+    length = len(text)
+    position = open_index
+    depth = 0
+    while position < length:
+        char = text[position]
+        if char in "\"'":
+            end, closed = _scan_quoted_formula(text, position, char)
+            if not closed:
+                return None
+            position = end
+            continue
+        if char == "[":
+            position = _skip_bracket_formula(text, position)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return position
+        position += 1
+    return None
+
+
+def _split_formula_args(text, start, end):
+    args = []
+    argument_start = start
+    depth = 0
+    position = start
+    while position < end:
+        char = text[position]
+        if char in "\"'":
+            quote_end, _ = _scan_quoted_formula(text, position, char)
+            position = min(max(quote_end, position + 1), end)
+            continue
+        if char == "[":
+            bracket_end = _skip_bracket_formula(text, position)
+            position = min(max(bracket_end, position + 1), end)
+            continue
+        if char in "({":
+            depth += 1
+        elif char in ")}":
+            if depth > 0:
+                depth -= 1
+        elif char == "," and depth == 0:
+            args.append(text[argument_start:position])
+            argument_start = position + 1
+        position += 1
+    args.append(text[argument_start:end])
+    return args
+
+
+def _parse_formula_string_literal(text):
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    if not text.startswith('"'):
+        return None
+    end, closed = _scan_quoted_formula(text, 0, '"')
+    if not closed or end != len(text):
+        return None
+    return text[1:-1].replace('""', '"')
+
+
+def _parse_numeric_literal(text):
+    if not isinstance(text, str):
+        return None
+    text = text.strip()
+    if not text or _NUMERIC_LITERAL_SCAN_RE.fullmatch(text) is None:
+        return None
+    try:
+        value = float(text)
+    except (ValueError, OverflowError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
+
+
+def _parse_integer_literal(text):
+    value = _parse_numeric_literal(text)
+    if value is None or not value.is_integer():
+        return None
+    try:
+        return int(value)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _coordinate_bounds(coord):
+    if not isinstance(coord, str):
+        return None
+    text = _strip_implicit_intersection(coord)
+    if not text:
+        return None
+    if _FULL_COLUMN_RE.fullmatch(text):
+        try:
+            min_col, _, max_col, _ = range_boundaries(
+                text.replace("$", "").upper(),
+            )
+        except (ValueError, TypeError):
+            return None
+        if not (
+            isinstance(min_col, int)
+            and isinstance(max_col, int)
+            and 1 <= min_col <= max_col <= 16384
+        ):
+            return None
+        return (min_col, 1, max_col, 1048576)
+    if _FULL_ROW_RE.fullmatch(text):
+        match = _FULL_ROW_RE.fullmatch(text)
+        try:
+            min_row = int(match.group(1))
+            max_row = int(match.group(2))
+        except (ValueError, TypeError):
+            return None
+        if not 1 <= min_row <= max_row <= 1048576:
+            return None
+        return (1, min_row, 16384, max_row)
+    if _CELL_RANGE_RE.fullmatch(text):
+        try:
+            min_col, min_row, max_col, max_row = range_boundaries(
+                text.replace("$", "").upper(),
+            )
+        except (ValueError, TypeError):
+            return None
+        if not all(
+            isinstance(value, int)
+            for value in (min_col, min_row, max_col, max_row)
+        ):
+            return None
+        if not (
+            1 <= min_col <= max_col <= 16384
+            and 1 <= min_row <= max_row <= 1048576
+        ):
+            return None
+        return (min_col, min_row, max_col, max_row)
+    return None
+
+
+def _parse_offset_base(argument):
+    if not isinstance(argument, str):
+        return None
+    text = _strip_implicit_intersection(argument)
+    if not text:
+        return None
+    prefix, rest = _split_sheet_qualifier(text)
+    span = None
+    if prefix is not None:
+        parsed = _parse_sheet_prefix(prefix)
+        if not parsed:
+            return None
+        span = parsed
+    rest = _strip_implicit_intersection(rest)
+    bounds = _coordinate_bounds(rest)
+    if bounds is None:
+        return None
+    return span, bounds
+
+
+def _offset_rows(bounds, row_offset, col_offset, height, width):
+    min_col, min_row, max_col, max_row = bounds
+    if height is None:
+        height = max_row - min_row + 1
+    if width is None:
+        width = max_col - min_col + 1
+    if height <= 0 or width <= 0:
+        return None
+    new_min_col = min_col + col_offset
+    new_min_row = min_row + row_offset
+    new_max_col = new_min_col + width - 1
+    new_max_row = new_min_row + height - 1
+    if not (
+        1 <= new_min_col <= new_max_col <= 16384
+        and 1 <= new_min_row <= new_max_row <= 1048576
+    ):
+        return None
+    return (new_min_row, new_max_row)
+
+
+def _analyze_dynamic_call_items(
+    name,
+    args,
+    book,
+    context_title,
+    seen,
+    depth,
+):
+    if name == "INDIRECT":
+        if len(args) not in (1, 2):
+            yield ("unknown", name)
+            return
+        literal = _parse_formula_string_literal(args[0])
+        if literal is None:
+            yield ("unknown", name)
+            return
+        if len(args) == 2 and args[1].strip().upper() not in ("FALSE", "0"):
+            yield ("unknown", name)
+            return
+        if depth >= _MAX_DEFINED_NAME_DEPTH:
+            yield ("unknown", name)
+            return
+        yield from _iter_formula_items(
+            literal,
+            book,
+            context_title,
+            seen,
+            depth + 1,
+        )
+        return
+    if name == "OFFSET":
+        if len(args) < 3 or len(args) > 5:
+            yield ("unknown", name)
+            return
+        base = _parse_offset_base(args[0])
+        rows = _parse_integer_literal(args[1])
+        cols = _parse_integer_literal(args[2])
+        if base is None or rows is None or cols is None:
+            yield ("unknown", name)
+            return
+        height = _parse_integer_literal(args[3]) if len(args) >= 4 else None
+        width = _parse_integer_literal(args[4]) if len(args) >= 5 else None
+        if len(args) >= 4 and (height is None or height <= 0):
+            yield ("unknown", name)
+            return
+        if len(args) >= 5 and (width is None or width <= 0):
+            yield ("unknown", name)
+            return
+        span, bounds = base
+        computed = _offset_rows(bounds, rows, cols, height, width)
+        if computed is None:
+            yield ("unknown", name)
+            return
+        min_row, max_row = computed
+        yield (
+            "ref",
+            (context_title, span, (min_row, max_row), span is not None),
+        )
+
+
+def _iter_dynamic_call_items(
+    formula,
+    book,
+    context_title,
+    seen,
+    depth,
+):
+    if not isinstance(formula, str):
+        return
+    length = len(formula)
+    position = 0
+    while position < length:
+        char = formula[position]
+        if char in "\"'":
+            end, _ = _scan_quoted_formula(formula, position, char)
+            position = max(end, position + 1)
+            continue
+        if char == "#":
+            match = _ERROR_LITERAL_SCAN_RE.match(formula, position)
+            position = match.end() if match is not None else position + 1
+            continue
+        if char == "[":
+            position = max(
+                _skip_bracket_formula(formula, position),
+                position + 1,
+            )
+            continue
+        if char.isalpha() or char in "_\\":
+            match = _FORMULA_NAME_SCAN_RE.match(formula, position)
+            if match is None:
+                position += 1
+                continue
+            token = match.group(0)
+            end = match.end()
+            upper = token.upper()
+            if (
+                upper in ("INDIRECT", "OFFSET")
+                and end < length
+                and formula[end] == "("
+            ):
+                close = _match_formula_paren(formula, end)
+                if close is None:
+                    yield ("unknown", upper)
+                else:
+                    args = _split_formula_args(formula, end + 1, close)
+                    yield from _analyze_dynamic_call_items(
+                        upper,
+                        args,
+                        book,
+                        context_title,
+                        seen,
+                        depth,
+                    )
+                position = end
+                continue
+            position = end
+            continue
+        if char.isdigit() or char == ".":
+            match = _NUMBER_SCAN_RE.match(formula, position)
+            if match is not None:
+                position = max(match.end(), position + 1)
+                while position < length and _is_formula_word_char(
+                    formula[position],
+                ):
+                    position += 1
+            else:
+                position += 1
+            continue
+        position += 1
+
+
+def _iter_formula_items(
     formula,
     book,
     context_title,
@@ -580,13 +922,55 @@ def _iter_formula_refs(
     if seen is None:
         seen = frozenset()
     for operand in _parse_formula_operands(formula):
-        yield from _iter_operand_refs(
+        yield from _iter_operand_items(
             operand,
             book,
             context_title,
             seen,
             depth,
         )
+    yield from _iter_dynamic_call_items(
+        formula,
+        book,
+        context_title,
+        seen,
+        depth,
+    )
+
+
+def _iter_formula_refs(
+    formula,
+    book,
+    context_title,
+    seen=None,
+    depth=0,
+):
+    for kind, payload in _iter_formula_items(
+        formula,
+        book,
+        context_title,
+        seen,
+        depth,
+    ):
+        if kind == "ref":
+            yield payload
+
+
+def _formula_has_unresolved_dynamic(
+    formula,
+    book=None,
+    current_sheet=None,
+):
+    if not isinstance(formula, str) or not formula.strip():
+        return False
+    context_title = getattr(current_sheet, "title", current_sheet)
+    try:
+        for kind, _ in _iter_formula_items(formula, book, context_title):
+            if kind == "unknown":
+                return True
+    except Exception:  # pylint: disable=broad-except
+        return True
+    return False
 
 
 def _span_includes_sheet(span, sheet_title, book):
@@ -630,11 +1014,14 @@ def _formula_references_sheet(
         return False
     context_title = getattr(current_sheet, "title", current_sheet)
     try:
-        for context, span, _, _ in _iter_formula_refs(
+        for kind, payload in _iter_formula_items(
             formula,
             book,
             context_title,
         ):
+            if kind == "unknown":
+                return True
+            context, span, _, _ = payload
             if _ref_matches_target(context, span, sheet_title, book):
                 return True
     except Exception:  # pylint: disable=broad-except
@@ -652,11 +1039,14 @@ def _formula_references_target_rows(
     if not isinstance(formula, str) or not formula.strip():
         return False
     context_title = getattr(current_sheet, "title", current_sheet)
-    for context, span, rows, explicit in _iter_formula_refs(
+    for kind, payload in _iter_formula_items(
         formula,
         book,
         context_title,
     ):
+        if kind == "unknown":
+            return True
+        context, span, rows, explicit = payload
         if not _ref_matches_target(context, span, sheet_title, book):
             continue
         if rows is None:
@@ -679,11 +1069,14 @@ def _formula_references_other_sheet(
     context_title = getattr(current_sheet, "title", current_sheet)
     target_title = sheet_title.casefold()
     try:
-        for context, span, _, _ in _iter_formula_refs(
+        for kind, payload in _iter_formula_items(
             formula,
             book,
             context_title,
         ):
+            if kind == "unknown":
+                return True
+            context, span, _, _ = payload
             if span is None:
                 if (
                     isinstance(context, str)
@@ -874,20 +1267,48 @@ def _ranges_above_total_row(sqref, total_row):
 def _validate_defined_names(book, target_sheet):
     for defined_name in book.defined_names.values():
         formula = getattr(defined_name, "attr_text", None)
-        if isinstance(formula, str) and _formula_references_sheet(
+        if not isinstance(formula, str):
+            continue
+        if _formula_has_unresolved_dynamic(formula, book=book):
+            raise ValueError(
+                "工作簿定义名称包含无法静态确认的动态引用，需先复核引用",
+            )
+        if _formula_references_sheet(
             formula,
             target_sheet.title,
             book=book,
         ):
             raise ValueError("工作簿定义名称引用了目标工作表，请先复核引用")
     if target_sheet.defined_names:
+        for defined_name in target_sheet.defined_names.values():
+            formula = getattr(defined_name, "attr_text", None)
+            if isinstance(formula, str) and _formula_has_unresolved_dynamic(
+                formula,
+                book=book,
+                current_sheet=target_sheet,
+            ):
+                raise ValueError(
+                    "目标工作表的定义名称包含无法静态确认的动态引用，"
+                    "需先复核引用",
+                )
         raise ValueError("目标工作表包含局部定义名称，需先复核引用")
     for sheet in book.worksheets:
         if sheet is target_sheet:
             continue
         for defined_name in sheet.defined_names.values():
             formula = getattr(defined_name, "attr_text", None)
-            if isinstance(formula, str) and _formula_references_sheet(
+            if not isinstance(formula, str):
+                continue
+            if _formula_has_unresolved_dynamic(
+                formula,
+                book=book,
+                current_sheet=sheet,
+            ):
+                raise ValueError(
+                    f"工作表 {sheet.title} 的局部定义名称包含无法静态确认的"
+                    "动态引用，需先复核引用",
+                )
+            if _formula_references_sheet(
                 formula,
                 target_sheet.title,
                 book=book,
@@ -899,13 +1320,22 @@ def _validate_defined_names(book, target_sheet):
                 )
 
 
-def validate_total_row_insertion(book, target_sheet, total_row):
+def _validate_sheet_formulas(book, target_sheet, total_row):
     for sheet in book.worksheets:
         for cell in sheet._cells.values():
             formula = cell.value
             if cell.data_type != "f" or not isinstance(formula, str):
                 continue
             if sheet is not target_sheet:
+                if _formula_has_unresolved_dynamic(
+                    formula,
+                    book=book,
+                    current_sheet=sheet,
+                ):
+                    raise ValueError(
+                        f"{sheet.title}!{cell.coordinate} 公式包含无法静态确认的"
+                        "动态引用，需先复核引用",
+                    )
                 if _formula_references_sheet(
                     formula,
                     target_sheet.title,
@@ -921,6 +1351,15 @@ def validate_total_row_insertion(book, target_sheet, total_row):
                     f"待插入行下方存在公式 {cell.coordinate}，插入会改变其引用",
                 )
             if cell.row < total_row:
+                if _formula_has_unresolved_dynamic(
+                    formula,
+                    book=book,
+                    current_sheet=sheet,
+                ):
+                    raise ValueError(
+                        f"{cell.coordinate} 公式包含无法静态确认的动态引用，"
+                        "需先复核引用",
+                    )
                 if _formula_references_other_sheet(
                     formula,
                     target_sheet.title,
@@ -936,6 +1375,10 @@ def validate_total_row_insertion(book, target_sheet, total_row):
                     raise ValueError(
                         f"{cell.coordinate} 引用了待插入行或其他工作表，无法安全调整",
                     )
+
+
+def validate_total_row_insertion(book, target_sheet, total_row):
+    _validate_sheet_formulas(book, target_sheet, total_row)
 
     _validate_defined_names(book, target_sheet)
 
@@ -984,6 +1427,15 @@ def validate_total_row_insertion(book, target_sheet, total_row):
                 "数据验证规则，需先复核引用",
             )
         for formula in _validation_formulas(validation):
+            if _formula_has_unresolved_dynamic(
+                formula,
+                book=book,
+                current_sheet=target_sheet,
+            ):
+                raise ValueError(
+                    f"工作表 {target_sheet.title} 的数据验证规则包含无法静态"
+                    "确认的动态引用，需先复核引用",
+                )
             if _formula_references_target_rows(
                 formula,
                 target_sheet.title,
@@ -1005,6 +1457,15 @@ def validate_total_row_insertion(book, target_sheet, total_row):
                 "条件格式规则，需先复核引用",
             )
         for formula in _conditional_formatting_formulas(conditional):
+            if _formula_has_unresolved_dynamic(
+                formula,
+                book=book,
+                current_sheet=target_sheet,
+            ):
+                raise ValueError(
+                    f"工作表 {target_sheet.title} 的条件格式规则包含无法静态"
+                    "确认的动态引用，需先复核引用",
+                )
             if _formula_references_target_rows(
                 formula,
                 target_sheet.title,
@@ -1021,6 +1482,15 @@ def validate_total_row_insertion(book, target_sheet, total_row):
             continue
         for validation in sheet.data_validations.dataValidation:
             for formula in _validation_formulas(validation):
+                if _formula_has_unresolved_dynamic(
+                    formula,
+                    book=book,
+                    current_sheet=sheet,
+                ):
+                    raise ValueError(
+                        f"工作表 {sheet.title} 的数据验证规则包含无法静态"
+                        "确认的动态引用，需先复核引用",
+                    )
                 if _formula_references_sheet(
                     formula,
                     target_sheet.title,
@@ -1034,6 +1504,15 @@ def validate_total_row_insertion(book, target_sheet, total_row):
                     )
         for conditional in sheet.conditional_formatting:
             for formula in _conditional_formatting_formulas(conditional):
+                if _formula_has_unresolved_dynamic(
+                    formula,
+                    book=book,
+                    current_sheet=sheet,
+                ):
+                    raise ValueError(
+                        f"工作表 {sheet.title} 的条件格式规则包含无法静态"
+                        "确认的动态引用，需先复核引用",
+                    )
                 if _formula_references_sheet(
                     formula,
                     target_sheet.title,
@@ -1221,7 +1700,7 @@ def _serial_candidates_match(
     right,
     epoch=None,
     rel_tol=0.0,
-    abs_tol=1e-9,
+    abs_tol=_SERIAL_MATCH_TOLERANCE_DAYS,
 ):
     left_candidates = _serial_candidates(left, epoch)
     right_candidates = _serial_candidates(right, epoch)
@@ -1236,6 +1715,21 @@ def _serial_candidates_match(
         )
         for left_value in left_candidates
         for right_value in right_candidates
+    )
+
+
+def _numeric_matches_temporal(number, temporal, epoch=None):
+    candidates = _serial_candidates(temporal, epoch)
+    if candidates is None:
+        return False
+    return any(
+        math.isclose(
+            float(number),
+            candidate,
+            rel_tol=0.0,
+            abs_tol=_SERIAL_MATCH_TOLERANCE_DAYS,
+        )
+        for candidate in candidates
     )
 
 
@@ -1257,34 +1751,12 @@ def _values_match(expected, actual, epoch=None):
         actual,
         temporal_types,
     ):
-        actual_candidates = _serial_candidates(actual, epoch)
-        if actual_candidates is None:
-            return False
-        return any(
-            math.isclose(
-                float(expected),
-                candidate,
-                rel_tol=1e-9,
-                abs_tol=1e-9,
-            )
-            for candidate in actual_candidates
-        )
+        return _numeric_matches_temporal(expected, actual, epoch)
     if isinstance(actual, (int, float)) and isinstance(
         expected,
         temporal_types,
     ):
-        expected_candidates = _serial_candidates(expected, epoch)
-        if expected_candidates is None:
-            return False
-        return any(
-            math.isclose(
-                candidate,
-                float(actual),
-                rel_tol=1e-9,
-                abs_tol=1e-9,
-            )
-            for candidate in expected_candidates
-        )
+        return _numeric_matches_temporal(actual, expected, epoch)
     if isinstance(expected, datetime):
         if isinstance(actual, datetime):
             if expected.tzinfo is None and actual.tzinfo is None:
@@ -1317,8 +1789,6 @@ def _values_match(expected, actual, epoch=None):
                 expected,
                 actual,
                 epoch,
-                rel_tol=1e-9,
-                abs_tol=1e-9,
             )
         if isinstance(actual, (datetime, date, timedelta)):
             return _serial_candidates_match(
