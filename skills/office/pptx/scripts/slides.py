@@ -8,10 +8,13 @@ import tempfile
 from io import BytesIO
 from math import cos, radians, sin
 from pathlib import Path
+from zipfile import BadZipFile
 
+from lxml.etree import XMLSyntaxError
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
-from pptx.exc import InvalidXmlError
+from pptx.exc import InvalidXmlError, PackageNotFoundError
+from pptx.oxml.ns import qn
 
 
 def walk(shapes):
@@ -223,6 +226,101 @@ def walk_with_matrix(shapes, matrix):
         yield (shape,) + transform_box(shape_matrix, left, top, width, height)
 
 
+def element_local_name(element):
+    tag = getattr(element, "tag", "") if element is not None else ""
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def shape_type_name(shape):
+    try:
+        shape_type = shape.shape_type
+    except (InvalidXmlError, ValueError, TypeError, NotImplementedError):
+        return None
+    if shape_type is None:
+        return None
+    name = getattr(shape_type, "name", None)
+    if isinstance(name, str):
+        return name
+    text = str(shape_type).strip()
+    return text.split(" ", 1)[0] if text else None
+
+
+def cached_data_values(source):
+    """Read cached point values from a chart numRef/numLit/strRef/strLit."""
+    if source is None:
+        return None
+    for container_name in ("numCache", "numLit", "strCache", "strLit"):
+        cache = source.find(f".//{qn('c:' + container_name)}")
+        if cache is None:
+            continue
+        numeric = container_name.startswith("num")
+        points = {}
+        max_index = -1
+        fallback_index = 0
+        for point in cache.findall(qn("c:pt")):
+            index_text = point.get("idx")
+            try:
+                index = (
+                    int(index_text)
+                    if index_text is not None
+                    else fallback_index
+                )
+            except ValueError:
+                index = fallback_index
+            fallback_index += 1
+            value_element = point.find(qn("c:v"))
+            if value_element is None or value_element.text is None:
+                continue
+            raw = value_element.text
+            if numeric:
+                try:
+                    value = float(raw)
+                except ValueError:
+                    value = raw
+            else:
+                value = raw
+            points[index] = value
+            max_index = max(max_index, index)
+        if not points:
+            return []
+        return [points.get(index) for index in range(max_index + 1)]
+    return None
+
+
+def scatter_x_values(series):
+    element = getattr(series, "_element", None)
+    if element is None:
+        return None
+    x_value = element.find(qn("c:xVal"))
+    if x_value is None:
+        return None
+    return cached_data_values(x_value)
+
+
+def chart_contents(chart):
+    categories = []
+    plots = getattr(chart, "plots", None) or []
+    if plots:
+        try:
+            categories = [category.label for category in plots[0].categories]
+        except (AttributeError, InvalidXmlError, ValueError, TypeError):
+            categories = []
+    series_rows = []
+    x_values = None
+    for series in chart.series:
+        row = {"name": series.name, "values": list(series.values)}
+        series_x = scatter_x_values(series)
+        if series_x is not None:
+            row["x_values"] = series_x
+            if x_values is None:
+                x_values = series_x
+        series_rows.append(row)
+    result = {"categories": categories, "series": series_rows}
+    if x_values is not None:
+        result["x_values"] = x_values
+    return result
+
+
 def contents(deck):
     for page, slide in enumerate(deck.slides, 1):
         for shape, left, top, width, height in walk_with_geometry(
@@ -257,7 +355,7 @@ def contents(deck):
                 }
             elif shape.has_chart:
                 chart = shape.chart
-                yield {
+                entry = {
                     "page": page,
                     "id": shape.shape_id,
                     "name": shape.name,
@@ -266,15 +364,46 @@ def contents(deck):
                     "top": top,
                     "width": width,
                     "height": height,
-                    "categories": [
-                        category.label
-                        for category in chart.plots[0].categories
-                    ],
-                    "series": [
-                        {"name": series.name, "values": list(series.values)}
-                        for series in chart.series
-                    ],
                 }
+                entry.update(chart_contents(chart))
+                yield entry
+            else:
+                local_name = element_local_name(
+                    getattr(shape, "_element", None),
+                )
+                type_name = shape_type_name(shape)
+                try:
+                    shape_type = shape.shape_type
+                except (
+                    InvalidXmlError,
+                    ValueError,
+                    TypeError,
+                    NotImplementedError,
+                ):
+                    shape_type = None
+                if local_name == "pic" or shape_type in (
+                    MSO_SHAPE_TYPE.PICTURE,
+                    MSO_SHAPE_TYPE.LINKED_PICTURE,
+                ):
+                    entry_type = "picture"
+                elif (
+                    local_name == "cxnSp" or shape_type == MSO_SHAPE_TYPE.LINE
+                ):
+                    entry_type = "connector"
+                else:
+                    entry_type = "shape"
+                entry = {
+                    "page": page,
+                    "id": shape.shape_id,
+                    "name": shape.name,
+                    "type": entry_type,
+                    "left": left,
+                    "top": top,
+                    "width": width,
+                    "height": height,
+                    "shape_type": type_name or local_name or "UNKNOWN",
+                }
+                yield entry
 
 
 def is_text_shape(shape):
@@ -300,7 +429,12 @@ def is_non_text_content_shape(shape):
         return True
     try:
         shape_type = shape.shape_type
-    except (InvalidXmlError, ValueError, TypeError):
+    except (
+        InvalidXmlError,
+        ValueError,
+        TypeError,
+        NotImplementedError,
+    ):
         return False
     return shape_type in {
         MSO_SHAPE_TYPE.PICTURE,
@@ -336,6 +470,12 @@ def has_text_content_overlap(first, second, overlap_width, overlap_height):
     )
 
 
+def _file_mode_from_umask():
+    current_umask = os.umask(0)
+    os.umask(current_umask)
+    return 0o666 & ~current_umask
+
+
 def save(deck, output):
     data = BytesIO()
     deck.save(data)
@@ -345,18 +485,30 @@ def save(deck, output):
     ):
         raise ValueError("幻灯片回读不一致")
     output = Path(output)
+    parent = output.parent if str(output.parent) else Path(".")
+    if not parent.exists() or not parent.is_dir():
+        raise FileNotFoundError(f"输出目录不存在: {parent}")
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(f"输出文件已存在: {output}")
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
-            dir=output.parent,
+            dir=parent,
             prefix=f".{output.name}.",
+            suffix=".tmp",
             delete=False,
         ) as target:
             temporary = Path(target.name)
             target.write(data.getvalue())
             target.flush()
             os.fsync(target.fileno())
-        os.link(temporary, output)
+        os.chmod(temporary, _file_mode_from_umask())
+        try:
+            os.link(temporary, output)
+        except FileExistsError as exc:
+            raise FileExistsError(f"输出文件已存在: {output}") from exc
+        except FileNotFoundError as exc:
+            raise FileNotFoundError(f"输出目录不存在: {parent}") from exc
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -433,14 +585,39 @@ def update_runs(runs, after):
             run.text = ""
 
 
+REQUIRED_EDIT_KEYS = ("page", "id", "before", "after")
+
+
 def replace(deck, edits):
     if not isinstance(edits, list) or not edits:
         raise ValueError("请提供非空修改列表")
     targets = set()
-    for edit in edits:
+    for index, edit in enumerate(edits, 1):
+        if not isinstance(edit, dict):
+            raise ValueError(f"第 {index} 项修改必须是对象")
+        missing = [key for key in REQUIRED_EDIT_KEYS if key not in edit]
+        if missing:
+            raise ValueError(
+                f"第 {index} 项修改缺少字段: {', '.join(missing)}",
+            )
         page, number = edit["page"], edit["id"]
-        if not 1 <= page <= len(deck.slides) or (page, number) in targets:
-            raise ValueError("页码越界或重复目标")
+        if not isinstance(page, int) or isinstance(page, bool):
+            raise ValueError(f"第 {index} 项修改的 page 必须是整数")
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise ValueError(f"第 {index} 项修改的 id 必须是整数")
+        if not isinstance(edit["before"], str) or not isinstance(
+            edit["after"],
+            str,
+        ):
+            raise ValueError(
+                f"第 {index} 项修改的 before 和 after 必须是字符串",
+            )
+        if not 1 <= page <= len(deck.slides):
+            raise ValueError(
+                f"页码越界: {page}（共 {len(deck.slides)} 页）",
+            )
+        if (page, number) in targets:
+            raise ValueError(f"重复目标: 第 {page} 页对象 {number}")
         targets.add((page, number))
         shapes = list(walk(deck.slides[page - 1].shapes))
         matches = [s for s in shapes if s.shape_id == number]
@@ -470,12 +647,34 @@ def main():
     parser.add_argument("--out")
     parser.add_argument("--page", type=int)
     args = parser.parse_args()
-    deck = Presentation(args.input)
+    try:
+        deck = Presentation(args.input)
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        PackageNotFoundError,
+        InvalidXmlError,
+        BadZipFile,
+        XMLSyntaxError,
+    ) as exc:
+        parser.error(f"无法读取演示文稿: {args.input}（{exc}）")
+    if args.page is not None and not 1 <= args.page <= len(deck.slides):
+        parser.error(f"页码越界: {args.page}（共 {len(deck.slides)} 页）")
     if args.edits or args.out:
         if not args.edits or not args.out:
             parser.error("请同时提供 --edits 和 --out")
         try:
-            replace(deck, json.loads(args.edits.read_text(encoding="utf-8")))
+            edits_text = args.edits.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            parser.error(f"无法读取修改文件: {args.edits}（{exc}）")
+        try:
+            edits = json.loads(edits_text)
+        except ValueError as exc:
+            parser.error(f"修改文件不是有效 JSON: {exc}")
+        try:
+            replace(deck, edits)
             save(deck, args.out)
         except (
             ValueError,

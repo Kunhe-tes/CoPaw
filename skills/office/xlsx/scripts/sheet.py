@@ -11,6 +11,8 @@ from copy import copy
 from datetime import date, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
@@ -21,11 +23,20 @@ from openpyxl.utils import (
     range_boundaries,
 )
 from openpyxl.utils.datetime import to_excel
+from openpyxl.utils.exceptions import InvalidFileException
+from openpyxl.worksheet.cell_range import CellRange, MultiCellRange
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$",
 )
+_ISO_TIME_RE = re.compile(r"^\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?$")
+_SIMPLE_SUM_RE = re.compile(
+    r"=SUM\((\$?[A-Za-z]{1,3}\$?\d+):(\$?[A-Za-z]{1,3}\$?\d+)\)",
+    re.I,
+)
+_REF_PART_RE = re.compile(r"^(\$?[A-Za-z]{1,3})(\$?)(\d+)$", re.I)
+_PRINT_CELL_RE = re.compile(r"^(\$?[A-Za-z]{1,3})(\$?)(\d+)$", re.I)
 _CELL_RANGE_RE = re.compile(
     r"^\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?$",
 )
@@ -169,6 +180,21 @@ def _split_unquoted_colon(text):
         index += 1
     parts.append(text[start:])
     return parts
+
+
+def _coordinate_kind(coord):
+    if not isinstance(coord, str):
+        return "unknown"
+    text = _strip_implicit_intersection(coord)
+    if not text:
+        return "unknown"
+    if _FULL_COLUMN_RE.fullmatch(text):
+        return "column"
+    if _FULL_ROW_RE.fullmatch(text):
+        return "row"
+    if _CELL_RANGE_RE.fullmatch(text):
+        return "cell"
+    return "unknown"
 
 
 def _coordinate_rows(coord):
@@ -522,7 +548,13 @@ def _iter_coordinate_items(
             return
     yield (
         "ref",
-        (context_title, span, _coordinate_rows(coord), span is not None),
+        (
+            context_title,
+            span,
+            _coordinate_rows(coord),
+            span is not None,
+            _coordinate_kind(coord),
+        ),
     )
 
 
@@ -760,10 +792,11 @@ def _parse_offset_base(argument):
             return None
         span = parsed
     rest = _strip_implicit_intersection(rest)
+    kind = _coordinate_kind(rest)
     bounds = _coordinate_bounds(rest)
     if bounds is None:
         return None
-    return span, bounds
+    return span, bounds, kind
 
 
 def _offset_rows(bounds, row_offset, col_offset, height, width):
@@ -838,15 +871,22 @@ def _analyze_dynamic_call_items(
         if len(args) >= 5 and (width is None or width <= 0):
             yield ("unknown", name)
             return
-        span, bounds = base
+        span, bounds, base_kind = base
         computed = _offset_rows(bounds, rows, cols, height, width)
         if computed is None:
             yield ("unknown", name)
             return
         min_row, max_row = computed
+        kind = base_kind if base_kind in ("column", "row") else "cell"
         yield (
             "ref",
-            (context_title, span, (min_row, max_row), span is not None),
+            (
+                context_title,
+                span,
+                (min_row, max_row),
+                span is not None,
+                kind,
+            ),
         )
 
 
@@ -1015,6 +1055,27 @@ def _ref_matches_target(context_title, span, sheet_title, book):
     return _span_includes_sheet(span, sheet_title, book)
 
 
+def _target_ref_is_safe(
+    context,
+    span,
+    rows,
+    explicit,
+    kind,
+    sheet_title,
+    book,
+    insertion_row,
+):
+    if not _ref_matches_target(context, span, sheet_title, book):
+        return True
+    if span is not None and len(span) > 1:
+        return False
+    if kind in ("column", "row"):
+        return False
+    if rows is None:
+        return False
+    return rows[1] < insertion_row
+
+
 def _formula_references_sheet(
     formula,
     sheet_title,
@@ -1032,7 +1093,7 @@ def _formula_references_sheet(
         ):
             if kind == "unknown":
                 return True
-            context, span, _, _ = payload
+            context, span, _, _, _ = payload
             if _ref_matches_target(context, span, sheet_title, book):
                 return True
     except Exception:  # pylint: disable=broad-except
@@ -1050,22 +1111,30 @@ def _formula_references_target_rows(
     if not isinstance(formula, str) or not formula.strip():
         return False
     context_title = _sheet_title(current_sheet)
-    for kind, payload in _iter_formula_items(
-        formula,
-        book,
-        context_title,
-    ):
-        if kind == "unknown":
-            return True
-        context, span, rows, explicit = payload
-        if not _ref_matches_target(context, span, sheet_title, book):
-            continue
-        if rows is None:
-            if explicit:
+    try:
+        for kind, payload in _iter_formula_items(
+            formula,
+            book,
+            context_title,
+        ):
+            if kind == "unknown":
                 return True
-            continue
-        if rows[1] >= insertion_row:
-            return True
+            context, span, rows, explicit, ref_kind = payload
+            if not _ref_matches_target(context, span, sheet_title, book):
+                continue
+            if not _target_ref_is_safe(
+                context,
+                span,
+                rows,
+                explicit,
+                ref_kind,
+                sheet_title,
+                book,
+                insertion_row,
+            ):
+                return True
+    except Exception:  # pylint: disable=broad-except
+        return True
     return False
 
 
@@ -1087,7 +1156,7 @@ def _formula_references_other_sheet(
         ):
             if kind == "unknown":
                 return True
-            context, span, _, _ = payload
+            context, span, _, _, _ = payload
             if span is None:
                 if (
                     isinstance(context, str)
@@ -1275,34 +1344,53 @@ def _ranges_above_total_row(sqref, total_row):
     return True
 
 
-def _validate_defined_names(book, target_sheet):
+def _validate_defined_names(book, target_sheet, insertion_row):
     for defined_name in book.defined_names.values():
         formula = getattr(defined_name, "attr_text", None)
         if not isinstance(formula, str):
             continue
-        if _formula_has_unresolved_dynamic(formula, book=book):
+        if _formula_has_unresolved_dynamic(
+            formula,
+            book=book,
+            current_sheet=target_sheet,
+        ):
             raise ValueError(
                 "工作簿定义名称包含无法静态确认的动态引用，需先复核引用",
             )
-        if _formula_references_sheet(
+        if _formula_references_target_rows(
             formula,
             target_sheet.title,
-            book=book,
+            book,
+            target_sheet,
+            insertion_row,
         ):
-            raise ValueError("工作簿定义名称引用了目标工作表，请先复核引用")
-    if target_sheet.defined_names:
-        for defined_name in target_sheet.defined_names.values():
-            formula = getattr(defined_name, "attr_text", None)
-            if isinstance(formula, str) and _formula_has_unresolved_dynamic(
-                formula,
-                book=book,
-                current_sheet=target_sheet,
-            ):
-                raise ValueError(
-                    "目标工作表的定义名称包含无法静态确认的动态引用，"
-                    "需先复核引用",
-                )
-        raise ValueError("目标工作表包含局部定义名称，需先复核引用")
+            raise ValueError(
+                "工作簿定义名称引用了待插入行或其下方，请先复核引用",
+            )
+    for defined_name in target_sheet.defined_names.values():
+        formula = getattr(defined_name, "attr_text", None)
+        if not isinstance(formula, str):
+            continue
+        if _formula_has_unresolved_dynamic(
+            formula,
+            book=book,
+            current_sheet=target_sheet,
+        ):
+            raise ValueError(
+                "目标工作表的局部定义名称包含无法静态确认的动态引用，"
+                "需先复核引用",
+            )
+        if _formula_references_target_rows(
+            formula,
+            target_sheet.title,
+            book,
+            target_sheet,
+            insertion_row,
+        ):
+            raise ValueError(
+                "目标工作表的局部定义名称引用了待插入行或其下方，"
+                "请先复核引用",
+            )
     for sheet in book.worksheets:
         if sheet is target_sheet:
             continue
@@ -1319,19 +1407,27 @@ def _validate_defined_names(book, target_sheet):
                     f"工作表 {sheet.title} 的局部定义名称包含无法静态确认的"
                     "动态引用，需先复核引用",
                 )
-            if _formula_references_sheet(
+            if _formula_references_target_rows(
                 formula,
                 target_sheet.title,
-                book=book,
-                current_sheet=sheet,
+                book,
+                sheet,
+                insertion_row,
             ):
                 raise ValueError(
-                    f"工作表 {sheet.title} 的局部定义名称引用了目标工作表，"
-                    "请先复核引用",
+                    f"工作表 {sheet.title} 的局部定义名称引用了目标工作表"
+                    "待插入行或其下方，请先复核引用",
                 )
 
 
-def _validate_sheet_formulas(book, target_sheet, total_row):
+def _validate_sheet_formulas(
+    book,
+    target_sheet,
+    insertion_row,
+    protected_total_row=None,
+):
+    if protected_total_row is None:
+        protected_total_row = insertion_row
     for sheet in book.worksheets:
         for cell in sheet._cells.values():
             formula = cell.value
@@ -1347,51 +1443,62 @@ def _validate_sheet_formulas(book, target_sheet, total_row):
                         f"{sheet.title}!{cell.coordinate} 公式包含无法静态确认的"
                         "动态引用，需先复核引用",
                     )
-                if _formula_references_sheet(
-                    formula,
-                    target_sheet.title,
-                    book=book,
-                    current_sheet=sheet,
-                ):
-                    raise ValueError(
-                        f"{sheet.title}!{cell.coordinate} 引用了待插入行的工作表，无法安全调整",
-                    )
-                continue
-            if cell.row > total_row:
-                raise ValueError(
-                    f"待插入行下方存在公式 {cell.coordinate}，插入会改变其引用",
-                )
-            if cell.row < total_row:
-                if _formula_has_unresolved_dynamic(
-                    formula,
-                    book=book,
-                    current_sheet=sheet,
-                ):
-                    raise ValueError(
-                        f"{cell.coordinate} 公式包含无法静态确认的动态引用，"
-                        "需先复核引用",
-                    )
-                if _formula_references_other_sheet(
-                    formula,
-                    target_sheet.title,
-                    book=book,
-                    current_sheet=sheet,
-                ) or _formula_references_target_rows(
+                if _formula_references_target_rows(
                     formula,
                     target_sheet.title,
                     book,
                     sheet,
-                    total_row,
+                    insertion_row,
                 ):
                     raise ValueError(
-                        f"{cell.coordinate} 引用了待插入行或其他工作表，无法安全调整",
+                        f"{sheet.title}!{cell.coordinate} 引用了待插入行的"
+                        "工作表，无法安全调整",
                     )
+                continue
+            if cell.row == protected_total_row:
+                continue
+            if cell.row >= insertion_row:
+                raise ValueError(
+                    f"待插入行或其下方存在公式 {cell.coordinate}，"
+                    "插入会改变其引用",
+                )
+            if _formula_has_unresolved_dynamic(
+                formula,
+                book=book,
+                current_sheet=sheet,
+            ):
+                raise ValueError(
+                    f"{cell.coordinate} 公式包含无法静态确认的动态引用，"
+                    "需先复核引用",
+                )
+            if _formula_references_target_rows(
+                formula,
+                target_sheet.title,
+                book,
+                sheet,
+                insertion_row,
+            ):
+                raise ValueError(
+                    f"{cell.coordinate} 引用了待插入行，无法安全调整",
+                )
 
 
-def validate_total_row_insertion(book, target_sheet, total_row):
-    _validate_sheet_formulas(book, target_sheet, total_row)
+def validate_total_row_insertion(
+    book,
+    target_sheet,
+    insertion_row,
+    protected_total_row=None,
+):
+    _validate_sheet_formulas(
+        book,
+        target_sheet,
+        insertion_row,
+        protected_total_row,
+    )
 
-    _validate_defined_names(book, target_sheet)
+    _validate_defined_names(book, target_sheet, insertion_row)
+
+    total_row = insertion_row
 
     for sheet in list(book.worksheets) + list(
         getattr(book, "chartsheets", []),
@@ -1567,6 +1674,17 @@ def copy_previous_row_height(sheet, source_row, target_row):
     sheet.row_dimensions[target_row].height = source.height
 
 
+def shift_freeze_panes(sheet, start_row, amount):
+    if amount <= 0 or not sheet.freeze_panes:
+        return
+    try:
+        row, column = coordinate_to_tuple(sheet.freeze_panes)
+    except (ValueError, TypeError, UnboundLocalError):
+        return
+    if row >= start_row:
+        sheet.freeze_panes = f"{get_column_letter(column)}{row + amount}"
+
+
 def extend_auto_filter(sheet, last_data_row):
     if not sheet.auto_filter.ref:
         return
@@ -1582,6 +1700,216 @@ def extend_auto_filter(sheet, last_data_row):
         f"{get_column_letter(min_col)}{min_row}:"
         f"{get_column_letter(max_col)}{max(max_row, last_data_row)}"
     )
+
+
+def _extend_sqref(sqref, boundary_row, amount):
+    ranges = getattr(sqref, "ranges", None)
+    if ranges is None:
+        try:
+            ranges = MultiCellRange(str(sqref)).ranges
+        except Exception:  # pylint: disable=broad-except
+            return None
+    new_ranges = []
+    changed = False
+    for cell_range in list(ranges):
+        try:
+            max_row = cell_range.max_row
+        except (AttributeError, ValueError, TypeError):
+            new_ranges.append(cell_range)
+            continue
+        if max_row == boundary_row:
+            new_ranges.append(
+                CellRange(
+                    min_col=cell_range.min_col,
+                    min_row=cell_range.min_row,
+                    max_col=cell_range.max_col,
+                    max_row=min(max_row + amount, 1048576),
+                ),
+            )
+            changed = True
+        else:
+            new_ranges.append(cell_range)
+    if not changed:
+        return None
+    return MultiCellRange(new_ranges)
+
+
+def extend_data_validations(sheet, boundary_row, amount):
+    if amount <= 0 or boundary_row < 1:
+        return
+    for validation in sheet.data_validations.dataValidation:
+        extended = _extend_sqref(
+            getattr(validation, "sqref", None),
+            boundary_row,
+            amount,
+        )
+        if extended is not None:
+            validation.sqref = extended
+
+
+def extend_conditional_formatting(sheet, boundary_row, amount):
+    if amount <= 0 or boundary_row < 1:
+        return
+    formatting = sheet.conditional_formatting
+    cf_rules = getattr(formatting, "_cf_rules", None)
+    if cf_rules is not None:
+        updated = []
+        changed = False
+        for conditional, rules in list(cf_rules.items()):
+            extended = _extend_sqref(
+                getattr(conditional, "sqref", None),
+                boundary_row,
+                amount,
+            )
+            if extended is not None:
+                updated.append((extended, list(rules)))
+                changed = True
+            else:
+                updated.append((conditional.sqref, list(rules)))
+        if not changed:
+            return
+        from openpyxl.formatting.formatting import ConditionalFormatting
+
+        cf_rules.clear()
+        for sqref, rules in updated:
+            conditional = ConditionalFormatting(sqref)
+            conditional.rules = rules
+            cf_rules[conditional] = rules
+        return
+    for conditional in formatting:
+        extended = _extend_sqref(
+            getattr(conditional, "sqref", None),
+            boundary_row,
+            amount,
+        )
+        if extended is not None:
+            conditional.sqref = extended
+
+
+def _split_print_area_tokens(text):
+    tokens = []
+    buffer = []
+    in_quote = False
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == "'":
+            if in_quote and index + 1 < len(text) and text[index + 1] == "'":
+                buffer.append("''")
+                index += 2
+                continue
+            in_quote = not in_quote
+            buffer.append(char)
+        elif char == "," and not in_quote:
+            token = "".join(buffer).strip()
+            if token:
+                tokens.append(token)
+            buffer = []
+        else:
+            buffer.append(char)
+        index += 1
+    token = "".join(buffer).strip()
+    if token:
+        tokens.append(token)
+    return tokens
+
+
+def _extend_print_area_token(
+    token,
+    target_title,
+    insertion_row,
+    amount,
+):
+    prefix, rest = _split_sheet_qualifier(token)
+    if prefix is not None:
+        parsed = _parse_sheet_prefix(prefix)
+        if (
+            not parsed
+            or len(parsed) != 1
+            or parsed[0].casefold() != target_title.casefold()
+        ):
+            return token
+    rest = rest.strip()
+    if ":" in rest:
+        start_text, end_text = (part.strip() for part in rest.split(":", 1))
+    else:
+        start_text = end_text = rest
+    start_match = _PRINT_CELL_RE.fullmatch(start_text)
+    end_match = _PRINT_CELL_RE.fullmatch(end_text)
+    if start_match is None or end_match is None:
+        return token
+    start_col, start_anchor, start_row_text = start_match.groups()
+    end_col, end_anchor, end_row_text = end_match.groups()
+    start_row = int(start_row_text)
+    end_row = int(end_row_text)
+    min_row = min(start_row, end_row)
+    max_row = max(start_row, end_row)
+    if max_row < insertion_row - 1:
+        return token
+    if min_row >= insertion_row:
+        new_min = min(min_row + amount, 1048576)
+        new_max = min(max_row + amount, 1048576)
+    else:
+        new_min = min_row
+        new_max = min(max_row + amount, 1048576)
+    if start_row <= end_row:
+        new_start = f"{start_col}{start_anchor}{new_min}"
+        new_end = f"{end_col}{end_anchor}{new_max}"
+    else:
+        new_start = f"{start_col}{start_anchor}{new_max}"
+        new_end = f"{end_col}{end_anchor}{new_min}"
+    if ":" not in rest and new_start == new_end:
+        new_rest = new_start
+    else:
+        new_rest = f"{new_start}:{new_end}"
+    if prefix is not None:
+        return f"{prefix}!{new_rest}"
+    return new_rest
+
+
+def extend_print_area(sheet, insertion_row, amount):
+    if amount <= 0:
+        return
+    raw = sheet.print_area
+    if not raw:
+        return
+    if isinstance(raw, (list, tuple)):
+        tokens = [str(token) for token in raw]
+    else:
+        tokens = _split_print_area_tokens(str(raw))
+    new_tokens = [
+        _extend_print_area_token(
+            token,
+            sheet.title,
+            insertion_row,
+            amount,
+        )
+        for token in tokens
+    ]
+    if new_tokens != tokens:
+        sheet.print_area = ",".join(new_tokens)
+
+
+def _extend_sum_formula(formula, new_end_row):
+    match = _SIMPLE_SUM_RE.fullmatch(formula)
+    if match is None:
+        raise ValueError("合计公式不是可安全扩展的简单 SUM")
+    start_ref, end_ref = match.groups()
+    end_match = _REF_PART_RE.fullmatch(end_ref)
+    if end_match is None:
+        raise ValueError("合计公式结束引用无效")
+    end_col, end_row_anchor, _ = end_match.groups()
+    return f"=SUM({start_ref}:{end_col}{end_row_anchor}{new_end_row})"
+
+
+def _sheet_table_width(sheet):
+    width = None
+    for cell in sheet._cells.values():
+        if cell.value is not None or cell.has_style:
+            column = cell.column
+            if width is None or column > width:
+                width = column
+    return width
 
 
 def _parse_date_value(value):
@@ -1606,6 +1934,17 @@ def _parse_datetime_value(value):
         ) from exc
 
 
+def _parse_time_value(value):
+    if not isinstance(value, str) or not _ISO_TIME_RE.fullmatch(value):
+        raise ValueError(f"无效时间 {value!r}，需要 HH:MM 或 HH:MM:SS")
+    try:
+        return time.fromisoformat(value)
+    except ValueError as exc:
+        raise ValueError(
+            f"无效时间 {value!r}，需要 HH:MM 或 HH:MM:SS",
+        ) from exc
+
+
 def _maybe_convert_iso(value, cell):
     if _ISO_DATE_RE.fullmatch(value):
         try:
@@ -1617,6 +1956,11 @@ def _maybe_convert_iso(value, cell):
             return datetime.fromisoformat(value)
         except ValueError as exc:
             raise ValueError(f"无效日期时间 {value!r}") from exc
+    if _ISO_TIME_RE.fullmatch(value):
+        try:
+            return time.fromisoformat(value)
+        except ValueError as exc:
+            raise ValueError(f"无效时间 {value!r}") from exc
     return None
 
 
@@ -1626,6 +1970,38 @@ def _set_preserving_number_format(cell, value):
     if cell.number_format != number_format:
         cell.number_format = number_format
     return value
+
+
+def _extract_typed_format(value):
+    formats = []
+    if "format" in value:
+        formats.append(value["format"])
+    if "number_format" in value:
+        formats.append(value["number_format"])
+    if not formats:
+        return None
+    if len(formats) > 1 and formats[0] != formats[1]:
+        raise ValueError("format 与 number_format 不能同时指定不同值")
+    fmt = formats[0]
+    if not isinstance(fmt, str) or not fmt.strip():
+        raise ValueError("format 需要非空字符串")
+    return fmt
+
+
+def _apply_typed_value(cell, parsed, fmt, default_general_format=None):
+    if fmt is not None:
+        cell.value = parsed
+        cell.number_format = fmt
+        return parsed
+    if default_general_format is not None and cell.number_format in (
+        None,
+        "",
+        "General",
+    ):
+        cell.value = parsed
+        cell.number_format = default_general_format
+        return parsed
+    return _set_preserving_number_format(cell, parsed)
 
 
 def apply_cell_value(cell, value):
@@ -1641,18 +2017,33 @@ def apply_cell_value(cell, value):
                 raise ValueError("公式需要以 = 开头")
             cell.value = formula
             return formula
-        if keys == {"date"}:
+        base_keys = keys - {"format", "number_format"}
+        if base_keys == {"date"}:
+            fmt = _extract_typed_format(value)
             parsed = _parse_date_value(value["date"])
-            return _set_preserving_number_format(cell, parsed)
-        if keys == {"datetime"}:
+            return _apply_typed_value(cell, parsed, fmt)
+        if base_keys == {"datetime"}:
+            fmt = _extract_typed_format(value)
             parsed = _parse_datetime_value(value["datetime"])
-            return _set_preserving_number_format(cell, parsed)
-        if keys == {"text"}:
+            return _apply_typed_value(cell, parsed, fmt)
+        if base_keys == {"time"}:
+            fmt = _extract_typed_format(value)
+            parsed = _parse_time_value(value["time"])
+            return _apply_typed_value(
+                cell,
+                parsed,
+                fmt,
+                default_general_format="hh:mm:ss",
+            )
+        if base_keys == {"text"}:
             text = value["text"]
             if not isinstance(text, str) or text == "":
                 raise ValueError("text 需要非空字符串")
+            fmt = _extract_typed_format(value)
             cell.value = text
             cell.data_type = "s"
+            if fmt is not None:
+                cell.number_format = fmt
             return text
         raise ValueError(f"不支持的单元格值对象 {value!r}")
     if value is None or value == "":
@@ -1828,7 +2219,46 @@ def _values_match(expected, actual, epoch=None):
     return expected == actual
 
 
-def inspect(path, book, sheet, area):
+def _resolve_inspect_area(sheet, area):
+    explicit = area is not None
+    if explicit:
+        if not isinstance(area, str) or not area.strip():
+            raise ValueError("无效区域，需要 A1:F30 形式的矩形区域")
+        area = area.strip()
+    else:
+        area = sheet.calculate_dimension() or "A1:A1"
+    try:
+        left, top, right, bottom = range_boundaries(area)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"无效区域 {area!r}，需要 A1:F30 形式的矩形区域",
+        ) from exc
+    if not all(isinstance(value, int) for value in (left, top, right, bottom)):
+        raise ValueError(
+            f"无效区域 {area!r}，需要 A1:F30 形式的矩形区域",
+        )
+    if left > right or top > bottom:
+        raise ValueError(
+            f"区域 {area} 行列起止顺序颠倒，应为 A1:F30 形式",
+        )
+    if not (1 <= left <= right <= 16384 and 1 <= top <= bottom <= 1048576):
+        raise ValueError(f"区域 {area} 超出工作表范围")
+    count = (right - left + 1) * (bottom - top + 1)
+    if count > 500:
+        if explicit:
+            raise ValueError(
+                f"区域 {area} 共 {count} 格，超过单次最多 500 格，"
+                "请缩小 --area",
+            )
+        raise ValueError(
+            f"工作表 {sheet.title} 已用区域 {area} 共 {count} 格，"
+            "超过单次最多 500 格；请使用 --area 指定不超过 500 格的"
+            "矩形区域（如 --area A1:J20）",
+        )
+    return area, (left, top, right, bottom)
+
+
+def inspect(path, book, sheet, area=None):
     print(
         json.dumps(
             {s.title: s.dimensions for s in book.worksheets},
@@ -1856,13 +2286,7 @@ def inspect(path, book, sheet, area):
             ensure_ascii=False,
         ),
     )
-    left, top, right, bottom = range_boundaries(area)
-    if not all((left, top, right, bottom)) or not (
-        1 <= left <= right <= 16384
-        and 1 <= top <= bottom <= 1048576
-        and (right - left + 1) * (bottom - top + 1) <= 500
-    ):
-        raise ValueError("请指定最多 500 个单元格的矩形区域")
+    area, (left, top, right, bottom) = _resolve_inspect_area(sheet, area)
     cached = load_workbook(path, data_only=True)[sheet.title]
     print(sheet.title, area)
     for row in sheet.iter_rows(
@@ -1906,10 +2330,22 @@ def save(book, output, changes):
             ):
                 raise ValueError(f"回读不一致 {title}!{address}")
     output = Path(output)
+    if output.exists() or output.is_symlink():
+        if output.is_dir():
+            raise FileExistsError(f"输出路径是已存在的目录: {output}")
+        raise FileExistsError(f"输出文件已存在，不会覆盖: {output}")
+    parent = output.parent
+    if not parent.exists():
+        raise ValueError(f"输出目录不存在: {parent}")
+    if not parent.is_dir():
+        raise ValueError(f"输出目录不是目录: {parent}")
+    umask = os.umask(0)
+    os.umask(umask)
+    file_mode = 0o666 & ~umask
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
-            dir=output.parent,
+            dir=parent,
             prefix=f".{output.name}.",
             delete=False,
         ) as target:
@@ -1917,7 +2353,13 @@ def save(book, output, changes):
             target.write(data.getvalue())
             target.flush()
             os.fsync(target.fileno())
-        os.link(temporary, output)
+        os.chmod(temporary, file_mode)
+        try:
+            os.link(temporary, output)
+        except FileExistsError as exc:
+            raise FileExistsError(
+                f"输出文件已存在，不会覆盖: {output}",
+            ) from exc
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -1935,6 +2377,13 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
             raise ValueError("需要非空的二维数组")
         if sheet.tables:
             raise ValueError("工作表包含结构化表格，请先确认表范围和公式引用")
+        append_width = max(len(row) for row in values)
+        table_width = _sheet_table_width(sheet)
+        if table_width is not None and append_width > table_width:
+            raise ValueError(
+                f"追加行有 {append_width} 列，超过当前工作表宽度 "
+                f"{table_width} 列，请先确认表格列范围",
+            )
         content_rows = [
             row_number
             for row_number in range(1, sheet.max_row + 1)
@@ -1950,12 +2399,7 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
                 if isinstance(value, str) and value.upper().startswith("=SUM(")
             ]
             has_simple_sum = bool(sum_formulas) and all(
-                re.fullmatch(
-                    r"=SUM\(\$?[A-Z]+\$?\d+:\$?[A-Z]+\$?\d+\)",
-                    value,
-                    re.I,
-                )
-                for value in sum_formulas
+                _SIMPLE_SUM_RE.fullmatch(value) for value in sum_formulas
             )
             first_value = row_values[0] if row_values else None
             total_label = isinstance(first_value, str) and any(
@@ -1975,90 +2419,98 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
         if len(total_rows) > 1:
             raise ValueError("发现多个可能的合计行，无法安全追加")
         total_row = total_rows[0] if total_rows else None
-        start = total_row or last_content_row + 1
-        if total_row is None and any(
-            cell.value is not None or cell.has_style
-            for row_number in range(last_content_row + 1, sheet.max_row + 1)
-            for cell in sheet[row_number]
-        ):
-            raise ValueError("明细末尾存在空行样式或其他对象，请先确认明细区")
-        if total_row is not None:
+        amount = len(values)
+        if total_row is None:
+            insertion_row = last_content_row + 1
+            last_detail_row = last_content_row
+            if any(
+                cell.value is not None or cell.has_style
+                for row_number in range(
+                    last_content_row + 1,
+                    sheet.max_row + 1,
+                )
+                for cell in sheet[row_number]
+            ):
+                raise ValueError(
+                    "明细末尾存在空行样式或其他对象，请先确认明细区",
+                )
+            validate_total_row_insertion(book, sheet, insertion_row)
+        else:
+            detail_rows = [
+                row_number
+                for row_number in content_rows
+                if row_number < total_row
+            ]
+            last_detail_row = max(detail_rows, default=0)
+            insertion_row = (
+                last_detail_row + 1 if last_detail_row > 0 else total_row
+            )
             for column in range(1, sheet.max_column + 1):
                 formula = sheet.cell(total_row, column).value
                 if (
                     isinstance(formula, str)
                     and formula.startswith("=")
-                    and not re.fullmatch(
-                        r"=SUM\(\$?[A-Z]+\$?\d+:\$?[A-Z]+\$?\d+\)",
-                        formula,
-                        re.I,
-                    )
+                    and not _SIMPLE_SUM_RE.fullmatch(formula)
                 ):
                     raise ValueError(
-                        f"合计行包含需人工复核的公式 {sheet.cell(total_row, column).coordinate}",
+                        f"合计行包含需人工复核的公式 "
+                        f"{sheet.cell(total_row, column).coordinate}",
                     )
-            from openpyxl.formula.translate import Translator
-
             summary_formulas = {
                 column: sheet.cell(total_row, column).value
                 for column in range(1, sheet.max_column + 1)
                 if isinstance(sheet.cell(total_row, column).value, str)
                 and sheet.cell(total_row, column).value.startswith("=")
             }
-            validate_total_row_insertion(book, sheet, total_row)
-            shift_row_dimensions(sheet, total_row, len(values))
-            sheet.insert_rows(total_row, amount=len(values))
-            extend_auto_filter(sheet, start + len(values) - 1)
-            for offset in range(len(values)):
-                for column in range(1, sheet.max_column + 1):
-                    source = sheet.cell(total_row - 1, column)
-                    target = sheet.cell(total_row + offset, column)
-                    if source.has_style:
-                        target._style = copy(source._style)
-                    if source.value is not None:
-                        target.value = (
-                            Translator(
-                                source.value,
-                                origin=source.coordinate,
-                            ).translate_formula(target.coordinate)
-                            if isinstance(source.value, str)
-                            and source.value.startswith("=")
-                            else None
-                        )
-            moved_total = total_row + len(values)
+            validate_total_row_insertion(
+                book,
+                sheet,
+                insertion_row,
+                protected_total_row=total_row,
+            )
+            shift_row_dimensions(sheet, insertion_row, amount)
+            shift_freeze_panes(sheet, insertion_row, amount)
+            sheet.insert_rows(insertion_row, amount=amount)
+            moved_total = total_row + amount
             for column, formula in summary_formulas.items():
                 cell = sheet.cell(moved_total, column)
                 if formula.upper().startswith("=SUM("):
-                    match = re.fullmatch(
-                        r"=SUM\((\$?[A-Z]+\$?\d+):(\$?[A-Z]+\$?\d+)\)",
-                        formula,
-                        re.I,
-                    )
-                    start_ref, end_ref = match.groups()
-                    end_col = re.match(r"\$?[A-Z]+", end_ref, re.I).group()
-                    end_row = int(re.search(r"\d+", end_ref).group())
-                    if end_row != total_row - 1:
+                    match = _SIMPLE_SUM_RE.fullmatch(formula)
+                    if match is None:
+                        raise ValueError(
+                            f"合计公式不是可安全扩展的简单 SUM "
+                            f"{cell.coordinate}",
+                        )
+                    _, end_ref = match.groups()
+                    end_match = _REF_PART_RE.fullmatch(end_ref)
+                    if end_match is None:
+                        raise ValueError(
+                            f"合计公式结束引用无效 {cell.coordinate}",
+                        )
+                    end_row = int(end_match.group(3))
+                    if end_row < last_detail_row or end_row > total_row - 1:
                         raise ValueError(
                             f"合计公式未覆盖现有末行 {cell.coordinate}",
                         )
-                    cell.value = (
-                        f"=SUM({start_ref}:{end_col}{moved_total - 1})"
+                    cell.value = _extend_sum_formula(
+                        formula,
+                        end_row + amount,
                     )
                 else:
+                    from openpyxl.formula.translate import Translator
+
                     cell.value = Translator(
                         formula,
                         origin=cell.coordinate,
                     ).translate_formula(cell.coordinate)
-        else:
-            validate_total_row_insertion(book, sheet, start)
-        previous_row = start - 1
-        if total_row is None:
-            extend_auto_filter(sheet, start + len(values) - 1)
-        if previous_row >= 1:
-            for offset in range(len(values)):
+        source_row = insertion_row - 1
+        if source_row >= 1:
+            from openpyxl.formula.translate import Translator
+
+            for offset in range(amount):
                 for column in range(1, sheet.max_column + 1):
-                    source = sheet.cell(previous_row, column)
-                    target = sheet.cell(start + offset, column)
+                    source = sheet.cell(source_row, column)
+                    target = sheet.cell(insertion_row + offset, column)
                     if source.has_style:
                         target._style = copy(source._style)
                     if source.number_format:
@@ -2067,20 +2519,22 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
                         source.value,
                         str,
                     ) and source.value.startswith("="):
-                        from openpyxl.formula.translate import Translator
-
                         target.value = Translator(
                             source.value,
                             origin=source.coordinate,
                         ).translate_formula(target.coordinate)
                 copy_previous_row_height(
                     sheet,
-                    previous_row,
-                    start + offset,
+                    source_row,
+                    insertion_row + offset,
                 )
+        extend_auto_filter(sheet, insertion_row + amount - 1)
+        extend_print_area(sheet, insertion_row, amount)
+        extend_data_validations(sheet, insertion_row - 1, amount)
+        extend_conditional_formatting(sheet, insertion_row - 1, amount)
         values = {
             sheet.cell(r, c).coordinate: value
-            for r, row in enumerate(values, start)
+            for r, row in enumerate(values, insertion_row)
             for c, value in enumerate(row, 1)
         }
     if not isinstance(values, dict) or not values:
@@ -2105,6 +2559,15 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
             )
         if cell.coordinate in changes or cell.coordinate != key.upper():
             raise ValueError(f"无效或重复坐标 {key}")
+        if (
+            not append
+            and cell.data_type == "f"
+            and not (isinstance(value, dict) and set(value) == {"formula"})
+        ):
+            raise ValueError(
+                f"目标 {sheet.title}!{key} 是公式单元格，--set 不会覆盖"
+                '公式；如需替换请使用 {"formula": "=..."}',
+            )
         changes[cell.coordinate] = apply_cell_value(cell, value)
     return changes
 
@@ -2113,17 +2576,38 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("input")
     parser.add_argument("--sheet")
-    parser.add_argument("--area", default="A1:J20")
+    parser.add_argument("--area")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--set", type=Path)
     mode.add_argument("--append", type=Path)
     parser.add_argument("--out")
     args = parser.parse_args()
     try:
-        book = load_workbook(args.input)
+        input_path = Path(args.input)
+        if not input_path.exists():
+            raise ValueError(f"输入文件不存在: {args.input}")
+        if not input_path.is_file():
+            raise ValueError(f"输入路径不是文件: {args.input}")
+        try:
+            book = load_workbook(args.input)
+        except (
+            InvalidFileException,
+            BadZipFile,
+            ParseError,
+            KeyError,
+            ValueError,
+            OSError,
+            TypeError,
+            EOFError,
+        ) as exc:
+            raise ValueError(
+                f"无法读取工作簿 {args.input}: {exc}",
+            ) from exc
         if args.set or args.append:
             if not args.sheet or not args.out:
                 parser.error("编辑需要 --sheet 和 --out")
+            if args.sheet not in book.sheetnames:
+                raise ValueError(f"工作表不存在: {args.sheet}")
             changes = edit(
                 book,
                 book[args.sheet],
@@ -2134,13 +2618,22 @@ def main():
         elif args.out:
             parser.error("请指定 --set 或 --append")
         else:
-            inspect(
-                args.input,
-                book,
-                book[args.sheet] if args.sheet else book.worksheets[0],
-                args.area,
-            )
-    except (ValueError, FileExistsError, OSError, KeyError) as exc:
+            if args.sheet:
+                if args.sheet not in book.sheetnames:
+                    raise ValueError(f"工作表不存在: {args.sheet}")
+                target = book[args.sheet]
+            else:
+                target = book.worksheets[0]
+            inspect(args.input, book, target, args.area)
+    except (
+        ValueError,
+        FileExistsError,
+        OSError,
+        KeyError,
+        InvalidFileException,
+        BadZipFile,
+        ParseError,
+    ) as exc:
         parser.error(str(exc))
 
 

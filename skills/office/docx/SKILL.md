@@ -22,7 +22,11 @@ metadata:
 | 创建文件 | 使用 `scripts/report.py` 或任务 Python | 标题、列表、表格、页面宽度 |
 | 填写模板 | `--fields fields.json --out copy.docx` | 目标位置、命中次数、周边内容 |
 
-读取脚本支持 `--start 1 --limit 80` 分段输出。表格内段落在样式后标出坐标，如 `[表1 第2行 第2列]`；嵌套表格继续追加路径，如 `[表1 第2行 第2列 > 嵌套表1 第1行 第1列]`。可按 1 起始的表、行、列编号使用 `--table`、`--row`、`--column` 限定读取范围，也可用 `python-docx` 进一步检查。合并单元格按实际表格坐标去重后显示。
+读取脚本支持 `--start 1 --limit 80` 分段输出。表格内段落在样式后标出坐标，如 `[表1 第2行 第2列]`；嵌套表格继续追加路径，如 `[表1 第2行 第2列 > 嵌套表1 第1行 第1列]`。可按 1 起始的表、行、列编号使用 `--table`、`--row`、`--column` 限定读取范围，也可用 `python-docx` 进一步检查。
+
+分页符在读取文本中显示为 `[分页]`（包括 `<w:br w:type="page"/>`、`<w:lastRenderedPageBreak/>` 和段前分页 `w:pageBreakBefore`），不影响段落序号、`--start` 和 `--limit` 计数。
+
+合并单元格按其在表格中首次出现的起始坐标去重显示。读取和按范围填表都以表格为单位去重，每个合并单元格只访问一次：全表填表时合并格只计一次命中；`--row` 或 `--column` 命中合并单元格时同样只修改该合并单元格一次，读取时显示其起始坐标。
 
 ## 创建新文档
 
@@ -30,14 +34,18 @@ metadata:
 
 把原始记录先整理为可追溯事实。缺少负责人或日期时写“待确认”，不要推断。此例包含结论、原生列表和行动表。
 
+`report.py` 和 `word.py` 位于本技能 `scripts/` 目录。从其他目录运行任务脚本时，需要把 `scripts/` 加入 `sys.path`（例如设置 `PYTHONPATH=scripts`、先 `cd scripts` 再运行，或在脚本开头 `sys.path.insert(0, "scripts")`，路径按工作区实际位置调整）。直接运行 `python scripts/examples.py` 时脚本目录已在 `sys.path` 中。
+
 ```python
-from report import report, save
+import sys
+
+sys.path.insert(0, "scripts")  # 或使用 PYTHONPATH=scripts，或在 scripts/ 目录内运行
+from report import numbered_list, report, save
 
 doc = report("产品评审会议纪要", "项目组 / 2026年12月18日")
 doc.add_paragraph("会议结论：按现有范围进入试点，扩大范围前复核一周数据。")
 doc.add_heading("决定", 1)
-doc.add_paragraph("先在三个网点试运行。", style="List Number")
-doc.add_paragraph("每周复核办结时长和未完成事项。", style="List Number")
+numbered_list(doc, ["先在三个网点试运行。", "每周复核办结时长和未完成事项。"])
 doc.add_heading("待办", 1)
 table = doc.add_table(rows=1, cols=3)
 table.style = "Light Shading Accent 1"
@@ -49,13 +57,13 @@ for values in [("汇总反馈", "王明", "12月25日"), ("确认扩大条件", 
 save(doc, "会议纪要.docx")
 ```
 
-重新打开文件，核对标题层级、两条编号、行动表列数、日期和待确认项。报告与通知可沿用 `report()` 的页面和样式，再按受众调整标题、正文与行动字段。模板 `scripts/report.py` 是可复用的 A4 简报起点。运行 `python scripts/examples.py` 会生成简报、纪要、通知和 40 行长表样例，长表用于检查跨页重复表头和列宽。
+重新打开文件，核对标题层级、两条编号、行动表列数、日期和待确认项。报告与通知可沿用 `report()` 的页面和样式，再按受众调整标题、正文与行动字段。模板 `scripts/report.py` 是可复用的 A4 简报起点，`report()` 会写入当前标题和时间并清除 python-docx 模板默认作者信息；生成后设置的核心属性会保留。运行 `python scripts/examples.py` 会生成简报、纪要、通知和 40 行长表样例，长表用于检查跨页重复表头和列宽。
 
 ### 按对象排版
 
 - 页面与分节：读取目标节的纸张和边距。A4 纵向且左右边距 24 mm 时可用宽度为 162 mm。横向节重新计算，不沿用旧列宽。
 - 标题与正文：用内置 `Title`、`Heading 1`、`Heading 2` 和 `Normal` 样式管理层级。中文设置 `eastAsia` 字体，标题设置 `keep_with_next`。
-- 列表：使用 `List Bullet` 或 `List Number`，不要手工输入项目符号冒充列表。
+- 列表：使用 `List Bullet` 或 `List Number`，不要手工输入项目符号冒充列表。原始 `style="List Number"` 的所有段落共享同一编号实例，跨节继续编号；每个需要从 1 重新开始的列表都应调用 `report.py` 的 `numbered_list(doc, items)`（或别名 `add_numbered_list`），它会为每组列表创建独立的编号实例和起始值覆盖。
 - 表格：固定布局并按可用宽度分列。长表设置重复表头，长文字允许换行。检查表头、行列数和跨页分页。
 - 图片：按可用页面宽度等比缩放，提供图题和来源。复杂分节、图片环绕和最终分页需在 Word 客户端预览。
 - 页眉页脚：确认分节是否链接到前一节。页码域和目录需要客户端更新后核验。
@@ -82,7 +90,7 @@ python scripts/word.py 原件.docx --fields fields.json --table 1 --row 2 --colu
 
 ### 第三步：另存并核对
 
-输出必须是新路径。脚本在发布前回读正文和表格，并拒绝覆盖已有文件。目标缺失、指定范围错误、输出已存在时会给出原因，原件与已有输出保留。重新打开成品，核对目标格、正文中同名字段、邻近日期、列数和样式。
+输出必须是新路径，且输出目录必须已存在。脚本在发布前回读正文和表格，并拒绝覆盖已有文件；输出权限遵循当前 umask（通常为 0644）。目标缺失、指定范围错误、输出已存在或输出目录不存在时会给出中文原因，原件与已有输出保留。重新打开成品，核对目标格、正文中同名字段、邻近日期、列数和样式。
 
 ## 文档结构与边界
 

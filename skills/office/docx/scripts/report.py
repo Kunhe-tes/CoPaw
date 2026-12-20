@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """A4 report template. Import from a task script or adapt a copy."""
 
+from datetime import datetime, timezone
+
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
@@ -8,8 +10,111 @@ from docx.shared import Mm, Pt, RGBColor
 from word import save
 
 
+def _clear_template_metadata(doc, title):
+    """Replace python-docx template metadata with current document info."""
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    props = doc.core_properties
+    props.title = title
+    props.author = ""
+    props.last_modified_by = ""
+    props.comments = ""
+    props.created = now
+    props.modified = now
+
+
+def _set_fixed_table_widths(table, widths):
+    """Use fixed table layout with explicit grid and cell widths."""
+    table.autofit = False
+    tbl_pr = table._tbl.tblPr
+    tbl_w = tbl_pr.find(qn("w:tblW"))
+    if tbl_w is None:
+        tbl_w = OxmlElement("w:tblW")
+        successors = {
+            qn(tag)
+            for tag in (
+                "w:tblLayout",
+                "w:tblCellMar",
+                "w:tblLook",
+                "w:tblCaption",
+                "w:tblDescription",
+            )
+        }
+        for index, child in enumerate(tbl_pr):
+            if child.tag in successors:
+                tbl_pr.insert(index, tbl_w)
+                break
+        else:
+            tbl_pr.append(tbl_w)
+    total = sum(int(width.twips) for width in widths)
+    tbl_w.set(qn("w:type"), "dxa")
+    tbl_w.set(qn("w:w"), str(total))
+    for column, width in zip(table.columns, widths):
+        column.width = width
+    for row in table.rows:
+        for cell, width in zip(row.cells, widths):
+            cell.width = width
+
+
+def _new_list_number_num_id(doc):
+    """Create a fresh numbering instance for List Number starting at 1."""
+    numbering = doc.part.numbering_part.element
+    style = doc.styles["List Number"]
+    style_num_pr = style.element.pPr.numPr
+    style_num_id = style_num_pr.numId.val if style_num_pr is not None else None
+    abstract_id = None
+    if style_num_id is not None:
+        for num in numbering.findall(qn("w:num")):
+            if num.get(qn("w:numId")) == str(style_num_id):
+                abstract = num.find(qn("w:abstractNumId"))
+                if abstract is not None:
+                    abstract_id = abstract.get(qn("w:val"))
+                break
+    if abstract_id is None:
+        raise ValueError("模板缺少 List Number 编号定义")
+    used_ids = [
+        int(num.get(qn("w:numId")))
+        for num in numbering.findall(qn("w:num"))
+        if (num.get(qn("w:numId")) or "").isdigit()
+    ]
+    num_id = max(used_ids, default=0) + 1
+    num = OxmlElement("w:num")
+    num.set(qn("w:numId"), str(num_id))
+    abstract = OxmlElement("w:abstractNumId")
+    abstract.set(qn("w:val"), abstract_id)
+    num.append(abstract)
+    override = OxmlElement("w:lvlOverride")
+    override.set(qn("w:ilvl"), "0")
+    start = OxmlElement("w:startOverride")
+    start.set(qn("w:val"), "1")
+    override.append(start)
+    num.append(override)
+    cleanup = numbering.find(qn("w:numIdMacAtCleanup"))
+    if cleanup is not None:
+        cleanup.addprevious(num)
+    else:
+        numbering.append(num)
+    return num_id
+
+
+def numbered_list(doc, items):
+    """Add a numbered list whose numbering restarts at 1."""
+    num_id = _new_list_number_num_id(doc)
+    result = []
+    for item in items:
+        paragraph = doc.add_paragraph(item, style="List Number")
+        num_pr = paragraph._p.get_or_add_pPr().get_or_add_numPr()
+        num_pr.get_or_add_ilvl().val = 0
+        num_pr.get_or_add_numId().val = num_id
+        result.append(paragraph)
+    return result
+
+
+add_numbered_list = numbered_list
+
+
 def report(title, context):
     doc = Document()
+    _clear_template_metadata(doc, title)
     page = doc.sections[0]
     page.page_width, page.page_height = Mm(210), Mm(297)
     page.left_margin = page.right_margin = Mm(24)
@@ -48,8 +153,7 @@ def minutes(title, context, decisions, actions):
     doc.add_heading("会议结论", 1)
     doc.add_paragraph("按以下决定执行。未明确的负责人或日期标为待确认。")
     doc.add_heading("决定", 1)
-    for decision in decisions:
-        doc.add_paragraph(decision, style="List Number")
+    numbered_list(doc, decisions)
     doc.add_heading("行动项", 1)
     table = doc.add_table(rows=1, cols=3)
     table.style = "Light Shading Accent 1"
@@ -61,6 +165,7 @@ def minutes(title, context, decisions, actions):
             (action, owner or "待确认", due_date or "待确认"),
         ):
             cell.text = value
+    _set_fixed_table_widths(table, (Mm(90), Mm(36), Mm(36)))
     table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
     return doc
 

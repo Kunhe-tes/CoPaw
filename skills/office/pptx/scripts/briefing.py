@@ -1,13 +1,23 @@
 # -*- coding: utf-8 -*-
 """Editable 16:9 briefing layouts with native PowerPoint objects."""
 
+import math
+import sys
+import unicodedata
+from io import BytesIO
+
 from lxml import etree
 from pptx import Presentation
 from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
-from pptx.enum.chart import XL_CHART_TYPE, XL_LABEL_POSITION
+from pptx.enum.chart import (
+    XL_CHART_TYPE,
+    XL_LABEL_POSITION,
+    XL_MARKER_STYLE,
+)
 from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
 from pptx.oxml.ns import qn
+from pptx.parts.image import Image as PptxImage
 from pptx.util import Inches, Pt
 from slides import save
 
@@ -75,6 +85,151 @@ def label(slide, name, text, rect, size, color=NAVY, bold=False):
             _apply_font(run.font, size, color, bold)
 
 
+def _char_units(character):
+    if unicodedata.east_asian_width(character) in ("W", "F"):
+        return 1.0
+    if character == " ":
+        return 0.32
+    if character in "ilI.,:;'|!":
+        return 0.32
+    if character.isdigit() or character.isupper():
+        return 0.62
+    if ord(character) > 127:
+        return 0.75
+    return 0.56
+
+
+def _wrap_line_units(text, width_inches, font_size):
+    """Estimate wrapped line widths (in em) for mixed Chinese/Latin text."""
+    em = max(font_size, 1) / 72.0
+    usable = max(0.2, width_inches * 0.96) / em
+    lines = []
+    for paragraph in str(text).split("\n"):
+        if not paragraph:
+            lines.append(0.0)
+            continue
+        current = 0.0
+        for character in paragraph:
+            char_width = _char_units(character)
+            if current > 0 and current + char_width > usable:
+                lines.append(current)
+                current = char_width
+            else:
+                current += char_width
+        lines.append(current)
+    return lines or [0.0]
+
+
+def _text_height(text, width_inches, font_size):
+    lines = _wrap_line_units(text, width_inches, font_size)
+    return len(lines) * font_size * 1.35 / 72.0
+
+
+def _has_orphan_line(text, width_inches, font_size):
+    lines = _wrap_line_units(text, width_inches, font_size)
+    if len(lines) <= 1:
+        return False
+    em = max(font_size, 1) / 72.0
+    usable = max(0.2, width_inches * 0.96) / em
+    return lines[-1] < 0.22 * usable
+
+
+def _title_bottom(title, width=11.7, size=32, top=0.45, min_height=0.85):
+    lines = len(_wrap_line_units(str(title), width, size))
+    height = max(min_height, lines * size * 1.35 / 72.0 + 0.05)
+    return top + height
+
+
+def _clean_number(value):
+    rounded = round(float(value), 10)
+    return 0.0 if rounded == 0 else rounded
+
+
+def _nice_step(raw_step):
+    if raw_step <= 0:
+        return 1.0
+    exponent = math.floor(math.log10(raw_step))
+    fraction = raw_step / (10**exponent)
+    if fraction <= 1:
+        nice = 1
+    elif fraction <= 2:
+        nice = 2
+    elif fraction <= 5:
+        nice = 5
+    else:
+        nice = 10
+    return nice * (10**exponent)
+
+
+def _numeric_values(pairs):
+    values = []
+    for _, value in pairs:
+        if isinstance(value, bool):
+            continue
+        try:
+            values.append(float(value))
+        except (TypeError, ValueError):
+            continue
+    return values
+
+
+def _column_axis_scale(values):
+    data_min, data_max = min(values), max(values)
+    if data_min >= 0:
+        minimum = 0.0
+        target_max = data_max * 1.12 if data_max > 0 else 1.0
+        unit = _nice_step(target_max / 6.0)
+        maximum = math.ceil(target_max / unit) * unit
+        if maximum <= minimum:
+            maximum = minimum + unit
+        return 0.0, _clean_number(maximum), _clean_number(unit)
+    span = max(data_max - data_min, abs(data_max), 1e-9)
+    target_min = data_min - span * 0.12
+    target_max = max(data_max + span * 0.12, 0.0)
+    unit = _nice_step((target_max - target_min) / 6.0)
+    minimum = math.floor(target_min / unit) * unit
+    maximum = math.ceil(target_max / unit) * unit
+    if maximum <= minimum:
+        maximum = minimum + unit
+    return (
+        _clean_number(minimum),
+        _clean_number(maximum),
+        _clean_number(unit),
+    )
+
+
+def _line_axis_scale(values):
+    data_min, data_max = min(values), max(values)
+    if data_min == data_max:
+        delta = abs(data_min) * 0.1 or 1.0
+        data_min -= delta
+        data_max += delta
+    span = data_max - data_min
+    target_min = data_min - span * 0.12
+    target_max = data_max + span * 0.12
+    if data_min >= 0:
+        target_min = max(0.0, target_min)
+    unit = _nice_step((target_max - target_min) / 6.0)
+    minimum = math.floor(target_min / unit) * unit
+    maximum = math.ceil(target_max / unit) * unit
+    if data_min >= 0 > minimum:
+        minimum = 0.0
+    if maximum <= minimum:
+        maximum = minimum + unit
+    return (
+        _clean_number(minimum),
+        _clean_number(maximum),
+        _clean_number(unit),
+    )
+
+
+def _configure_axis(chart, minimum, maximum, unit):
+    axis = chart.value_axis
+    axis.minimum_scale = minimum
+    axis.maximum_scale = maximum
+    axis.major_unit = unit
+
+
 def cover(deck, title, subtitle, period):
     palette = THEMES[deck.office_theme]
     slide = deck.slides.add_slide(deck.slide_layouts[6])
@@ -108,23 +263,32 @@ def comparison(deck, title, series, pairs, note):
     accent = THEMES[deck.office_theme]["accent"]
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    label(slide, "指标", series, (0.8, 1.5, 11.7, 0.5), 17, accent)
+    label_top = max(1.5, _title_bottom(title) + 0.12)
+    chart_top = label_top + 0.75
+    chart_height = max(3.0, 6.05 - chart_top)
+    label(slide, "指标", series, (0.8, label_top, 11.7, 0.5), 17, accent)
     data = CategoryChartData()
     data.categories = [name for name, value in pairs]
     data.add_series(series, [value for name, value in pairs])
     chart = slide.shapes.add_chart(
         XL_CHART_TYPE.COLUMN_CLUSTERED,
         Inches(0.8),
-        Inches(2.25),
+        Inches(chart_top),
         Inches(11.6),
-        Inches(3.8),
+        Inches(chart_height),
         data,
     ).chart
     chart.has_legend = False
+    chart.has_title = False
     _apply_font(chart.font, 15)
     chart.value_axis.visible = False
     chart.value_axis.has_major_gridlines = False
+    values = _numeric_values(pairs)
+    if values:
+        minimum, maximum, unit = _column_axis_scale(values)
+        _configure_axis(chart, minimum, maximum, unit)
     plot = chart.plots[0]
+    plot.gap_width = 80
     plot.has_data_labels = True
     plot.data_labels.position = XL_LABEL_POSITION.OUTSIDE_END
     fill = chart.series[0].format.fill
@@ -137,25 +301,40 @@ def trend(deck, title, series, pairs, note):
     accent = THEMES[deck.office_theme]["accent"]
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    label(slide, "指标", series, (0.8, 1.5, 11.7, 0.5), 17, accent)
+    label_top = max(1.5, _title_bottom(title) + 0.12)
+    chart_top = label_top + 0.75
+    chart_height = max(3.0, 6.05 - chart_top)
+    label(slide, "指标", series, (0.8, label_top, 11.7, 0.5), 17, accent)
     data = CategoryChartData()
     data.categories = [name for name, value in pairs]
     data.add_series(series, [value for name, value in pairs])
     chart = slide.shapes.add_chart(
         XL_CHART_TYPE.LINE,
         Inches(0.8),
-        Inches(2.25),
+        Inches(chart_top),
         Inches(11.6),
-        Inches(3.8),
+        Inches(chart_height),
         data,
     ).chart
     chart.has_legend = False
+    chart.has_title = False
     _apply_font(chart.font, 15)
     chart.value_axis.has_major_gridlines = True
+    values = _numeric_values(pairs)
+    if values:
+        minimum, maximum, unit = _line_axis_scale(values)
+        _configure_axis(chart, minimum, maximum, unit)
     plot = chart.plots[0]
     plot.has_data_labels = True
     plot.data_labels.position = XL_LABEL_POSITION.ABOVE
-    line = chart.series[0].format.line
+    plot.data_labels.font.size = Pt(14)
+    series_object = chart.series[0]
+    marker = series_object.marker
+    marker.style = XL_MARKER_STYLE.CIRCLE
+    marker.size = 8
+    marker.format.fill.solid()
+    marker.format.fill.fore_color.rgb = RGBColor.from_string(accent)
+    line = series_object.format.line
     line.color.rgb = RGBColor.from_string(accent)
     line.width = Pt(3)
     label(slide, "口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
@@ -168,27 +347,111 @@ def key_metrics(deck, title, metrics, note):
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
     count = len(metrics)
-    width = (11.6 - 0.3 * (count - 1)) / count
+    gap = 0.5 if count <= 2 else 0.3
+    if count <= 2:
+        width = min(4.8, (11.6 - gap * (count - 1)) / count)
+    else:
+        width = (11.6 - gap * (count - 1)) / count
+    total_width = count * width + gap * (count - 1)
+    start_left = (13.333 - total_width) / 2
+    value_top = max(2.2, _title_bottom(title) + 0.25)
     for index, (value, name, unit) in enumerate(metrics):
-        left = 0.8 + index * (width + 0.3)
+        left = start_left + index * (width + gap)
+        unit_text = "" if unit is None else str(unit).strip()
+        value_text = f"{value} {unit_text}" if unit_text else str(value)
+        value_size = 30
+        while (
+            value_size > 20
+            and len(_wrap_line_units(value_text, width, value_size)) > 1
+        ):
+            value_size -= 1
+        value_height = _text_height(value_text, width, value_size) + 0.05
+        value_box_height = max(1.0, value_height)
         label(
             slide,
             f"指标数值{index + 1}",
-            f"{value} {unit}",
-            (left, 2.2, width, 1),
-            30,
+            value_text,
+            (left, value_top, width, value_box_height),
+            value_size,
             TEAL,
             True,
         )
+        name_size = 19
+        while (
+            name_size > 13 and _text_height(str(name), width, name_size) > 2.4
+        ):
+            name_size -= 1
+        name_height = _text_height(str(name), width, name_size) + 0.05
+        name_top = max(3.35, value_top + value_box_height + 0.15)
         label(
             slide,
             f"指标名称{index + 1}",
-            name,
-            (left, 3.35, width, 0.8),
-            19,
+            str(name),
+            (left, name_top, width, max(0.8, name_height)),
+            name_size,
         )
     label(slide, "来源口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
     return slide
+
+
+def _option_metrics(
+    alternatives,
+    body_size,
+    inner_width,
+    name_size,
+    header_gap,
+    section_gap,
+):
+    condition_size = body_size - 1 if body_size > 13 else body_size
+    name_lines = 1
+    cost_lines = benefit_lines = condition_lines = 1
+    orphan = False
+    for name, cost, benefit, condition in alternatives:
+        name_lines = max(
+            name_lines,
+            len(_wrap_line_units(str(name), inner_width, name_size)),
+        )
+        texts = (
+            (f"成本：{cost}", body_size, "cost"),
+            (f"收益：{benefit}", body_size, "benefit"),
+            (f"条件：{condition}", condition_size, "condition"),
+        )
+        for text, size, key in texts:
+            lines = len(_wrap_line_units(text, inner_width, size))
+            if key == "cost":
+                cost_lines = max(cost_lines, lines)
+            elif key == "benefit":
+                benefit_lines = max(benefit_lines, lines)
+            else:
+                condition_lines = max(condition_lines, lines)
+            if _has_orphan_line(text, inner_width, size):
+                orphan = True
+    name_height = name_lines * name_size * 1.35 / 72.0 + 0.05
+    cost_height = cost_lines * body_size * 1.35 / 72.0 + 0.05
+    benefit_height = benefit_lines * body_size * 1.35 / 72.0 + 0.05
+    condition_height = condition_lines * condition_size * 1.35 / 72.0 + 0.05
+    content_height = (
+        name_height
+        + header_gap
+        + cost_height
+        + benefit_height
+        + condition_height
+        + section_gap * 2
+    )
+    return {
+        "body_size": body_size,
+        "condition_size": condition_size,
+        "name_lines": name_lines,
+        "cost_lines": cost_lines,
+        "benefit_lines": benefit_lines,
+        "condition_lines": condition_lines,
+        "name_height": name_height,
+        "cost_height": cost_height,
+        "benefit_height": benefit_height,
+        "condition_height": condition_height,
+        "content_height": content_height,
+        "orphan": orphan,
+    }
 
 
 def options(deck, title, alternatives, note):
@@ -196,50 +459,173 @@ def options(deck, title, alternatives, note):
         raise ValueError("方案对照页支持 1 至 3 个方案")
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    count = len(alternatives)
+    if count == 1:
+        card_width, gap = 5.2, 0.0
+    elif count == 2:
+        card_width, gap = 4.8, 0.45
+    else:
+        gap = 0.35
+        card_width = (11.6 - gap * 2) / 3
+    total_width = count * card_width + gap * (count - 1)
+    start_left = (13.333 - total_width) / 2
+    card_top = max(1.55, _title_bottom(title) + 0.2)
+    card_height = 6.2 - card_top
+    inner_pad = 0.22
+    inner_width = card_width - inner_pad * 2
+    name_size = 22 if count <= 2 else 20
+    section_gap = 0.14
+    header_gap = 0.18
+    padding = 0.24
+
+    chosen = None
+    fallback = None
+    for body_size in range(18, 11, -1):
+        candidate = _option_metrics(
+            alternatives,
+            body_size,
+            inner_width,
+            name_size,
+            header_gap,
+            section_gap,
+        )
+        if candidate["content_height"] + padding * 2 <= card_height:
+            if fallback is None:
+                fallback = candidate
+            if not candidate["orphan"]:
+                chosen = candidate
+                break
+    if chosen is None:
+        chosen = fallback or _option_metrics(
+            alternatives,
+            12,
+            inner_width,
+            name_size,
+            header_gap,
+            section_gap,
+        )
+    metrics = chosen
+    top_offset = max(
+        padding,
+        (card_height - metrics["content_height"]) / 2.0,
+    )
     for index, (name, cost, benefit, condition) in enumerate(alternatives):
-        left = 0.8 + index * 3.95
+        left = start_left + index * (card_width + gap)
         box = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
             Inches(left),
-            Inches(2),
-            Inches(3.65),
-            Inches(3.8),
+            Inches(card_top),
+            Inches(card_width),
+            Inches(card_height),
         )
         box.fill.solid()
         box.fill.fore_color.rgb = RGBColor.from_string("F0F6F8")
         box.line.color.rgb = RGBColor.from_string("D5E2E8")
+        y = card_top + top_offset
         label(
             slide,
             f"方案{index + 1}名称",
-            name,
-            (left + 0.2, 2.25, 3.25, 0.55),
-            23,
+            str(name),
+            (
+                left + inner_pad,
+                y,
+                inner_width,
+                metrics["name_height"],
+            ),
+            name_size,
             TEAL,
             True,
         )
-        label(
-            slide,
-            f"方案{index + 1}成本",
-            f"成本：{cost}",
-            (left + 0.2, 3.1, 3.25, 0.6),
-            18,
+        y += metrics["name_height"] + header_gap
+        sections = (
+            (
+                f"方案{index + 1}成本",
+                f"成本：{cost}",
+                metrics["body_size"],
+                metrics["cost_height"],
+            ),
+            (
+                f"方案{index + 1}收益",
+                f"收益：{benefit}",
+                metrics["body_size"],
+                metrics["benefit_height"],
+            ),
+            (
+                f"方案{index + 1}条件",
+                f"条件：{condition}",
+                metrics["condition_size"],
+                metrics["condition_height"],
+            ),
         )
-        label(
-            slide,
-            f"方案{index + 1}收益",
-            f"收益：{benefit}",
-            (left + 0.2, 4, 3.25, 0.8),
-            18,
-        )
-        label(
-            slide,
-            f"方案{index + 1}条件",
-            f"条件：{condition}",
-            (left + 0.2, 5, 3.25, 0.65),
-            16,
-        )
+        for section_index, (box_name, text, size, height) in enumerate(
+            sections,
+        ):
+            label(
+                slide,
+                box_name,
+                text,
+                (left + inner_pad, y, inner_width, height),
+                size,
+            )
+            y += height + (section_gap if section_index < 2 else 0)
     label(slide, "比较口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
     return slide
+
+
+def _milestone_text_layout(steps, inner_width):
+    count = len(steps)
+    max_title_size = 20 if count <= 3 else (19 if count == 4 else 18)
+    min_title_size = 16 if count <= 3 else 14
+    title_size = max_title_size
+    for candidate_size in range(max_title_size, min_title_size - 1, -1):
+        line_counts = [
+            len(_wrap_line_units(str(name), inner_width, candidate_size))
+            for name, _, _ in steps
+        ]
+        orphans = any(
+            _has_orphan_line(str(name), inner_width, candidate_size)
+            for name, _, _ in steps
+        )
+        if max(line_counts) <= 2 and not orphans:
+            title_size = candidate_size
+            break
+        title_size = candidate_size
+    meta_size = 15
+    for candidate_size in (16, 15, 14):
+        fits = True
+        for _, date, owner in steps:
+            for line_text in (str(date), str(owner)):
+                if (
+                    len(
+                        _wrap_line_units(
+                            line_text,
+                            inner_width,
+                            candidate_size,
+                        ),
+                    )
+                    > 1
+                ):
+                    fits = False
+        if fits:
+            meta_size = candidate_size
+            break
+    title_lines = max(
+        len(_wrap_line_units(str(name), inner_width, title_size))
+        for name, _, _ in steps
+    )
+    meta_lines = max(
+        len(
+            _wrap_line_units(
+                f"{date}\n{owner}",
+                inner_width,
+                meta_size,
+            ),
+        )
+        for _, date, owner in steps
+    )
+    title_height = title_lines * title_size * 1.35 / 72.0 + 0.05
+    meta_height = meta_lines * meta_size * 1.35 / 72.0 + 0.05
+    return title_size, meta_size, title_height, meta_height
 
 
 def milestones(deck, title, steps, note):
@@ -249,13 +635,31 @@ def milestones(deck, title, steps, note):
     label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
     count = len(steps)
     gap = 0.32
-    width = min(2.8, (11.6 - gap * (count - 1)) / count)
-    card_top, card_height = 2.15, 3.25
-    title_size = 16 if count >= 5 else (17 if count == 4 else 18)
-    meta_size = 12 if count >= 5 else 13
+    if count <= 3:
+        width = 2.8
+        total_width = count * width + (count - 1) * gap
+        start_left = (13.333 - total_width) / 2
+    else:
+        width = (11.6 - gap * (count - 1)) / count
+        start_left = 0.8
+    inner_pad = 0.16
+    inner_width = width - inner_pad * 2
+    title_size, meta_size, title_height, meta_height = _milestone_text_layout(
+        steps,
+        inner_width,
+    )
+    content_gap = 0.45
+    vertical_pad = 0.3
+    card_height = max(
+        2.2,
+        vertical_pad * 2 + title_height + content_gap + meta_height,
+    )
+    content_top = max(1.35, _title_bottom(title) + 0.15)
+    content_bottom = 6.45
+    card_top = content_top + (content_bottom - content_top - card_height) / 2
     positions = []
     for index, (name, date, owner) in enumerate(steps):
-        left = 0.8 + index * (width + gap)
+        left = start_left + index * (width + gap)
         shape = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
             Inches(left),
@@ -269,8 +673,13 @@ def milestones(deck, title, steps, note):
         label(
             slide,
             f"步骤{index + 1}",
-            name,
-            (left + 0.14, card_top + 0.21, width - 0.28, 1.75),
+            str(name),
+            (
+                left + inner_pad,
+                card_top + vertical_pad,
+                inner_width,
+                title_height,
+            ),
             title_size,
             NAVY,
             True,
@@ -278,8 +687,13 @@ def milestones(deck, title, steps, note):
         label(
             slide,
             f"时间{index + 1}",
-            f"{date} / {owner}",
-            (left + 0.14, card_top + 2.13, width - 0.28, 0.9),
+            f"{date}\n{owner}",
+            (
+                left + inner_pad,
+                card_top + card_height - vertical_pad - meta_height,
+                inner_width,
+                meta_height,
+            ),
             meta_size,
             "466176",
         )
@@ -309,38 +723,161 @@ def milestones(deck, title, steps, note):
     return slide
 
 
+def _action_font_sizes(items, column_widths, row_height):
+    for step in range(0, 9):
+        task_size = 17 - step
+        body_size = 15 - step
+        accept_size = 14 - step
+        if task_size < 10 or body_size < 9 or accept_size < 9:
+            break
+        fits = True
+        for task, owner, date, acceptance in items:
+            cells = (
+                (str(task), column_widths[0], task_size),
+                (str(owner), column_widths[1], body_size),
+                (str(date), column_widths[2], body_size),
+                (str(acceptance), column_widths[3], accept_size),
+            )
+            for text, width, size in cells:
+                if _text_height(text, width, size) > row_height - 0.1:
+                    fits = False
+                    break
+            if not fits:
+                break
+        if fits:
+            return task_size, body_size, accept_size
+    return 10, 9, 9
+
+
 def action(deck, title, items, note):
     if not 1 <= len(items) <= 5:
         raise ValueError("行动页支持 1 至 5 项行动")
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "行动标题", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    for index, (task, owner, date, acceptance) in enumerate(items):
-        top = 1.65 + index * 0.88
+    column_widths = (4.1, 2.55, 1.55, 2.65)
+    column_gap = 0.25
+    column_lefts = []
+    x = 0.8
+    for column_width in column_widths:
+        column_lefts.append(x)
+        x += column_width + column_gap
+    header_top = max(1.42, _title_bottom(title) + 0.12)
+    header_height = 0.34
+    header_line_y = header_top + 0.44
+    headers = ("行动", "负责人", "时间", "验收条件")
+    for index, header_text in enumerate(headers):
         label(
             slide,
-            f"行动{index + 1}",
-            task,
-            (0.9, top, 5.4, 0.5),
-            19,
-            NAVY,
+            f"表头{header_text}",
+            header_text,
+            (
+                column_lefts[index],
+                header_top,
+                column_widths[index],
+                header_height,
+            ),
+            13,
+            "466176",
             True,
         )
-        label(
-            slide,
-            f"负责人时间{index + 1}",
-            f"{owner} / {date}",
-            (6.5, top, 2.4, 0.5),
-            16,
-            TEAL,
+    header_line = slide.shapes.add_connector(
+        MSO_CONNECTOR.STRAIGHT,
+        Inches(0.8),
+        Inches(header_line_y),
+        Inches(12.4),
+        Inches(header_line_y),
+    )
+    header_line.name = "表头分隔线"
+    header_line.line.color.rgb = RGBColor.from_string("B8CCD4")
+    header_line.line.width = Pt(1)
+    rows_area_top = header_line_y + 0.1
+    rows_area_bottom = 6.25
+    area_height = rows_area_bottom - rows_area_top
+    count = len(items)
+    row_height = min(1.15, area_height / count)
+    block_top = rows_area_top + (area_height - row_height * count) / 2
+    task_size, body_size, accept_size = _action_font_sizes(
+        items,
+        column_widths,
+        row_height,
+    )
+    for index, (task, owner, date, acceptance) in enumerate(items):
+        row_top = block_top + index * row_height
+        if index % 2 == 1:
+            background = slide.shapes.add_shape(
+                MSO_SHAPE.RECTANGLE,
+                Inches(0.8),
+                Inches(row_top + 0.03),
+                Inches(11.6),
+                Inches(row_height - 0.06),
+            )
+            background.name = f"行动底色{index + 1}"
+            background.fill.solid()
+            background.fill.fore_color.rgb = RGBColor.from_string("F4F8FA")
+            background.line.fill.background()
+            try:
+                background.shadow.inherit = False
+            except (AttributeError, NotImplementedError):
+                pass
+        cells = (
+            (
+                f"行动{index + 1}",
+                str(task),
+                column_widths[0],
+                task_size,
+                NAVY,
+                True,
+            ),
+            (
+                f"负责人{index + 1}",
+                str(owner),
+                column_widths[1],
+                body_size,
+                TEAL,
+                False,
+            ),
+            (
+                f"时间{index + 1}",
+                str(date),
+                column_widths[2],
+                body_size,
+                TEAL,
+                False,
+            ),
+            (
+                f"验收条件{index + 1}",
+                str(acceptance),
+                column_widths[3],
+                accept_size,
+                "466176",
+                False,
+            ),
         )
-        label(
-            slide,
-            f"验收条件{index + 1}",
-            acceptance,
-            (9, top, 3.1, 0.55),
-            15,
-            "466176",
+        for cell_index, (name, text, width, size, color, bold) in enumerate(
+            cells,
+        ):
+            height = _text_height(text, width, size) + 0.04
+            top = row_top + max(0.04, (row_height - height) / 2)
+            label(
+                slide,
+                name,
+                text,
+                (column_lefts[cell_index], top, width, height),
+                size,
+                color,
+                bold,
+            )
+        separator_y = row_top + row_height
+        separator = slide.shapes.add_connector(
+            MSO_CONNECTOR.STRAIGHT,
+            Inches(0.8),
+            Inches(separator_y),
+            Inches(12.4),
+            Inches(separator_y),
         )
+        separator.name = f"行分隔线{index + 1}"
+        separator.line.color.rgb = RGBColor.from_string("D5E2E8")
+        separator.line.width = Pt(0.75)
     label(slide, "来源口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
     return slide
 
@@ -353,13 +890,29 @@ def chapter(deck, title, subtitle):
 
 
 def image_evidence(deck, title, image_path, observation, source):
+    try:
+        with open(image_path, "rb") as stream:
+            image_data = stream.read()
+    except FileNotFoundError as exc:
+        raise FileNotFoundError(f"图片文件不存在: {image_path}") from exc
+    except OSError as exc:
+        raise OSError(f"无法读取图片文件: {image_path}（{exc}）") from exc
+    try:
+        image = PptxImage.from_blob(image_data)
+        if not image.ext or not image.size:
+            raise ValueError("empty image")
+    except Exception as exc:
+        raise ValueError(f"无法识别图片文件: {image_path}") from exc
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(slide, "证据标题", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
     left, top, box_width, box_height = IMAGE_BOX
+    title_bottom = _title_bottom(title)
+    top = max(top, title_bottom + 0.12)
+    box_height = max(2.5, 6.35 - top)
     box_left, box_top = Inches(left), Inches(top)
     box_w, box_h = Inches(box_width), Inches(box_height)
     picture = slide.shapes.add_picture(
-        image_path,
+        BytesIO(image_data),
         box_left,
         box_top,
         width=box_w,
@@ -377,12 +930,19 @@ def image_evidence(deck, title, image_path, observation, source):
         picture.height = fitted_h
         picture.left = int(box_left + (box_w - fitted_w) // 2)
         picture.top = int(box_top + (box_h - fitted_h) // 2)
-    label(slide, "观察要点", observation, (8.25, 1.8, 4.1, 2.5), 20, TEAL)
+    label(
+        slide,
+        "观察要点",
+        observation,
+        (8.25, max(1.8, title_bottom + 0.1), 4.1, 2.5),
+        20,
+        TEAL,
+    )
     label(slide, "图片来源", source, (0.8, 6.55, 11.7, 0.6), 15, "466176")
     return slide
 
 
-if __name__ == "__main__":
+def build_demo():
     deck = presentation()
     cover(
         deck,
@@ -447,3 +1007,11 @@ if __name__ == "__main__":
         "示例数据，按月统计已办结业务。",
     )
     save(analysis, "数据分析示例.pptx")
+
+
+if __name__ == "__main__":
+    try:
+        build_demo()
+    except (OSError, ValueError) as exc:
+        print(f"生成示例失败: {exc}", file=sys.stderr)
+        raise SystemExit(1)

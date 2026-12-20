@@ -6,13 +6,17 @@ import json
 import re
 import os
 import tempfile
+import zipfile
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 
 from docx import Document
+from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
+
+PAGE_BREAK_MARKER = "[分页]"
 
 
 def paragraphs(container):
@@ -60,6 +64,56 @@ def content_text(child):
     return str(child)
 
 
+def _run_display_text(r):
+    parts = []
+    for child in r:
+        if child.tag == qn("w:t"):
+            parts.append(child.text or "")
+        elif child.tag == qn("w:tab") or child.tag == qn("w:ptab"):
+            parts.append("\t")
+        elif child.tag == qn("w:noBreakHyphen"):
+            parts.append("-")
+        elif child.tag == qn("w:br"):
+            kind = child.get(qn("w:type"))
+            if kind == "page":
+                parts.append(PAGE_BREAK_MARKER)
+            elif kind in (None, "textWrapping"):
+                parts.append("\n")
+        elif child.tag == qn("w:cr"):
+            parts.append("\n")
+        elif child.tag == qn("w:lastRenderedPageBreak"):
+            parts.append(PAGE_BREAK_MARKER)
+    return "".join(parts)
+
+
+def display_text(paragraph):
+    """Paragraph text with visible markers for page breaks."""
+    parts = []
+    p_pr = paragraph._p.pPr
+    if p_pr is not None:
+        before = p_pr.find(qn("w:pageBreakBefore"))
+        if before is not None and before.get(qn("w:val")) not in (
+            "0",
+            "false",
+            "off",
+        ):
+            parts.append(PAGE_BREAK_MARKER)
+    for child in paragraph._p:
+        if child.tag == qn("w:r"):
+            parts.append(_run_display_text(child))
+        elif child.tag == qn("w:hyperlink"):
+            for run in child:
+                if run.tag == qn("w:r"):
+                    parts.append(_run_display_text(run))
+    text = "".join(parts)
+    while PAGE_BREAK_MARKER * 2 in text:
+        text = text.replace(
+            PAGE_BREAK_MARKER * 2,
+            PAGE_BREAK_MARKER,
+        )
+    return text
+
+
 def set_text_content(node, text):
     node.text = text
     space = qn("xml:space")
@@ -90,6 +144,11 @@ def insert_marker(r, marker, offset):
             return
         position -= len(text)
     r.append(marker)
+
+
+def normalize_newlines(text):
+    """Convert CRLF and lone CR line endings to a single newline."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def set_run_text(run, text, replaced_start, replaced_end):
@@ -173,7 +232,9 @@ def fill(paragraph, pattern, values, counts):
                 prefix = old_text[:start_index]
                 suffix = old_text[end_index:]
                 insert = (
-                    values[match.group()] if offset <= match.start() else ""
+                    normalize_newlines(values[match.group()])
+                    if offset <= match.start()
+                    else ""
                 )
                 set_run_text(
                     run,
@@ -195,13 +256,22 @@ def save(document, output):
     publish_new_file(output, data.getvalue())
 
 
+def _current_umask():
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
 def publish_new_file(output, content):
     """Publish only a complete file and refuse to overwrite an existing path."""
     output = Path(output)
+    parent = output.parent
+    if not parent.is_dir():
+        raise ValueError(f"输出目录不存在: {parent}")
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
-            dir=output.parent,
+            dir=parent,
             prefix=f".{output.name}.",
             delete=False,
         ) as target:
@@ -209,7 +279,11 @@ def publish_new_file(output, content):
             target.write(content)
             target.flush()
             os.fsync(target.fileno())
-        os.link(temporary, output)
+        os.chmod(temporary, 0o666 & ~_current_umask())
+        try:
+            os.link(temporary, output)
+        except FileExistsError:
+            raise ValueError(f"输出文件已存在: {output}") from None
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -228,6 +302,7 @@ def target_paragraphs(
         raise ValueError(f"表格编号越界: {table_index}")
     table = document.tables[table_index - 1]
     rows = range(len(table.rows)) if row_index is None else [row_index - 1]
+    seen = set()
     for row_number in rows:
         if not 0 <= row_number < len(table.rows):
             raise ValueError(f"行号越界: {row_number + 1}")
@@ -240,7 +315,11 @@ def target_paragraphs(
         for column_number in columns:
             if not 0 <= column_number < len(row.cells):
                 raise ValueError(f"列号越界: {column_number + 1}")
-            yield from paragraphs(row.cells[column_number])
+            cell = row.cells[column_number]
+            if cell._tc in seen:
+                continue
+            seen.add(cell._tc)
+            yield from paragraphs(cell)
 
 
 def show_paragraphs(document, args):
@@ -269,8 +348,55 @@ def show_paragraphs(document, args):
             fields = [index, p.style.name]
             if path:
                 fields.append(f"[{' > '.join(path)}]")
-            fields.append(json.dumps(p.text, ensure_ascii=False))
+            fields.append(
+                json.dumps(display_text(p), ensure_ascii=False),
+            )
             print(*fields)
+
+
+def load_document(input_name):
+    input_path = Path(input_name)
+    if not input_path.is_file():
+        raise ValueError(f"输入文件不存在: {input_name}")
+    if input_path.suffix.lower() != ".docx":
+        raise ValueError(f"仅支持 .docx 文件: {input_name}")
+    try:
+        return Document(input_path)
+    except (
+        PackageNotFoundError,
+        zipfile.BadZipFile,
+        OSError,
+        KeyError,
+        SyntaxError,
+    ) as exc:
+        raise ValueError(f"无法读取 DOCX 文件: {input_name} ({exc})") from exc
+
+
+def load_fields(fields_path):
+    try:
+        fields_text = fields_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ValueError(
+            f"无法读取字段文件: {fields_path} ({exc.strerror or exc})",
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"字段文件不是 UTF-8 编码: {fields_path}") from exc
+    try:
+        values = json.loads(fields_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"字段文件不是有效的 JSON: {fields_path} "
+            f"(第 {exc.lineno} 行第 {exc.colno} 列: {exc.msg})",
+        ) from exc
+    if (
+        not isinstance(values, dict)
+        or not values
+        or not all(
+            key and isinstance(value, str) for key, value in values.items()
+        )
+    ):
+        raise ValueError("需要非空的占位符到文本的映射")
+    return values
 
 
 def main():
@@ -305,7 +431,10 @@ def main():
         args.row is not None or args.column is not None
     ) and args.table is None:
         parser.error("--row 和 --column 需要同时指定 --table")
-    document = Document(args.input)
+    try:
+        document = load_document(args.input)
+    except ValueError as exc:
+        parser.error(str(exc))
     if not args.fields and not args.out:
         try:
             show_paragraphs(document, args)
@@ -314,15 +443,10 @@ def main():
         return
     if not args.fields or not args.out:
         parser.error("请同时提供 --fields 和 --out")
-    values = json.loads(args.fields.read_text(encoding="utf-8"))
-    if (
-        not isinstance(values, dict)
-        or not values
-        or not all(
-            key and isinstance(value, str) for key, value in values.items()
-        )
-    ):
-        parser.error("需要非空的占位符到文本的映射")
+    try:
+        values = load_fields(args.fields)
+    except ValueError as exc:
+        parser.error(str(exc))
     counts = dict.fromkeys(values, 0)
     pattern = re.compile(
         "|".join(map(re.escape, sorted(values, key=len, reverse=True))),

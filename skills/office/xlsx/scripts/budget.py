@@ -6,7 +6,7 @@ from openpyxl.styles import Alignment, Font, PatternFill
 from sheet import save
 
 
-def budget(items):
+def budget(items, period=None):
     if not items:
         raise ValueError("需要至少一行明细")
     book = Workbook()
@@ -17,7 +17,7 @@ def budget(items):
     for column, width in zip("ABCD", [32, 14, 19, 21]):
         sheet.column_dimensions[column].width = width
     sheet.merge_cells("A1:D1")
-    sheet["A1"] = "费用预算    /    人民币元"
+    sheet["A1"] = f"费用预算（期间：{period or '____'}）    /    人民币元"
     sheet["A1"].font = Font(
         name="微软雅黑",
         size=16,
@@ -50,11 +50,16 @@ def budget(items):
                 vertical="center",
                 indent=1,
             )
+            if cell.column == 2 and index > 3:
+                cell.number_format = "#,##0"
             if cell.column >= 3 and index > 3:
                 cell.number_format = '#,##0.00;[Red](#,##0.00);"-"'
     return book
 
 
 if __name__ == "__main__":
-    book = budget([("现场培训", 3, 800), ("资料印制", 50, 12)])
+    book = budget(
+        [("现场培训", 3, 800), ("资料印制", 50, 12)],
+        period="2026 年度",
+    )
     save(book, "预算.xlsx", {"预算": {"D6": "=SUM(D4:D5)"}})
