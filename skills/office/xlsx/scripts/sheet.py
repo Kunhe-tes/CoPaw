@@ -60,6 +60,7 @@ _NUMERIC_LITERAL_SCAN_RE = re.compile(
 # Keep the tolerance just under 1 ms so rounding noise is accepted while
 # distinct 1 ms values remain distinguishable.
 _SERIAL_MATCH_TOLERANCE_DAYS = 0.000999 / 86400.0
+_TIME_MATCH_TOLERANCE_SECONDS = _SERIAL_MATCH_TOLERANCE_DAYS * 86400.0
 
 
 def _strip_implicit_intersection(text):
@@ -246,6 +247,12 @@ def _find_sheet_by_title(book, title):
         if sheet.title.casefold() == title.casefold():
             return sheet
     return None
+
+
+def _sheet_title(value):
+    if isinstance(value, str):
+        return value
+    return getattr(value, "title", None)
 
 
 def _lookup_name_definition(book, scope_title, name):
@@ -795,9 +802,13 @@ def _analyze_dynamic_call_items(
         if literal is None:
             yield ("unknown", name)
             return
-        if len(args) == 2 and args[1].strip().upper() not in ("FALSE", "0"):
-            yield ("unknown", name)
-            return
+        if len(args) == 2:
+            style = args[1].strip()
+            if style.upper() != "TRUE" and _parse_numeric_literal(style) != 1:
+                # FALSE/0 means R1C1 style; other expressions or numbers
+                # cannot be statically confirmed as A1 references.
+                yield ("unknown", name)
+                return
         if depth >= _MAX_DEFINED_NAME_DEPTH:
             yield ("unknown", name)
             return
@@ -963,7 +974,7 @@ def _formula_has_unresolved_dynamic(
 ):
     if not isinstance(formula, str) or not formula.strip():
         return False
-    context_title = getattr(current_sheet, "title", current_sheet)
+    context_title = _sheet_title(current_sheet)
     try:
         for kind, _ in _iter_formula_items(formula, book, context_title):
             if kind == "unknown":
@@ -1012,7 +1023,7 @@ def _formula_references_sheet(
 ):
     if not isinstance(formula, str) or not formula.strip():
         return False
-    context_title = getattr(current_sheet, "title", current_sheet)
+    context_title = _sheet_title(current_sheet)
     try:
         for kind, payload in _iter_formula_items(
             formula,
@@ -1038,7 +1049,7 @@ def _formula_references_target_rows(
 ):
     if not isinstance(formula, str) or not formula.strip():
         return False
-    context_title = getattr(current_sheet, "title", current_sheet)
+    context_title = _sheet_title(current_sheet)
     for kind, payload in _iter_formula_items(
         formula,
         book,
@@ -1066,7 +1077,7 @@ def _formula_references_other_sheet(
 ):
     if not isinstance(formula, str) or not formula.strip():
         return False
-    context_title = getattr(current_sheet, "title", current_sheet)
+    context_title = _sheet_title(current_sheet)
     target_title = sheet_title.casefold()
     try:
         for kind, payload in _iter_formula_items(
@@ -1760,7 +1771,10 @@ def _values_match(expected, actual, epoch=None):
     if isinstance(expected, datetime):
         if isinstance(actual, datetime):
             if expected.tzinfo is None and actual.tzinfo is None:
-                return abs((expected - actual).total_seconds()) <= 0.001
+                return (
+                    abs((expected - actual).total_seconds())
+                    <= _TIME_MATCH_TOLERANCE_SECONDS
+                )
             return expected == actual
         if isinstance(actual, date) and not isinstance(actual, datetime):
             return expected.date() == actual and expected.time() == time(0)
