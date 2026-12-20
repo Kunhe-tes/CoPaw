@@ -152,6 +152,30 @@ describe("personal Answer Closure preference", () => {
     expect(screen.getByTestId("summary").textContent).toBe("off");
   });
 
+  it("clears a pending save after returning to the original identity", async () => {
+    let finishSave!: (value: typeof inheritedOn) => void;
+    mocks.update.mockImplementationOnce(
+      () => new Promise((resolve) => (finishSave = resolve)),
+    );
+    const view = render(<Harness />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "保存个人设置" }),
+    );
+    expect(screen.getByRole("button", { name: "保存中…" })).toBeTruthy();
+
+    mocks.iframeUserId = "bob";
+    view.rerender(<Harness />);
+    await screen.findByText(/来源默认：开启/);
+    mocks.iframeUserId = "alice";
+    view.rerender(<Harness />);
+    await waitFor(() => expect(mocks.get).toHaveBeenCalledTimes(3));
+
+    await act(async () => finishSave(inheritedOn));
+    const save = await screen.findByRole("button", { name: "保存个人设置" });
+    fireEvent.click(save);
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledTimes(2));
+  });
+
   it("keeps the native preference radios focusable for keyboard users", async () => {
     render(<Harness />);
     const inherit = await screen.findByLabelText("继承系统设置");

@@ -174,3 +174,23 @@ it("来源切换后旧保存响应不能覆盖新来源回执或显示旧成功�
   expect(result.current.syncSubmission).toBeUndefined();
   expect(mocks.message.success).not.toHaveBeenCalled();
 });
+
+it.each(["reload", "scope change"])(
+  "clears the validation target on %s",
+  async (reason) => {
+    const { result } = renderHook(useAgentConfig);
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    vi.spyOn(result.current.form, "validateFields").mockRejectedValue({
+      errorFields: [{ name: ["llm_max_retries"] }],
+    });
+    await act(async () => result.current.handleSave());
+    expect(result.current.validationTarget).toEqual(["llm_max_retries"]);
+
+    if (reason === "reload") {
+      await act(async () => result.current.fetchConfig());
+    } else {
+      act(() => useIframeStore.setState({ source: "other" }));
+    }
+    expect(result.current.validationTarget).toBeNull();
+  },
+);

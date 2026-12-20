@@ -9,9 +9,11 @@ from pydantic import BaseModel, ConfigDict
 
 from swe.config.context import (
     is_valid_identity_value,
+    resolve_request_effective_tenant_id,
     resolve_runtime_identity,
 )
 
+from .source_system_config.models import SOURCE_ID_MAX_LENGTH
 from .source_system_config.runtime import is_answer_closure_assessment_enabled
 
 Preference = Literal["inherit", "on", "off"]
@@ -37,6 +39,8 @@ def identity(
     assert isinstance(source_id, str)
     assert isinstance(tenant_id, str)
     assert isinstance(user_id, str)
+    if len(source_id) > SOURCE_ID_MAX_LENGTH:
+        raise ValueError("Invalid personal config identity")
     try:
         logical_tenant, logical_source, _ = resolve_runtime_identity(
             tenant_id,
@@ -52,6 +56,11 @@ def identity(
         or not is_valid_identity_value(user_id)
     ):
         raise ValueError("Invalid personal config identity")
+    if logical_tenant == resolve_request_effective_tenant_id(
+        "default",
+        logical_source,
+    ):
+        logical_tenant = "default"
     return logical_source, logical_tenant, user_id
 
 
@@ -63,6 +72,13 @@ def _storage_identity(key: tuple[str, str, str]) -> tuple[bytes, bytes, bytes]:
         tenant_id.encode("utf-8"),
         user_id.encode("utf-8"),
     )
+
+
+def _legacy_tenant_id(source_id: str, tenant_id: str) -> bytes:
+    """Reproduce the tenant key written before raw identity storage."""
+    runtime_id = resolve_request_effective_tenant_id(tenant_id, source_id)
+    assert runtime_id is not None
+    return runtime_id.encode("utf-8")
 
 
 def request_identity(request: Request) -> tuple[str, str, str]:
@@ -104,11 +120,14 @@ class PersonalConfigStore:
         tenant_id,
         user_id,
     ) -> Preference:
-        key = _storage_identity(identity(source_id, tenant_id, user_id))
+        logical_key = identity(source_id, tenant_id, user_id)
+        source, tenant, user = _storage_identity(logical_key)
+        legacy_tenant = _legacy_tenant_id(logical_key[0], logical_key[1])
         row = await self._fetch_one(
             "SELECT preference FROM swe_personal_answer_closure_config "
-            "WHERE source_id = %s AND tenant_id = %s AND user_id = %s",
-            key,
+            "WHERE source_id = %s AND tenant_id IN (%s, %s) AND user_id = %s "
+            "ORDER BY tenant_id = %s DESC LIMIT 1",
+            (source, tenant, legacy_tenant, user, tenant),
         )
         if row is None:
             return "inherit"
@@ -118,12 +137,15 @@ class PersonalConfigStore:
         return value
 
     async def set_preference(self, source_id, tenant_id, user_id, preference):
-        key = _storage_identity(identity(source_id, tenant_id, user_id))
+        logical_key = identity(source_id, tenant_id, user_id)
+        key = _storage_identity(logical_key)
         if preference == "inherit":
+            source, tenant, user = key
+            legacy_tenant = _legacy_tenant_id(logical_key[0], logical_key[1])
             await self._execute(
                 "DELETE FROM swe_personal_answer_closure_config "
-                "WHERE source_id = %s AND tenant_id = %s AND user_id = %s",
-                key,
+                "WHERE source_id = %s AND tenant_id IN (%s, %s) AND user_id = %s",
+                (source, tenant, legacy_tenant, user),
             )
         else:
             await self._execute(
@@ -160,22 +182,8 @@ async def resolve_turn_preference(
     source_default: bool,
 ) -> bool:
     """Resolve once for a new Answer Turn, failing open on storage errors."""
-    service = getattr(
-        workspace,
-        "_personal_answer_closure_config_service",
-        None,
-    )
-    if service is None:
-        source_service = getattr(
-            workspace,
-            "_source_system_config_service",
-            None,
-        )
-        service = getattr(
-            source_service,
-            "personal_answer_closure_store",
-            None,
-        )
+    source_service = getattr(workspace, "_source_system_config_service", None)
+    service = getattr(source_service, "personal_answer_closure_store", None)
     if service is None:
         return source_default
     context = request_context if isinstance(request_context, dict) else {}

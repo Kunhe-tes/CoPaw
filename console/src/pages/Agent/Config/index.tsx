@@ -35,6 +35,8 @@ const CONFIG_GROUP_LABELS: Record<string, string> = {
 
 const DEFAULT_MODEL_INPUT_LENGTH = 131_072;
 
+type ConfigSection = "conversation" | "answerClosure" | "model" | "context";
+
 function AgentConfigPage() {
   const { t } = useTranslation();
   const {
@@ -55,9 +57,12 @@ function AgentConfigPage() {
     validationTarget,
     clearValidationTarget,
   } = useAgentConfig();
-  const [activeSection, setActiveSection] = useState<
-    "conversation" | "answerClosure" | "model" | "context" | null
-  >(null);
+  const [activeSection, setActiveSection] = useState<ConfigSection | null>(
+    null,
+  );
+  const [openedSection, setOpenedSection] = useState<ConfigSection | null>(
+    null,
+  );
   const personalAnswerClosure = usePersonalAnswerClosure();
 
   const loadModelData = useProviderModelStore((state) => state.loadModelData);
@@ -115,7 +120,7 @@ function AgentConfigPage() {
   );
 
   useEffect(() => {
-    if (!validationTarget) return;
+    if (loading || !validationTarget) return;
     const firstPathSegment = validationTarget[0];
     const section =
       firstPathSegment === "max_iters"
@@ -124,8 +129,24 @@ function AgentConfigPage() {
           firstPathSegment === "memory_summary"
         ? "context"
         : "model";
-    setActiveSection(section);
-  }, [validationTarget]);
+    if (section !== activeSection) {
+      setActiveSection(section);
+      return;
+    }
+    if (section !== openedSection) return;
+    const frame = window.requestAnimationFrame(() => {
+      form.scrollToField(validationTarget);
+      clearValidationTarget();
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [
+    activeSection,
+    clearValidationTarget,
+    form,
+    loading,
+    openedSection,
+    validationTarget,
+  ]);
 
   if (loading) {
     return (
@@ -165,12 +186,15 @@ function AgentConfigPage() {
       </Tooltip>
     ) : null;
 
-  const scrollToValidationTarget = (open: boolean) => {
-    if (!open || !validationTarget) return;
-    window.requestAnimationFrame(() => {
-      form.scrollToField(validationTarget);
-      clearValidationTarget();
-    });
+  const selectSection = (section: ConfigSection | null) => {
+    clearValidationTarget();
+    setActiveSection(section);
+  };
+
+  const trackDrawerOpen = (section: ConfigSection, open: boolean) => {
+    setOpenedSection((current) =>
+      open ? section : current === section ? null : current,
+    );
   };
 
   return (
@@ -192,7 +216,7 @@ function AgentConfigPage() {
               <button
                 type="button"
                 className={styles.capabilityCard}
-                onClick={() => setActiveSection("conversation")}
+                onClick={() => selectSection("conversation")}
               >
                 <span className={styles.capabilityTitle}>最大迭代次数</span>
                 <span className={styles.capabilityDescription}>
@@ -206,7 +230,7 @@ function AgentConfigPage() {
               <button
                 type="button"
                 className={styles.capabilityCard}
-                onClick={() => setActiveSection("answerClosure")}
+                onClick={() => selectSection("answerClosure")}
               >
                 <span className={styles.capabilityTitle}>回答闭环判定</span>
                 <span className={styles.capabilityDescription}>
@@ -228,7 +252,7 @@ function AgentConfigPage() {
               <button
                 type="button"
                 className={styles.capabilityCard}
-                onClick={() => setActiveSection("model")}
+                onClick={() => selectSection("model")}
               >
                 <span className={styles.capabilityTitle}>重试与限流</span>
                 <span className={styles.capabilityDescription}>
@@ -253,7 +277,7 @@ function AgentConfigPage() {
               <button
                 type="button"
                 className={styles.capabilityCard}
-                onClick={() => setActiveSection("context")}
+                onClick={() => selectSection("context")}
               >
                 <span className={styles.capabilityTitle}>压缩与记忆摘要</span>
                 <span className={styles.capabilityDescription}>
@@ -275,8 +299,8 @@ function AgentConfigPage() {
             className={styles.configDrawer}
             destroyOnClose={false}
             forceRender
-            onClose={() => setActiveSection(null)}
-            afterOpenChange={scrollToValidationTarget}
+            onClose={() => selectSection(null)}
+            afterOpenChange={(open) => trackDrawerOpen("conversation", open)}
           >
             <p className={styles.drawerDescription}>
               编辑当前工作区的智能体执行参数。
@@ -290,7 +314,7 @@ function AgentConfigPage() {
             className={styles.configDrawer}
             destroyOnClose={false}
             forceRender
-            onClose={() => setActiveSection(null)}
+            onClose={() => selectSection(null)}
           >
             <p className={styles.drawerDescription}>
               管理个人回答闭环判定偏好。
@@ -318,8 +342,8 @@ function AgentConfigPage() {
             className={styles.configDrawer}
             destroyOnClose={false}
             forceRender
-            onClose={() => setActiveSection(null)}
-            afterOpenChange={scrollToValidationTarget}
+            onClose={() => selectSection(null)}
+            afterOpenChange={(open) => trackDrawerOpen("model", open)}
           >
             <p className={styles.drawerDescription}>
               编辑重试策略和 LLM 请求限流参数。
@@ -343,8 +367,8 @@ function AgentConfigPage() {
             className={styles.configDrawer}
             destroyOnClose={false}
             forceRender
-            onClose={() => setActiveSection(null)}
-            afterOpenChange={scrollToValidationTarget}
+            onClose={() => selectSection(null)}
+            afterOpenChange={(open) => trackDrawerOpen("context", open)}
           >
             <p className={styles.drawerDescription}>
               编辑上下文容量阈值和记忆摘要设置。
