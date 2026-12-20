@@ -55,6 +55,7 @@ import {
   getChannel,
   getUserIdWithoutWindow,
   getChannelWithoutWindow,
+  setCurrentUserId,
 } from "../../../utils/identity";
 // ==================== userId 统一整改结束 ====================
 
@@ -590,9 +591,7 @@ function buildUserCard(msg: Message): IAgentScopeRuntimeWebUIMessage {
           headerMeta: {
             timestamp,
           },
-          ...(typeof jevStatus === "string" && jevStatus
-            ? { jevStatus }
-            : {}),
+          ...(typeof jevStatus === "string" && jevStatus ? { jevStatus } : {}),
         } as unknown as ChatRuntimeRequestCardData,
       },
     ],
@@ -1431,7 +1430,7 @@ export class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     window.currentSessionId = sessionId;
     // ==================== userId 统一整改 (Kun He) ====================
     // 使用 getUserId() 获取用户 ID，优先级：iframe > window > default
-    window.currentUserId = getUserId();
+    setCurrentUserId(getUserId());
     window.currentChannel = getChannel();
     // ==================== userId 统一整改结束 ====================
     return {
@@ -1449,7 +1448,7 @@ export class SessionApi implements IAgentScopeRuntimeWebUISessionAPI {
     window.currentSessionId = session.sessionId || "";
     // ==================== userId 统一整改 (Kun He) ====================
     // 使用 getUserId() 获取用户 ID，传入 session.userId 作为候选值
-    window.currentUserId = getUserIdWithoutWindow(session.userId);
+    setCurrentUserId(getUserIdWithoutWindow(session.userId));
     window.currentChannel = getChannelWithoutWindow(session.channel);
     // ==================== userId 统一整改结束 ====================
   }

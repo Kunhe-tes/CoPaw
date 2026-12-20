@@ -31,8 +31,58 @@ from ..agent_context import (
     get_agent_and_config_for_request,
 )
 from ..workspace.tenant_initializer import TenantInitializer
+from ..personal_config import (
+    PersonalConfigStore,
+    PersonalConfigUpdate,
+    request_identity,
+    response as personal_config_response,
+)
 
 router = APIRouter(prefix="/agent", tags=["agent"])
+
+
+@router.get("/personal-config")
+async def get_personal_config(request: Request):
+    """Read the current user's source and tenant scoped preferences."""
+    source_id, tenant_id, user_id = request_identity(request)
+    try:
+        preference = await PersonalConfigStore(
+            getattr(request.app.state, "db_connection", None),
+        ).get_preference(source_id, tenant_id, user_id)
+        return await personal_config_response(request, preference)
+    except RuntimeError as exc:
+        raise HTTPException(
+            503, "Personal config storage unavailable",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(500, "Personal config data is invalid") from exc
+
+
+@router.put("/personal-config")
+async def put_personal_config(
+    payload: PersonalConfigUpdate,
+    request: Request,
+):
+    """Save or clear the current user's personal preference."""
+    source_id, tenant_id, user_id = request_identity(request)
+    store = PersonalConfigStore(
+        getattr(request.app.state, "db_connection", None),
+    )
+    try:
+        await store.set_preference(
+            source_id,
+            tenant_id,
+            user_id,
+            payload.answer_closure_assessment,
+        )
+        preference = await store.get_preference(source_id, tenant_id, user_id)
+        return await personal_config_response(request, preference)
+    except RuntimeError as exc:
+        raise HTTPException(
+            503, "Personal config storage unavailable",
+        ) from exc
+    except ValueError as exc:
+        raise HTTPException(500, "Personal config data is invalid") from exc
 
 
 class MdFileInfo(BaseModel):

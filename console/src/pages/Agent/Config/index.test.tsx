@@ -1,5 +1,13 @@
 import React from "react";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -9,11 +17,31 @@ const mocks = vi.hoisted(() => ({
   handleSave: vi.fn(),
   scope: { tenant_id: "alice", source_id: "bank" },
   loadModelData: vi.fn(),
+  watchedValues: {} as Record<string, unknown>,
+  personalPreference: {
+    assessment: {
+      preference: "inherit" as const,
+      source_default: false,
+      effective: false,
+    },
+    preference: "inherit" as const,
+    loading: false,
+    saving: false,
+    error: null,
+    setPreference: vi.fn(),
+    load: vi.fn(),
+    save: vi.fn(),
+  },
+}));
+
+vi.mock("./usePersonalAnswerClosure", () => ({
+  usePersonalAnswerClosure: () => mocks.personalPreference,
 }));
 
 vi.mock("@/stores/providerModelStore", () => ({
-  useProviderModelStore: (selector: (state: { loadModelData: typeof mocks.loadModelData }) => unknown) =>
-    selector(mocks),
+  useProviderModelStore: (
+    selector: (state: { loadModelData: typeof mocks.loadModelData }) => unknown,
+  ) => selector(mocks),
 }));
 
 vi.mock("@agentscope-ai/design", () => {
@@ -33,12 +61,33 @@ vi.mock("@agentscope-ai/design", () => {
   const Form = Object.assign(
     ({ children }: React.PropsWithChildren) => <form>{children}</form>,
     {
-      useWatch: () => undefined,
+      useWatch: (name: string | string[]) =>
+        mocks.watchedValues[Array.isArray(name) ? name.join(".") : name],
     },
   );
   const Tooltip = ({ children }: React.PropsWithChildren) => <>{children}</>;
   return { Button, Form, Tooltip };
 });
+
+vi.mock("antd", () => ({
+  Drawer: ({
+    open,
+    title,
+    children,
+    onClose,
+  }: React.PropsWithChildren<{
+    open: boolean;
+    title: string;
+    onClose: () => void;
+  }>) => (
+    <aside aria-label={title} hidden={!open}>
+      <button type="button" onClick={onClose}>
+        关闭抽屉
+      </button>
+      {children}
+    </aside>
+  ),
+}));
 
 vi.mock("@ant-design/icons", () => ({
   SendOutlined: () => <span data-testid="send-icon" />,
@@ -89,7 +138,10 @@ vi.mock("./components", () => {
     ContextCompactCard: ({
       extra,
       maxInputLength,
-    }: { extra?: React.ReactNode; maxInputLength: number }) => (
+    }: {
+      extra?: React.ReactNode;
+      maxInputLength: number;
+    }) => (
       <section>
         <h2>上下文压缩配置</h2>
         <span data-testid="context-length-preview">{maxInputLength}</span>
@@ -122,6 +174,7 @@ function modelData(maxInputLength?: number) {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.scope = { tenant_id: "alice", source_id: "bank" };
+  mocks.watchedValues = {};
   mocks.loadModelData.mockResolvedValue(modelData());
 });
 
@@ -154,7 +207,10 @@ describe("AgentConfigPage", () => {
     let resolveEarlier!: (value: ReturnType<typeof modelData>) => void;
     mocks.loadModelData
       .mockImplementationOnce(
-        () => new Promise((resolve) => { resolveEarlier = resolve; }),
+        () =>
+          new Promise((resolve) => {
+            resolveEarlier = resolve;
+          }),
       )
       .mockResolvedValueOnce(modelData(96_000));
 
@@ -173,12 +229,106 @@ describe("AgentConfigPage", () => {
     );
   });
 
-  it("does not render embedding or tool result compaction configuration entries", () => {
+  it("groups settings into the three runtime capability cards", () => {
     render(<AgentConfigPage />);
 
-    expect(screen.getByText("Query 重试配置")).toBeTruthy();
-    expect(screen.getByText("LLM 限流配置")).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "对话与执行" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "模型调用" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "上下文与记忆" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /最大迭代次数/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /重试与限流/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /压缩与记忆摘要/ })).toBeTruthy();
     expect(screen.queryByText("工具结果压缩配置")).toBeNull();
     expect(screen.queryByText("Embedding 配置")).toBeNull();
+  });
+
+  it("shows LLM retries as disabled when retry is turned off", () => {
+    mocks.watchedValues = {
+      llm_retry_enabled: false,
+      llm_max_retries: 4,
+    };
+
+    render(<AgentConfigPage />);
+
+    const modelCallCard = screen.getByRole("button", { name: /重试与限流/ });
+    expect(modelCallCard.textContent).toContain("LLM 重试 关闭");
+    expect(modelCallCard.textContent).not.toContain("LLM 重试 4 次");
+  });
+
+  it("keeps editor content mounted when a drawer is closed and reopened", () => {
+    render(<AgentConfigPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /重试与限流/ }));
+    const drawer = screen.getByRole("complementary", { name: "模型调用配置" });
+    expect(drawer.hidden).toBe(false);
+    expect(screen.getByText("LLM 重试配置")).toBeTruthy();
+    fireEvent.click(within(drawer).getByRole("button", { name: "关闭抽屉" }));
+    expect(drawer.hidden).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: /重试与限流/ }));
+    expect(drawer.hidden).toBe(false);
+    expect(screen.getByText("LLM 重试配置")).toBeTruthy();
+  });
+
+  it("opens the personal preference in its own drawer", () => {
+    render(<AgentConfigPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /回答闭环判定/ }));
+    expect(
+      document.querySelector('[data-personal-answer-slot="true"]'),
+    ).toBeTruthy();
+    expect(
+      (
+        document.querySelector(
+          'aside[aria-label="回答闭环判定"]',
+        ) as HTMLElement | null
+      )?.hidden,
+    ).toBe(false);
+    expect(
+      (
+        document.querySelector(
+          'aside[aria-label="对话与执行配置"]',
+        ) as HTMLElement | null
+      )?.hidden,
+    ).toBe(true);
+    expect(screen.getByRole("heading", { name: "回答闭环判定" })).toBeTruthy();
+    expect(screen.getAllByText(/来源默认：关闭/)).toHaveLength(2);
+  });
+
+  it("keeps the existing distribution groups available from their drawers", () => {
+    render(<AgentConfigPage />);
+
+    fireEvent.click(screen.getByRole("button", { name: /最大迭代次数/ }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "agentConfig.distributeTooltip React Agent 配置",
+      }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /重试与限流/ }));
+    for (const group of ["LLM 重试配置", "Query 重试配置", "LLM 限流配置"]) {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: `agentConfig.distributeTooltip ${group}`,
+        }),
+      );
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: /压缩与记忆摘要/ }));
+    for (const group of ["上下文压缩配置", "记忆摘要配置"]) {
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: `agentConfig.distributeTooltip ${group}`,
+        }),
+      );
+    }
+
+    expect(mocks.openDistributeModal.mock.calls).toEqual([
+      ["react_agent", "React Agent 配置"],
+      ["llm_retry", "LLM 重试配置"],
+      ["query_retry", "Query 重试配置"],
+      ["llm_rate_limiter", "LLM 限流配置"],
+      ["context_compact", "上下文压缩配置"],
+      ["memory_summary", "记忆摘要配置"],
+    ]);
   });
 });

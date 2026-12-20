@@ -22,6 +22,9 @@ export function useAgentConfig() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [validationTarget, setValidationTarget] = useState<Array<
+    string | number
+  > | null>(null);
 
   const fetchConfig = useCallback(async () => {
     setLoading(true);
@@ -32,6 +35,7 @@ export function useAgentConfig() {
       if (JSON.stringify(getCurrentCronContext()) !== scopeKey) return;
       const editableConfig = { ...config };
       delete (editableConfig as Record<string, unknown>).max_input_length;
+      delete (editableConfig as Record<string, unknown>).memory_manager_backend;
       form.setFieldsValue(editableConfig);
     } catch (err) {
       if (JSON.stringify(getCurrentCronContext()) !== scopeKey) return;
@@ -52,6 +56,8 @@ export function useAgentConfig() {
     try {
       const values = await form.validateFields();
       delete (values as Record<string, unknown>).max_input_length;
+      delete (values as Record<string, unknown>).memory_manager_backend;
+      setValidationTarget(null);
       setSaving(true);
       const saved = await api.updateAgentRunningConfig(
         values as AgentsRunningConfig,
@@ -67,7 +73,16 @@ export function useAgentConfig() {
       else message.warning?.("配置已保存，但平台同步未受理，请查看同步状态");
     } catch (err) {
       if (JSON.stringify(getCurrentCronContext()) !== scopeKey) return;
-      if (err instanceof Error && "errorFields" in err) return;
+      if (err !== null && typeof err === "object" && "errorFields" in err) {
+        const errorFields = (
+          err as {
+            errorFields?: Array<{ name?: Array<string | number> }>;
+          }
+        ).errorFields;
+        const firstField = errorFields?.[0]?.name;
+        if (firstField?.length) setValidationTarget(firstField);
+        return;
+      }
       const errMsg =
         err instanceof Error ? err.message : t("agentConfig.saveFailed");
       message.error(errMsg);
@@ -103,6 +118,8 @@ export function useAgentConfig() {
 
   return {
     syncContext,
+    validationTarget,
+    clearValidationTarget: () => setValidationTarget(null),
     syncSubmission:
       syncReceipt?.scope === scopeKey ? syncReceipt.value : undefined,
     form,
