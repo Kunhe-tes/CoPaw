@@ -186,10 +186,37 @@ def walk_with_geometry(
     offset_y=0,
 ):
     """Yield leaf shapes with coordinates transformed into slide space."""
-    yield from walk_with_matrix(
+    for shape, left, top, width, height, _segment in walk_with_matrix(
         shapes,
         (scale_x, 0, 0, scale_y, offset_x, offset_y),
+    ):
+        yield shape, left, top, width, height
+
+
+def walk_with_geometry_and_segments(shapes):
+    """Yield leaf shapes with transformed geometry and connector segments."""
+    yield from walk_with_matrix(shapes, (1, 0, 0, 1, 0, 0))
+
+
+def transform_segment(matrix, begin_x, begin_y, end_x, end_y):
+    a, b, c, d, e, f = matrix
+    return (
+        round(a * begin_x + b * begin_y + e),
+        round(c * begin_x + d * begin_y + f),
+        round(a * end_x + b * end_y + e),
+        round(c * end_x + d * end_y + f),
     )
+
+
+def connector_segment(shape, matrix):
+    try:
+        begin_x, begin_y = shape.begin_x, shape.begin_y
+        end_x, end_y = shape.end_x, shape.end_y
+    except (AttributeError, InvalidXmlError, ValueError, TypeError):
+        return None
+    if None in (begin_x, begin_y, end_x, end_y):
+        return None
+    return transform_segment(matrix, begin_x, begin_y, end_x, end_y)
 
 
 def walk_with_matrix(shapes, matrix):
@@ -207,10 +234,10 @@ def walk_with_matrix(shapes, matrix):
             left, top = shape.left, shape.top
             width, height = shape.width, shape.height
         except (InvalidXmlError, ValueError, TypeError):
-            yield shape, None, None, None, None
+            yield shape, None, None, None, None, None
             continue
         if None in (left, top, width, height):
-            yield shape, None, None, None, None
+            yield shape, None, None, None, None, None
             continue
         rotation = shape_rotation(shape)
         shape_matrix = matrix
@@ -223,7 +250,17 @@ def walk_with_matrix(shapes, matrix):
                     rotation,
                 ),
             )
-        yield (shape,) + transform_box(shape_matrix, left, top, width, height)
+        left, top, width, height = transform_box(
+            shape_matrix,
+            left,
+            top,
+            width,
+            height,
+        )
+        segment = None
+        if is_connector_shape(shape):
+            segment = connector_segment(shape, shape_matrix)
+        yield shape, left, top, width, height, segment
 
 
 def element_local_name(element):
@@ -412,6 +449,21 @@ def is_text_shape(shape):
     )
 
 
+def is_connector_shape(shape):
+    local_name = element_local_name(getattr(shape, "_element", None))
+    if local_name == "cxnSp":
+        return True
+    try:
+        return shape.shape_type == MSO_SHAPE_TYPE.LINE
+    except (
+        InvalidXmlError,
+        ValueError,
+        TypeError,
+        NotImplementedError,
+    ):
+        return False
+
+
 def is_non_text_content_shape(shape):
     """Return True for content objects such as pictures, media, tables or charts."""
     if getattr(shape, "has_text_frame", False):
@@ -425,7 +477,13 @@ def is_non_text_content_shape(shape):
     element = getattr(shape, "_element", None)
     tag = getattr(element, "tag", "") if element is not None else ""
     local_name = tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
-    if local_name in ("pic", "graphicFrame", "oleObj", "contentPart"):
+    if local_name in (
+        "pic",
+        "cxnSp",
+        "graphicFrame",
+        "oleObj",
+        "contentPart",
+    ):
         return True
     try:
         shape_type = shape.shape_type
@@ -447,7 +505,39 @@ def is_non_text_content_shape(shape):
         MSO_SHAPE_TYPE.IGX_GRAPHIC,
         MSO_SHAPE_TYPE.EMBEDDED_OLE_OBJECT,
         MSO_SHAPE_TYPE.LINKED_OLE_OBJECT,
+        MSO_SHAPE_TYPE.LINE,
     }
+
+
+def segment_intersects_rect(x1, y1, x2, y2, left, top, width, height):
+    """Return True when the line segment intersects the axis-aligned rectangle."""
+    right = left + width
+    bottom = top + height
+    dx = x2 - x1
+    dy = y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in (
+        (-dx, x1 - left),
+        (dx, right - x1),
+        (-dy, y1 - top),
+        (dy, bottom - y1),
+    ):
+        if p == 0:
+            if q < 0:
+                return False
+            continue
+        ratio = q / p
+        if p < 0:
+            if ratio > t1:
+                return False
+            if ratio > t0:
+                t0 = ratio
+        else:
+            if ratio < t0:
+                return False
+            if ratio < t1:
+                t1 = ratio
+    return t0 <= t1
 
 
 def has_text_overlap(first, second, overlap_width, overlap_height):
@@ -459,15 +549,46 @@ def has_text_overlap(first, second, overlap_width, overlap_height):
     )
 
 
-def has_text_content_overlap(first, second, overlap_width, overlap_height):
-    return (
-        overlap_width > 0
-        and overlap_height > 0
-        and (
-            (is_text_shape(first) and is_non_text_content_shape(second))
-            or (is_text_shape(second) and is_non_text_content_shape(first))
-        )
-    )
+def has_text_content_overlap(first, second):
+    (
+        first_shape,
+        first_left,
+        first_top,
+        first_width,
+        first_height,
+        first_segment,
+    ) = first
+    (
+        second_shape,
+        second_left,
+        second_top,
+        second_width,
+        second_height,
+        second_segment,
+    ) = second
+    if is_text_shape(first_shape) and is_non_text_content_shape(second_shape):
+        text_rect = (first_left, first_top, first_width, first_height)
+        content_shape = second_shape
+        content_segment = second_segment
+    elif is_text_shape(second_shape) and is_non_text_content_shape(
+        first_shape,
+    ):
+        text_rect = (second_left, second_top, second_width, second_height)
+        content_shape = first_shape
+        content_segment = first_segment
+    else:
+        return False
+    if is_connector_shape(content_shape) and content_segment is not None:
+        return segment_intersects_rect(*content_segment, *text_rect)
+    overlap_width = min(
+        first_left + first_width,
+        second_left + second_width,
+    ) - max(first_left, second_left)
+    overlap_height = min(
+        first_top + first_height,
+        second_top + second_height,
+    ) - max(first_top, second_top)
+    return overlap_width > 0 and overlap_height > 0
 
 
 def _file_mode_from_umask():
@@ -612,6 +733,13 @@ def replace(deck, edits):
             raise ValueError(
                 f"第 {index} 项修改的 before 和 after 必须是字符串",
             )
+        if any(
+            char != "\t" and (ord(char) < 0x20 or ord(char) == 0x7F)
+            for char in edit["after"]
+        ):
+            raise ValueError(
+                f"第 {index} 项修改的 after 不能包含换行或控制字符",
+            )
         if not 1 <= page <= len(deck.slides):
             raise ValueError(
                 f"页码越界: {page}（共 {len(deck.slides)} 页）",
@@ -631,13 +759,114 @@ def replace(deck, edits):
         if shape.text != edit["before"]:
             raise ValueError(f"核对第 {page} 页的文本框 {number} 及原文")
         paragraphs = shape.text_frame.paragraphs
-        if len(paragraphs) != 1 or "\n" in edit["after"]:
+        if len(paragraphs) != 1:
             raise ValueError("仅支持单段文本框")
         p = paragraphs[0]
         if "".join(run.text for run in p.runs) != shape.text:
             raise ValueError("文本包含特殊域或换行")
         runs = p.runs or (p.add_run(),)
         update_runs(runs, edit["after"])
+
+
+READ_ERRORS = (
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    PackageNotFoundError,
+    InvalidXmlError,
+    BadZipFile,
+    XMLSyntaxError,
+    NotImplementedError,
+)
+
+
+def report_overlap(first, second, page_number):
+    (
+        first_shape,
+        first_left,
+        first_top,
+        first_width,
+        first_height,
+        _first_segment,
+    ) = first
+    (
+        second_shape,
+        second_left,
+        second_top,
+        second_width,
+        second_height,
+        _second_segment,
+    ) = second
+    overlap_width = min(
+        first_left + first_width,
+        second_left + second_width,
+    ) - max(first_left, second_left)
+    overlap_height = min(
+        first_top + first_height,
+        second_top + second_height,
+    ) - max(first_top, second_top)
+    if has_text_overlap(
+        first_shape,
+        second_shape,
+        overlap_width,
+        overlap_height,
+    ):
+        print(
+            json.dumps(
+                {
+                    "warning": "文本对象几何重叠，请检查是否有意叠放",
+                    "page": page_number,
+                    "objects": [first_shape.shape_id, second_shape.shape_id],
+                },
+                ensure_ascii=False,
+            ),
+        )
+        return
+    if not has_text_content_overlap(first, second):
+        return
+    if is_text_shape(first_shape):
+        object_ids = [first_shape.shape_id, second_shape.shape_id]
+    else:
+        object_ids = [second_shape.shape_id, first_shape.shape_id]
+    print(
+        json.dumps(
+            {
+                "warning": "文本对象与其他对象几何重叠，请检查是否有意叠放",
+                "page": page_number,
+                "objects": object_ids,
+            },
+            ensure_ascii=False,
+        ),
+    )
+
+
+def report_page_warnings(slide, page_number, slide_width, slide_height):
+    shapes = [
+        item
+        for item in walk_with_geometry_and_segments(slide.shapes)
+        if None not in item[1:5]
+    ]
+    for shape, left, top, width, height, _segment in shapes:
+        if (
+            left < 0
+            or top < 0
+            or left + width > slide_width
+            or top + height > slide_height
+        ):
+            print(
+                json.dumps(
+                    {
+                        "warning": "对象超出幻灯片画布",
+                        "page": page_number,
+                        "object": shape.shape_id,
+                    },
+                    ensure_ascii=False,
+                ),
+            )
+    for index, first in enumerate(shapes):
+        for second in shapes[index + 1 :]:
+            report_overlap(first, second, page_number)
 
 
 def main():
@@ -649,144 +878,57 @@ def main():
     args = parser.parse_args()
     try:
         deck = Presentation(args.input)
-    except (
-        OSError,
-        ValueError,
-        KeyError,
-        TypeError,
-        PackageNotFoundError,
-        InvalidXmlError,
-        BadZipFile,
-        XMLSyntaxError,
-    ) as exc:
+        for slide in deck.slides:
+            _ = slide.shapes
+    except READ_ERRORS as exc:
         parser.error(f"无法读取演示文稿: {args.input}（{exc}）")
-    if args.page is not None and not 1 <= args.page <= len(deck.slides):
-        parser.error(f"页码越界: {args.page}（共 {len(deck.slides)} 页）")
-    if args.edits or args.out:
-        if not args.edits or not args.out:
-            parser.error("请同时提供 --edits 和 --out")
-        try:
-            edits_text = args.edits.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
-            parser.error(f"无法读取修改文件: {args.edits}（{exc}）")
-        try:
-            edits = json.loads(edits_text)
-        except ValueError as exc:
-            parser.error(f"修改文件不是有效 JSON: {exc}")
-        try:
-            replace(deck, edits)
-            save(deck, args.out)
-        except (
-            ValueError,
-            FileExistsError,
-            OSError,
-            KeyError,
-            TypeError,
-        ) as exc:
-            parser.error(str(exc))
-        print(args.out, len(deck.slides), "页")
-        return
-    print(
-        len(deck.slides),
-        "页，以下为页码、对象 ID、名称、类型、几何位置和内容",
-    )
-    for row in contents(deck):
-        if args.page is None or row["page"] == args.page:
-            print(json.dumps(row, ensure_ascii=False))
-    for page_number, slide in enumerate(deck.slides, 1):
-        if args.page is not None and page_number != args.page:
-            continue
-        shapes = [
-            item
-            for item in walk_with_geometry(slide.shapes)
-            if None not in item[1:]
-        ]
-        for shape, left, top, width, height in shapes:
-            if (
-                left < 0
-                or top < 0
-                or left + width > deck.slide_width
-                or top + height > deck.slide_height
-            ):
-                print(
-                    json.dumps(
-                        {
-                            "warning": "对象超出幻灯片画布",
-                            "page": page_number,
-                            "object": shape.shape_id,
-                        },
-                        ensure_ascii=False,
-                    ),
+    try:
+        if args.page is not None and not 1 <= args.page <= len(deck.slides):
+            parser.error(f"页码越界: {args.page}（共 {len(deck.slides)} 页）")
+        if args.edits or args.out:
+            if not args.edits or not args.out:
+                parser.error("请同时提供 --edits 和 --out")
+            try:
+                edits_text = args.edits.read_text(encoding="utf-8")
+            except (OSError, UnicodeError) as exc:
+                parser.error(f"无法读取修改文件: {args.edits}（{exc}）")
+            try:
+                edits = json.loads(edits_text)
+            except ValueError as exc:
+                parser.error(f"修改文件不是有效 JSON: {exc}")
+            try:
+                replace(deck, edits)
+                save(deck, args.out)
+            except (
+                KeyError,
+                PackageNotFoundError,
+                InvalidXmlError,
+                BadZipFile,
+                XMLSyntaxError,
+                NotImplementedError,
+            ) as exc:
+                parser.error(f"无法读取演示文稿: {args.input}（{exc}）")
+            except (ValueError, OSError, TypeError) as exc:
+                parser.error(str(exc))
+            print(args.out, len(deck.slides), "页")
+            return
+        print(
+            len(deck.slides),
+            "页，以下为页码、对象 ID、名称、类型、几何位置和内容",
+        )
+        for row in contents(deck):
+            if args.page is None or row["page"] == args.page:
+                print(json.dumps(row, ensure_ascii=False))
+        for page_number, slide in enumerate(deck.slides, 1):
+            if args.page is None or page_number == args.page:
+                report_page_warnings(
+                    slide,
+                    page_number,
+                    deck.slide_width,
+                    deck.slide_height,
                 )
-        for index, first in enumerate(shapes):
-            for second in shapes[index + 1 :]:
-                (
-                    first_shape,
-                    first_left,
-                    first_top,
-                    first_width,
-                    first_height,
-                ) = first
-                (
-                    second_shape,
-                    second_left,
-                    second_top,
-                    second_width,
-                    second_height,
-                ) = second
-                overlap_width = min(
-                    first_left + first_width,
-                    second_left + second_width,
-                ) - max(first_left, second_left)
-                overlap_height = min(
-                    first_top + first_height,
-                    second_top + second_height,
-                ) - max(first_top, second_top)
-                if has_text_overlap(
-                    first_shape,
-                    second_shape,
-                    overlap_width,
-                    overlap_height,
-                ):
-                    print(
-                        json.dumps(
-                            {
-                                "warning": "文本对象几何重叠，请检查是否有意叠放",
-                                "page": page_number,
-                                "objects": [
-                                    first_shape.shape_id,
-                                    second_shape.shape_id,
-                                ],
-                            },
-                            ensure_ascii=False,
-                        ),
-                    )
-                elif has_text_content_overlap(
-                    first_shape,
-                    second_shape,
-                    overlap_width,
-                    overlap_height,
-                ):
-                    if is_text_shape(first_shape):
-                        object_ids = [
-                            first_shape.shape_id,
-                            second_shape.shape_id,
-                        ]
-                    else:
-                        object_ids = [
-                            second_shape.shape_id,
-                            first_shape.shape_id,
-                        ]
-                    print(
-                        json.dumps(
-                            {
-                                "warning": "文本对象与其他对象几何重叠，请检查是否有意叠放",
-                                "page": page_number,
-                                "objects": object_ids,
-                            },
-                            ensure_ascii=False,
-                        ),
-                    )
+    except READ_ERRORS as exc:
+        parser.error(f"无法读取演示文稿: {args.input}（{exc}）")
 
 
 if __name__ == "__main__":

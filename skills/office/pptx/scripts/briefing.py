@@ -161,15 +161,33 @@ def _nice_step(raw_step):
     return nice * (10**exponent)
 
 
+def _chart_values(pairs):
+    values = []
+    for _, value in pairs:
+        if isinstance(value, bool):
+            values.append(value)
+            continue
+        try:
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
+            values.append(value)
+            continue
+        values.append(value if math.isfinite(number) else None)
+    return values
+
+
 def _numeric_values(pairs):
     values = []
     for _, value in pairs:
         if isinstance(value, bool):
             continue
         try:
-            values.append(float(value))
-        except (TypeError, ValueError):
+            number = float(value)
+        except (TypeError, ValueError, OverflowError):
             continue
+        if not math.isfinite(number):
+            continue
+        values.append(number)
     return values
 
 
@@ -259,17 +277,65 @@ def cover(deck, title, subtitle, period):
     )
 
 
+def _chart_layout(
+    title,
+    width=11.7,
+    max_size=32,
+    min_size=12,
+    min_chart_height=2.4,
+    preferred_bottom=6.05,
+    max_bottom=6.35,
+):
+    """Fit a conclusion title and the chart below it above the note label."""
+    top = 0.45
+    label_gap = 0.12
+    chart_gap = 0.75
+    min_height = 0.8
+    max_title_bottom = max_bottom - min_height - chart_gap - label_gap
+    title_size = min_size
+    title_bottom = _title_bottom(title, width=width, size=title_size)
+    for candidate_size in range(max_size, min_size - 1, -1):
+        candidate_bottom = _title_bottom(
+            title,
+            width=width,
+            size=candidate_size,
+        )
+        label_top = max(1.5, candidate_bottom + label_gap)
+        available = preferred_bottom - (label_top + chart_gap)
+        title_size = candidate_size
+        title_bottom = candidate_bottom
+        if available >= min_chart_height:
+            break
+    title_bottom = min(title_bottom, max_title_bottom)
+    title_height = max(0.85, round(title_bottom - top, 6))
+    title_bottom = top + title_height
+    label_top = max(1.5, title_bottom + label_gap)
+    chart_top = min(label_top + chart_gap, max_bottom - min_height)
+    chart_height = preferred_bottom - chart_top
+    if chart_height < min_height:
+        chart_height = max_bottom - chart_top
+    chart_height = max(min_height, min(chart_height, max_bottom - chart_top))
+    return title_size, title_height, label_top, chart_top, chart_height
+
+
 def comparison(deck, title, series, pairs, note):
     accent = THEMES[deck.office_theme]["accent"]
     slide = deck.slides.add_slide(deck.slide_layouts[6])
-    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    label_top = max(1.5, _title_bottom(title) + 0.12)
-    chart_top = label_top + 0.75
-    chart_height = max(3.0, 6.05 - chart_top)
+    title_size, title_height, label_top, chart_top, chart_height = (
+        _chart_layout(title)
+    )
+    label(
+        slide,
+        "结论",
+        title,
+        (0.8, 0.45, 11.7, title_height),
+        title_size,
+        bold=True,
+    )
     label(slide, "指标", series, (0.8, label_top, 11.7, 0.5), 17, accent)
     data = CategoryChartData()
     data.categories = [name for name, value in pairs]
-    data.add_series(series, [value for name, value in pairs])
+    data.add_series(series, _chart_values(pairs))
     chart = slide.shapes.add_chart(
         XL_CHART_TYPE.COLUMN_CLUSTERED,
         Inches(0.8),
@@ -300,14 +366,21 @@ def comparison(deck, title, series, pairs, note):
 def trend(deck, title, series, pairs, note):
     accent = THEMES[deck.office_theme]["accent"]
     slide = deck.slides.add_slide(deck.slide_layouts[6])
-    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    label_top = max(1.5, _title_bottom(title) + 0.12)
-    chart_top = label_top + 0.75
-    chart_height = max(3.0, 6.05 - chart_top)
+    title_size, title_height, label_top, chart_top, chart_height = (
+        _chart_layout(title)
+    )
+    label(
+        slide,
+        "结论",
+        title,
+        (0.8, 0.45, 11.7, title_height),
+        title_size,
+        bold=True,
+    )
     label(slide, "指标", series, (0.8, label_top, 11.7, 0.5), 17, accent)
     data = CategoryChartData()
     data.categories = [name for name, value in pairs]
-    data.add_series(series, [value for name, value in pairs])
+    data.add_series(series, _chart_values(pairs))
     chart = slide.shapes.add_chart(
         XL_CHART_TYPE.LINE,
         Inches(0.8),
@@ -590,7 +663,7 @@ def _milestone_text_layout(steps, inner_width):
             title_size = candidate_size
             break
         title_size = candidate_size
-    meta_size = 15
+    meta_size = 14
     for candidate_size in (16, 15, 14):
         fits = True
         for _, date, owner in steps:

@@ -1420,6 +1420,167 @@ def _validate_defined_names(book, target_sheet, insertion_row):
                 )
 
 
+_LOAD_ERRORS = (
+    InvalidFileException,
+    BadZipFile,
+    ParseError,
+    SyntaxError,
+    KeyError,
+    ValueError,
+    OSError,
+    TypeError,
+    EOFError,
+)
+
+
+def _load_workbook(path, **kwargs):
+    try:
+        return load_workbook(path, **kwargs)
+    except _LOAD_ERRORS as exc:
+        raise ValueError(f"无法读取工作簿 {path}: {exc}") from exc
+
+
+def _require_worksheet(book, sheet, action):
+    if any(sheet is candidate for candidate in book.worksheets):
+        return sheet
+    title = getattr(sheet, "title", sheet)
+    raise ValueError(
+        f"工作表 {title} 不是普通工作表（可能是图表工作表），无法{action}",
+    )
+
+
+def _resolve_worksheet(book, name, action):
+    if name is None:
+        if not book.worksheets:
+            raise ValueError("工作簿中没有普通工作表，无法读取")
+        return book.worksheets[0]
+    if name not in book.sheetnames:
+        raise ValueError(f"工作表不存在: {name}")
+    for sheet in book.worksheets:
+        if sheet.title == name:
+            return sheet
+    raise ValueError(
+        f"工作表 {name} 不是普通工作表（可能是图表工作表），无法{action}",
+    )
+
+
+def _formula_object_ref_bounds(formula):
+    ref = getattr(formula, "ref", None)
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    try:
+        left, top, right, bottom = range_boundaries(
+            ref.strip().replace("$", ""),
+        )
+    except (ValueError, TypeError):
+        return None
+    if None in (left, top, right, bottom):
+        return None
+    if left < 1 or top < 1 or right < left or bottom < top:
+        return None
+    return top, bottom
+
+
+def _formula_object_text(formula):
+    text = getattr(formula, "text", None)
+    if not isinstance(text, str) or not text.strip():
+        return None
+    text = text.strip()
+    if text == "=":
+        return None
+    if not text.startswith("="):
+        text = "=" + text
+    return text
+
+
+def _formula_object_reference_texts(formula):
+    references = []
+    text = _formula_object_text(formula)
+    if text is not None:
+        references.append(text)
+    for attribute in ("r1", "r2"):
+        value = getattr(formula, attribute, None)
+        if isinstance(value, str) and value.strip():
+            reference = value.strip()
+            if not reference.startswith("="):
+                reference = "=" + reference
+            references.append(reference)
+    return references
+
+
+def _validate_formula_object(
+    book,
+    target_sheet,
+    sheet,
+    cell,
+    formula,
+    insertion_row,
+):
+    if sheet is not target_sheet:
+        references = _formula_object_reference_texts(formula)
+        if not references:
+            raise ValueError(
+                f"{sheet.title}!{cell.coordinate} 公式无法确认引用内容，"
+                "需先复核引用",
+            )
+        for reference in references:
+            if _formula_has_unresolved_dynamic(
+                reference,
+                book=book,
+                current_sheet=sheet,
+            ):
+                raise ValueError(
+                    f"{sheet.title}!{cell.coordinate} 公式包含无法静态确认的"
+                    "动态引用，需先复核引用",
+                )
+            if _formula_references_target_rows(
+                reference,
+                target_sheet.title,
+                book,
+                sheet,
+                insertion_row,
+            ):
+                raise ValueError(
+                    f"{sheet.title}!{cell.coordinate} 引用了待插入行的"
+                    "工作表，无法安全调整",
+                )
+        return
+    bounds = _formula_object_ref_bounds(formula)
+    if bounds is None:
+        raise ValueError(
+            f"{cell.coordinate} 公式无法确认引用范围，需先复核引用",
+        )
+    _, max_row = bounds
+    if cell.row >= insertion_row or max_row >= insertion_row:
+        raise ValueError(
+            f"待插入行或其下方存在公式 {cell.coordinate}，" "插入会改变其引用",
+        )
+    text = _formula_object_text(formula)
+    if text is None:
+        raise ValueError(
+            f"{cell.coordinate} 公式缺少可复核文本，需先复核引用",
+        )
+    if _formula_has_unresolved_dynamic(
+        text,
+        book=book,
+        current_sheet=sheet,
+    ):
+        raise ValueError(
+            f"{cell.coordinate} 公式包含无法静态确认的动态引用，"
+            "需先复核引用",
+        )
+    if _formula_references_target_rows(
+        text,
+        target_sheet.title,
+        book,
+        sheet,
+        insertion_row,
+    ):
+        raise ValueError(
+            f"{cell.coordinate} 引用了待插入行，无法安全调整",
+        )
+
+
 def _validate_sheet_formulas(
     book,
     target_sheet,
@@ -1430,8 +1591,20 @@ def _validate_sheet_formulas(
         protected_total_row = insertion_row
     for sheet in book.worksheets:
         for cell in sheet._cells.values():
+            if cell.data_type != "f":
+                continue
             formula = cell.value
-            if cell.data_type != "f" or not isinstance(formula, str):
+            if not isinstance(formula, str):
+                if formula is None:
+                    continue
+                _validate_formula_object(
+                    book,
+                    target_sheet,
+                    sheet,
+                    cell,
+                    formula,
+                    insertion_row,
+                )
                 continue
             if sheet is not target_sheet:
                 if _formula_has_unresolved_dynamic(
@@ -2259,6 +2432,8 @@ def _resolve_inspect_area(sheet, area):
 
 
 def inspect(path, book, sheet, area=None):
+    _require_worksheet(book, sheet, "读取")
+    cached = _load_workbook(path, data_only=True)[sheet.title]
     print(
         json.dumps(
             {s.title: s.dimensions for s in book.worksheets},
@@ -2287,7 +2462,6 @@ def inspect(path, book, sheet, area=None):
         ),
     )
     area, (left, top, right, bottom) = _resolve_inspect_area(sheet, area)
-    cached = load_workbook(path, data_only=True)[sheet.title]
     print(sheet.title, area)
     for row in sheet.iter_rows(
         min_row=top,
@@ -2367,6 +2541,7 @@ def save(book, output, changes):
 
 
 def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
+    _require_worksheet(book, sheet, "编辑")
     values = json.loads(path.read_text(encoding="utf-8"))
     if append:
         if (
@@ -2488,9 +2663,13 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
                             f"合计公式结束引用无效 {cell.coordinate}",
                         )
                     end_row = int(end_match.group(3))
-                    if end_row < last_detail_row or end_row > total_row - 1:
+                    if end_row < last_detail_row:
                         raise ValueError(
                             f"合计公式未覆盖现有末行 {cell.coordinate}",
+                        )
+                    if end_row > total_row - 1:
+                        raise ValueError(
+                            f"合计公式范围超出明细区 {cell.coordinate}",
                         )
                     cell.value = _extend_sum_formula(
                         formula,
@@ -2588,29 +2767,14 @@ def main():
             raise ValueError(f"输入文件不存在: {args.input}")
         if not input_path.is_file():
             raise ValueError(f"输入路径不是文件: {args.input}")
-        try:
-            book = load_workbook(args.input)
-        except (
-            InvalidFileException,
-            BadZipFile,
-            ParseError,
-            KeyError,
-            ValueError,
-            OSError,
-            TypeError,
-            EOFError,
-        ) as exc:
-            raise ValueError(
-                f"无法读取工作簿 {args.input}: {exc}",
-            ) from exc
+        book = _load_workbook(args.input)
         if args.set or args.append:
             if not args.sheet or not args.out:
                 parser.error("编辑需要 --sheet 和 --out")
-            if args.sheet not in book.sheetnames:
-                raise ValueError(f"工作表不存在: {args.sheet}")
+            target = _resolve_worksheet(book, args.sheet, "编辑")
             changes = edit(
                 book,
-                book[args.sheet],
+                target,
                 args.set or args.append,
                 bool(args.append),
             )
@@ -2618,12 +2782,7 @@ def main():
         elif args.out:
             parser.error("请指定 --set 或 --append")
         else:
-            if args.sheet:
-                if args.sheet not in book.sheetnames:
-                    raise ValueError(f"工作表不存在: {args.sheet}")
-                target = book[args.sheet]
-            else:
-                target = book.worksheets[0]
+            target = _resolve_worksheet(book, args.sheet, "读取")
             inspect(args.input, book, target, args.area)
     except (
         ValueError,
@@ -2633,6 +2792,7 @@ def main():
         InvalidFileException,
         BadZipFile,
         ParseError,
+        SyntaxError,
     ) as exc:
         parser.error(str(exc))
 
