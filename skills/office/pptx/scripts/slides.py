@@ -198,17 +198,22 @@ def walk_with_geometry_and_segments(shapes):
     yield from walk_with_matrix(shapes, (1, 0, 0, 1, 0, 0))
 
 
-def transform_segment(matrix, begin_x, begin_y, end_x, end_y):
+def transform_point(matrix, x, y):
     a, b, c, d, e, f = matrix
     return (
-        round(a * begin_x + b * begin_y + e),
-        round(c * begin_x + d * begin_y + f),
-        round(a * end_x + b * end_y + e),
-        round(c * end_x + d * end_y + f),
+        round(a * x + b * y + e),
+        round(c * x + d * y + f),
     )
 
 
+def transform_segment(matrix, begin_x, begin_y, end_x, end_y):
+    x1, y1 = transform_point(matrix, begin_x, begin_y)
+    x2, y2 = transform_point(matrix, end_x, end_y)
+    return x1, y1, x2, y2
+
+
 def connector_segment(shape, matrix):
+    """Return the straight chord between a connector's endpoints."""
     try:
         begin_x, begin_y = shape.begin_x, shape.begin_y
         end_x, end_y = shape.end_x, shape.end_y
@@ -217,6 +222,303 @@ def connector_segment(shape, matrix):
     if None in (begin_x, begin_y, end_x, end_y):
         return None
     return transform_segment(matrix, begin_x, begin_y, end_x, end_y)
+
+
+CONNECTOR_ADJUSTMENT_DEFAULTS = {
+    "bentConnector3": {"adj1": 50000},
+    "bentConnector4": {"adj1": 50000, "adj2": 50000},
+    "bentConnector5": {"adj1": 50000, "adj2": 50000, "adj3": 50000},
+    "curvedConnector3": {"adj1": 50000},
+    "curvedConnector4": {"adj1": 50000, "adj2": 50000},
+    "curvedConnector5": {"adj1": 50000, "adj2": 50000, "adj3": 50000},
+}
+
+CURVE_SAMPLE_STEPS = 32
+
+
+def boolean_attribute(element, name):
+    value = attribute_value(element, name)
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "on")
+    return bool(value)
+
+
+def connector_adjustment(prst_geom, name, default):
+    av_lst = prst_geom.find(qn("a:avLst"))
+    if av_lst is None:
+        return default
+    for guide in av_lst.findall(qn("a:gd")):
+        if guide.get("name") != name:
+            continue
+        parts = (guide.get("fmla") or "").split()
+        if len(parts) == 2 and parts[0] == "val":
+            try:
+                return int(parts[1])
+            except ValueError:
+                return default
+        return default
+    return default
+
+
+def connector_preset(element):
+    sp_pr = getattr(element, "spPr", None)
+    if sp_pr is None and element is not None:
+        sp_pr = element.find(qn("p:spPr"))
+    prst_geom = getattr(sp_pr, "prstGeom", None)
+    if prst_geom is None and sp_pr is not None:
+        prst_geom = sp_pr.find(qn("a:prstGeom"))
+    if prst_geom is None:
+        return None, {}
+    preset = prst_geom.get("prst")
+    if not isinstance(preset, str) or not preset:
+        return None, {}
+    defaults = CONNECTOR_ADJUSTMENT_DEFAULTS.get(preset, {})
+    adjustments = {
+        name: connector_adjustment(prst_geom, name, default)
+        for name, default in defaults.items()
+    }
+    return preset, adjustments
+
+
+def cubic_bezier_points(start, control1, control2, end, steps):
+    points = []
+    for index in range(1, steps + 1):
+        t = index / steps
+        remaining = 1.0 - t
+        remaining2 = remaining * remaining
+        t2 = t * t
+        points.append(
+            (
+                remaining2 * remaining * start[0]
+                + 3 * remaining2 * t * control1[0]
+                + 3 * remaining * t2 * control2[0]
+                + t2 * t * end[0],
+                remaining2 * remaining * start[1]
+                + 3 * remaining2 * t * control1[1]
+                + 3 * remaining * t2 * control2[1]
+                + t2 * t * end[1],
+            ),
+        )
+    return points
+
+
+def bent_connector_path(preset, adjustments, w, h):
+    if preset == "bentConnector2":
+        return [(0.0, 0.0), (w, 0.0), (w, h)]
+    if preset == "bentConnector3":
+        x1 = w * adjustments["adj1"] / 100000.0
+        return [(0.0, 0.0), (x1, 0.0), (x1, h), (w, h)]
+    if preset == "bentConnector4":
+        x1 = w * adjustments["adj1"] / 100000.0
+        y2 = h * adjustments["adj2"] / 100000.0
+        return [(0.0, 0.0), (x1, 0.0), (x1, y2), (w, y2), (w, h)]
+    if preset == "bentConnector5":
+        x1 = w * adjustments["adj1"] / 100000.0
+        x3 = w * adjustments["adj3"] / 100000.0
+        y2 = h * adjustments["adj2"] / 100000.0
+        return [
+            (0.0, 0.0),
+            (x1, 0.0),
+            (x1, y2),
+            (x3, y2),
+            (x3, h),
+            (w, h),
+        ]
+    return None
+
+
+def curved_connector2_path(w, h):
+    return [(0.0, 0.0)] + cubic_bezier_points(
+        (0.0, 0.0),
+        (w / 2.0, 0.0),
+        (w, h / 2.0),
+        (w, h),
+        CURVE_SAMPLE_STEPS,
+    )
+
+
+def curved_connector3_path(adjustments, w, h):
+    x2 = w * adjustments["adj1"] / 100000.0
+    x1 = x2 / 2.0
+    x3 = (w + x2) / 2.0
+    y3 = h * 3.0 / 4.0
+    return (
+        [(0.0, 0.0)]
+        + cubic_bezier_points(
+            (0.0, 0.0),
+            (x1, 0.0),
+            (x2, h / 4.0),
+            (x2, h / 2.0),
+            CURVE_SAMPLE_STEPS,
+        )
+        + cubic_bezier_points(
+            (x2, h / 2.0),
+            (x2, y3),
+            (x3, h),
+            (w, h),
+            CURVE_SAMPLE_STEPS,
+        )
+    )
+
+
+def curved_connector4_path(adjustments, w, h):
+    x2 = w * adjustments["adj1"] / 100000.0
+    x1 = x2 / 2.0
+    x3 = (w + x2) / 2.0
+    x4 = (x2 + x3) / 2.0
+    x5 = (x3 + w) / 2.0
+    y4 = h * adjustments["adj2"] / 100000.0
+    y1 = y4 / 2.0
+    y2 = y1 / 2.0
+    y3 = (y1 + y4) / 2.0
+    y5 = (h + y4) / 2.0
+    return (
+        [(0.0, 0.0)]
+        + cubic_bezier_points(
+            (0.0, 0.0),
+            (x1, 0.0),
+            (x2, y2),
+            (x2, y1),
+            CURVE_SAMPLE_STEPS,
+        )
+        + cubic_bezier_points(
+            (x2, y1),
+            (x2, y3),
+            (x4, y4),
+            (x3, y4),
+            CURVE_SAMPLE_STEPS,
+        )
+        + cubic_bezier_points(
+            (x3, y4),
+            (x5, y4),
+            (w, y5),
+            (w, h),
+            CURVE_SAMPLE_STEPS,
+        )
+    )
+
+
+def curved_connector5_path(adjustments, w, h):
+    x3 = w * adjustments["adj1"] / 100000.0
+    x6 = w * adjustments["adj3"] / 100000.0
+    x1 = (x3 + x6) / 2.0
+    x2 = x3 / 2.0
+    x4 = (x3 + x1) / 2.0
+    x5 = (x6 + x1) / 2.0
+    x7 = (x6 + w) / 2.0
+    y4 = h * adjustments["adj2"] / 100000.0
+    y1 = y4 / 2.0
+    y2 = y1 / 2.0
+    y3 = (y1 + y4) / 2.0
+    y5 = (h + y4) / 2.0
+    y6 = (y5 + y4) / 2.0
+    y7 = (y5 + h) / 2.0
+    return (
+        [(0.0, 0.0)]
+        + cubic_bezier_points(
+            (0.0, 0.0),
+            (x2, 0.0),
+            (x3, y2),
+            (x3, y1),
+            CURVE_SAMPLE_STEPS,
+        )
+        + cubic_bezier_points(
+            (x3, y1),
+            (x3, y3),
+            (x4, y4),
+            (x1, y4),
+            CURVE_SAMPLE_STEPS,
+        )
+        + cubic_bezier_points(
+            (x1, y4),
+            (x5, y4),
+            (x6, y6),
+            (x6, y5),
+            CURVE_SAMPLE_STEPS,
+        )
+        + cubic_bezier_points(
+            (x6, y5),
+            (x6, y7),
+            (x7, h),
+            (w, h),
+            CURVE_SAMPLE_STEPS,
+        )
+    )
+
+
+def connector_local_path(preset, adjustments, width, height):
+    """Return a connector preset's path in local box coordinates (EMU)."""
+    w = float(width)
+    h = float(height)
+    if preset in ("straightConnector1", "line"):
+        return [(0.0, 0.0), (w, h)]
+    if preset == "lineInv":
+        return [(0.0, h), (w, 0.0)]
+    if preset.startswith("bentConnector"):
+        return bent_connector_path(preset, adjustments, w, h)
+    if preset == "curvedConnector2":
+        return curved_connector2_path(w, h)
+    if preset == "curvedConnector3":
+        return curved_connector3_path(adjustments, w, h)
+    if preset == "curvedConnector4":
+        return curved_connector4_path(adjustments, w, h)
+    if preset == "curvedConnector5":
+        return curved_connector5_path(adjustments, w, h)
+    return None
+
+
+def connector_segments(shape, matrix):
+    """Return a connector's slide-space path as line segments.
+
+    Bent and curved presets are expanded with their OOXML geometry and
+    adjustment values, honoring xfrm flips, rotation and group transforms.
+    Unrecognized presets fall back to the endpoint chord instead of the
+    bounding box so routed connectors do not produce obvious false positives.
+    """
+    element = getattr(shape, "_element", None)
+    xfrm = getattr(element, "xfrm", None)
+    if xfrm is None:
+        sp_pr = getattr(element, "spPr", None)
+        xfrm = getattr(sp_pr, "xfrm", None) if sp_pr is not None else None
+    flip_h = boolean_attribute(xfrm, "flipH")
+    flip_v = boolean_attribute(xfrm, "flipV")
+    try:
+        left = shape.left
+        top = shape.top
+        width = shape.width
+        height = shape.height
+    except (AttributeError, InvalidXmlError, ValueError, TypeError):
+        left = top = width = height = None
+    if None not in (left, top, width, height):
+        preset, adjustments = connector_preset(element)
+        if preset is not None:
+            local_path = connector_local_path(
+                preset,
+                adjustments,
+                width,
+                height,
+            )
+            if local_path is not None:
+                points = []
+                for px, py in local_path:
+                    if flip_h:
+                        px = width - px
+                    if flip_v:
+                        py = height - py
+                    points.append(
+                        transform_point(matrix, left + px, top + py),
+                    )
+                return [
+                    (
+                        points[index][0],
+                        points[index][1],
+                        points[index + 1][0],
+                        points[index + 1][1],
+                    )
+                    for index in range(len(points) - 1)
+                ]
+    segment = connector_segment(shape, matrix)
+    return None if segment is None else [segment]
 
 
 def walk_with_matrix(shapes, matrix):
@@ -259,7 +561,7 @@ def walk_with_matrix(shapes, matrix):
         )
         segment = None
         if is_connector_shape(shape):
-            segment = connector_segment(shape, shape_matrix)
+            segment = connector_segments(shape, shape_matrix)
         yield shape, left, top, width, height, segment
 
 
@@ -579,7 +881,15 @@ def has_text_content_overlap(first, second):
     else:
         return False
     if is_connector_shape(content_shape) and content_segment is not None:
-        return segment_intersects_rect(*content_segment, *text_rect)
+        segments = content_segment
+        if len(segments) == 4 and all(
+            isinstance(value, (int, float)) for value in segments
+        ):
+            segments = [tuple(segments)]
+        return any(
+            segment_intersects_rect(*segment, *text_rect)
+            for segment in segments
+        )
     overlap_width = min(
         first_left + first_width,
         second_left + second_width,

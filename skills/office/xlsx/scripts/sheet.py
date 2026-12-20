@@ -1436,6 +1436,14 @@ _LOAD_ERRORS = (
 def _load_workbook(path, **kwargs):
     try:
         return load_workbook(path, **kwargs)
+    except IndexError as exc:
+        raise ValueError(
+            f"无法读取工作簿 {path}: 单元格样式或索引超出范围（{exc}）",
+        ) from exc
+    except AttributeError as exc:
+        raise ValueError(
+            f"无法读取工作簿 {path}: 图表工作表或关系结构损坏（{exc}）",
+        ) from exc
     except _LOAD_ERRORS as exc:
         raise ValueError(f"无法读取工作簿 {path}: {exc}") from exc
 
@@ -1464,21 +1472,68 @@ def _resolve_worksheet(book, name, action):
     )
 
 
-def _formula_object_ref_bounds(formula):
+def _formula_object_ref_box(formula):
     ref = getattr(formula, "ref", None)
     if not isinstance(ref, str) or not ref.strip():
-        return None
+        return None, None
+    ref = ref.strip()
     try:
-        left, top, right, bottom = range_boundaries(
-            ref.strip().replace("$", ""),
-        )
+        left, top, right, bottom = range_boundaries(ref.replace("$", ""))
     except (ValueError, TypeError):
-        return None
+        return None, ref
     if None in (left, top, right, bottom):
-        return None
+        return None, ref
     if left < 1 or top < 1 or right < left or bottom < top:
+        return None, ref
+    return (left, top, right, bottom), ref
+
+
+def _formula_object_ref_bounds(formula):
+    box, _ = _formula_object_ref_box(formula)
+    if box is None:
         return None
+    _, top, _, bottom = box
     return top, bottom
+
+
+def _is_formula_object(value):
+    if value is None or isinstance(value, str):
+        return False
+    return any(
+        hasattr(value, name)
+        for name in ("text", "ref", "t", "r1", "r2", "dt2D")
+    )
+
+
+def _formula_object_type(formula):
+    value = getattr(formula, "t", None)
+    if isinstance(value, str) and value:
+        return value
+    if any(
+        hasattr(formula, name)
+        for name in ("dt2D", "r1", "r2", "dtr", "del1", "del2")
+    ):
+        return "dataTable"
+    return "array"
+
+
+def _formula_object_display_text(formula):
+    text = _formula_object_text(formula)
+    if text is not None:
+        return text
+    parts = []
+    for attribute in ("r1", "r2"):
+        value = getattr(formula, attribute, None)
+        if isinstance(value, str) and value.strip():
+            part = value.strip()
+            if part.startswith("="):
+                part = part[1:]
+            parts.append(part)
+    if parts:
+        return "=TABLE(" + ",".join(parts) + ")"
+    if _formula_object_type(formula) == "dataTable":
+        return "=TABLE()"
+    return ""
 
 
 def _formula_object_text(formula):
@@ -2392,6 +2447,57 @@ def _values_match(expected, actual, epoch=None):
     return expected == actual
 
 
+def _is_formula_cell_value(value, data_type=None):
+    if value is None or isinstance(value, str):
+        return False
+    return data_type == "f" or _is_formula_object(value)
+
+
+def _worksheet_formula_boxes(sheet):
+    boxes = []
+    for cell in sheet._cells.values():
+        if not _is_formula_cell_value(cell.value, cell.data_type):
+            continue
+        box, _ = _formula_object_ref_box(cell.value)
+        if box is not None:
+            boxes.append(box)
+    return boxes
+
+
+def _formula_cell_entries(sheet, bounds):
+    left, top, right, bottom = bounds
+    entries = {}
+    origins = {}
+    for (row, column), cell in sorted(sheet._cells.items()):
+        value = cell.value
+        if not _is_formula_cell_value(value, cell.data_type):
+            continue
+        box, ref = _formula_object_ref_box(value)
+        info = {
+            "value": _formula_object_display_text(value),
+            "formula_type": _formula_object_type(value),
+            "ref": ref,
+            "number_format": cell.number_format,
+        }
+        origins[(row, column)] = info
+        if box is None:
+            continue
+        box_left, box_top, box_right, box_bottom = box
+        inner_left = max(box_left, left)
+        inner_top = max(box_top, top)
+        inner_right = min(box_right, right)
+        inner_bottom = min(box_bottom, bottom)
+        if inner_left > inner_right or inner_top > inner_bottom:
+            continue
+        for inner_row in range(inner_top, inner_bottom + 1):
+            for inner_col in range(inner_left, inner_right + 1):
+                entries.setdefault((inner_row, inner_col), info)
+    for (row, column), info in origins.items():
+        if left <= column <= right and top <= row <= bottom:
+            entries[(row, column)] = info
+    return entries
+
+
 def _resolve_inspect_area(sheet, area):
     explicit = area is not None
     if explicit:
@@ -2409,6 +2515,23 @@ def _resolve_inspect_area(sheet, area):
     if not all(isinstance(value, int) for value in (left, top, right, bottom)):
         raise ValueError(
             f"无效区域 {area!r}，需要 A1:F30 形式的矩形区域",
+        )
+    if not explicit:
+        for (
+            box_left,
+            box_top,
+            box_right,
+            box_bottom,
+        ) in _worksheet_formula_boxes(
+            sheet,
+        ):
+            left = min(left, box_left)
+            top = min(top, box_top)
+            right = max(right, box_right)
+            bottom = max(bottom, box_bottom)
+        area = (
+            f"{get_column_letter(left)}{top}:"
+            f"{get_column_letter(right)}{bottom}"
         )
     if left > right or top > bottom:
         raise ValueError(
@@ -2461,25 +2584,78 @@ def inspect(path, book, sheet, area=None):
             ensure_ascii=False,
         ),
     )
-    area, (left, top, right, bottom) = _resolve_inspect_area(sheet, area)
+    area, bounds = _resolve_inspect_area(sheet, area)
+    left, top, right, bottom = bounds
     print(sheet.title, area)
-    for row in sheet.iter_rows(
-        min_row=top,
-        max_row=bottom,
-        min_col=left,
-        max_col=right,
-    ):
-        for cell in row:
-            if cell.value is None:
+    formula_entries = _formula_cell_entries(sheet, bounds)
+    cached_cells = cached._cells
+    for row_number in range(top, bottom + 1):
+        for column_number in range(left, right + 1):
+            key = (row_number, column_number)
+            cell = sheet._cells.get(key)
+            info = formula_entries.get(key)
+            if info is not None:
+                coordinate = (
+                    cell.coordinate
+                    if cell is not None
+                    else f"{get_column_letter(column_number)}{row_number}"
+                )
+                item = {
+                    "cell": coordinate,
+                    "value": info["value"],
+                    "data_type": "f",
+                    "number_format": (
+                        cell.number_format
+                        if cell is not None
+                        else info["number_format"]
+                    ),
+                }
+                ref = info["ref"]
+                if ref is not None:
+                    item["formula_ref"] = ref
+                    if info["formula_type"] == "array":
+                        item["array_ref"] = ref
+                item["formula_type"] = info["formula_type"]
+                cached_cell = cached_cells.get(key)
+                item["saved_cache"] = (
+                    cached_cell.value if cached_cell is not None else None
+                )
+                print(json.dumps(item, default=str, ensure_ascii=False))
+                continue
+            if cell is None or cell.value is None:
+                continue
+            value = cell.value
+            if _is_formula_cell_value(value, cell.data_type):
+                item = {
+                    "cell": cell.coordinate,
+                    "value": _formula_object_display_text(value),
+                    "data_type": "f",
+                    "number_format": cell.number_format,
+                }
+                ref = getattr(value, "ref", None)
+                if isinstance(ref, str) and ref.strip():
+                    ref = ref.strip()
+                    item["formula_ref"] = ref
+                    if _formula_object_type(value) == "array":
+                        item["array_ref"] = ref
+                item["formula_type"] = _formula_object_type(value)
+                cached_cell = cached_cells.get(key)
+                item["saved_cache"] = (
+                    cached_cell.value if cached_cell is not None else None
+                )
+                print(json.dumps(item, default=str, ensure_ascii=False))
                 continue
             item = {
                 "cell": cell.coordinate,
-                "value": cell.value,
+                "value": value,
                 "data_type": cell.data_type,
                 "number_format": cell.number_format,
             }
             if cell.data_type == "f":
-                item["saved_cache"] = cached[cell.coordinate].value
+                cached_cell = cached_cells.get(key)
+                item["saved_cache"] = (
+                    cached_cell.value if cached_cell is not None else None
+                )
             print(json.dumps(item, default=str, ensure_ascii=False))
 
 
@@ -2540,7 +2716,44 @@ def save(book, output, changes):
     print(output, "打开时重算", {k: list(v) for k, v in changes.items()})
 
 
-def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
+def _detect_total_row(sheet):
+    total_rows = []
+    for row_number in range(1, sheet.max_row + 1):
+        row_values = [cell.value for cell in sheet[row_number]]
+        sum_formulas = [
+            value
+            for value in row_values
+            if isinstance(value, str) and value.upper().startswith("=SUM(")
+        ]
+        has_simple_sum = bool(sum_formulas) and all(
+            _SIMPLE_SUM_RE.fullmatch(value) for value in sum_formulas
+        )
+        first_value = row_values[0] if row_values else None
+        total_label = isinstance(first_value, str) and any(
+            marker in first_value.strip().lower()
+            for marker in ("合计", "总计", "total", "subtotal")
+        )
+        if sum_formulas and not total_label:
+            raise ValueError(
+                f"第 {row_number} 行有 SUM 公式但未识别到合计标签",
+            )
+        if total_label and not has_simple_sum:
+            raise ValueError(
+                f"第 {row_number} 行合计公式不是可安全扩展的简单 SUM",
+            )
+        if total_label and has_simple_sum:
+            total_rows.append(row_number)
+    if len(total_rows) > 1:
+        raise ValueError("发现多个可能的合计行，无法安全追加")
+    return total_rows[0] if total_rows else None
+
+
+def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
+    book,
+    sheet,
+    path,
+    append,
+):
     _require_worksheet(book, sheet, "编辑")
     values = json.loads(path.read_text(encoding="utf-8"))
     if append:
@@ -2565,35 +2778,7 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
             if any(cell.value is not None for cell in sheet[row_number])
         ]
         last_content_row = max(content_rows, default=0)
-        total_rows = []
-        for row_number in range(1, sheet.max_row + 1):
-            row_values = [cell.value for cell in sheet[row_number]]
-            sum_formulas = [
-                value
-                for value in row_values
-                if isinstance(value, str) and value.upper().startswith("=SUM(")
-            ]
-            has_simple_sum = bool(sum_formulas) and all(
-                _SIMPLE_SUM_RE.fullmatch(value) for value in sum_formulas
-            )
-            first_value = row_values[0] if row_values else None
-            total_label = isinstance(first_value, str) and any(
-                marker in first_value.strip().lower()
-                for marker in ("合计", "总计", "total", "subtotal")
-            )
-            if sum_formulas and not total_label:
-                raise ValueError(
-                    f"第 {row_number} 行有 SUM 公式但未识别到合计标签",
-                )
-            if total_label and not has_simple_sum:
-                raise ValueError(
-                    f"第 {row_number} 行合计公式不是可安全扩展的简单 SUM",
-                )
-            if total_label and has_simple_sum:
-                total_rows.append(row_number)
-        if len(total_rows) > 1:
-            raise ValueError("发现多个可能的合计行，无法安全追加")
-        total_row = total_rows[0] if total_rows else None
+        total_row = _detect_total_row(sheet)
         amount = len(values)
         if total_row is None:
             insertion_row = last_content_row + 1
@@ -2656,13 +2841,53 @@ def edit(book, sheet, path, append):  # pylint: disable=too-many-statements
                             f"合计公式不是可安全扩展的简单 SUM "
                             f"{cell.coordinate}",
                         )
-                    _, end_ref = match.groups()
+                    start_ref, end_ref = match.groups()
+                    start_match = _REF_PART_RE.fullmatch(start_ref)
+                    if start_match is None:
+                        raise ValueError(
+                            f"合计公式起始引用无效 {cell.coordinate}",
+                        )
                     end_match = _REF_PART_RE.fullmatch(end_ref)
                     if end_match is None:
                         raise ValueError(
                             f"合计公式结束引用无效 {cell.coordinate}",
                         )
-                    end_row = int(end_match.group(3))
+                    start_col_letter, _, start_row_text = start_match.groups()
+                    end_col_letter, _, end_row_text = end_match.groups()
+                    start_row = int(start_row_text)
+                    end_row = int(end_row_text)
+                    if start_row > end_row:
+                        raise ValueError(
+                            f"合计公式起始行晚于结束行 {cell.coordinate}",
+                        )
+                    if start_row > last_detail_row:
+                        raise ValueError(
+                            "合计公式起始行超出明细区或未覆盖现有明细行 "
+                            f"{cell.coordinate}",
+                        )
+                    start_column = coordinate_to_tuple(
+                        f"{start_col_letter.replace('$', '')}1",
+                    )[1]
+                    end_column = coordinate_to_tuple(
+                        f"{end_col_letter.replace('$', '')}1",
+                    )[1]
+                    for previous_row in range(1, start_row):
+                        for previous_column in range(
+                            min(start_column, end_column),
+                            max(start_column, end_column) + 1,
+                        ):
+                            previous_cell = sheet._cells.get(
+                                (previous_row, previous_column),
+                            )
+                            if (
+                                previous_cell is not None
+                                and previous_cell.value is not None
+                                and previous_cell.data_type != "s"
+                            ):
+                                raise ValueError(
+                                    "合计公式起始行未覆盖现有明细行 "
+                                    f"{cell.coordinate}",
+                                )
                     if end_row < last_detail_row:
                         raise ValueError(
                             f"合计公式未覆盖现有末行 {cell.coordinate}",

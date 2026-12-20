@@ -161,34 +161,25 @@ def _nice_step(raw_step):
     return nice * (10**exponent)
 
 
+def _finite_number(value):
+    """Return a finite float for numeric values, excluding booleans."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
 def _chart_values(pairs):
-    values = []
-    for _, value in pairs:
-        if isinstance(value, bool):
-            values.append(value)
-            continue
-        try:
-            number = float(value)
-        except (TypeError, ValueError, OverflowError):
-            values.append(value)
-            continue
-        values.append(value if math.isfinite(number) else None)
-    return values
+    return [_finite_number(value) for _, value in pairs]
 
 
 def _numeric_values(pairs):
-    values = []
-    for _, value in pairs:
-        if isinstance(value, bool):
-            continue
-        try:
-            number = float(value)
-        except (TypeError, ValueError, OverflowError):
-            continue
-        if not math.isfinite(number):
-            continue
-        values.append(number)
-    return values
+    return [number for number in _chart_values(pairs) if number is not None]
 
 
 def _column_axis_scale(values):
@@ -306,7 +297,16 @@ def _chart_layout(
         title_bottom = candidate_bottom
         if available >= min_chart_height:
             break
-    title_bottom = min(title_bottom, max_title_bottom)
+    required_title_height = _text_height(title, width, title_size) + 0.05
+    required_title_bottom = top + max(0.85, required_title_height)
+    if required_title_bottom > max_title_bottom + 1e-9:
+        raise ValueError(
+            "结论标题过长，无法在保留图表区域的情况下完整显示"
+            f"（需要标题高度 {required_title_bottom - top:.2f} 英寸，"
+            f"上限 {max_title_bottom - top:.2f} 英寸），"
+            "请缩短标题或拆分为多页",
+        )
+    title_bottom = max(title_bottom, required_title_bottom)
     title_height = max(0.85, round(title_bottom - top, 6))
     title_bottom = top + title_height
     label_top = max(1.5, title_bottom + label_gap)
@@ -320,10 +320,10 @@ def _chart_layout(
 
 def comparison(deck, title, series, pairs, note):
     accent = THEMES[deck.office_theme]["accent"]
-    slide = deck.slides.add_slide(deck.slide_layouts[6])
     title_size, title_height, label_top, chart_top, chart_height = (
         _chart_layout(title)
     )
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(
         slide,
         "结论",
@@ -365,10 +365,10 @@ def comparison(deck, title, series, pairs, note):
 
 def trend(deck, title, series, pairs, note):
     accent = THEMES[deck.office_theme]["accent"]
-    slide = deck.slides.add_slide(deck.slide_layouts[6])
     title_size, title_height, label_top, chart_top, chart_height = (
         _chart_layout(title)
     )
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
     label(
         slide,
         "结论",
