@@ -878,7 +878,23 @@ def _analyze_dynamic_call_items(
             yield ("unknown", name)
             return
         min_row, max_row = computed
-        kind = base_kind if base_kind in ("column", "row") else "cell"
+        if base_kind == "column":
+            remains_whole_column = (
+                height is None
+                and rows == 0
+                and min_row == 1
+                and max_row == 1048576
+            )
+            kind = "column" if remains_whole_column else "cell"
+        elif base_kind == "row":
+            min_col, _, max_col, _ = bounds
+            width_value = width if width is not None else max_col - min_col + 1
+            new_min_col = min_col + cols
+            new_max_col = new_min_col + width_value - 1
+            remains_whole_row = new_min_col == 1 and new_max_col == 16384
+            kind = "row" if remains_whole_row else "cell"
+        else:
+            kind = "cell"
         yield (
             "ref",
             (
@@ -2740,7 +2756,8 @@ def save(book, output, changes):
 
 def _detect_total_row(sheet):
     total_rows = []
-    for row_number in range(1, sheet.max_row + 1):
+    populated_rows = sorted({cell.row for cell in sheet._cells.values()})
+    for row_number in populated_rows:
         row_values = [cell.value for cell in sheet[row_number]]
         sum_formulas = [
             value
@@ -2794,11 +2811,13 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 f"追加行有 {append_width} 列，超过当前工作表宽度 "
                 f"{table_width} 列，请先确认表格列范围",
             )
-        content_rows = [
-            row_number
-            for row_number in range(1, sheet.max_row + 1)
-            if any(cell.value is not None for cell in sheet[row_number])
-        ]
+        content_rows = sorted(
+            {
+                cell.row
+                for cell in sheet._cells.values()
+                if cell.value is not None
+            },
+        )
         last_content_row = max(content_rows, default=0)
         total_row = _detect_total_row(sheet)
         amount = len(values)
@@ -2827,6 +2846,10 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
             insertion_row = (
                 last_detail_row + 1 if last_detail_row > 0 else total_row
             )
+            if total_row + amount > 1048576:
+                raise ValueError(
+                    f"追加后合计行超出工作表有效范围（第 {total_row + amount} 行）",
+                )
             for column in range(1, sheet.max_column + 1):
                 formula = sheet.cell(total_row, column).value
                 if (
