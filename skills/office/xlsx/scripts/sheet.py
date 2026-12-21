@@ -1947,15 +1947,31 @@ def copy_previous_row_height(sheet, source_row, target_row):
     sheet.row_dimensions[target_row].height = source.height
 
 
+def _freeze_pane_row(sheet):
+    if not sheet.freeze_panes:
+        return None
+    try:
+        row, _column = coordinate_to_tuple(sheet.freeze_panes)
+    except (ValueError, TypeError, UnboundLocalError, AttributeError):
+        return None
+    return row
+
+
 def shift_freeze_panes(sheet, start_row, amount):
     if amount <= 0 or not sheet.freeze_panes:
         return
     try:
         row, column = coordinate_to_tuple(sheet.freeze_panes)
-    except (ValueError, TypeError, UnboundLocalError):
+    except (ValueError, TypeError, UnboundLocalError, AttributeError):
         return
     if row >= start_row:
-        sheet.freeze_panes = f"{get_column_letter(column)}{row + amount}"
+        new_row = row + amount
+        if new_row > 1048576:
+            raise ValueError(
+                f"冻结窗格下移后行号超出工作表有效范围"
+                f"（最大受影响行 {new_row}，上限 1048576）",
+            )
+        sheet.freeze_panes = f"{get_column_letter(column)}{new_row}"
 
 
 def extend_auto_filter(sheet, last_data_row):
@@ -2823,6 +2839,9 @@ def _check_append_capacity(sheet, insertion_row, amount, shifts_rows):
         insertion_row - 1,
     )
     if shifts_rows:
+        freeze_row = _freeze_pane_row(sheet)
+        if freeze_row is not None:
+            max_existing_row = max(max_existing_row, freeze_row)
         max_result_row = max_existing_row + amount
     else:
         max_result_row = max(
@@ -2881,11 +2900,8 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
             )
             if any(
                 cell.value is not None or cell.has_style
-                for row_number in range(
-                    last_content_row + 1,
-                    sheet.max_row + 1,
-                )
-                for cell in sheet[row_number]
+                for (row_number, _column), cell in sheet._cells.items()
+                if row_number > last_content_row
             ):
                 raise ValueError(
                     "明细末尾存在空行样式或其他对象，请先确认明细区",
