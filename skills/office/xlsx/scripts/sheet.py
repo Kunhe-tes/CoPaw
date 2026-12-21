@@ -486,9 +486,21 @@ def _scan_formula_operands(formula):
                 while index < length and _is_formula_word_char(formula[index]):
                     index += 1
             else:
+                token_start = index
                 index += 1
                 while index < length and _is_formula_word_char(formula[index]):
                     index += 1
+                token = formula[token_start:index]
+                if (
+                    token.upper() == "OFFSET"
+                    and index < length
+                    and formula[index] == "("
+                ):
+                    # OFFSET's base is handled by dynamic call analysis; do not
+                    # emit it as an independent reference.
+                    close = _match_formula_paren(formula, index)
+                    index = length if close is None else close + 1
+                    continue
                 if index < length and formula[index] == "[":
                     index = _skip_bracket_formula(formula, index)
             continue
@@ -800,6 +812,15 @@ def _parse_offset_base(argument):
     return span, bounds, kind
 
 
+def _parse_offset_dimension(argument):
+    if argument is None or not argument.strip():
+        return True, None
+    value = _parse_integer_literal(argument)
+    if value is None or value <= 0:
+        return False, None
+    return True, value
+
+
 def _offset_rows(bounds, row_offset, col_offset, height, width):
     min_col, min_row, max_col, max_row = bounds
     if height is None:
@@ -864,14 +885,18 @@ def _analyze_dynamic_call_items(
         if base is None or rows is None or cols is None:
             yield ("unknown", name)
             return
-        height = _parse_integer_literal(args[3]) if len(args) >= 4 else None
-        width = _parse_integer_literal(args[4]) if len(args) >= 5 else None
-        if len(args) >= 4 and (height is None or height <= 0):
-            yield ("unknown", name)
-            return
-        if len(args) >= 5 and (width is None or width <= 0):
-            yield ("unknown", name)
-            return
+        height = None
+        if len(args) >= 4:
+            valid, height = _parse_offset_dimension(args[3])
+            if not valid:
+                yield ("unknown", name)
+                return
+        width = None
+        if len(args) >= 5:
+            valid, width = _parse_offset_dimension(args[4])
+            if not valid:
+                yield ("unknown", name)
+                return
         span, bounds, base_kind = base
         computed = _offset_rows(bounds, rows, cols, height, width)
         if computed is None:
@@ -2758,7 +2783,10 @@ def _detect_total_row(sheet):
     total_rows = []
     populated_rows = sorted({cell.row for cell in sheet._cells.values()})
     for row_number in populated_rows:
-        row_values = [cell.value for cell in sheet[row_number]]
+        row_values = []
+        for column in range(1, sheet.max_column + 1):
+            cell = sheet._cells.get((row_number, column))
+            row_values.append(cell.value if cell is not None else None)
         sum_formulas = [
             value
             for value in row_values
@@ -2785,6 +2813,27 @@ def _detect_total_row(sheet):
     if len(total_rows) > 1:
         raise ValueError("发现多个可能的合计行，无法安全追加")
     return total_rows[0] if total_rows else None
+
+
+def _check_append_capacity(sheet, insertion_row, amount, shifts_rows):
+    max_dimension_row = max(sheet.row_dimensions, default=0)
+    max_existing_row = max(
+        sheet.max_row,
+        max_dimension_row,
+        insertion_row - 1,
+    )
+    if shifts_rows:
+        max_result_row = max_existing_row + amount
+    else:
+        max_result_row = max(
+            max_existing_row,
+            insertion_row - 1 + amount,
+        )
+    if max_result_row > 1048576:
+        raise ValueError(
+            f"追加后行号超出工作表有效范围"
+            f"（最大受影响行 {max_result_row}，上限 1048576）",
+        )
 
 
 def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
@@ -2824,6 +2873,12 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
         if total_row is None:
             insertion_row = last_content_row + 1
             last_detail_row = last_content_row
+            _check_append_capacity(
+                sheet,
+                insertion_row,
+                amount,
+                shifts_rows=False,
+            )
             if any(
                 cell.value is not None or cell.has_style
                 for row_number in range(
@@ -2846,10 +2901,12 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
             insertion_row = (
                 last_detail_row + 1 if last_detail_row > 0 else total_row
             )
-            if total_row + amount > 1048576:
-                raise ValueError(
-                    f"追加后合计行超出工作表有效范围（第 {total_row + amount} 行）",
-                )
+            _check_append_capacity(
+                sheet,
+                insertion_row,
+                amount,
+                shifts_rows=True,
+            )
             for column in range(1, sheet.max_column + 1):
                 formula = sheet.cell(total_row, column).value
                 if (
