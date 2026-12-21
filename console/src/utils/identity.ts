@@ -31,6 +31,24 @@ interface CustomWindow extends Window {
 
 declare const window: CustomWindow;
 
+const CURRENT_USER_ID_CHANGE_EVENT = "swe:current-user-id-change";
+
+/** Write the session user id and notify React consumers of the window fallback. */
+export function setCurrentUserId(userId: string): void {
+  if (typeof window === "undefined") return;
+  const nextUserId = userId || undefined;
+  if (window.currentUserId === nextUserId) return;
+  window.currentUserId = nextUserId;
+  window.dispatchEvent(new Event(CURRENT_USER_ID_CHANGE_EVENT));
+}
+
+export function subscribeCurrentUserId(callback: () => void): () => void {
+  if (typeof window === "undefined") return () => {};
+  window.addEventListener(CURRENT_USER_ID_CHANGE_EVENT, callback);
+  return () =>
+    window.removeEventListener(CURRENT_USER_ID_CHANGE_EVENT, callback);
+}
+
 /**
  * 获取当前用户 ID
  *

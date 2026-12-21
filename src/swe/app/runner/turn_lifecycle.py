@@ -247,11 +247,28 @@ async def stream_completion_lifecycle(
             if isinstance(request_context, dict)
             else ""
         )
-        outcome.answer_closure_assessment_enabled = (
-            execution_origin not in {"scheduled", "background", "subagent"}
-            and agent_role not in {"subagent", "completion_judge"}
-            and is_answer_closure_assessment_enabled()
-        )
+        eligible = execution_origin not in {
+            "scheduled",
+            "background",
+            "subagent",
+        } and agent_role not in {"subagent", "completion_judge"}
+        if eligible:
+            source_default = is_answer_closure_assessment_enabled()
+            from ..personal_config import resolve_turn_preference
+
+            workspace = getattr(owner, "_workspace", None)
+            request_context = (
+                getattr(runtime.agent, "_request_context", {}) or {}
+            )
+            outcome.answer_closure_assessment_enabled = (
+                await resolve_turn_preference(
+                    workspace,
+                    request_context,
+                    source_default,
+                )
+            )
+        else:
+            outcome.answer_closure_assessment_enabled = False
     async for event in _stream_standard_completion_lifecycle(
         owner,
         request=request,
