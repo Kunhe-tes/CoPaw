@@ -2722,18 +2722,21 @@ def _sum_detail_rows(
     start_column,
     end_column,
 ):
-    """Return detail-like rows contiguous with the end of the detail area.
+    """Return detail rows that must be covered by the SUM range.
 
-    A row is only treated as detail when it contains a numeric/date value
-    (not text, boolean or a formula) in the SUM span columns. When the sheet
-    has labeled detail rows, the row must also contain another non-empty
-    cell, so single-cell numeric titles are not mistaken for detail rows.
-    Header/title/string/formula/boolean rows stop the upward scan, so a
-    numeric title with only its SUM cell is not mistaken for detail. Rows
-    shaped like detail rows (a numeric span cell plus another non-empty
-    cell) are still treated as detail even if used as an adjacent title.
-    Single-column tables without any labeled detail rows fall back to
-    treating numeric span cells as detail rows.
+    Only the contiguous block of non-empty rows ending at last_detail_row
+    is inspected; a blank row above the details ends the block instead of
+    being skipped over. Leading rows without a numeric/date value in the
+    SUM span columns are skipped as title/header rows. A leading
+    single-cell numeric/date title is skipped when followed by a supported
+    numeric detail row or a header/non-numeric row, but kept when followed
+    by another single-cell numeric row (unlabeled numeric detail rows cannot
+    be distinguished from a single-column numeric title). A numeric title
+    with another non-empty label cell on the first row is skipped when
+    immediately followed by a text-only header row. Once the first detail
+    row is found, every row from it through last_detail_row counts as detail,
+    including intermediate formula, boolean, string, label-only and
+    blank-span rows.
     """
     span_columns = set(
         range(
@@ -2741,33 +2744,57 @@ def _sum_detail_rows(
             max(start_column, end_column) + 1,
         ),
     )
-    numeric_rows = set()
-    supported_rows = set()
-    for row_number, columns in row_values.items():
-        if row_number > last_detail_row:
+    if not row_values.get(last_detail_row):
+        return []
+
+    def row_cells(row_number):
+        return row_values.get(row_number) or {}
+
+    def has_numeric(row_number):
+        return any(
+            column in span_columns and cell.data_type in ("n", "d")
+            for column, cell in row_cells(row_number).items()
+        )
+
+    def is_single_numeric(row_number):
+        cells = row_cells(row_number)
+        return len(cells) == 1 and has_numeric(row_number)
+
+    def is_text_header(row_number):
+        cells = row_cells(row_number)
+        return (
+            bool(cells)
+            and all(cell.data_type == "s" for cell in cells.values())
+            and any(column in span_columns for column in cells)
+        )
+
+    block_start = last_detail_row
+    while block_start > 1 and row_values.get(block_start - 1):
+        block_start -= 1
+
+    row_number = block_start
+    while row_number <= last_detail_row:
+        if not has_numeric(row_number):
+            row_number += 1
             continue
-        has_numeric = False
-        has_support = False
-        for column, cell in columns.items():
-            if column in span_columns and cell.data_type in ("n", "d"):
-                has_numeric = True
-            else:
-                has_support = True
-        if has_numeric:
-            numeric_rows.add(row_number)
-            if has_support:
-                supported_rows.add(row_number)
-    require_support = bool(supported_rows)
-    detail_rows = []
-    for row_number in range(last_detail_row, 0, -1):
-        if row_number not in row_values:
+        if is_single_numeric(row_number):
+            if row_number < last_detail_row and not is_single_numeric(
+                row_number + 1,
+            ):
+                row_number += 1
+                continue
+            break
+        if (
+            row_number == 1
+            and row_number < last_detail_row
+            and is_text_header(row_number + 1)
+        ):
+            row_number += 1
             continue
-        if row_number not in numeric_rows:
-            break
-        if require_support and row_number not in supported_rows:
-            break
-        detail_rows.append(row_number)
-    return detail_rows
+        break
+    if row_number > last_detail_row:
+        return []
+    return list(range(row_number, last_detail_row + 1))
 
 
 def _detect_total_row(sheet):
