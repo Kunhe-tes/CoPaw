@@ -23,7 +23,7 @@ afterEach(() => {
 
 describe("财富工作台标签页切回刷新", () => {
   it("首次挂载和切走不刷新，每次从隐藏切回可见时刷新", () => {
-    renderHook(useVisibilityRefresh);
+    renderHook(() => useVisibilityRefresh(false));
     changeVisibility("visible");
     changeVisibility("hidden");
     expect(refreshTaskLists).not.toHaveBeenCalled();
@@ -34,13 +34,15 @@ describe("财富工作台标签页切回刷新", () => {
     changeVisibility("hidden");
     changeVisibility("visible");
     expect(refreshTaskLists).toHaveBeenCalledTimes(2);
+    expect(refreshTaskLists).toHaveBeenLastCalledWith(false);
   });
 
   it("在后台挂载时，首次切回也刷新；卸载后不再监听", () => {
     changeVisibility("hidden");
-    const { unmount } = renderHook(useVisibilityRefresh);
+    const { unmount } = renderHook(() => useVisibilityRefresh(true));
     changeVisibility("visible");
     expect(refreshTaskLists).toHaveBeenCalledTimes(1);
+    expect(refreshTaskLists).toHaveBeenCalledWith(true);
     unmount();
     changeVisibility("hidden");
     changeVisibility("visible");

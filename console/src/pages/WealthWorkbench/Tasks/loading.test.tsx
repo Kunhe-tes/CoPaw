@@ -19,29 +19,21 @@ const state = vi.hoisted(() => ({
     sevenDayTouchCount: 0,
     unTouchedCount: 1,
   } as CustomerCounts | null,
-  pendingCounts: {
-    targetCusCount: 1,
-    todayTouchCount: 0,
-    sevenDayTouchCount: 0,
-    unTouchedCount: 1,
-  } as CustomerCounts | null,
-  doneCounts: {
+  customerCounts: {
     targetCusCount: 1,
     todayTouchCount: 0,
     sevenDayTouchCount: 0,
     unTouchedCount: 1,
   } as CustomerCounts | null,
   pendingCustomers: [] as Customer[],
-  pendingLoading: false,
+  customerListsLoading: false,
   doneCustomers: [] as Customer[],
-  doneLoading: false,
   taskListsRefreshing: false,
   plans: [] as Plan[],
   plansLoaded: true,
   refreshTodayCustomers: vi.fn().mockResolvedValue(undefined),
   loadTodayCustomers: vi.fn().mockResolvedValue(undefined),
-  loadPendingCustomers: vi.fn().mockResolvedValue(undefined),
-  loadDoneCustomers: vi.fn().mockResolvedValue(undefined),
+  loadCustomerLists: vi.fn().mockResolvedValue(undefined),
   openDialog: vi.fn(),
 }));
 
@@ -67,23 +59,19 @@ beforeEach(() => {
   vi.mocked(fetchInsuranceTracking).mockRejectedValue(
     new Error("保险跟踪加载失败"),
   );
-  state.todayCounts =
-    state.pendingCounts =
-    state.doneCounts =
-      {
-        targetCusCount: 1,
-        todayTouchCount: 0,
-        sevenDayTouchCount: 0,
-        unTouchedCount: 1,
-      };
+  state.todayCounts = state.customerCounts = {
+    targetCusCount: 1,
+    todayTouchCount: 0,
+    sevenDayTouchCount: 0,
+    unTouchedCount: 1,
+  };
   state.plansLoaded = true;
   state.plans = [];
   state.customers = [];
   state.pendingCustomers = [];
   state.doneCustomers = [];
   state.customersLoading = false;
-  state.pendingLoading = false;
-  state.doneLoading = false;
+  state.customerListsLoading = false;
   state.taskListsRefreshing = false;
 });
 
@@ -190,10 +178,9 @@ describe("今日任务加载", () => {
         sevenDayTouchCount: 30,
         unTouchedCount: 75,
       };
-      state.todayCounts = state.pendingCounts = state.doneCounts = null;
+      state.todayCounts = state.customerCounts = null;
       if (page === "today") state.todayCounts = counts;
-      if (page === "pending") state.pendingCounts = counts;
-      if (page === "done") state.doneCounts = counts;
+      if (page !== "today") state.customerCounts = counts;
       const { rerender } = render(
         <MemoryRouter>
           <Tasks page={page} />
@@ -214,7 +201,7 @@ describe("今日任务加载", () => {
       expect(
         screen.getByText(/^待处理/, { selector: "span" }).querySelector("b"),
       ).toHaveTextContent("75");
-      state.todayCounts = state.pendingCounts = state.doneCounts = null;
+      state.todayCounts = state.customerCounts = null;
       rerender(
         <MemoryRouter>
           <Tasks page={page} />
@@ -375,8 +362,7 @@ describe("今日任务加载", () => {
         fireEvent.click(screen.getByRole("button", { name: "客户视角" }));
       state.taskListsRefreshing = true;
       state.customersLoading = true;
-      state.pendingLoading = true;
-      state.doneLoading = true;
+      state.customerListsLoading = true;
       rerender(
         <MemoryRouter>
           <Tasks page={page} />
@@ -395,8 +381,7 @@ describe("今日任务加载", () => {
       state.doneCustomers = [updated];
       state.taskListsRefreshing = false;
       state.customersLoading = false;
-      state.pendingLoading = false;
-      state.doneLoading = false;
+      state.customerListsLoading = false;
       rerender(
         <MemoryRouter>
           <Tasks page={page} />
@@ -440,8 +425,7 @@ describe("今日任务加载", () => {
       if (page === "today")
         fireEvent.click(screen.getByRole("button", { name: "客户视角" }));
       state.customersLoading = true;
-      state.pendingLoading = true;
-      state.doneLoading = true;
+      state.customerListsLoading = true;
       rerender(
         <MemoryRouter>
           <Tasks page={page} />
@@ -465,21 +449,17 @@ describe("今日任务加载", () => {
       const loaded = cached
         .slice(0, 24)
         .map((customer, index) => ({ ...customer, name: `返回客户${index}` }));
-      state.todayCounts =
-        state.pendingCounts =
-        state.doneCounts =
-          {
-            targetCusCount: 24,
-            todayTouchCount: 5,
-            sevenDayTouchCount: 12,
-            unTouchedCount: 19,
-          };
+      state.todayCounts = state.customerCounts = {
+        targetCusCount: 24,
+        todayTouchCount: 5,
+        sevenDayTouchCount: 12,
+        unTouchedCount: 19,
+      };
       state.customers = loaded;
       state.pendingCustomers = loaded;
       state.doneCustomers = loaded;
       state.customersLoading = false;
-      state.pendingLoading = false;
-      state.doneLoading = false;
+      state.customerListsLoading = false;
       rerender(
         <MemoryRouter>
           <Tasks page={page} />
@@ -536,7 +516,7 @@ describe("今日任务加载", () => {
         <Tasks page="pending" />
       </MemoryRouter>,
     );
-    expect(state.loadPendingCustomers).toHaveBeenCalledTimes(1);
+    expect(state.loadCustomerLists).toHaveBeenCalledTimes(1);
     rerender(
       <MemoryRouter>
         <Tasks page="today" />

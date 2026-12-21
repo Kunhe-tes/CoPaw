@@ -1,3 +1,4 @@
+import SceneStrip from "./SceneStrip";
 import React, {
   useState,
   useCallback,
@@ -530,25 +531,13 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
               style={WELCOME_INPUT_CARD_STYLE}
             >
               {capability && scenarios.length > 0 && (
-                <div className="welcome-scene-strip" aria-label="推荐场景">
-                  <span className="welcome-scene-title">推荐场景</span>
-                  <div className="welcome-scene-list">
-                    {scenarios.map((scenario) => (
-                      <button
-                        key={scenario.id}
-                        aria-pressed={selectedScenarioId === scenario.id}
-                        className={`welcome-scene-button${
-                          selectedScenarioId === scenario.id ? " is-active" : ""
-                        }`}
-                        disabled={inputDisabled || isSubmitting}
-                        onClick={() => onScenarioSelect(scenario)}
-                        type="button"
-                      >
-                        {scenario.name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <SceneStrip
+                  key={capability.id}
+                  scenarios={scenarios}
+                  selectedId={selectedScenarioId}
+                  disabled={inputDisabled || isSubmitting}
+                  onSelect={onScenarioSelect}
+                />
               )}
               {/* Attachment preview area */}
               {fileList.length > 0 && (

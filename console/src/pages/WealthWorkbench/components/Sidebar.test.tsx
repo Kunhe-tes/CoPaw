@@ -10,13 +10,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Sidebar } from "./Sidebar";
 
 const mocks = vi.hoisted(() => ({
-  loadTodayCustomerCount: vi.fn(),
-  loadPendingCustomers: vi.fn(),
-  loadDoneCustomers: vi.fn(),
+  loadCustomerLists: vi.fn(),
   hasTasks: true,
   state: {
-    todayCustomerCountLoaded: true,
-    doneCounts: {} as object | null,
+    customerCounts: null as object | null,
     todayCustomerCount: 3,
     plansLoaded: true,
     pendingCustomers: [{ id: "pending-1" }, { id: "pending-2" }],
@@ -29,9 +26,7 @@ vi.mock("../store", () => ({
   useWealthStore: (selector: (state: object) => unknown) =>
     selector({
       ...mocks.state,
-      loadTodayCustomerCount: mocks.loadTodayCustomerCount,
-      loadPendingCustomers: mocks.loadPendingCustomers,
-      loadDoneCustomers: mocks.loadDoneCustomers,
+      loadCustomerLists: mocks.loadCustomerLists,
     }),
 }));
 
@@ -40,8 +35,7 @@ describe("Sidebar", () => {
     cleanup();
     vi.clearAllMocks();
     mocks.hasTasks = true;
-    mocks.state.todayCustomerCountLoaded = true;
-    mocks.state.doneCounts = {};
+    mocks.state.customerCounts = null;
     mocks.state.doneCustomers = [{ id: "done-1" }];
     mocks.state.plansLoaded = true;
     mocks.state.todayCustomerCount = 3;
@@ -65,9 +59,7 @@ describe("Sidebar", () => {
     ).toBeTruthy();
 
     await waitFor(() => {
-      expect(mocks.loadTodayCustomerCount).toHaveBeenCalledOnce();
-      expect(mocks.loadPendingCustomers).toHaveBeenCalledOnce();
-      expect(mocks.loadDoneCustomers).toHaveBeenCalledOnce();
+      expect(mocks.loadCustomerLists).toHaveBeenCalledOnce();
     });
   });
 
@@ -77,19 +69,13 @@ describe("Sidebar", () => {
         <Sidebar collapsed={false} onToggleCollapse={vi.fn()} />
       </MemoryRouter>
     );
-    mocks.state.todayCustomerCountLoaded = false;
     const { rerender } = render(sidebar());
     const card = screen.getByRole("region", { name: "今日完成率" });
     expect(card).toHaveAttribute("aria-busy", "true");
     expect(screen.getByText("加载中…")).toBeTruthy();
 
-    mocks.state.todayCustomerCountLoaded = true;
     mocks.state.todayCustomerCount = 13;
-    mocks.state.doneCounts = null;
-    rerender(sidebar());
-    expect(card).toHaveAttribute("aria-busy", "true");
-
-    mocks.state.doneCounts = {};
+    mocks.state.customerCounts = {};
     mocks.state.doneCustomers = Array(9).fill({ id: "done" });
     rerender(sidebar());
     expect(card).toHaveAttribute("aria-busy", "false");
@@ -110,13 +96,19 @@ describe("Sidebar", () => {
     rerender(sidebar());
     expect(screen.getByText("0%")).toBeTruthy();
     expect(screen.getByText("已完成 0 / 计划 13")).toBeTruthy();
-
-    mocks.state.todayCustomerCount = 0;
-    mocks.state.doneCustomers = [{ id: "done-1" }];
-    rerender(sidebar());
-    expect(screen.getByText("0%")).toBeTruthy();
-    expect(screen.getByText("已完成 1 / 计划 0")).toBeTruthy();
   });
+
+  it.each(["today", "pending", "done"])(
+    "直达 %s 由任务页负责查询，侧栏不重复请求",
+    (page) => {
+      render(
+        <MemoryRouter initialEntries={[`/wealth/${page}`]}>
+          <Sidebar collapsed={false} onToggleCollapse={vi.fn()} />
+        </MemoryRouter>,
+      );
+      expect(mocks.loadCustomerLists).not.toHaveBeenCalled();
+    },
+  );
 
   it("收起侧栏或无任务权限时隐藏完成率", () => {
     const sidebar = (collapsed: boolean) => (
@@ -161,9 +153,7 @@ describe("Sidebar", () => {
       </MemoryRouter>,
     );
 
-    expect(mocks.loadTodayCustomerCount).not.toHaveBeenCalled();
-    expect(mocks.loadPendingCustomers).not.toHaveBeenCalled();
-    expect(mocks.loadDoneCustomers).not.toHaveBeenCalled();
+    expect(mocks.loadCustomerLists).not.toHaveBeenCalled();
 
     mocks.state.plansLoaded = true;
     rerender(
@@ -173,9 +163,7 @@ describe("Sidebar", () => {
     );
 
     await waitFor(() => {
-      expect(mocks.loadTodayCustomerCount).toHaveBeenCalledOnce();
-      expect(mocks.loadPendingCustomers).toHaveBeenCalledOnce();
-      expect(mocks.loadDoneCustomers).toHaveBeenCalledOnce();
+      expect(mocks.loadCustomerLists).toHaveBeenCalledOnce();
     });
   });
 });

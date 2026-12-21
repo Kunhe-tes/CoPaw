@@ -276,24 +276,18 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
   const canViewTasks = useCanAccess("tasks");
   const customers = useWealthStore((s) => s.customers);
   const counts = useWealthStore((s) =>
-    page === "done"
-      ? s.doneCounts
-      : page === "pending"
-      ? s.pendingCounts
-      : s.todayCounts,
+    page === "today" ? s.todayCounts : s.customerCounts,
   );
   const customersLoading = useWealthStore((s) => s.customersLoading);
   const pendingCustomers = useWealthStore((s) => s.pendingCustomers);
-  const pendingLoading = useWealthStore((s) => s.pendingLoading);
+  const customerListsLoading = useWealthStore((s) => s.customerListsLoading);
   const doneCustomers = useWealthStore((s) => s.doneCustomers);
-  const doneLoading = useWealthStore((s) => s.doneLoading);
   const taskListsRefreshing = useWealthStore((s) => s.taskListsRefreshing);
   const plans = useWealthStore((s) => s.plans);
   const plansLoaded = useWealthStore((s) => s.plansLoaded);
   const refreshTodayCustomers = useWealthStore((s) => s.refreshTodayCustomers);
   const loadTodayCustomers = useWealthStore((s) => s.loadTodayCustomers);
-  const loadPendingCustomers = useWealthStore((s) => s.loadPendingCustomers);
-  const loadDoneCustomers = useWealthStore((s) => s.loadDoneCustomers);
+  const loadCustomerLists = useWealthStore((s) => s.loadCustomerLists);
   const openDialog = useWealthStore((s) => s.openDialog);
   const removeCustomer = useWealthStore((s) => s.removeCustomer);
   const markInsuranceCustomerTraced = useWealthStore(
@@ -378,15 +372,10 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
     }
   }, [isBiz, plansLoaded, selectedSceneId, selectedSkillId]);
 
-  /** 当前页的名单数据源：今日=customers；待触达/已完成=各自接口名单 */
   const loading =
     !plansLoaded ||
     (!taskListsRefreshing &&
-      (page === "done"
-        ? doneLoading
-        : page === "pending"
-        ? pendingLoading
-        : customersLoading));
+      (page === "today" ? customersLoading : customerListsLoading));
   const pool = loading
     ? []
     : page === "done"
@@ -397,7 +386,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
 
   /** 原型 customerList：ignoreLabel 用于标签浮层计数 */
   const buildList = (ignoreLabel: boolean, ignoreContactStatus = false) => {
-    let list = page === "pending" ? pool.filter((c) => !c.done) : pool;
+    let list = pool;
     if (isBiz) list = list.filter((c) => c.skillId === selectedSkillId);
     if (showScenes && sceneFilter !== null)
       list = list.filter((c) => c.skillNames?.includes(sceneFilter));
@@ -450,6 +439,8 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
     ? groups
     : [{ key: "empty", fields: [], customers: [] }];
 
+  // 只有经营视角依赖选中场景，规划刷新改变首个技能时无需再查一次全量名单。
+  const querySkillId = isBiz ? selectedSkillId : undefined;
   // 进入今日任务或切回经营视角更新规划；场景切换仅查询所选技能。
   // 绘制前启动查询，避免新视角短暂显示旧名单和统计。
   useLayoutEffect(() => {
@@ -463,31 +454,25 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
     lastLoadedViewRef.current = view;
     if (page === "today") {
       if (enteringToday || (view === "business" && switchingView)) {
-        if (view === "business" && selectedSkillId)
-          void refreshTodayCustomers(view, selectedSkillId);
+        if (querySkillId) void refreshTodayCustomers(view, querySkillId);
         else void refreshTodayCustomers(view);
-      } else if (view === "business" && selectedSkillId) {
-        void loadTodayCustomers(view, selectedSkillId);
+      } else if (querySkillId) {
+        void loadTodayCustomers(view, querySkillId);
       } else {
         void loadTodayCustomers(view);
       }
-    }
-    if (page === "pending") {
-      void loadPendingCustomers();
-    }
-    if (page === "done") {
-      void loadDoneCustomers();
+    } else {
+      void loadCustomerLists();
     }
   }, [
     page,
     isInsurance,
     view,
-    selectedSkillId,
+    querySkillId,
     plansLoaded,
     refreshTodayCustomers,
     loadTodayCustomers,
-    loadPendingCustomers,
-    loadDoneCustomers,
+    loadCustomerLists,
   ]);
 
   // 标签筛选浮层：外部点击 / Escape / 滚动 / 缩放时关闭

@@ -618,10 +618,7 @@ export async function fetchTodayCustomers(
 ): Promise<CustomerListResult> {
   const uniqueTasks = [...new Map(tasks.map((t) => [t.skillId, t])).values()];
   if (view === "customer") {
-    return fetchCustomerViewCustomers(uniqueTasks, sapId, {
-      ...options,
-      touched: TOUCHED_ALL,
-    });
+    return fetchCustomerViewCustomers(uniqueTasks, sapId, options);
   }
   const groups = await Promise.all(
     uniqueTasks.map(async (t) => ({
@@ -677,30 +674,23 @@ export async function fetchTodayCustomers(
   };
 }
 
-/** 触达状态过滤（外部接口 touched 字段）：0 未触达 / 1 已触达 / 2 全部 */
-const TOUCHED_PENDING = 0;
-const TOUCHED_DONE = 1;
 const TOUCHED_ALL = 2;
 
-/** 待触达客户名单：当天技能数组 + sapId + touched=0。 */
-export async function fetchPendingCustomers(
-  tasks: TodayTaskRef[],
-  sapId?: string,
-): Promise<CustomerListResult> {
-  return fetchCustomerViewCustomers(tasks, sapId, {
-    touched: TOUCHED_PENDING,
-  });
-}
-
-/** 已完成客户名单：当天技能数组 + sapId + touched=1。 */
-export async function fetchDoneCustomers(
-  tasks: TodayTaskRef[],
-  sapId?: string,
-): Promise<CustomerListResult> {
-  return fetchCustomerViewCustomers(tasks, sapId, {
-    touched: TOUCHED_DONE,
-    done: true,
-  });
+/** 仅数字 1 表示已接触，其余客户全部归入待触达。已完成页沿用外部技能名称。 */
+export function splitCustomerList(customers: Customer[]) {
+  const pendingCustomers: Customer[] = [];
+  const doneCustomers: Customer[] = [];
+  for (const customer of customers) {
+    if (customer.touched === 1) {
+      doneCustomers.push({
+        ...customer,
+        task: customer.skillNames?.join("、") ?? "",
+      });
+    } else {
+      pendingCustomers.push(customer);
+    }
+  }
+  return { pendingCustomers, doneCustomers };
 }
 
 /**
@@ -711,7 +701,7 @@ export async function fetchDoneCustomers(
 async function fetchCustomerViewCustomers(
   tasks: TodayTaskRef[],
   sapId?: string,
-  opts: NameListRequestOptions & { touched?: number; done?: boolean } = {},
+  options: NameListRequestOptions = {},
 ): Promise<CustomerListResult> {
   const sceneBySkill = new Map(tasks.map((t) => [t.skillId, t]));
   const mergedInsurance = sceneBySkill.get(MERGED_INSURANCE_SKILL_ID);
@@ -728,7 +718,7 @@ async function fetchCustomerViewCustomers(
       task === mergedInsurance ? insuranceSkills : [task],
     );
   }
-  const response = await fetchNameList(skills, sapId, opts.touched, opts);
+  const response = await fetchNameList(skills, sapId, TOUCHED_ALL, options);
   const customers = response.items.map((item) => {
     const skillList = item.skillList ?? [];
     const skillIds = [...new Set(skillList.map((s) => s.skillId))];
@@ -760,12 +750,10 @@ async function fetchCustomerViewCustomers(
       skillNames,
       reason,
       category: scenes[0]?.category ?? "",
-      task: opts.done
-        ? skillNames.join("、")
-        : scenes.map((t) => t.sceneName).join("、"),
+      task: scenes.map((t) => t.sceneName).join("、"),
       touched: item.touched,
       traced: item.traced,
-      done: item.touched == null ? opts.done ?? false : item.touched === 1,
+      done: item.touched === 1,
       channel: item.touchMethod ?? "",
       time: item.strongContactTime ?? "",
       note: "",

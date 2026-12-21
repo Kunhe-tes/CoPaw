@@ -2,13 +2,13 @@ import { useEffect } from "react";
 import { useWealthStore } from "./store";
 
 /** iframe 文档随浏览器标签页切换可见性；宿主内部页签需另行通知。 */
-export function useVisibilityRefresh() {
+export function useVisibilityRefresh(onTodayPage: boolean) {
   useEffect(() => {
     let wasHidden = document.visibilityState === "hidden";
     const handleVisibilityChange = () => {
       const hidden = document.visibilityState === "hidden";
       if (wasHidden && !hidden) {
-        void useWealthStore.getState().refreshTaskLists();
+        void useWealthStore.getState().refreshTaskLists(onTodayPage);
       }
       wasHidden = hidden;
     };
@@ -16,5 +16,5 @@ export function useVisibilityRefresh() {
     return () => {
       document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, []);
+  }, [onTodayPage]);
 }

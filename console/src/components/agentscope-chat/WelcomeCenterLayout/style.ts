@@ -13,6 +13,10 @@ export default createGlobalStyle`
   min-width: 0;
   min-height: 0;
   padding: 40px 20px;
+  overflow: auto;
+  justify-content: safe center;
+
+  > * { flex-shrink: 0; }
   gap: 0;
   background: url('/chat-bg.png') center/cover no-repeat;
   background: linear-gradient(180deg, #E8EEFF 0%, #F1F2F7 40%, #F5F5FA 100%);
@@ -113,10 +117,13 @@ export default createGlobalStyle`
 
 .welcome-cases-area {
   width: 935px;
-  margin: 0 auto;
+  max-width: 100%;
+  /* Exclude expanded rows from centering while keeping cases below the editor. */
+  margin: 0 auto calc(-1 * var(--scene-extra, 0px));
 }
 
 .scenario-preset-selector {
+  container-type: inline-size;
   --segment-track-bg: #EDF1F7;
   --segment-track-border: #E2E7F0;
   --segment-text: #4F5D73;
@@ -318,28 +325,91 @@ export default createGlobalStyle`
 }
 
 .welcome-scene-strip {
-  align-items: center;
+  box-sizing: border-box;
+  align-items: start;
   background: #F7F9FC;
   border-bottom: 1px solid #E5E7EB;
   border-top-left-radius: 12px;
   border-top-right-radius: 12px;
-  display: flex;
-  gap: 10px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-auto-flow: column;
+  row-gap: 8px;
+  column-gap: 10px;
   margin: -16px -20px 0;
   min-height: 44px;
   overflow: hidden;
-  padding: 6px 16px;
+  padding: 9px 16px;
 }
 
 .welcome-scene-title {
   color: ${DESIGN_TOKENS.colorTextDark};
-  flex: 0 0 auto;
+  line-height: 26px;
   font-size: 13px;
   font-weight: 600;
 }
 
 .welcome-scene-list {
-  width: 100%;
+  position: relative;
+  flex-wrap: wrap;
+  max-height: 26px;
+  overflow: hidden;
+
+  &.is-expanded {
+    max-height: 128px; /* Four 26px rows with 8px gaps */
+    overflow-y: auto;
+  }
+}
+
+.welcome-scene-list .welcome-scene-button {
+  max-width: 100%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+
+  &:focus-visible { outline-offset: -2px; }
+}
+
+.welcome-scene-strip[data-overflow="true"] .welcome-scene-list:not(.is-expanded) .is-active {
+  order: -1;
+}
+
+.welcome-scene-toggle {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--chip-active-text);
+  cursor: pointer;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  font-size: 13px;
+  line-height: 26px;
+  padding: 0;
+}
+
+.welcome-scene-strip.is-measuring .welcome-scene-list {
+  max-height: 26px;
+  overflow: hidden;
+}
+
+.welcome-scene-strip.is-measuring .welcome-scene-toggle {
+  position: absolute;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .welcome-scene-toggle .anticon { transition: transform 200ms ease; }
+  .welcome-scene-list.is-expanded { animation: welcome-scene-reveal 200ms ease; }
+}
+
+@keyframes welcome-scene-reveal {
+  from { opacity: .65; }
+  to { opacity: 1; }
+}
+
+@container (max-width: 480px) {
+  .welcome-scene-strip { grid-template-columns: 1fr auto; grid-auto-flow: row; }
+  .welcome-scene-list { grid-column: 1 / -1; grid-row: 2; }
 }
 
 .welcome-scenario-marker {

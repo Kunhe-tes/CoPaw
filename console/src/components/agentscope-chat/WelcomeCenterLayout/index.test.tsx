@@ -121,9 +121,20 @@ function setTokenEditorValue(input: HTMLElement, value: string) {
 }
 
 describe("WelcomeCenterLayout", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
 
   beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    );
     vi.clearAllMocks();
     quickMenuItemSpy.mockClear();
     mockedUploadFile.mockResolvedValue({
@@ -468,6 +479,47 @@ describe("WelcomeCenterLayout", () => {
     expect(getComputedStyle(activeDomain).borderTopLeftRadius).toBe("999px");
     expect(getComputedStyle(capability).borderTopLeftRadius).toBe("999px");
     expect(getComputedStyle(scene).borderTopLeftRadius).toBe("999px");
+  });
+
+  it("collapses after selection and capability changes, and hides the toggle when scenes fit", async () => {
+    const height = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get");
+    height.mockReturnValue(60);
+    getEffectiveCatalog.mockResolvedValueOnce({
+      domains: [
+        {
+          id: "domain",
+          name: "文档处理",
+          capabilities: ["提取", "撰写", "总结"].map((name) => ({
+            id: name,
+            name,
+            scenarios: ["合同", "发票"].map((item) => ({
+              id: name + item,
+              name: name + item,
+              prompt_draft: item,
+            })),
+          })),
+        },
+      ],
+    });
+    render(<WelcomeCenterLayout onSubmit={vi.fn()} />);
+    const toggle = await screen.findByRole("button", { name: "更多" });
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(screen.getByRole("button", { name: "提取发票" }));
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: "提取发票" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByRole("tab", { name: "撰写" }));
+    expect(screen.getByRole("button", { name: "更多" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
+    height.mockReturnValue(0);
+    fireEvent.click(screen.getByRole("tab", { name: "总结" }));
+    expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
   });
 
   it("does not render an empty recommendation strip when the capability has no scenes", async () => {

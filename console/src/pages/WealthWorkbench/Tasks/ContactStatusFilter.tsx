@@ -26,7 +26,7 @@ export function ContactStatusFilter({
   const id = useId();
   const active = value !== "全部";
 
-  const counts = { 全部: customers.length, 未接触: 0, 已接触: 0, 未知: 0 };
+  const counts = { 全部: customers.length, 未接触: 0, 已接触: 0 };
   if (open) {
     for (const customer of customers) {
       counts[contactStatusOf(customer.touched)]++;
@@ -150,9 +150,7 @@ export function ContactStatusFilter({
             {FILTER_LABEL}
             <span>单选</span>
           </div>
-          {CONTACT_STATUS_OPTIONS.filter(
-            (option) => option !== "未知" || counts.未知 > 0,
-          ).map((option) => (
+          {CONTACT_STATUS_OPTIONS.map((option) => (
             <button
               type="button"
               key={option}
