@@ -47,6 +47,41 @@ from .schemas_config import HeartbeatBody
 router = APIRouter(prefix="/config", tags=["config"])
 
 _SKILL_SCAN_HISTORY_FLUSH_TIMEOUT_SECONDS = 5.0
+_CHANNEL_SECRET_MASK = "******"
+
+
+def _redact_channel_secrets(value: Any) -> Any:
+    """Mask secret-like values in a channel management response."""
+    if isinstance(value, dict):
+        redacted = {}
+        for key, item in value.items():
+            normalized_key = str(key).lower().replace("-", "_")
+            sensitive = normalized_key in {
+                "secret",
+                "password",
+                "token",
+                "credential",
+                "credentials",
+            } or normalized_key.endswith(
+                (
+                    "_secret",
+                    "_password",
+                    "_token",
+                    "_credential",
+                    "_credentials",
+                    "_key",
+                    "_open_id",
+                ),
+            )
+            redacted[key] = (
+                _CHANNEL_SECRET_MASK
+                if sensitive and item not in (None, "")
+                else _redact_channel_secrets(item)
+            )
+        return redacted
+    if isinstance(value, list):
+        return [_redact_channel_secrets(item) for item in value]
+    return value
 
 
 class ChannelDistributionRequest(BaseModel):
@@ -183,10 +218,12 @@ async def list_channels(request: Request) -> dict:
                     or {}
                 )
                 channel_data = extra.get(key)
-        result[key] = _channel_to_management_payload(
-            key,
-            channel_data,
-            materialize_missing=(key == "console"),
+        result[key] = _redact_channel_secrets(
+            _channel_to_management_payload(
+                key,
+                channel_data,
+                materialize_missing=(key == "console"),
+            ),
         )
 
     return result

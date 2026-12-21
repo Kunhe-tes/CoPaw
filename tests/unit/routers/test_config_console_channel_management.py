@@ -69,6 +69,39 @@ async def test_list_channels_keeps_console_visible_when_env_filter_excludes_it()
     assert result["console"]["enabled"] is True
 
 
+async def test_list_channels_masks_secret_fields_recursively():
+    request = Mock()
+    channel = SimpleNamespace(
+        enabled=True,
+        bot_prefix="",
+        bot_token="bot-secret",
+        robot_open_id="robot-id",
+        nested={"client_secret": "client-secret", "label": "visible"},
+        password="",
+    )
+    agent_config = SimpleNamespace(channels=SimpleNamespace(custom=channel))
+
+    with (
+        patch(
+            "swe.app.agent_context.get_agent_and_config_for_request",
+            return_value=(SimpleNamespace(), agent_config),
+        ),
+        patch(
+            "swe.app.routers.config.get_available_channels",
+            return_value=["custom"],
+        ),
+    ):
+        result = await list_channels(request)
+
+    assert result["custom"]["bot_token"] == "******"
+    assert result["custom"]["robot_open_id"] == "******"
+    assert result["custom"]["nested"] == {
+        "client_secret": "******",
+        "label": "visible",
+    }
+    assert result["custom"]["password"] == ""
+
+
 async def test_list_channel_types_keeps_console_visible_when_env_filter_excludes_it():
     with patch(
         "swe.app.routers.config.get_available_channels",
