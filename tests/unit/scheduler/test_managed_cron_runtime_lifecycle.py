@@ -20,7 +20,13 @@ class Worker:
         self.started = asyncio.Event()
         self.stopped = asyncio.Event()
 
-    async def run_loop(self, *, stop_event, interval_seconds=2):
+    async def run_loop(
+        self,
+        *,
+        stop_event,
+        interval_seconds=2,
+        temp_queue_clear_scan_interval_seconds=None,
+    ):
         self.started.set()
         try:
             await stop_event.wait()
