@@ -2716,6 +2716,60 @@ def save(book, output, changes):
     print(output, "打开时重算", {k: list(v) for k, v in changes.items()})
 
 
+def _sum_detail_rows(
+    row_values,
+    last_detail_row,
+    start_column,
+    end_column,
+):
+    """Return detail-like rows contiguous with the end of the detail area.
+
+    A row is only treated as detail when it contains a numeric/date value
+    (not text, boolean or a formula) in the SUM span columns. When the sheet
+    has labeled detail rows, the row must also contain another non-empty
+    cell, so single-cell numeric titles are not mistaken for detail rows.
+    Header/title/string/formula/boolean rows stop the upward scan, so a
+    numeric title with only its SUM cell is not mistaken for detail. Rows
+    shaped like detail rows (a numeric span cell plus another non-empty
+    cell) are still treated as detail even if used as an adjacent title.
+    Single-column tables without any labeled detail rows fall back to
+    treating numeric span cells as detail rows.
+    """
+    span_columns = set(
+        range(
+            min(start_column, end_column),
+            max(start_column, end_column) + 1,
+        ),
+    )
+    numeric_rows = set()
+    supported_rows = set()
+    for row_number, columns in row_values.items():
+        if row_number > last_detail_row:
+            continue
+        has_numeric = False
+        has_support = False
+        for column, cell in columns.items():
+            if column in span_columns and cell.data_type in ("n", "d"):
+                has_numeric = True
+            else:
+                has_support = True
+        if has_numeric:
+            numeric_rows.add(row_number)
+            if has_support:
+                supported_rows.add(row_number)
+    require_support = bool(supported_rows)
+    detail_rows = []
+    for row_number in range(last_detail_row, 0, -1):
+        if row_number not in row_values:
+            continue
+        if row_number not in numeric_rows:
+            break
+        if require_support and row_number not in supported_rows:
+            break
+        detail_rows.append(row_number)
+    return detail_rows
+
+
 def _detect_total_row(sheet):
     total_rows = []
     for row_number in range(1, sheet.max_row + 1):
@@ -2822,6 +2876,10 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 if isinstance(sheet.cell(total_row, column).value, str)
                 and sheet.cell(total_row, column).value.startswith("=")
             }
+            row_values = {}
+            for (row_number, column), cell in sheet._cells.items():
+                if cell.value is not None:
+                    row_values.setdefault(row_number, {})[column] = cell
             validate_total_row_insertion(
                 book,
                 sheet,
@@ -2871,23 +2929,19 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                     end_column = coordinate_to_tuple(
                         f"{end_col_letter.replace('$', '')}1",
                     )[1]
-                    for previous_row in range(1, start_row):
-                        for previous_column in range(
-                            min(start_column, end_column),
-                            max(start_column, end_column) + 1,
-                        ):
-                            previous_cell = sheet._cells.get(
-                                (previous_row, previous_column),
-                            )
-                            if (
-                                previous_cell is not None
-                                and previous_cell.value is not None
-                                and previous_cell.data_type != "s"
-                            ):
-                                raise ValueError(
-                                    "合计公式起始行未覆盖现有明细行 "
-                                    f"{cell.coordinate}",
-                                )
+                    if any(
+                        row_number < start_row
+                        for row_number in _sum_detail_rows(
+                            row_values,
+                            last_detail_row,
+                            start_column,
+                            end_column,
+                        )
+                    ):
+                        raise ValueError(
+                            "合计公式起始行未覆盖现有明细行 "
+                            f"{cell.coordinate}",
+                        )
                     if end_row < last_detail_row:
                         raise ValueError(
                             f"合计公式未覆盖现有末行 {cell.coordinate}",
