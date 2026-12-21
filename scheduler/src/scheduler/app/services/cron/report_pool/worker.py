@@ -14,7 +14,7 @@ from .external_client import ReportPoolExternalClient
 from .pause import ALL_SKILLS, PAUSE_TABLE
 
 logger = logging.getLogger(__name__)
-MAINTENANCE_INTERVAL_SECONDS = 2
+MAINTENANCE_INTERVAL_SECONDS = 60
 
 
 class ReportPoolWorker:

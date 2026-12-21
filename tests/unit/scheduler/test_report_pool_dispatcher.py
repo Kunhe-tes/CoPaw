@@ -111,6 +111,85 @@ async def test_dispatch_claims_and_marks_running():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("write_results", "exception_errno"),
+    [
+        pytest.param([1213, 1], None, id="deadlock-then-success"),
+        pytest.param([1213, 0], None, id="deadlock-then-claim-lost"),
+        pytest.param(
+            [1213, 1213, 1213],
+            1213,
+            id="deadlock-retries-exhausted",
+        ),
+        pytest.param([1205], 1205, id="non-deadlock-error"),
+    ],
+)
+async def test_dispatch_retries_only_the_running_write(
+    write_results,
+    exception_errno,
+    monkeypatch,
+):
+    from mysql.connector.errors import InternalError
+    from scheduler.app.services.cron.report_pool.dispatcher import (
+        ReportPoolDispatcher,
+    )
+
+    row = {
+        "id": 1,
+        "dispatch_token": "claim",
+        "custuid": "C1",
+        "skill_id": "S1",
+        "sap_id": "SAP",
+        "trace_id": "TR",
+        "factory_trace_id": "FACTORY",
+    }
+    db = FakeDb(row)
+    transactions = []
+
+    @asynccontextmanager
+    async def track_transaction():
+        transactions.append("begin")
+        try:
+            yield
+        finally:
+            transactions.append("end")
+
+    monkeypatch.setattr(db, "transaction", track_transaction)
+    db.tx.execute = AsyncMock(
+        side_effect=[
+            1,  # Record that the external call is starting.
+            *(
+                InternalError(errno=value) if value > 1 else value
+                for value in write_results
+            ),
+        ],
+    )
+    client = Client()
+    client.dispatch = AsyncMock(wraps=client.dispatch)
+    dispatcher = ReportPoolDispatcher(db, client, CapacityGate())
+
+    if exception_errno is not None:
+        with pytest.raises(InternalError) as raised:
+            await dispatcher.dispatch_claimed(row)
+        assert raised.value.errno == exception_errno
+    else:
+        expected = {"id": 1, "status": "running", "task_id": "T1"}
+        assert await dispatcher.dispatch_claimed(row) == (
+            expected if write_results[-1] == 1 else None
+        )
+
+    client.dispatch.assert_awaited_once()
+    assert transactions == ["begin", "end"] * len(write_results)
+    writes = db.tx.execute.await_args_list[1:]
+    assert len(writes) == len(write_results)
+    for write in writes:
+        query, params = write.args
+        assert "status='running'" in query
+        assert params[0] == "T1"
+        assert params[-2:] == (1, "claim")
+
+
+@pytest.mark.asyncio
 async def test_dispatch_does_not_claim_when_capacity_is_full():
     from scheduler.app.services.cron.report_pool.dispatcher import (
         ReportPoolDispatcher,
@@ -316,7 +395,7 @@ async def test_worker_waits_only_after_a_scan_without_claims(monkeypatch):
         "http://report.example",
     )
     worker = report_worker.ReportPoolWorker(FakeDb(None))
-    submit = AsyncMock(side_effect=[1, 0, 0, 0])
+    submit = AsyncMock(side_effect=[1] + [0] * 61)
     maintain = AsyncMock()
     monkeypatch.setattr(worker, "_submit_due", submit)
     monkeypatch.setattr(worker, "_maintain_queue", maintain)
@@ -328,8 +407,8 @@ async def test_worker_waits_only_after_a_scan_without_claims(monkeypatch):
         nonlocal now
         assert submit.await_count == now + 2
         assert timeout == 1
-        assert maintain.await_count == 1 + now // 2
-        if now == 2:
+        assert maintain.await_count == 1 + now // 60
+        if now == 60:
             stop.set()
             await waiter
             return
