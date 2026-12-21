@@ -2722,6 +2722,7 @@ def _sum_detail_rows(
     start_column,
     end_column,
     start_row,
+    merged_ranges=(),
 ):
     """Return detail rows that must be covered by the SUM range.
 
@@ -2731,21 +2732,37 @@ def _sum_detail_rows(
     SUM span columns are skipped as title/header rows. A header-like row
     is any non-empty row with no numeric/date cell in the SUM span; this
     covers text headers, merged or blank SUM-span cells, formulas,
-    booleans, and numeric/date cells in other columns. A leading
-    single-cell numeric/date title is skipped when followed by a supported
-    numeric detail row or a header/non-numeric row, but kept when followed
-    by another single-cell numeric row (unlabeled numeric detail rows cannot
-    be distinguished from a single-column numeric title). A leading
-    multi-cell numeric/date title is skipped when followed (possibly after
-    more numeric/date subtitle rows) by a header-like row: always at
-    worksheet row 1, and at later rows when that header-like row is above
-    the SUM start row. Once the first detail row is found, every row from
-    it through last_detail_row counts as detail, including intermediate
-    formula, boolean, string, label-only and blank-span rows.
+    booleans, and numeric/date cells in other columns.
 
-    A header containing a numeric/date value inside the SUM span is
-    structurally indistinguishable from a labeled numeric detail row, so
-    it is treated as detail rather than guessed as a header.
+    A definite header is a header-like row with non-empty text inside the
+    SUM span, or a merged range covering the SUM span whose anchor is
+    text. Once such a header appears, later numeric/date rows are treated
+    as detail rows rather than titles. A leading single-cell numeric/date
+    title is skipped when followed by a supported numeric detail row or a
+    header/non-numeric row, but kept when followed by another single-cell
+    numeric row (unlabeled numeric detail rows cannot be distinguished
+    from a single-column numeric title). A leading multi-cell numeric/date
+    title is skipped only when followed (possibly after more numeric/date
+    subtitle rows) by a header-like row with text or merged span header
+    semantics that is strictly above the SUM start row. A header-like row
+    inside or at the SUM start is not treated as a header for skipping a
+    preceding numeric row. Once the first detail row is found, every row
+    from it through last_detail_row counts as detail, including
+    intermediate formula, boolean, string, label-only and blank-span rows.
+
+    Structural limitations:
+    - A header containing a numeric/date value inside the SUM span is
+      indistinguishable from a labeled numeric detail row, so it is
+      treated as detail rather than guessed as a header.
+    - An unmerged header-like row with text only outside the SUM span
+      (for example a blank SUM-span header cell) is not a definite header;
+      when it follows a labeled numeric row and the SUM starts at the next
+      detail row, that pair is indistinguishable from an omitted labeled
+      detail row followed by a label-only note row. Such ambiguous cases
+      are treated as detail/title only by the rules above rather than
+      silently assumed safe.
+    - A leading title with text inside the SUM span can look like a
+      definite header; without external context the two are identical.
     """
     span_columns = set(
         range(
@@ -2756,6 +2773,8 @@ def _sum_detail_rows(
     if not row_values.get(last_detail_row):
         return []
 
+    merged_ranges = tuple(merged_ranges or ())
+
     def row_cells(row_number):
         return row_values.get(row_number) or {}
 
@@ -2765,6 +2784,12 @@ def _sum_detail_rows(
             for column, cell in row_cells(row_number).items()
         )
 
+    def has_text(row_number):
+        return any(
+            isinstance(cell.value, str) and cell.value.strip()
+            for cell in row_cells(row_number).values()
+        )
+
     def is_single_numeric(row_number):
         cells = row_cells(row_number)
         return len(cells) == 1 and has_numeric(row_number)
@@ -2772,6 +2797,44 @@ def _sum_detail_rows(
     def is_header_like(row_number):
         cells = row_cells(row_number)
         return bool(cells) and not has_numeric(row_number)
+
+    def is_merged_span_header(row_number):
+        for merged in merged_ranges:
+            if not merged.min_row <= row_number <= merged.max_row:
+                continue
+            if not any(
+                merged.min_col <= column <= merged.max_col
+                for column in span_columns
+            ):
+                continue
+            anchor = row_cells(merged.min_row).get(merged.min_col)
+            if (
+                anchor is not None
+                and isinstance(anchor.value, str)
+                and anchor.value.strip()
+            ):
+                return True
+        return False
+
+    def has_span_text(row_number):
+        return any(
+            column in span_columns
+            and isinstance(cell.value, str)
+            and cell.value.strip()
+            for column, cell in row_cells(row_number).items()
+        )
+
+    def is_definite_header(row_number):
+        if not is_header_like(row_number):
+            return False
+        return has_span_text(row_number) or is_merged_span_header(
+            row_number,
+        )
+
+    def has_header_semantics(row_number):
+        if not is_header_like(row_number):
+            return False
+        return has_text(row_number) or is_merged_span_header(row_number)
 
     def is_title_row(row_number):
         if not has_numeric(row_number):
@@ -2783,17 +2846,25 @@ def _sum_detail_rows(
         header_row = row_number + 1
         while header_row <= last_detail_row and has_numeric(header_row):
             header_row += 1
-        if header_row > last_detail_row or not is_header_like(header_row):
+        if header_row > last_detail_row or not has_header_semantics(
+            header_row,
+        ):
             return False
-        return row_number == 1 or header_row < start_row
+        return header_row < start_row
 
     block_start = last_detail_row
     while block_start > 1 and row_values.get(block_start - 1):
         block_start -= 1
 
+    header_seen = False
     row_number = block_start
     while row_number <= last_detail_row:
-        if not has_numeric(row_number) or is_title_row(row_number):
+        if not has_numeric(row_number):
+            if is_definite_header(row_number):
+                header_seen = True
+            row_number += 1
+            continue
+        if not header_seen and is_title_row(row_number):
             row_number += 1
             continue
         break
@@ -2969,6 +3040,7 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                             start_column,
                             end_column,
                             start_row,
+                            sheet.merged_cells.ranges,
                         )
                     ):
                         raise ValueError(
