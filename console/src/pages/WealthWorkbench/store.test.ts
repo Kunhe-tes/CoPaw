@@ -343,9 +343,10 @@ async function initStore() {
     todaySkillId: "",
     customersLoading: false,
     pendingCustomers: [],
-    pendingLoading: false,
+    customerCounts: null,
+    customerListsLoading: false,
+    todayCustomerView: "business",
     doneCustomers: [],
-    doneLoading: false,
     draft: { name: "", items: [] },
     savedAt: "",
     editingId: null,
@@ -396,20 +397,14 @@ describe("WealthWorkbench store", () => {
     });
     await useWealthStore.getState().loadTodayCustomers("business", LOAN);
     expect(useWealthStore.getState().todayCounts).toEqual(counts);
-    const pendingCounts = { ...counts, unTouchedCount: 80 };
-    mockRequest.mockResolvedValueOnce({
-      items: NAME_LIST_FIXTURE,
-      ...pendingCounts,
+    expect(useWealthStore.getState().customerCounts).toEqual({
+      ...counts,
+      targetCusCount: 200,
     });
-    await useWealthStore.getState().loadPendingCustomers();
-    const doneCounts = { ...counts, sevenDayTouchCount: 30 };
-    mockRequest.mockResolvedValueOnce({
-      items: NAME_LIST_FIXTURE,
-      ...doneCounts,
-    });
-    await useWealthStore.getState().loadDoneCustomers();
-    expect(useWealthStore.getState().pendingCounts).toEqual(pendingCounts);
-    expect(useWealthStore.getState().doneCounts).toEqual(doneCounts);
+    const updated = { ...counts, unTouchedCount: 80 };
+    mockRequest.mockResolvedValueOnce({ items: NAME_LIST_FIXTURE, ...updated });
+    await useWealthStore.getState().loadCustomerLists();
+    expect(useWealthStore.getState().customerCounts).toEqual(updated);
     expect(useWealthStore.getState().todayCounts).toEqual(counts);
   });
 
@@ -418,9 +413,7 @@ describe("WealthWorkbench store", () => {
     mockRequest.mockClear();
     const state = useWealthStore.getState();
     await state.loadTodayCustomers("business");
-    await state.loadPendingCustomers();
-    await state.loadDoneCustomers();
-    await state.loadTodayCustomerCount();
+    await state.loadCustomerLists();
     expect(mockRequest).not.toHaveBeenCalled();
     expect(useWealthStore.getState()).toMatchObject({
       customers: [],
@@ -518,11 +511,7 @@ describe("WealthWorkbench store", () => {
     ]);
     mockRequest.mockClear();
     await state.loadTodayCustomers("customer");
-    await state.loadPendingCustomers();
-    await state.loadDoneCustomers();
     expect(skillArrays()).toEqual([
-      [{ skillId: LOAN }, { skillId: FINANCE, custNum: 500 }],
-      [{ skillId: LOAN }, { skillId: FINANCE, custNum: 500 }],
       [{ skillId: LOAN }, { skillId: FINANCE, custNum: 500 }],
     ]);
   });
@@ -913,18 +902,22 @@ describe("WealthWorkbench store", () => {
     });
   });
 
-  it("已完成名单请求失败时保留今日客户总数并结束加载", async () => {
+  it("聚合查询失败后同时清零三个角标，结束加载", async () => {
     useWealthStore.setState({ plans: [makeTodayPlan()] });
-    const { loadTodayCustomerCount, loadDoneCustomers } =
-      useWealthStore.getState();
-    await loadTodayCustomerCount();
+    const { loadCustomerLists } = useWealthStore.getState();
+    mockRequest.mockResolvedValueOnce({
+      items: NAME_LIST_FIXTURE.map((c, touched) => ({ ...c, touched })),
+    });
+    await loadCustomerLists();
+    expect(useWealthStore.getState().todayCustomerCount).toBe(2);
     mockRequest.mockRejectedValueOnce(new Error("offline"));
-    await loadDoneCustomers();
+    await loadCustomerLists();
     expect(useWealthStore.getState()).toMatchObject({
-      todayCustomerCountLoaded: true,
-      todayCustomerCount: 2,
+      todayCustomerCount: 0,
+      pendingCustomers: [],
       doneCustomers: [],
-      doneCounts: expect.any(Object),
+      customerCounts: expect.any(Object),
+      customerListsLoading: false,
     });
   });
 
@@ -938,7 +931,7 @@ describe("WealthWorkbench store", () => {
       todayCustomerCount: 0,
     });
     mockRequest.mockClear();
-    await useWealthStore.getState().loadTodayCustomerCount();
+    await useWealthStore.getState().loadCustomerLists();
     expect(mockRequest).toHaveBeenCalledWith(
       "/api/agent/workspace/name-list",
       expect.objectContaining({
@@ -1046,50 +1039,41 @@ describe("WealthWorkbench store", () => {
     expect(mockRequest).not.toHaveBeenCalled();
   });
 
-  it("loadPendingCustomers / loadDoneCustomers 按各自触达参数查询名单", async () => {
+  it("一次全量查询同步更新客户视角、待触达、已完成和侧栏人数", async () => {
     useIframeStore.setState({ userId: "10086" });
     useWealthStore.setState({ plans: [makeTodayPlan()] });
-    const nameListCalls = () =>
-      mockRequest.mock.calls
-        .filter(([p]) => String(p).startsWith("/api/agent/workspace/name-list"))
-        .map(([, options]) => JSON.parse(String(options?.body)));
-
+    mockRequest.mockClear();
     mockRequest.mockResolvedValueOnce({
-      items: [{ ...NAME_LIST_FIXTURE[0], touched: 0 }],
+      items: NAME_LIST_FIXTURE.map((c, touched) => ({ ...c, touched })),
     });
-    await useWealthStore.getState().loadPendingCustomers();
-    mockRequest.mockResolvedValueOnce({
-      items: [{ ...NAME_LIST_FIXTURE[1], touched: 1 }],
+    await useWealthStore.getState().loadTodayCustomers("customer");
+    expect(mockRequest).toHaveBeenCalledOnce();
+    expect(
+      JSON.parse(String(mockRequest.mock.calls[0][1]?.body)),
+    ).toMatchObject({ touched: 2, sapId: "10086" });
+    expect(useWealthStore.getState()).toMatchObject({
+      todayCustomerCount: 2,
+      customers: [{ touched: 0 }, { touched: 1 }],
+      pendingCustomers: [{ touched: 0 }],
+      doneCustomers: [{ touched: 1, done: true }],
     });
-    await useWealthStore.getState().loadDoneCustomers();
-
-    const calls = nameListCalls();
-    expect(calls).toHaveLength(2);
-    expect(calls[0].touched).toBe(0);
-    expect(calls[1].touched).toBe(1);
-    expect(useWealthStore.getState().pendingCustomers).toHaveLength(1);
-    expect(useWealthStore.getState().pendingCustomers[0].touched).toBe(0);
-    const done = useWealthStore.getState().doneCustomers;
-    expect(done).toHaveLength(1);
-    expect(done[0].touched).toBe(1);
-    expect(done.every((c) => c.done)).toBe(true);
   });
 
-  it.each(["today", "pending"] as const)(
-    "从 %s 移除客户后重新查询三个侧栏角标，旧响应不覆盖新人数",
-    async (page) => {
+  it.each([
+    ["today", "business", 2],
+    ["today", "customer", 1],
+    ["pending", "customer", 1],
+  ] as const)(
+    "从 %s 的 %s 视角移除客户后只刷新一次聚合名单，旧响应不能覆盖结果",
+    async (page, view, expectedCalls) => {
       planViews = [makeTodayPlanView()];
       useWealthStore.setState({ plans: [makeTodayPlan()] });
       const store = useWealthStore.getState();
-      const oldList = { items: NAME_LIST_FIXTURE };
+      const oldList = {
+        items: NAME_LIST_FIXTURE.map((c, touched) => ({ ...c, touched })),
+      };
       mockRequest.mockResolvedValueOnce(oldList);
-      mockRequest.mockResolvedValueOnce(oldList);
-      mockRequest.mockResolvedValueOnce(oldList);
-      await Promise.all([
-        store.loadTodayCustomerCount(),
-        store.loadPendingCustomers(),
-        store.loadDoneCustomers(),
-      ]);
+      await store.loadCustomerLists();
 
       expect(useWealthStore.getState().todayCustomerCount).toBe(2);
       let resolveStale!: (result: typeof oldList) => void;
@@ -1097,17 +1081,12 @@ describe("WealthWorkbench store", () => {
         resolveStale = resolve;
       });
       mockRequest.mockImplementationOnce(() => stale);
-      mockRequest.mockImplementationOnce(() => stale);
-      mockRequest.mockImplementationOnce(() => stale);
-      const priorRefresh = Promise.all([
-        store.loadTodayCustomerCount(),
-        store.loadPendingCustomers(),
-        store.loadDoneCustomers(),
-      ]);
+      const priorRefresh = store.loadCustomerLists();
+      mockRequest.mockClear();
       vi.mocked(request).mockResolvedValueOnce({ code: 200, data: true });
       mockRequest.mockImplementation(async (path, options) =>
         path === "/api/agent/workspace/name-list"
-          ? { items: [NAME_LIST_FIXTURE[1]] }
+          ? { items: [oldList.items[1]] }
           : requestHandler(path, options),
       );
 
@@ -1119,7 +1098,7 @@ describe("WealthWorkbench store", () => {
           reasonName: "近期联系过",
         },
         page,
-        "business",
+        view,
         LOAN,
       );
       resolveStale(oldList);
@@ -1127,15 +1106,37 @@ describe("WealthWorkbench store", () => {
 
       const updated = useWealthStore.getState();
       expect(updated.todayCustomerCount).toBe(1);
+      const requests = mockRequest.mock.calls.filter(([path]) =>
+        path.endsWith("/name-list"),
+      );
+      expect(requests).toHaveLength(expectedCalls);
       expect(
-        updated.pendingCustomers.map((customer) => customer.custUid),
-      ).toEqual([NAME_LIST_FIXTURE[1].custUid]);
+        requests.every(
+          ([, options]) => JSON.parse(String(options?.body)).touched === 2,
+        ),
+      ).toBe(true);
+      expect(updated.pendingCustomers).toEqual([]);
       expect(updated.doneCustomers.map((customer) => customer.custUid)).toEqual(
         [NAME_LIST_FIXTURE[1].custUid],
       );
       if (page === "today") expect(updated.customers).toHaveLength(1);
     },
   );
+
+  it("非今日任务页切回时只刷新聚合名单，不重查上次浏览的经营场景", async () => {
+    planViews = [makeTodayPlanView()];
+    useWealthStore.setState({ todayCustomerView: "business" });
+    mockRequest.mockClear();
+    await useWealthStore.getState().refreshTaskLists(false);
+    expect(mockRequest.mock.calls.map(([path]) => path)).toEqual([
+      "/zt/wealth/plans",
+      "/api/agent/workspace/name-list",
+    ]);
+    expect(JSON.parse(String(mockRequest.mock.calls[1][1]?.body)).touched).toBe(
+      2,
+    );
+    expect(useWealthStore.getState().todayCustomerCount).toBe(2);
+  });
 
   it("标签页切回直接刷新三个名单，沿用今日客户视角和登录人", async () => {
     planViews = [makeTodayPlanView()];
@@ -1151,8 +1152,8 @@ describe("WealthWorkbench store", () => {
         String(path).startsWith("/api/agent/workspace/name-list"),
       )
       .map(([, options]) => JSON.parse(String(options?.body)));
-    expect(lists).toHaveLength(3);
-    expect(lists.map((body) => body.touched)).toEqual([2, 0, 1]);
+    expect(lists).toHaveLength(1);
+    expect(lists.map((body) => body.touched)).toEqual([2]);
     expect(lists.every((body) => body.sapId === "10086")).toBe(true);
     expect(
       lists.every((body) =>
@@ -1183,9 +1184,9 @@ describe("WealthWorkbench store", () => {
     expect(mockRequest).toHaveBeenCalledTimes(1);
     finishPlans({ items: planViews });
     await refresh;
-    expect(mockRequest).toHaveBeenCalledTimes(4);
+    expect(mockRequest).toHaveBeenCalledTimes(2);
     await useWealthStore.getState().refreshTaskLists();
-    expect(mockRequest).toHaveBeenCalledTimes(8);
+    expect(mockRequest).toHaveBeenCalledTimes(4);
   });
 
   it("人数相同也刷新客户明细，不再先查询数量", async () => {
@@ -1201,10 +1202,8 @@ describe("WealthWorkbench store", () => {
     mockRequest.mockClear();
     mockRequest.mockResolvedValueOnce({ items: planViews });
     mockRequest.mockResolvedValueOnce({ items: updated });
-    mockRequest.mockResolvedValueOnce({ items: [updated[0]] });
-    mockRequest.mockResolvedValueOnce({ items: [updated[1]] });
     await useWealthStore.getState().refreshTaskLists();
-    expect(mockRequest).toHaveBeenCalledTimes(4);
+    expect(mockRequest).toHaveBeenCalledTimes(2);
     expect(mockRequest.mock.calls[0][0]).toBe("/zt/wealth/plans");
     expect(useWealthStore.getState().todayCustomerCount).toBe(originalCount);
     expect(useWealthStore.getState().customers[0].name).toBe("最新客户0");
@@ -1221,8 +1220,7 @@ describe("WealthWorkbench store", () => {
     { accountId: "president" as const },
     { accountId: "unknown" as const },
     { customersLoading: true },
-    { pendingLoading: true },
-    { doneLoading: true },
+    { customerListsLoading: true },
   ])("身份或初始规划未就绪、无任务权限时不刷新：%j", async (state) => {
     useWealthStore.setState(state);
     mockRequest.mockClear();

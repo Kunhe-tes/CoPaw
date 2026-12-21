@@ -6,7 +6,13 @@
  * 角色预览切换时通过 key 重挂载页面子树，还原原型"切换角色重置页面视图状态"的行为。
  */
 import { useEffect, useState } from "react";
-import { Navigate, Route, Routes, useSearchParams } from "react-router-dom";
+import {
+  Navigate,
+  Route,
+  Routes,
+  useMatch,
+  useSearchParams,
+} from "react-router-dom";
 import cx from "classnames";
 import styles from "./index.module.less";
 import { useWealthStore, useCanAccess } from "./store";
@@ -29,7 +35,8 @@ import { useInstitutionPreload } from "./distribution/useInstitutionPreload";
 import operationStyles from "./components/OperationsControl.module.less";
 
 export default function WealthWorkbench() {
-  useVisibilityRefresh();
+  const onTodayPage = !!useMatch("/wealth/today");
+  useVisibilityRefresh(onTodayPage);
   const [searchParams, setSearchParams] = useSearchParams();
   const messageHideLogo = useIframeStore((s) => s.hideLogo);
   const [entryHideLogo] = useState(

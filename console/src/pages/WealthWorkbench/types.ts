@@ -159,7 +159,7 @@ export interface Customer {
   /** 客户名单接口 skillList 返回的去重技能名称 */
   skillNames?: string[];
   skillList?: CustomerSkillResult[];
-  /** 接口原始接触状态：0 未接触、1 已接触，其余或缺失为未知。 */
+  /** 接口原始接触状态：仅数字 1 为已接触，其余或缺失均按未接触处理。 */
   touched?: number | null;
   /** 保险客户跟踪状态：0 未追踪、1 已追踪；缺失时不允许发起新增。 */
   traced?: number | null;

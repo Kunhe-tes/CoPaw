@@ -9,11 +9,15 @@ import styles from "../index.module.less";
 import { useCanAccess, useWealthStore } from "../store";
 import { Icon } from "./Icon";
 
-function TodayCompletion({ done, total }: { done: number; total: number }) {
-  const loading = useWealthStore(
-    (s) => !s.todayCustomerCountLoaded || s.doneCounts === null,
-  );
-  const available = !loading && (total === 0 || done <= total);
+function TodayCompletion({
+  done,
+  total,
+  loading,
+}: {
+  done: number;
+  total: number;
+  loading: boolean;
+}) {
   const percent = total ? Math.round((done / total) * 100) : 0;
 
   return (
@@ -27,7 +31,7 @@ function TodayCompletion({ done, total }: { done: number; total: number }) {
         className={styles.completionRing}
         style={{
           background: `conic-gradient(from -30deg, var(--blue) ${
-            available ? percent : 0
+            loading ? 0 : percent
           }%, var(--line) 0)`,
         }}
       >
@@ -50,14 +54,10 @@ function TodayCompletion({ done, total }: { done: number; total: number }) {
             />
           </svg>
         )}
-        <span>{available ? `${percent}%` : "--"}</span>
+        <span>{loading ? "--" : `${percent}%`}</span>
       </div>
       <div className={styles.completionSummary}>
-        {available
-          ? `已完成 ${done} / 计划 ${total}`
-          : loading
-          ? "加载中…"
-          : "数据暂不可用"}
+        {loading ? "加载中…" : `已完成 ${done} / 计划 ${total}`}
       </div>
     </section>
   );
@@ -75,11 +75,9 @@ export function Sidebar({
   const resetPlanForm = useWealthStore((s) => s.resetPlanForm);
   const pendingCustomers = useWealthStore((s) => s.pendingCustomers);
   const doneCustomers = useWealthStore((s) => s.doneCustomers);
-  const loadPendingCustomers = useWealthStore((s) => s.loadPendingCustomers);
-  const loadDoneCustomers = useWealthStore((s) => s.loadDoneCustomers);
-  const loadTodayCustomerCount = useWealthStore(
-    (s) => s.loadTodayCustomerCount,
-  );
+  const loadCustomerLists = useWealthStore((s) => s.loadCustomerLists);
+  const needsInitialList = useWealthStore((s) => s.customerCounts === null);
+  const listLoading = useWealthStore((s) => s.customerListsLoading);
   const hasTasks = useCanAccess("tasks");
   const [tasksOpen, setTasksOpen] = useState(true);
   const location = useLocation();
@@ -87,19 +85,24 @@ export function Sidebar({
 
   const current = location.pathname;
 
+  // 直达任务页时由 Tasks 发起查询，避免侧栏重复请求。
+  const onTaskPage = /^\/wealth\/(today|pending|done)\/?$/.test(current);
   useEffect(() => {
-    if (!hasTasks || !plansLoaded) return;
-    void Promise.all([
-      loadTodayCustomerCount(),
-      loadPendingCustomers(),
-      loadDoneCustomers(),
-    ]);
+    if (
+      hasTasks &&
+      plansLoaded &&
+      needsInitialList &&
+      !listLoading &&
+      !onTaskPage
+    )
+      void loadCustomerLists();
   }, [
     hasTasks,
     plansLoaded,
-    loadTodayCustomerCount,
-    loadPendingCustomers,
-    loadDoneCustomers,
+    needsInitialList,
+    listLoading,
+    onTaskPage,
+    loadCustomerLists,
   ]);
 
   const navClass = (path: string) =>
@@ -210,6 +213,7 @@ export function Sidebar({
       <div className={styles.sidebarBottom}>
         {hasTasks && !collapsed && (
           <TodayCompletion
+            loading={needsInitialList}
             done={doneCustomers.length}
             total={todayCustomerCount}
           />
