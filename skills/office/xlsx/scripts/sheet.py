@@ -2721,22 +2721,31 @@ def _sum_detail_rows(
     last_detail_row,
     start_column,
     end_column,
+    start_row,
 ):
     """Return detail rows that must be covered by the SUM range.
 
     Only the contiguous block of non-empty rows ending at last_detail_row
     is inspected; a blank row above the details ends the block instead of
     being skipped over. Leading rows without a numeric/date value in the
-    SUM span columns are skipped as title/header rows. A leading
+    SUM span columns are skipped as title/header rows. A header-like row
+    is any non-empty row with no numeric/date cell in the SUM span; this
+    covers text headers, merged or blank SUM-span cells, formulas,
+    booleans, and numeric/date cells in other columns. A leading
     single-cell numeric/date title is skipped when followed by a supported
     numeric detail row or a header/non-numeric row, but kept when followed
     by another single-cell numeric row (unlabeled numeric detail rows cannot
-    be distinguished from a single-column numeric title). A numeric title
-    with another non-empty label cell on the first row is skipped when
-    immediately followed by a text-only header row. Once the first detail
-    row is found, every row from it through last_detail_row counts as detail,
-    including intermediate formula, boolean, string, label-only and
-    blank-span rows.
+    be distinguished from a single-column numeric title). A leading
+    multi-cell numeric/date title is skipped when followed (possibly after
+    more numeric/date subtitle rows) by a header-like row: always at
+    worksheet row 1, and at later rows when that header-like row is above
+    the SUM start row. Once the first detail row is found, every row from
+    it through last_detail_row counts as detail, including intermediate
+    formula, boolean, string, label-only and blank-span rows.
+
+    A header containing a numeric/date value inside the SUM span is
+    structurally indistinguishable from a labeled numeric detail row, so
+    it is treated as detail rather than guessed as a header.
     """
     span_columns = set(
         range(
@@ -2760,13 +2769,23 @@ def _sum_detail_rows(
         cells = row_cells(row_number)
         return len(cells) == 1 and has_numeric(row_number)
 
-    def is_text_header(row_number):
+    def is_header_like(row_number):
         cells = row_cells(row_number)
-        return (
-            bool(cells)
-            and all(cell.data_type == "s" for cell in cells.values())
-            and any(column in span_columns for column in cells)
-        )
+        return bool(cells) and not has_numeric(row_number)
+
+    def is_title_row(row_number):
+        if not has_numeric(row_number):
+            return False
+        if is_single_numeric(row_number):
+            return row_number < last_detail_row and not is_single_numeric(
+                row_number + 1,
+            )
+        header_row = row_number + 1
+        while header_row <= last_detail_row and has_numeric(header_row):
+            header_row += 1
+        if header_row > last_detail_row or not is_header_like(header_row):
+            return False
+        return row_number == 1 or header_row < start_row
 
     block_start = last_detail_row
     while block_start > 1 and row_values.get(block_start - 1):
@@ -2774,21 +2793,7 @@ def _sum_detail_rows(
 
     row_number = block_start
     while row_number <= last_detail_row:
-        if not has_numeric(row_number):
-            row_number += 1
-            continue
-        if is_single_numeric(row_number):
-            if row_number < last_detail_row and not is_single_numeric(
-                row_number + 1,
-            ):
-                row_number += 1
-                continue
-            break
-        if (
-            row_number == 1
-            and row_number < last_detail_row
-            and is_text_header(row_number + 1)
-        ):
+        if not has_numeric(row_number) or is_title_row(row_number):
             row_number += 1
             continue
         break
@@ -2963,6 +2968,7 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                             last_detail_row,
                             start_column,
                             end_column,
+                            start_row,
                         )
                     ):
                         raise ValueError(
