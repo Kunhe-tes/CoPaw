@@ -18,6 +18,7 @@ from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
 from openpyxl.styles.numbers import is_date_format
 from openpyxl.utils import (
+    column_index_from_string,
     coordinate_to_tuple,
     get_column_letter,
     range_boundaries,
@@ -1070,7 +1071,10 @@ def _target_ref_is_safe(
     if span is not None and len(span) > 1:
         return False
     if kind in ("column", "row"):
-        return False
+        # Whole-column references to another sheet stay valid and include
+        # inserted rows automatically. Whole-row references and same-sheet
+        # whole-column references remain blocked.
+        return explicit and kind == "column"
     if rows is None:
         return False
     return rows[1] < insertion_row
@@ -2118,14 +2122,32 @@ def extend_print_area(sheet, insertion_row, amount):
         sheet.print_area = ",".join(new_tokens)
 
 
-def _extend_sum_formula(formula, new_end_row):
+def _parse_sum_ref_row(ref, coordinate, label):
+    match = _REF_PART_RE.fullmatch(ref)
+    if match is None:
+        raise ValueError(f"合计公式{label}无效 {coordinate}")
+    col_text, _, row_text = match.groups()
+    try:
+        column = column_index_from_string(col_text.replace("$", "").upper())
+        row = int(row_text)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"合计公式{label}无效 {coordinate}") from exc
+    if not (1 <= column <= 16384 and 1 <= row <= 1048576):
+        raise ValueError(f"合计公式{label}超出范围 {coordinate}")
+    return row
+
+
+def _extend_sum_formula(formula, new_end_row, coordinate=None):
     match = _SIMPLE_SUM_RE.fullmatch(formula)
     if match is None:
         raise ValueError("合计公式不是可安全扩展的简单 SUM")
     start_ref, end_ref = match.groups()
+    label = coordinate if coordinate is not None else formula
+    _parse_sum_ref_row(start_ref, label, "起始引用")
+    _parse_sum_ref_row(end_ref, label, "结束引用")
+    if not 1 <= new_end_row <= 1048576:
+        raise ValueError(f"合计公式结束引用超出范围 {label}")
     end_match = _REF_PART_RE.fullmatch(end_ref)
-    if end_match is None:
-        raise ValueError("合计公式结束引用无效")
     end_col, end_row_anchor, _ = end_match.groups()
     return f"=SUM({start_ref}:{end_col}{end_row_anchor}{new_end_row})"
 
@@ -2822,6 +2844,59 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 if isinstance(sheet.cell(total_row, column).value, str)
                 and sheet.cell(total_row, column).value.startswith("=")
             }
+            expanded_formulas = {}
+            for column, formula in summary_formulas.items():
+                coordinate = sheet.cell(total_row, column).coordinate
+                if formula.upper().startswith("=SUM("):
+                    match = _SIMPLE_SUM_RE.fullmatch(formula)
+                    if match is None:
+                        raise ValueError(
+                            f"合计公式不是可安全扩展的简单 SUM "
+                            f"{coordinate}",
+                        )
+                    start_ref, end_ref = match.groups()
+                    start_row = _parse_sum_ref_row(
+                        start_ref,
+                        coordinate,
+                        "起始引用",
+                    )
+                    end_row = _parse_sum_ref_row(
+                        end_ref,
+                        coordinate,
+                        "结束引用",
+                    )
+                    # Deterministic structural checks only: the script does
+                    # not guess title/header rows or detect a SUM range that
+                    # starts after the first detail row. Such a range is
+                    # accepted when start_row <= last_detail_row; callers
+                    # must choose the first actual detail row themselves.
+                    if start_row > end_row:
+                        raise ValueError(
+                            f"合计公式起始行晚于结束行 {coordinate}",
+                        )
+                    if start_row > last_detail_row:
+                        raise ValueError(
+                            f"合计公式起始行超出明细区 {coordinate}",
+                        )
+                    if end_row < last_detail_row:
+                        raise ValueError(
+                            f"合计公式未覆盖现有末行 {coordinate}",
+                        )
+                    if end_row > total_row - 1:
+                        raise ValueError(
+                            f"合计公式范围超出明细区 {coordinate}",
+                        )
+                    if end_row + amount > 1048576:
+                        raise ValueError(
+                            f"合计公式扩展后超出范围 {coordinate}",
+                        )
+                    expanded_formulas[column] = _extend_sum_formula(
+                        formula,
+                        end_row + amount,
+                        coordinate,
+                    )
+                else:
+                    expanded_formulas[column] = None
             validate_total_row_insertion(
                 book,
                 sheet,
@@ -2834,53 +2909,9 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
             moved_total = total_row + amount
             for column, formula in summary_formulas.items():
                 cell = sheet.cell(moved_total, column)
-                if formula.upper().startswith("=SUM("):
-                    match = _SIMPLE_SUM_RE.fullmatch(formula)
-                    if match is None:
-                        raise ValueError(
-                            f"合计公式不是可安全扩展的简单 SUM "
-                            f"{cell.coordinate}",
-                        )
-                    start_ref, end_ref = match.groups()
-                    start_match = _REF_PART_RE.fullmatch(start_ref)
-                    if start_match is None:
-                        raise ValueError(
-                            f"合计公式起始引用无效 {cell.coordinate}",
-                        )
-                    end_match = _REF_PART_RE.fullmatch(end_ref)
-                    if end_match is None:
-                        raise ValueError(
-                            f"合计公式结束引用无效 {cell.coordinate}",
-                        )
-                    _, _, start_row_text = start_match.groups()
-                    _, _, end_row_text = end_match.groups()
-                    start_row = int(start_row_text)
-                    end_row = int(end_row_text)
-                    # Deterministic structural checks only: the script does
-                    # not guess title/header rows or detect a SUM range that
-                    # starts after the first detail row. Such a range is
-                    # accepted when start_row <= last_detail_row; callers
-                    # must choose the first actual detail row themselves.
-                    if start_row > end_row:
-                        raise ValueError(
-                            f"合计公式起始行晚于结束行 {cell.coordinate}",
-                        )
-                    if start_row > last_detail_row:
-                        raise ValueError(
-                            f"合计公式起始行超出明细区 {cell.coordinate}",
-                        )
-                    if end_row < last_detail_row:
-                        raise ValueError(
-                            f"合计公式未覆盖现有末行 {cell.coordinate}",
-                        )
-                    if end_row > total_row - 1:
-                        raise ValueError(
-                            f"合计公式范围超出明细区 {cell.coordinate}",
-                        )
-                    cell.value = _extend_sum_formula(
-                        formula,
-                        end_row + amount,
-                    )
+                expanded = expanded_formulas[column]
+                if expanded is not None:
+                    cell.value = expanded
                 else:
                     from openpyxl.formula.translate import Translator
 

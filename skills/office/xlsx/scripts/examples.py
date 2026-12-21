@@ -40,13 +40,13 @@ def ledger_and_monthly_summary():
     summary.append(
         [
             date(2026, 11, 1),
-            '=SUMIFS(台账!D2:D4,台账!B2:B4,">="&A2,台账!B2:B4,"<"&EDATE(A2,1))',
+            '=SUMIFS(台账!$D:$D,台账!$B:$B,">="&A2,台账!$B:$B,"<"&EDATE(A2,1))',
         ],
     )
     summary.append(
         [
             date(2026, 12, 1),
-            '=SUMIFS(台账!D2:D4,台账!B2:B4,">="&A3,台账!B2:B4,"<"&EDATE(A3,1))',
+            '=SUMIFS(台账!$D:$D,台账!$B:$B,">="&A3,台账!$B:$B,"<"&EDATE(A3,1))',
         ],
     )
     summary["A2"].number_format = summary["A3"].number_format = "yyyy-mm"
@@ -67,7 +67,7 @@ if __name__ == "__main__":
         {
             "台账": {"A2": "00123", "D4": 150},
             "月报": {
-                "B2": '=SUMIFS(台账!D2:D4,台账!B2:B4,">="&A2,台账!B2:B4,"<"&EDATE(A2,1))',
+                "B2": '=SUMIFS(台账!$D:$D,台账!$B:$B,">="&A2,台账!$B:$B,"<"&EDATE(A2,1))',
             },
         },
     )
