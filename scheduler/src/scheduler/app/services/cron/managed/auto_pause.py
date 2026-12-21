@@ -130,14 +130,8 @@ class AutoPauseController:
 
     async def tick(self):
         checked = await self._pending()
-        join = " AND ".join(
-            f"d.{name}=s.{name} AND d.{name} COLLATE utf8mb4_bin=s.{name}"
-            for name in IDENTITY_FIELDS
-        )
-        active = " AND ".join(
-            f"j.{name}=d.{name} AND j.{name} COLLATE utf8mb4_bin=d.{name}"
-            for name in IDENTITY_FIELDS
-        )
+        join = " AND ".join(f"d.{name}=s.{name}" for name in IDENTITY_FIELDS)
+        active = " AND ".join(f"j.{name}=d.{name}" for name in IDENTITY_FIELDS)
         rows = await self.db.fetch_all(
             f"SELECT d.tenant_id,d.source_id,d.agent_id,d.job_id,s.queue_invalidation_version,s.auto_paused_at "
             f"FROM swe_cron_jobs_v2 d JOIN swe_cron_job_states s ON {join} "

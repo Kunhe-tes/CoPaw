@@ -216,6 +216,25 @@ async def report_pool_workers(
         raise board_error(exc) from exc
 
 
+@router.get("/report-pool/pause-status", summary="查询个人报告池技能暂停状态")
+async def report_pool_pause_status(
+    skill_id: str | None = Query(
+        default=None,
+        alias="skillId",
+        max_length=128,
+    ),
+    source=Depends(manager_source),
+    service=Depends(board_service),
+):
+    try:
+        return await ReportPoolWorkerQuery(service.db).pause_status(
+            source,
+            skill_id=skill_id,
+        )
+    except Exception as exc:
+        raise board_error(exc) from exc
+
+
 @router.get("/report-pool/skill-stats", summary="按技能统计个人报告池报告状态")
 async def report_pool_skill_stats(
     start_time: datetime | None = None,

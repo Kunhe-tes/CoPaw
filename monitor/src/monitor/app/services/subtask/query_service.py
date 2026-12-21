@@ -16,6 +16,7 @@ from ....config.constant import API_CALL_TIMEOUT, CUSTOMER_NAME_QUERY_URL
 from ...database.connection import get_db_connection
 from ...models.subtask import SubtaskModel, SubtaskCreateResponse
 from ....utils.bbk import normalize_bbk_id_to_primary
+from ..cron.report_pool_retry import queue_report_pool_retry
 
 logger = logging.getLogger(__name__)
 
@@ -1896,17 +1897,34 @@ class QueryService:
         status: str,
         details: dict,
     ) -> int:
-        return await self.db.execute(
+        query = (
             "UPDATE swe_cron_report_pool_tasks SET status=%s, "
             "finished_at=NOW(), error_type=%s, error_reason=%s, updated_at=NOW() "
-            "WHERE id=%s AND status='running'",
-            (
-                status,
-                details.get("error_type"),
-                (details.get("error_reason") or "")[:2048] or None,
-                report_id,
-            ),
+            "WHERE id=%s AND status='running'"
         )
+        error_type = details.get("error_type")
+        params = (
+            status,
+            error_type,
+            (details.get("error_reason") or "")[:2048] or None,
+            report_id,
+        )
+        if status != "failed":
+            return await self.db.execute(query, params)
+
+        async with self.db.acquire() as conn:
+            await conn.begin()
+            try:
+                async with conn.cursor() as cursor:
+                    await cursor.execute(query, params)
+                    changed = cursor.rowcount
+                    if changed:
+                        await queue_report_pool_retry(cursor, report_id)
+                await conn.commit()
+            except BaseException:
+                await conn.rollback()
+                raise
+        return changed
 
     async def _sync_report_index(self, row: dict) -> bool:
         try:

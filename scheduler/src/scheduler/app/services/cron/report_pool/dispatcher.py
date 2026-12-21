@@ -13,6 +13,7 @@ from .external_client import (
     ReportPoolDispatchResult,
     ReportPoolExternalClient,
 )
+from .pause import ALL_SKILLS, paused_skills
 
 OUTCOME_UNKNOWN = "report_dispatch_outcome_unknown"
 UNKNOWN_REASON = "外部报告受理结果未知，确认原任务状态后可人工重试"
@@ -92,31 +93,39 @@ class ReportPoolDispatcher:
                     rows=[],
                     outcome=SCAN_LEASE_UNAVAILABLE,
                 )
+            paused = await paused_skills(tx, source_id)
+            if ALL_SKILLS in paused:
+                return ClaimBatchOutcome(rows=[], outcome=SCAN_NO_DUE)
             # Report pool capacity is shared by source and has no run ID to exclude.
             available = await self.capacity_gate.available(tx, permit, {})
             if limit is not None:
                 available = min(available, limit)
+            candidates = (
+                "FROM swe_cron_report_pool_tasks t FORCE INDEX (idx_report_pool_source_queue) "
+                "WHERE t.source_id=%s AND t.status='queued' "
+                "AND (t.not_before_at IS NULL OR t.not_before_at<=%s) "
+            )
+            if paused:
+                marks = ",".join("%s" for _ in paused)
+                candidates += f"AND t.skill_id NOT IN ({marks}) "
             now = datetime.now()
+            params = (source_id, now, *paused)
             if available <= 0:
                 # 额度已满时再区分是否真有到期排队，供补位观测：
                 # capacity_full=有到期排队但剩余额度 0；no_due=没有到期排队。
                 due = await tx.fetch_one(
-                    "SELECT id FROM swe_cron_report_pool_tasks "
-                    "WHERE source_id=%s AND status='queued' "
-                    "AND (not_before_at IS NULL OR not_before_at<=%s) LIMIT 1",
-                    (source_id, now),
+                    f"SELECT t.id {candidates}LIMIT 1",
+                    params,
                 )
                 return ClaimBatchOutcome(
                     rows=[],
                     outcome=SCAN_CAPACITY_FULL if due else SCAN_NO_DUE,
                 )
             rows = await tx.fetch_all(
-                "SELECT * FROM swe_cron_report_pool_tasks "
-                "WHERE source_id=%s AND status='queued' "
-                "AND (not_before_at IS NULL OR not_before_at<=%s) "
+                f"SELECT t.* {candidates}"
                 "ORDER BY job_level DESC, enqueue_time ASC, id ASC "
                 "LIMIT %s FOR UPDATE",
-                (source_id, now, available),
+                (*params, available),
             )
             if not rows:
                 return ClaimBatchOutcome(

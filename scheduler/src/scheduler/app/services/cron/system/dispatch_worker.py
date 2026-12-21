@@ -6,16 +6,26 @@ import logging
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
+DEFAULT_DISPATCH_INTERVAL_SECONDS = 10
 
 
 class SystemDispatchWorker:
     """用户模型池之外的有界传输工作者，最终状态由SWE直接写共库。"""
 
-    def __init__(self, store, management, swe, *, concurrency=4):
+    def __init__(
+        self,
+        store,
+        management,
+        swe,
+        *,
+        concurrency=4,
+        interval_seconds=DEFAULT_DISPATCH_INTERVAL_SECONDS,
+    ):
         self.store = store
         self.management = management
         self.swe = swe
         self.slots = asyncio.Semaphore(concurrency)
+        self.interval_seconds = interval_seconds
 
     async def process(self, execution_id):
         run = await self.store.claim_dispatch(execution_id, str(uuid4()))
@@ -42,21 +52,27 @@ class SystemDispatchWorker:
             )
             return False
 
-    async def _bounded(self, execution_id):
+    async def dispatch(self, execution_id):
+        """即时派发和巡检共用并发额度，失败后由共库状态驱动恢复。"""
         async with self.slots:
-            return await self.process(execution_id)
+            try:
+                return await self.process(execution_id)
+            except Exception as error:
+                logger.warning(
+                    "系统派发暂不可推进 execution_id=%s error_type=%s",
+                    execution_id,
+                    type(error).__name__,
+                )
+                return False
 
     async def run_once(self):
         """只处理已存在的执行与过期运行，不扫描配置或推算漏掉的周期。"""
         for row in await self.store.expired_running():
             await self.store.mark_unknown(row["execution_id"])
         rows = await self.store.pending()
-        results = await asyncio.gather(
-            *(self._bounded(row["execution_id"]) for row in rows),
-            return_exceptions=True,
+        await asyncio.gather(
+            *(self.dispatch(row["execution_id"]) for row in rows),
         )
-        if any(isinstance(result, BaseException) for result in results):
-            logger.warning("部分系统派发暂不可推进，保留持久状态和围栏")
         return len(rows)
 
     async def run_loop(self, stop_event):
@@ -70,6 +86,9 @@ class SystemDispatchWorker:
                     type(error).__name__,
                 )
             try:
-                await asyncio.wait_for(stop_event.wait(), timeout=1)
+                await asyncio.wait_for(
+                    stop_event.wait(),
+                    timeout=self.interval_seconds,
+                )
             except asyncio.TimeoutError:
                 continue

@@ -1,27 +1,29 @@
 # -*- coding: utf-8 -*-
-"""仅对已登记的新版批成员续跑失败尝试，不扫描定义补生触发。"""
+"""提供已登记新版批成员的自动重试判定，不扫描失败记录。"""
 
-import logging
+import json
 from datetime import datetime, timedelta, timezone
 
-from ..scheduling_service import configured_dispatched_stale_seconds
 from .batch_failures import display_error_messages, member_rows
 from .batch_follow import read_batch_follow_level
 from .temp_queue_control import TEMP_ORIGIN, WATERMARK, read_control
 from .batch_members import MEMBERS, RECEIPTS, BatchRelationUnavailable
+from .batch_pause import lock_batch
 from .batch_retry import BatchRetryGrant, BatchRetryService, _utc
 from .batch_retry_policy import BatchRetryPolicyUnavailable, max_batch_attempts
 from .definition import request_hash
 from .dispatch_events import append_run_event
 from .failure_policy import is_model_failure
-from .executions import ExecutionConflict, JOB_WHERE, RUN_TABLE
+from .executions import ExecutionConflict, JOB_WHERE
 from .identity import CallerIdentity
 from .operations import IDENTITY_FIELDS, utc_now
-from .settlement import PROTOCOL, _history_matches
-from .storage import transaction, update
+from .model_resolution import resolve_agent_model
 
-logger = logging.getLogger(__name__)
 RETRY_DELAY_SECONDS = 300
+
+
+class AutoRetryModelUnavailable(RuntimeError):
+    """Retry model resolution must be completed before opening the transaction."""
 
 
 def _naive(value):
@@ -30,196 +32,212 @@ def _naive(value):
 
 
 class AutoBatchRetry:
-    def __init__(self, db, *, limit=32, clock=None, retry_overrides=None):
-        self.db = db
-        self.limit = limit
-        self.clock = clock or utc_now
-        self.subtask_timeout = timedelta(
-            seconds=max(60, configured_dispatched_stale_seconds()),
-        )
-        self.retry_overrides = retry_overrides
-        self.after = 0
+    def __init__(self, clock=utc_now):
+        self.clock = clock
 
-    async def tick(self):
-        try:
-            overrides = (
-                await self.retry_overrides() if self.retry_overrides else {}
-            )
-        except BatchRetryPolicyUnavailable:
-            # 无法确认上限时只处理仍需结算的超时执行。
-            logger.warning("批调度自动重试暂缓，来源配置读取失败")
-            overrides = None
-        rows = await self._candidates(self.after, overrides)
-        if not rows and self.after:
-            rows = await self._candidates(0, overrides)
-        if rows:
-            self.after = rows[-1]["queue_order"]
-        count = 0
-        for row in rows:
-            try:
-                count += await self._retry(
-                    row,
-                    max_batch_attempts(overrides, row["source_id"]),
-                )
-            except (ExecutionConflict, BatchRelationUnavailable):
-                # 执行条件或批关联不满足时静默跳过，后续巡检仍可重新检查。
-                continue
-            except Exception as exc:
-                logger.warning(
-                    "批成员自动重试本轮未完成 batch_id=%s error_type=%s",
-                    row["batch_id"],
-                    type(exc).__name__,
-                )
-        return count
-
-    async def _candidates(self, after, overrides):
-        attempt_limit, params = "%s", (max_batch_attempts(overrides, None),)
-        if overrides:
-            cases = " WHEN %s THEN %s" * len(overrides)
-            attempt_limit = (
-                f"CASE m.source_id COLLATE utf8mb4_bin{cases} ELSE %s END"
-            )
-            params = (
-                tuple(value for item in overrides.items() for value in item)
-                + params
-            )
-        return await self.db.fetch_all(
-            f"SELECT m.*,r.queue_order FROM {MEMBERS} m "
-            f"JOIN {RUN_TABLE} r ON r.execution_id=m.current_execution_id "
-            f"WHERE r.queue_order>%s AND {PROTOCOL} "
-            f"AND (m.business_attempt<{attempt_limit} OR (r.status='success' AND r.settled_status IS NULL)) "
-            "AND (r.status='error' OR r.settled_status='error' OR "
-            "(r.status='success' AND r.settled_status IS NULL AND "
-            "COALESCE(r.started_at,r.accepted_at,r.created_at)<=%s)) "
-            "ORDER BY r.queue_order LIMIT %s",
-            (
-                after,
-                *params,
-                self.clock() - self.subtask_timeout,
-                self.limit,
-            ),
+    @staticmethod
+    async def targets(db, execution_id):
+        # 普通执行也可被真实批次复用，不能仅依据 dispatch_meta_json 判定。
+        return await db.fetch_all(
+            "SELECT p.receipt_id,p.batch_id,p.members_json,p.batch_paused,"
+            "p.kind,p.status,p.origin,"
+            "p.tenant_id,p.source_id,p.agent_id,p.job_id,m.member_id,m.job_id AS target_job_id,"
+            "m.tenant_id AS target_tenant_id,m.agent_id AS target_agent_id "
+            f"FROM {MEMBERS} m LEFT JOIN {RECEIPTS} p ON p.batch_id=m.batch_id "
+            "AND p.source_id=m.source_id AND p.kind='batch' AND p.status='accepted' "
+            "WHERE m.current_execution_id=%s ORDER BY m.batch_id,m.member_id",
+            (execution_id,),
         )
 
-    async def _receipt(self, db, batch_id, *, lock=False):
-        return await db.fetch_one(
-            f"SELECT * FROM {RECEIPTS} WHERE batch_id=%s AND kind='batch' "
-            "AND status='accepted'" + (" FOR UPDATE" if lock else ""),
-            (batch_id,),
-        )
-
-    async def _retry(self, candidate, max_attempts):
-        receipt = await self._receipt(self.db, candidate["batch_id"])
-        if receipt is None:
-            return False
-        async with transaction(self.db) as tx:
+    async def lock_targets(self, tx, targets):
+        locked = []
+        for target in targets:
+            if not target["receipt_id"]:
+                raise BatchRelationUnavailable("cron_batch_receipt_missing")
             control = (
-                await read_control(tx, receipt["source_id"], lock=True)
-                if receipt.get("origin") == TEMP_ORIGIN
+                await read_control(tx, target["source_id"], lock=True)
+                if target.get("origin") == TEMP_ORIGIN
                 else None
             )
-            # 与人工重试保持父定义→回执→目标定义→执行→成员的锁顺序。
-            await self._lock_definition(tx, receipt)
-            receipt = await self._receipt(tx, receipt["batch_id"], lock=True)
-            if receipt is None or receipt["batch_paused"]:
-                return False
-            await self._lock_definition(tx, candidate)
-            await tx.fetch_one(
-                f"SELECT execution_id FROM {RUN_TABLE} WHERE execution_id=%s FOR UPDATE",
-                (candidate["current_execution_id"],),
-            )
-            rows = await member_rows(
-                tx,
-                receipt,
-                lock=True,
-                member_ids=(candidate["member_id"],),
-            )
-            row = rows[0]
-            if not self._current(row, candidate):
-                return False
-            # 单任务暂停也会作废队列版本，先记录本次重试被拦截的原因。
-            pause_reason = row["current_pause_reason"]
-            if pause_reason in {"auto_unread_threshold", "manual"}:
-                if await self._eligible(tx, row, max_attempts):
-                    await append_run_event(
-                        tx,
-                        {**row, "updated_at": self.clock()},
-                        "auto_retry_blocked",
-                        {
-                            "reason": pause_reason,
-                            "business_attempt": row["business_attempt"],
-                        },
-                    )
-                return False
-            watermark = (
-                WATERMARK
-                if control is not None
-                else "queue_invalidation_version"
-            )
-            if row["enqueued_state_version"] < (
-                row.get(f"current_{watermark}") or 0
+            receipt = await lock_batch(tx, target)
+            if not receipt or any(
+                receipt.get(k) != target.get(k)
+                for k in (
+                    *IDENTITY_FIELDS,
+                    "batch_id",
+                    "origin",
+                    "kind",
+                    "status",
+                )
             ):
-                return False
-            timed_out = await self._expire_subtasks(tx, row)
-            if not await self._eligible(tx, row, max_attempts):
-                return False
+                raise BatchRelationUnavailable("cron_batch_receipt_changed")
+            locked.append((receipt, target["member_id"], control))
+        if targets:
+            first = targets[0]
+            key = (
+                first["target_tenant_id"],
+                first["source_id"],
+                first["target_agent_id"],
+                first["target_job_id"],
+            )
+            if key != tuple(first[name] for name in IDENTITY_FIELDS):
+                await tx.fetch_one(
+                    f"SELECT job_id FROM swe_cron_jobs_v2 WHERE {JOB_WHERE} FOR UPDATE",
+                    key,
+                )
+        return locked
+
+    async def prepare_models(self, db, targets, execution_id, overrides):
+        """Resolve Agent models before acquiring transaction locks."""
+        resolved = {}
+        for target in targets:
+            if target.get("origin") == TEMP_ORIGIN or not target.get(
+                "receipt_id",
+            ):
+                continue
+            model = await self._prepare_target_model(
+                db,
+                target,
+                execution_id,
+                overrides,
+            )
+            if model is not None:
+                resolved[target["member_id"]] = model
+        return resolved
+
+    async def _prepare_target_model(
+        self,
+        db,
+        target,
+        execution_id,
+        overrides,
+    ):
+        try:
+            rows = await member_rows(
+                db,
+                target,
+                member_ids=(target["member_id"],),
+            )
+        except BatchRelationUnavailable:
+            return None
+        if not rows:
+            return None
+        row = dict(rows[0])
+        if not self._preflight_current(row, execution_id):
+            return None
+        # Mirror the async failure before settlement commits it.
+        if row["status"] == "success" and row["settled_status"] is None:
+            row["settled_status"] = "error"
+            row["settled_error_code"] = "cron_async_subtasks_failed"
+        attempts = (
+            max_batch_attempts(overrides, row["source_id"])
+            if overrides is not None
+            else 0
+        )
+        if not await self._eligible(db, row, attempts):
+            return None
+        if row["enqueued_state_version"] < (
+            row.get("current_queue_invalidation_version") or 0
+        ):
+            return None
+        definition = await db.fetch_one(
+            f"SELECT spec_json,creator_user_id,tenant_id,source_id,agent_id "
+            f"FROM swe_cron_jobs_v2 WHERE {JOB_WHERE}",
+            tuple(row[name] for name in IDENTITY_FIELDS),
+        )
+        if definition is None:
+            return None
+        spec = json.loads(definition["spec_json"])
+        if spec.get("task_type") != "agent":
+            return None
+        return await resolve_agent_model(definition, spec)
+
+    @staticmethod
+    def _preflight_current(row, execution_id):
+        return (
+            row["execution_id"] == execution_id
+            and row["definition_version"] == row["current_definition_version"]
+            and row["current_pause_reason"]
+            not in {"auto_unread_threshold", "manual"}
+        )
+
+    async def retry_locked(
+        self,
+        tx,
+        target,
+        execution_id,
+        overrides,
+        resolved_model=None,
+    ):
+        receipt, member_id, control = target
+        # 批次暂停只阻止派发，单任务暂停仍终止本次重试。
+        rows = await member_rows(
+            tx,
+            receipt,
+            lock=True,
+            member_ids=(member_id,),
+        )
+        row = rows[0]
+        if row["execution_id"] != execution_id:
+            return False
+        if row["definition_version"] != row["current_definition_version"]:
+            return False
+        attempts = (
+            max_batch_attempts(overrides, row["source_id"])
+            if overrides is not None
+            else None
+        )
+        if not await self._eligible(tx, row, attempts):
+            return False
+        reason = row["current_pause_reason"]
+        if reason in {"auto_unread_threshold", "manual"}:
+            await append_run_event(
+                tx,
+                {**row, "updated_at": self.clock()},
+                "auto_retry_blocked",
+                {
+                    "reason": reason,
+                    "business_attempt": row["business_attempt"],
+                },
+            )
+            return False
+        watermark = (
+            WATERMARK if control is not None else "queue_invalidation_version"
+        )
+        if row["enqueued_state_version"] < (
+            row.get(f"current_{watermark}") or 0
+        ):
+            return False
+        if overrides is None:
+            raise BatchRetryPolicyUnavailable(
+                "cron_batch_retry_config_unavailable",
+            )
+        if (
+            control is None
+            and row.get("temp_queue_generation") is None
+            and json.loads(row["current_spec_json"]).get("task_type")
+            == "agent"
+            and resolved_model is None
+        ):
+            raise AutoRetryModelUnavailable("cron_retry_model_not_prepared")
+        try:
             return await self._enqueue(
                 tx,
                 receipt,
                 row,
-                timed_out,
                 control=control,
+                resolved_model=resolved_model,
             )
-
-    @staticmethod
-    async def _lock_definition(tx, row):
-        await tx.fetch_one(
-            f"SELECT job_id FROM swe_cron_jobs_v2 WHERE {JOB_WHERE} FOR UPDATE",
-            tuple(row[name] for name in IDENTITY_FIELDS),
-        )
-
-    @staticmethod
-    def _current(row, candidate):
-        return (
-            row["execution_id"] == candidate["current_execution_id"]
-            and row["definition_version"] == row["current_definition_version"]
-        )
-
-    async def _expire_subtasks(self, tx, row):
-        if row["status"] != "success" or row["settled_status"] is not None:
+        except ExecutionConflict as exc:
+            if str(exc) not in {
+                "cron_job_deleted",
+                "cron_job_not_ready",
+                "cron_job_disabled",
+                "cron_job_outside_date_range",
+                "cron_definition_version_conflict",
+            }:
+                raise
             return False
-        history = await tx.fetch_one(
-            "SELECT id,job_id,tenant_id,status,async_status,error_type,error_message,meta "
-            "FROM swe_cron_executions WHERE id=%s FOR UPDATE",
-            (row["history_execution_id"],),
-        )
-        if not _history_matches(row, history) or history["async_status"] in {
-            "success",
-            "error",
-        }:
-            return False
-        started = row["started_at"] or row["accepted_at"]
-        if (
-            started is None
-            or self.clock() < _naive(started) + self.subtask_timeout
-        ):
-            return False
-        values = {
-            "settled_status": "error",
-            "settled_error_code": "cron_async_subtasks_timeout",
-            "settled_at": self.clock(),
-            "updated_at": self.clock(),
-            "version": row["version"] + 1,
-        }
-        await update(
-            tx,
-            RUN_TABLE,
-            values,
-            "execution_id=%s AND version=%s AND settled_status IS NULL",
-            (row["execution_id"], row["version"]),
-        )
-        row.update(values)
-        await append_run_event(tx, row, "settled")
-        return True
 
     @staticmethod
     async def _eligible(tx, row, max_attempts):
@@ -234,7 +252,15 @@ class AutoBatchRetry:
         await display_error_messages(tx, [row])
         return is_model_failure(row, row.get("_history"))
 
-    async def _enqueue(self, tx, receipt, row, timed_out, *, control=None):
+    async def _enqueue(
+        self,
+        tx,
+        receipt,
+        row,
+        *,
+        control=None,
+        resolved_model=None,
+    ):
         key = tuple(row[name] for name in IDENTITY_FIELDS)
         caller = CallerIdentity(*key[:3], row["actor_id"])
         digest = request_hash(
@@ -245,12 +271,13 @@ class AutoBatchRetry:
                 row["execution_id"],
             ],
         )
-        finished = row["settled_at"] or row["finished_at"] or self.clock()
-        due = (
-            self.clock()
-            if timed_out
-            or row.get("settled_error_code") == "cron_async_subtasks_timeout"
-            else _naive(finished) + timedelta(seconds=RETRY_DELAY_SECONDS)
+        finished = (
+            row["finished_at"]
+            if row["status"] == "error"
+            else row["settled_at"]
+        )
+        due = _naive(finished or self.clock()) + timedelta(
+            seconds=RETRY_DELAY_SECONDS,
         )
         run = await BatchRetryService._enqueue(
             tx,
@@ -268,6 +295,7 @@ class AutoBatchRetry:
             ),
             grant=BatchRetryGrant(key, require_manager=False),
             retry_at=due.replace(tzinfo=timezone.utc),
+            resolved_model=resolved_model,
         )
         await append_run_event(
             tx,

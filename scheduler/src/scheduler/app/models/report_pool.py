@@ -4,7 +4,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 
 class ReportPoolCustomer(BaseModel):
@@ -167,6 +173,28 @@ class ReportPoolTaskSkipRequest(BaseModel):
 
     source_id: str = Field(alias="sourceId", min_length=1, max_length=64)
     report_task_id: int = Field(alias="reportTaskId", gt=0)
+
+
+class ReportPoolPauseRequest(BaseModel):
+    """按技能暂停或恢复个人报告；不传 skillId 时作用于当前渠道全部技能。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    source_id: str = Field(alias="sourceId", min_length=1, max_length=64)
+    paused: bool = Field(strict=True)
+    skill_id: str | None = Field(
+        default=None,
+        alias="skillId",
+        min_length=1,
+        max_length=64,
+    )
+
+    @field_validator("skill_id")
+    @classmethod
+    def validate_skill_id(cls, value):
+        if value == "*":
+            raise ValueError("report_pool_invalid_skill")
+        return value
 
 
 class ReportPoolSkipResponse(BaseModel):

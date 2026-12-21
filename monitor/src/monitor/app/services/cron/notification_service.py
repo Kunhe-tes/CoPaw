@@ -70,9 +70,7 @@ class CronNotificationService:
         normalized_source_ids = _normalize_source_ids(source_ids)
         if normalized_source_ids:
             placeholders = ", ".join(["%s"] * len(normalized_source_ids))
-            source_filter_join = (
-                "LEFT JOIN swe_cron_jobs j ON e.job_id = j.id"
-            )
+            source_filter_join = "LEFT JOIN swe_cron_jobs j ON e.job_id = j.id"
             source_filter_clause = (
                 f"AND (j.source_id IN ({placeholders}) "
                 "OR j.source_id IS NULL "
@@ -103,7 +101,7 @@ class CronNotificationService:
                           {source_filter_clause}
                         ORDER BY e.notification_due_at, e.id
                         LIMIT %s
-                        FOR UPDATE SKIP LOCKED
+                        FOR UPDATE OF e SKIP LOCKED
                         """,
                         (
                             normalized_now,

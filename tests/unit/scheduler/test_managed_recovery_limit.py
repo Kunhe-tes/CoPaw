@@ -62,7 +62,11 @@ async def test_create_managed_worker_passes_env_limit_and_budget(monkeypatch):
         "get_cron_scheduling_service",
         lambda: SimpleNamespace(bind_managed_feedback=lambda feedback: None),
     )
-    monkeypatch.setattr(runtime, "ManagedCapacityFeedback", lambda db: None)
+    monkeypatch.setattr(
+        runtime,
+        "ManagedCapacityFeedback",
+        lambda db, *, report_pool_enabled: None,
+    )
     monkeypatch.setattr(runtime, "prepare_recheck_storage", _rechecks)
     monkeypatch.setattr(runtime, "ManagedSweClient", lambda base: None)
     monkeypatch.setattr(
@@ -136,25 +140,53 @@ def test_managed_recovery_interval_reads_env(monkeypatch, raw, expected):
 
 
 @pytest.mark.asyncio
-async def test_lifespan_passes_interval_env(monkeypatch):
+@pytest.mark.parametrize(
+    ("clear_scan_env", "clear_scan_interval"),
+    [(None, 15), ("2", 2), ("60", 60), ("0", 15), ("61", 15), ("bad", 15)],
+)
+async def test_lifespan_sets_clear_scan_interval_independently(
+    monkeypatch,
+    clear_scan_env,
+    clear_scan_interval,
+):
     seen = {}
+    started = asyncio.Event()
+    worker = runtime.ManagedRecoveryWorker(None, None, None, None)
 
-    class FakeWorker:
-        async def run_loop(self, *, stop_event, interval_seconds):
-            seen["interval"] = interval_seconds
-            await stop_event.wait()
+    async def run_lane(lane, stop_event, interval):
+        seen[lane.__name__] = interval
+        if {"_temp_queue", "_sweep_temp_queue"} <= seen.keys():
+            started.set()
+        await stop_event.wait()
+
+    async def run_model_dispatch(stop_event, interval):
+        await stop_event.wait()
+
+    monkeypatch.setattr(worker, "_run_lane", run_lane)
+    monkeypatch.setattr(worker, "_run_model_dispatch", run_model_dispatch)
 
     app = SimpleNamespace(
         state=SimpleNamespace(
             managed_cron_runtime_prepared=True,
-            managed_cron_worker=FakeWorker(),
+            managed_cron_worker=worker,
         ),
     )
     monkeypatch.setenv(runtime.MANAGED_RECOVERY_INTERVAL_ENV, "5")
+    if clear_scan_env is None:
+        monkeypatch.delenv(
+            runtime.TEMP_QUEUE_CLEAR_SCAN_INTERVAL_ENV,
+            raising=False,
+        )
+    else:
+        monkeypatch.setenv(
+            runtime.TEMP_QUEUE_CLEAR_SCAN_INTERVAL_ENV,
+            clear_scan_env,
+        )
 
     async with runtime.managed_lifespan(app):
-        await asyncio.sleep(0.01)
-        assert seen["interval"] == 5
+        await asyncio.wait_for(started.wait(), timeout=2)
+        assert seen["_temp_queue"] == 5
+        assert seen["_sweep_temp_queue"] == clear_scan_interval
         assert app.state.managed_cron_runtime_ready is True
 
     assert app.state.managed_cron_runtime_ready is False

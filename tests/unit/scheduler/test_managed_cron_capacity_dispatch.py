@@ -121,6 +121,86 @@ async def test_model_maintenance_rechecks_candidate_after_selection(
 
 
 @pytest.mark.asyncio
+async def test_invalidation_filters_and_deduplicates_before_paging(
+    execution_setup,
+):
+    from scheduler.app.services.cron.managed.run_accounting import ModelWork
+    from scheduler.app.services.cron.managed.work_query import ManagedWorkQuery
+
+    db, _, _ = execution_setup
+    valid, paused, dependency, temp, batch, accepted = [
+        await run_for(execution_setup, index) for index in range(6)
+    ]
+    await enqueue(execution_setup, kind="ordinary")
+    historical, _ = await enqueue(execution_setup, kind="manual")
+    db.conn.execute(
+        "UPDATE swe_cron_jobs_v2 SET enabled=0 WHERE job_id<>?",
+        (valid["job_id"],),
+    )
+    db.conn.execute(
+        "UPDATE swe_cron_execution_runs SET updated_at='2026-01-01', "
+        "not_before_at='2099-01-01'",
+    )
+    db.conn.execute(
+        "UPDATE swe_cron_execution_runs SET status='accepted' WHERE execution_id=?",
+        (accepted["execution_id"],),
+    )
+    db.conn.execute(
+        "UPDATE swe_cron_execution_runs SET temp_queue_generation=1 WHERE execution_id=?",
+        (temp["execution_id"],),
+    )
+    db.conn.execute(
+        "INSERT INTO swe_cron_managed_trigger_receipts "
+        "(receipt_id,source_id,batch_id,kind,status,batch_paused) "
+        "VALUES ('paused-receipt','bank','paused','batch','accepted',1),"
+        "('open-receipt','bank','open','batch','accepted',0)",
+    )
+    db.conn.execute(
+        "INSERT INTO swe_cron_batch_dependencies (batch_id,source_id,status) "
+        "VALUES ('blocked','bank','pending')",
+    )
+    for batch_id, row, current_id in (
+        ("paused", paused, paused["execution_id"]),
+        ("open", paused, paused["execution_id"]),
+        ("blocked", dependency, dependency["execution_id"]),
+        ("ready-1", batch, batch["execution_id"]),
+        ("ready-2", batch, batch["execution_id"]),
+        ("historical", historical, "later-attempt"),
+    ):
+        db.conn.execute(
+            "INSERT INTO swe_cron_managed_batch_members "
+            "(batch_id,member_id,tenant_id,source_id,agent_id,job_id,initial_execution_id,"
+            "current_execution_id,business_attempt,member_role,dispatch_order,version,created_at,updated_at) "
+            "VALUES (?,?,?,'bank',?,?,?,?,1,'child',1,1,'now','now')",
+            (
+                batch_id,
+                row["execution_id"],
+                row["tenant_id"],
+                row["agent_id"],
+                row["job_id"],
+                row["execution_id"],
+                current_id,
+            ),
+        )
+    work = ManagedWorkQuery(db, limit=2)
+    assert await work.rows(
+        running=False,
+        model_work=ModelWork.INVALIDATED,
+    ) == [
+        {"execution_id": batch["execution_id"]},
+        {"execution_id": historical["execution_id"]},
+    ]
+    assert (
+        await work.rows(
+            running=False,
+            model_work=ModelWork.INVALIDATED,
+            attempted=(batch["execution_id"], historical["execution_id"]),
+        )
+        == []
+    )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["ordinary", "manual"])
 @pytest.mark.parametrize("pool_state", ["legacy_full", "leased"])
 async def test_standalone_claim_bypasses_batch_capacity(

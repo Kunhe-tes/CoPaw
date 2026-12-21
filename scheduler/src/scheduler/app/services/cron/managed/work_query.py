@@ -5,6 +5,7 @@ from .executions import RUN_TABLE
 from .batch_worker_ratio import BATCH_LINK, EXECUTION_LINK, PARENT_FIELDS
 from .operations import IDENTITY_FIELDS, utc_now
 from .run_accounting import (
+    DIRECT_DISPATCH_KINDS,
     ModelWork,
     REDELIVERY_STATUSES,
     RUN_NOT_IN_PAUSED_BATCH_SQL,
@@ -12,10 +13,11 @@ from .run_accounting import (
     direct_dispatch_sql,
     occupied_run_sql,
     standalone_direct_sql,
+    text_run_sql,
 )
 from .date_policy import BEIJING
 from .dependency_gate import DEPENDENCY_BLOCKED_SQL
-from .temp_queue_control import CLAIMABLE_SQL, GENERATION, WATERMARK
+from .temp_queue_control import CLAIMABLE_SQL, CONTROL, GENERATION, WATERMARK
 from datetime import timezone
 
 SCOPE_FIELDS = ("source_id", "provider_id", "model_id")
@@ -232,6 +234,14 @@ class ManagedWorkQuery:
         model_work=ModelWork.REFILL,
     ):
         now = utc_now()
+        if (
+            model_work is ModelWork.INVALIDATED
+            and not running
+            and not direct
+            and not with_parent
+            and not full_parents
+        ):
+            return await self._invalidated_rows(now, scope, attempted, limit)
         sql, params = _base(
             running,
             now,
@@ -279,19 +289,78 @@ class ManagedWorkQuery:
             marks = ",".join("%s" for _ in attempted)
             sql += f" AND r.execution_id NOT IN ({marks})"
             params.extend(attempted)
-        hint = ""
-        if running or (not direct and model_work is not ModelWork.REFILL):
-            order = " ORDER BY r.updated_at,r.queue_order"
-        elif direct:
-            order = _batch_order(direct=True)
-        else:
-            order = " ORDER BY " + _order_by(
-                tuple(f"r.{name}" for name in _SORT_COLUMNS),
-            )
-            if scope is not None:
-                # 固定模型池时从顺序索引取前一页，避免从任务状态表驱动后全量排序。
-                hint = _REFILL_INDEX_HINT
+        hint, order = self._page_order(running, direct, model_work, scope)
         return await self.db.fetch_all(
             f"SELECT {hint}{fields}{sql}{order} LIMIT %s",
+            (*params, self.limit if limit is None else limit),
+        )
+
+    @staticmethod
+    def _page_order(running, direct, model_work, scope):
+        if running or (not direct and model_work is not ModelWork.REFILL):
+            return "", " ORDER BY r.updated_at,r.queue_order"
+        if direct:
+            return "", _batch_order(direct=True)
+        # 固定模型池时从顺序索引取前一页，避免从任务状态表驱动后全量排序。
+        hint = _REFILL_INDEX_HINT if scope is not None else ""
+        columns = tuple(f"r.{name}" for name in _SORT_COLUMNS)
+        return hint, " ORDER BY " + _order_by(columns)
+
+    async def _invalidated_rows(self, now, scope, attempted, limit):
+        moment = now.replace(tzinfo=timezone.utc)
+        today = moment.astimezone(BEIJING).date().isoformat()
+        params = [moment.replace(tzinfo=None).isoformat(" "), today, today]
+        if scope is None:
+            scope_filter = ""
+        else:
+            scope_filter = " AND " + " AND ".join(
+                f"r.{name}=%s" for name in SCOPE_FIELDS
+            )
+            params.extend(scope[name] for name in SCOPE_FIELDS)
+        attempted_filter = ""
+        if attempted:
+            marks = ",".join("%s" for _ in attempted)
+            attempted_filter = f" AND r.execution_id NOT IN ({marks})"
+            params.extend(attempted)
+
+        # DISTINCT keeps the filtered executions reusable by both batch lookups.
+        return await self.db.fetch_all(
+            "WITH invalidated_runs AS ("
+            "SELECT DISTINCT r.execution_id,r.source_id,r.kind,r.updated_at,r.queue_order "
+            f"FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {_identity_match('r', 'd')} "
+            f"JOIN swe_cron_job_states s ON {_identity_match('r', 's')} "
+            f"LEFT JOIN {CONTROL} tq ON tq.source_id=r.source_id "
+            "WHERE d.management_owner='scheduler' AND r.dispatch_waiting=1 "
+            "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1' "
+            "AND (r.dispatch_lease_until IS NULL OR r.dispatch_lease_until<=%s) "
+            f"AND (r.{GENERATION} IS NULL OR (tq.paused=0 AND tq.generation<=r.{GENERATION})) "
+            f"AND {INVALIDATED} AND NOT ({text_run_sql('r')})"
+            f"{scope_filter}{attempted_filter}), "
+            "blocked_executions AS ("
+            "SELECT DISTINCT r.source_id,r.execution_id FROM invalidated_runs r "
+            "JOIN swe_cron_managed_batch_members m "
+            "ON m.source_id=r.source_id AND m.current_execution_id=r.execution_id "
+            "LEFT JOIN swe_cron_batch_dependencies bd "
+            "ON bd.batch_id COLLATE utf8mb4_bin=m.batch_id "
+            "AND bd.source_id COLLATE utf8mb4_bin=m.source_id AND bd.status<>'ready' "
+            "LEFT JOIN swe_cron_managed_trigger_receipts p "
+            "ON p.batch_id=m.batch_id AND p.source_id=m.source_id AND p.source_id=r.source_id "
+            "AND p.kind='batch' AND p.status='accepted' AND p.batch_paused=1 "
+            "WHERE bd.batch_id IS NOT NULL OR p.receipt_id IS NOT NULL), "
+            "direct_batch_members AS ("
+            "SELECT r.source_id,r.execution_id FROM invalidated_runs r "
+            "JOIN swe_cron_managed_batch_members m "
+            "ON m.source_id=r.source_id AND m.current_execution_id=r.execution_id "
+            f"WHERE r.kind IN {DIRECT_DISPATCH_KINDS} UNION "
+            "SELECT r.source_id,r.execution_id FROM invalidated_runs r "
+            "JOIN swe_cron_managed_batch_members m "
+            "ON m.source_id=r.source_id AND m.initial_execution_id=r.execution_id "
+            f"WHERE r.kind IN {DIRECT_DISPATCH_KINDS}) "
+            "SELECT r.execution_id FROM invalidated_runs r "
+            "LEFT JOIN blocked_executions b ON b.source_id=r.source_id AND b.execution_id=r.execution_id "
+            "LEFT JOIN direct_batch_members m ON m.source_id=r.source_id AND m.execution_id=r.execution_id "
+            "WHERE b.execution_id IS NULL "
+            f"AND (r.kind NOT IN {DIRECT_DISPATCH_KINDS} OR m.execution_id IS NOT NULL) "
+            "ORDER BY r.updated_at,r.queue_order LIMIT %s",
             (*params, self.limit if limit is None else limit),
         )

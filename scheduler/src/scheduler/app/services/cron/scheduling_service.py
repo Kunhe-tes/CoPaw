@@ -881,8 +881,7 @@ class CronSchedulingService:
         if self._managed_only and self._managed_feedback is None:
             return False
         now = _ensure_aware_utc(now_utc or datetime.now(timezone.utc))
-        if self._managed_feedback is not None:
-            await self._managed_capacity_call("tick")
+        # 结算及自动重试由恢复巡检统一处理，调容只读取已提交的结果。
         scopes = await self._capacity_scopes(now)
         adjusted = await self._reset_idle_worker_scopes(scopes, now)
         for scope in scopes:

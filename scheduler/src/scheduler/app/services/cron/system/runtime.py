@@ -8,7 +8,10 @@ import os
 
 from ....database import get_db_connection
 from ..managed.platform import platform_config
-from .dispatch_worker import SystemDispatchWorker
+from .dispatch_worker import (
+    DEFAULT_DISPATCH_INTERVAL_SECONDS,
+    SystemDispatchWorker,
+)
 from .executions import SystemExecutionStore
 from .management_store import SystemManagementStore
 from .platform import SystemPlatformClient
@@ -17,6 +20,25 @@ from .swe_client import SystemSweClient
 from .sync_worker import SystemSyncWorker
 
 logger = logging.getLogger(__name__)
+SYSTEM_DISPATCH_INTERVAL_ENV = "SCHEDULER_SYSTEM_DISPATCH_INTERVAL_SECONDS"
+
+
+def system_dispatch_interval():
+    raw = os.environ.get(SYSTEM_DISPATCH_INTERVAL_ENV, "").strip()
+    if not raw:
+        return DEFAULT_DISPATCH_INTERVAL_SECONDS
+    try:
+        seconds = int(raw)
+    except ValueError:
+        seconds = 0
+    if 1 <= seconds <= 60:
+        return seconds
+    logger.warning(
+        "%s 无效，使用默认 %s 秒",
+        SYSTEM_DISPATCH_INTERVAL_ENV,
+        DEFAULT_DISPATCH_INTERVAL_SECONDS,
+    )
+    return DEFAULT_DISPATCH_INTERVAL_SECONDS
 
 
 async def create_system_workers():
@@ -28,10 +50,15 @@ async def create_system_workers():
     store = SystemManagementStore(db)
     swe = SystemSweClient(os.environ.get("SCHEDULER_SWE_API_BASE_URL", ""))
     platform = SystemPlatformClient(platform_config())
-    return [
+    return (
         SystemSyncWorker(store, swe, platform),
-        SystemDispatchWorker(SystemExecutionStore(db), store, swe),
-    ]
+        SystemDispatchWorker(
+            SystemExecutionStore(db),
+            store,
+            swe,
+            interval_seconds=system_dispatch_interval(),
+        ),
+    )
 
 
 def _completed(app, task):
@@ -62,9 +89,10 @@ async def system_lifespan(app):
     """系统后台先于共库停止，独立失败不改变原有用户运行能力。"""
     app.state.system_cron_prepared = True
     app.state.system_cron_ready = False
+    app.state.system_cron_dispatch_worker = None
     app.state.system_cron_tasks = []
     try:
-        workers = await create_system_workers()
+        sync_worker, dispatch_worker = await create_system_workers()
     except Exception as error:
         logger.warning(
             "新版系统定时后台未启动 error_type=%s",
@@ -78,9 +106,10 @@ async def system_lifespan(app):
             worker.run_loop(stop),
             name=f"system-cron:{type(worker).__name__}",
         )
-        for worker in workers
+        for worker in (sync_worker, dispatch_worker)
     ]
     app.state.system_cron_tasks = tasks
+    app.state.system_cron_dispatch_worker = dispatch_worker
     app.state.system_cron_ready = True
     for task in tasks:
         task.add_done_callback(lambda done: _completed(app, done))
@@ -88,4 +117,5 @@ async def system_lifespan(app):
         yield
     finally:
         app.state.system_cron_ready = False
+        app.state.system_cron_dispatch_worker = None
         await _stop(tasks, stop)

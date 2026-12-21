@@ -518,6 +518,145 @@ async def test_skip_task_endpoint_enforces_manager_source_and_returns_result(
 
 
 @pytest.mark.asyncio
+async def test_pause_service_persists_skill_and_global_flags():
+    from contextlib import asynccontextmanager
+
+    from scheduler.app.services.cron.report_pool.pause import (
+        read_pause_status,
+        set_pause,
+    )
+
+    with sqlite3.connect(":memory:") as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute(
+            "CREATE TABLE swe_cron_dispatch_scope_leases "
+            "(source_id,provider_id,model_id,lock_owner DEFAULT '', "
+            "PRIMARY KEY (source_id,provider_id,model_id))",
+        )
+        conn.execute(
+            "CREATE TABLE swe_cron_report_pool_skill_pauses "
+            "(source_id TEXT, skill_id TEXT, paused_by TEXT, paused_at TEXT, "
+            "PRIMARY KEY (source_id, skill_id))",
+        )
+
+        class Db:
+            @asynccontextmanager
+            async def transaction(self):
+                yield self
+
+            async def execute(self, query, params=None):
+                query = query.replace(
+                    "ON DUPLICATE KEY UPDATE lock_owner=lock_owner",
+                    "ON CONFLICT DO UPDATE SET lock_owner=lock_owner",
+                )
+                return conn.execute(
+                    query.replace("%s", "?"),
+                    params or (),
+                ).rowcount
+
+            async def fetch_all(self, query, params=None):
+                return [
+                    dict(row)
+                    for row in conn.execute(
+                        query.replace("%s", "?"),
+                        params or (),
+                    ).fetchall()
+                ]
+
+        db = Db()
+        assert (await read_pause_status(db, "SRC"))["paused"] is False
+        paused = await set_pause(
+            db,
+            "SRC",
+            paused=True,
+            skill_id="SK1",
+            actor_id="alice",
+        )
+        assert paused == {
+            "source_id": "SRC",
+            "all_paused": False,
+            "skill_paused": True,
+            "paused": True,
+        }
+        other = await read_pause_status(db, "SRC", skill_id="SK2")
+        assert other["skill_paused"] is False
+        assert other["paused"] is False
+
+        global_paused = await set_pause(
+            db,
+            "SRC",
+            paused=True,
+            actor_id="alice",
+        )
+        assert global_paused["all_paused"] is True
+        assert global_paused["paused"] is True
+        covered = await read_pause_status(db, "SRC", skill_id="SK2")
+        assert covered["skill_paused"] is False
+        assert covered["paused"] is True
+
+        resumed = await set_pause(db, "SRC", paused=False, skill_id="SK1")
+        assert resumed["skill_paused"] is False
+        assert resumed["paused"] is True
+        cleared = await set_pause(db, "SRC", paused=False)
+        assert cleared["all_paused"] is False
+        assert cleared["paused"] is False
+
+
+@pytest.mark.asyncio
+async def test_pause_endpoint_enforces_manager_source_and_forwards_skill(
+    monkeypatch,
+):
+    from scheduler.app.models.report_pool import ReportPoolPauseRequest
+    from scheduler.app.routers import report_pool
+
+    service = AsyncMock(
+        return_value={
+            "source_id": "SRC",
+            "all_paused": False,
+            "skill_paused": True,
+            "paused": True,
+        },
+    )
+    monkeypatch.setattr(report_pool, "set_pause", service)
+    body = ReportPoolPauseRequest.model_validate(
+        {"sourceId": "SRC", "skillId": "SK1", "paused": True},
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await report_pool.pause_report_pool(
+            body,
+            _caller(is_manager=False),
+            object(),
+        )
+    assert (exc.value.status_code, exc.value.detail) == (
+        403,
+        "cron_batch_manager_required",
+    )
+    with pytest.raises(HTTPException) as exc:
+        await report_pool.pause_report_pool(
+            body,
+            _caller(source="OTHER"),
+            object(),
+        )
+    assert (exc.value.status_code, exc.value.detail) == (
+        403,
+        "report_pool_source_forbidden",
+    )
+    assert service.await_count == 0
+
+    db = object()
+    response = await report_pool.pause_report_pool(body, _caller(), db)
+    assert response["skill_paused"] is True
+    service.assert_awaited_once_with(
+        db,
+        "SRC",
+        paused=True,
+        skill_id="SK1",
+        actor_id="",
+    )
+
+
+@pytest.mark.asyncio
 async def test_new_endpoints_map_storage_errors_to_503(monkeypatch):
     from scheduler.app.models.report_pool import (
         ReportPoolRerunRequest,
@@ -532,6 +671,7 @@ async def test_new_endpoints_map_storage_errors_to_503(monkeypatch):
         "cancel_unfinished",
         "retry_failed_batch",
         "skip_task",
+        "set_pause",
     ):
         monkeypatch.setattr(
             report_pool,
@@ -568,6 +708,16 @@ async def test_new_endpoints_map_storage_errors_to_503(monkeypatch):
         (report_pool.cancel_unfinished_report_pool, scope_body),
         (report_pool.retry_failed_report_pool_batch, scope_body),
     ]
+    from scheduler.app.models.report_pool import ReportPoolPauseRequest
+
+    checks.append(
+        (
+            report_pool.pause_report_pool,
+            ReportPoolPauseRequest.model_validate(
+                {"sourceId": "SRC", "paused": True},
+            ),
+        ),
+    )
     for endpoint, body in checks:
         with pytest.raises(HTTPException) as exc:
             await endpoint(body, _caller(), object())

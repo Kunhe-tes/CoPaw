@@ -16,6 +16,7 @@ from ..models.report_pool import (
     ReportPoolCancelResponse,
     ReportPoolEnqueueRequest,
     ReportPoolEnqueueResponse,
+    ReportPoolPauseRequest,
     ReportPoolRerunRequest,
     ReportPoolRetryRequest,
     ReportPoolRetryResponse,
@@ -37,6 +38,7 @@ from ..services.cron.report_pool.retry import (
     dedupe_targets,
     retry_report_pool_tasks,
 )
+from ..services.cron.report_pool.pause import set_pause
 
 router = APIRouter(
     prefix="/scheduler/cron/report-pool",
@@ -287,6 +289,28 @@ async def skip_report_pool_task(
     except Exception as exc:
         raise HTTPException(503, "report_pool_storage_unavailable") from exc
     return ReportPoolSkipResponse.model_validate(result)
+
+
+@router.post("/pause")
+async def pause_report_pool(
+    body: ReportPoolPauseRequest,
+    caller=Depends(caller_identity),
+    db=Depends(get_db_connection),
+):
+    _require_manager(caller)
+    _require_source(caller, body.source_id)
+    try:
+        return await set_pause(
+            db,
+            body.source_id,
+            paused=body.paused,
+            skill_id=body.skill_id,
+            actor_id=getattr(caller, "actor_id", ""),
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(503, "report_pool_storage_unavailable") from exc
 
 
 @router.post("/cancel-unfinished", response_model=ReportPoolCancelResponse)

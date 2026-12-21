@@ -27,7 +27,6 @@ from .settlement import ExecutionSettlement
 from .run_accounting import ModelWork, occupied_run_sql
 from .async_batch_delete import AsyncBatchDelete
 from .daily_retry_service import DailyFailureRetry
-from .auto_retry import AutoBatchRetry
 from .pause_group import PauseGroupService
 from .recheck_worker import RecheckWorker, TABLE as RECHECK_TABLE
 from .dependency_cleanup import DependencyCheckCleanup
@@ -120,16 +119,15 @@ class ManagedRecoveryWorker:
         self.deletions = AsyncBatchDelete(db, self.management)
         self.work = ManagedWorkQuery(db, limit)
         self.auto_pause = AutoPauseController(db, platform, limit=limit)
-        self.settlement = ExecutionSettlement(db, limit=limit)
+        self.settlement = ExecutionSettlement(
+            db,
+            limit=limit,
+            retry_overrides=retry_overrides,
+        )
         self.daily_retry = DailyFailureRetry(
             db,
             page_size=min(limit, 100),
             dispatch_ordinary=self.dispatcher.dispatch_registered,
-            retry_overrides=retry_overrides,
-        )
-        self.auto_retry = AutoBatchRetry(
-            db,
-            limit=limit,
             retry_overrides=retry_overrides,
         )
         self.pause_groups = PauseGroupService(db, platform)
@@ -152,11 +150,10 @@ class ManagedRecoveryWorker:
             if self.rechecks
             else ()
         )
-        return dict(
+        results = dict(
             await asyncio.gather(
                 self._isolated("auto_pause", self.auto_pause.tick),
-                self._isolated("settled", self.settlement.tick),
-                self._isolated("retried", self.auto_retry.tick),
+                self._isolated("settled", self.settlement.tick_counts),
                 self._isolated("broadcasts", self._broadcasts),
                 self._isolated("deletions", self._deletions),
                 self._isolated("pauses", self._pauses),
@@ -175,6 +172,7 @@ class ManagedRecoveryWorker:
                 self._isolated("recovered", self._recover),
                 self._isolated("daily_failure_retry", self.daily_retry.tick),
                 self._isolated("temp_queue", self._temp_queue),
+                self._isolated("temp_queue_clear", self._sweep_temp_queue),
                 *(
                     self._isolated(name, lane)
                     for name, lane, _ in self._model_lanes(deliveries)
@@ -182,6 +180,10 @@ class ManagedRecoveryWorker:
                 *rechecks,
             ),
         )
+
+        results["settled"], results["retried"] = results["settled"] or (0, 0)
+        results["temp_queue"] += results.pop("temp_queue_clear")
+        return results
 
     @staticmethod
     async def _isolated(name, callback):
@@ -645,21 +647,33 @@ class ManagedRecoveryWorker:
         return len(rows)
 
     async def _temp_queue(self):
-        cancelled = await sweep_cleared(self.db, self.limit)
-        return cancelled + await recover_pushes(
+        return await recover_pushes(
             self.db,
             self.limit,
             read_retry_overrides=self.retry_overrides,
         )
 
-    async def run_loop(self, *, stop_event, interval_seconds=2):
+    async def _sweep_temp_queue(self):
+        return await sweep_cleared(self.db, self.limit)
+
+    async def run_loop(
+        self,
+        *,
+        stop_event,
+        interval_seconds=2,
+        temp_queue_clear_scan_interval_seconds=None,
+    ):
         """各恢复工作域独立循环，长分发不阻塞执行派发和结果恢复。"""
         if interval_seconds <= 0:
             raise ValueError("invalid_managed_recovery_interval")
+        clear_scan_interval = temp_queue_clear_scan_interval_seconds
+        if clear_scan_interval is None:
+            clear_scan_interval = interval_seconds
+        if clear_scan_interval <= 0:
+            raise ValueError("invalid_temp_queue_clear_scan_interval")
         lanes = (
             self.auto_pause.tick,
             self.settlement.tick,
-            self.auto_retry.tick,
             self._broadcasts,
             self._deletions,
             self._pauses,
@@ -682,6 +696,16 @@ class ManagedRecoveryWorker:
             )
             for lane in lanes
         ]
+        tasks.append(
+            asyncio.create_task(
+                self._run_lane(
+                    self._sweep_temp_queue,
+                    stop_event,
+                    clear_scan_interval,
+                ),
+                name="managed-recovery:_sweep_temp_queue",
+            ),
+        )
         tasks.append(
             asyncio.create_task(
                 self._run_model_dispatch(stop_event, interval_seconds),

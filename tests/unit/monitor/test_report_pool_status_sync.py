@@ -1,4 +1,5 @@
 # -*- coding: utf-8 -*-
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -44,6 +45,18 @@ async def test_running_poll_is_neither_terminal_nor_a_query_failure(
 class FakeDb:
     def __init__(self):
         self.updates = []
+        self.begin = AsyncMock()
+        self.commit = AsyncMock()
+        self.rollback = AsyncMock()
+        self.fetchone = AsyncMock(return_value=None)
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield self
+
+    @asynccontextmanager
+    async def cursor(self):
+        yield self
 
     async def fetch_one(self, query, params):
         assert "swe_cron_subtasks" in query
@@ -62,7 +75,9 @@ class FakeDb:
         ]
 
     async def execute(self, query, params):
-        self.updates.append((query, params))
+        if query.startswith("UPDATE"):
+            self.updates.append((query, params))
+        self.rowcount = 1
         return 1
 
 

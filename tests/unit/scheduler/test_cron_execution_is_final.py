@@ -82,10 +82,10 @@ class Database:
     async def acquire(self):
         yield self
 
-    def cursor(self):
+    async def cursor(self, *, buffered=True):
         return Cursor(self)
 
-    async def begin(self):
+    async def start_transaction(self):
         self.connection.execute("BEGIN")
 
     async def commit(self):
@@ -174,6 +174,7 @@ async def test_ordinary_records_all_remain_final(db):
 @pytest.mark.asyncio
 async def test_monitor_ordinary_records_use_database_default(db, monkeypatch):
     monkeypatch.setattr(monitor_sync, "get_db_connection", lambda: db)
+    monkeypatch.setattr(db, "cursor", lambda: Cursor(db))
     ordinary = MonitorRequest(
         job_id="job-1",
         tenant_id="tenant-1",

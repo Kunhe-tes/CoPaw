@@ -35,6 +35,10 @@ SQL 为人工交付文件，应用不会读取执行。执行前由数据库负�
 
 Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](../../scripts/sql/cron_worker_subtask_feedback.sql)，再部署 Scheduler、Monitor 和 Console。历史调整记录保留原合计，未保存的主任务和子任务明细显示为「—」。
 
+Worker 容量反馈可通过 `idx_managed_trigger_paused` 筛选已暂停批次。已有共库通过 [暂停批次索引升级 SQL](cron_paused_batch_index_manual_upgrade.sql) 新增索引，新库由完整建表 SQL 创建。
+
+未读阈值自动暂停扫描可通过 `idx_managed_state_auto_pause` 筛选候选。已有共库执行[自动暂停候选索引升级 SQL](cron_auto_pause_candidates_manual_upgrade.sql)，新库由完整建表 SQL 创建。
+
 普通定时任务直接派发需部署 SWE、Scheduler 和 Monitor。先更新 SWE 的同任务启动保护，再更新 Scheduler 的派发与反馈口径及 Monitor 的占用明细。复用现有表结构。验证时填满一个批模型池，再触发该池的普通任务、普通任务整点补跑和单任务「立即执行」。核对三种入口都可以直接派发，执行及结果均从批 Worker 的当前占用和新增调整中排除。同一任务已有执行在跑时，普通自动触发记为 `skipped`，手动请求返回冲突。
 
 升级 Worker 反馈去重前，先在共库补齐 [反馈使用标记](../../scripts/sql/cron_worker_feedback_consumption.sql)，再切换所有 Scheduler 实例。升级前的容量记录只有汇总数量。首次使用新逻辑时，仍在反馈窗口内的旧结果可能被计入一次，随后按标记跳过。
@@ -88,6 +92,10 @@ Worker 调整按子任务采样前，在共库核对并补齐 [反馈统计列](
 - `SCHEDULER_MANAGED_RECOVERY_LIMIT` 可选，默认 `32`，取值 `1`–`200`。控制模型池候选页和直派队列单轮检查上限。存在父任务比例限制的模型池仍可每页预读 200 条候选。广播、删除、暂停也使用该配置作为分页上限。当日失败补跑的每页上限取该值与 `100` 中的较小值。配置缺失时使用 32，非法值回退 32 并记录告警。
 - `SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS` 可选，默认 `5`，取值 `1`–`60`。这是每个模型池在单轮内查询和领取新增占位候选的时间预算。Scheduler 按候选顺序领取，领取事务检查有效容量、父任务配额及任务级并发。候选取尽、领到最后一个空槽或用完预算时结束本池。每条领取提交后并发投递 SWE，SWE 回执独立核对。非法值回退 5 并记录告警。调整后重启 Scheduler。
 - `SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS` 可选，默认 `2`，取值 `1`–`60`。恢复巡检每轮结束后等待的秒数，模型派发周期为本轮扫描耗时加该值。调小让派发更快跟上 Worker 释放，调大降低数据库轮询频率；缺失或非法值回退 2 并打一条告警。
+- `SCHEDULER_TEMP_QUEUE_CLEAR_SCAN_INTERVAL_SECONDS` 可选，默认 `15`，取值 `1`–`60`。服务启动时立即执行第一轮临时队列清空扫描，此后每轮结束等待配置的秒数。配置缺失或非法时使用 `15` 秒。临时队列推送恢复仍按恢复巡检间隔运行。清空代号提交后即阻止旧待派发任务被领取，扫描间隔影响这些记录更新为已取消的时间。
+- 批次自动重试和异步超时统一由结算巡检处理，沿用全局恢复间隔。过渡版本的 `SCHEDULER_MANAGED_AUTO_RETRY_INTERVAL_SECONDS` 不再生效。只处理未结算执行，允许跨日完成结算。调容读取已提交的结算结果。已结算记录不会因上限调整或单任务恢复而再次触发自动重试。
+- 主任务失败后通常从完成时起等待 5 分钟，异步失败从结算时起计算。批次暂停期间可以创建重试记录并递增尝试次数，恢复后按原到期时间放行。人工重试仍受暂停限制。单任务暂停时跳过自动重试。结算与重试入队同事务提交，技术故障回滚后由后续巡检处理。
+- [单轮询切换检查](cron_settlement_retry_cutover.md) 覆盖旧版已结算但尚未重试的成员。无需新增数据库字段。
 - 模型池占位重派和失效队列清理各自独立巡检，满池也可推进。重派沿用恢复巡检间隔，每轮最多处理 `SCHEDULER_MANAGED_RECOVERY_LIMIT` 条。失效清理至少间隔 10 秒，每轮最多处理 16 条且受恢复巡检上限约束。三条路径共享实例内在途请求去重，跨实例按现有派发租约协调。
 - 排查模型池单轮领取时，在 Scheduler 的 INFO 日志中筛选 `managed_dispatch_scan`，再按 `scan_id` 串联整轮、单池和候选页。单池的 `claimed` 统计新增占位后安排 SWE 投递的条数。候选页提供 `query_ms` 和 `claim_ms`，单池的 `scan_ms`、`budget_reached`、`over_budget_ms` 用于判断是否碰到扫描预算。`elapsed_ms` 是包含容量和配额准备的实际耗时。重派和失效清理单独看 `managed_dispatch_maintenance`。单条领取事务结果见 DEBUG，SWE HTTP 与共库核对耗时见 INFO 的「执行派发已核对共库」日志。
 - `SCHEDULER_MANAGED_SWE_READ_TIMEOUT_SECONDS` 可选，默认 `20`，接受正整数秒，超过 30 秒时按 30 秒计。Scheduler 发往 SWE 的 `/api/internal/cron/managed/execute`、`/recover`、`/rechecks/execute` 和 `/rechecks/recover` 共用此读取超时。缺失或非法值使用 20 秒。连接、写入和连接池等待各为 10 秒。调整后重启 Scheduler。调大时需核对网关超时，并为 30 秒的派发租约留出余量，否则可能出现跨实例重复发起请求。
