@@ -22,7 +22,7 @@ def _clear_template_metadata(doc, title):
     props.modified = now
 
 
-def _set_fixed_table_widths(table, widths):
+def set_fixed_table_widths(table, widths):
     """Use fixed table layout with explicit grid and cell widths."""
     table.autofit = False
     tbl_pr = table._tbl.tblPr
@@ -53,6 +53,18 @@ def _set_fixed_table_widths(table, widths):
     for row in table.rows:
         for cell, width in zip(row.cells, widths):
             cell.width = width
+
+
+_set_fixed_table_widths = set_fixed_table_widths
+
+
+def repeat_header(table):
+    """Mark the first table row to repeat on every page."""
+    if not table.rows:
+        raise ValueError("表格没有表头行")
+    tr_pr = table.rows[0]._tr.get_or_add_trPr()
+    if tr_pr.find(qn("w:tblHeader")) is None:
+        tr_pr.append(OxmlElement("w:tblHeader"))
 
 
 def _new_list_number_num_id(doc):
@@ -165,8 +177,8 @@ def minutes(title, context, decisions, actions):
             (action, owner or "待确认", due_date or "待确认"),
         ):
             cell.text = value
-    _set_fixed_table_widths(table, (Mm(90), Mm(36), Mm(36)))
-    table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+    set_fixed_table_widths(table, (Mm(90), Mm(36), Mm(36)))
+    repeat_header(table)
     return doc
 
 

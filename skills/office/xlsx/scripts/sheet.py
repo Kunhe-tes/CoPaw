@@ -1657,28 +1657,33 @@ def _validate_formula_object(
         )
     text = _formula_object_text(formula)
     if text is None:
-        raise ValueError(
-            f"{cell.coordinate} 公式缺少可复核文本，需先复核引用",
-        )
-    if _formula_has_unresolved_dynamic(
-        text,
-        book=book,
-        current_sheet=sheet,
-    ):
-        raise ValueError(
-            f"{cell.coordinate} 公式包含无法静态确认的动态引用，"
-            "需先复核引用",
-        )
-    if _formula_references_target_rows(
-        text,
-        target_sheet.title,
-        book,
-        sheet,
-        insertion_row,
-    ):
-        raise ValueError(
-            f"{cell.coordinate} 引用了待插入行，无法安全调整",
-        )
+        references = _formula_object_reference_texts(formula)
+        if not references and _formula_object_type(formula) != "dataTable":
+            raise ValueError(
+                f"{cell.coordinate} 公式缺少可复核文本，需先复核引用",
+            )
+    else:
+        references = [text]
+    for reference in references:
+        if _formula_has_unresolved_dynamic(
+            reference,
+            book=book,
+            current_sheet=sheet,
+        ):
+            raise ValueError(
+                f"{cell.coordinate} 公式包含无法静态确认的动态引用，"
+                "需先复核引用",
+            )
+        if _formula_references_target_rows(
+            reference,
+            target_sheet.title,
+            book,
+            sheet,
+            insertion_row,
+        ):
+            raise ValueError(
+                f"{cell.coordinate} 引用了待插入行，无法安全调整",
+            )
 
 
 def _validate_sheet_formulas(
@@ -1991,16 +1996,17 @@ def _parse_freeze_pane(sheet):
         if not isinstance(freeze_panes, str):
             return None
         normalized = freeze_panes.strip().replace("$", "").upper()
-        if normalized:
-            if not _REF_PART_RE.fullmatch(normalized):
-                return None
+        if normalized and _REF_PART_RE.fullmatch(normalized):
             try:
                 row, column = coordinate_to_tuple(normalized)
             except (ValueError, TypeError, UnboundLocalError, AttributeError):
-                return None
-            if not (1 <= row <= 1048576 and 1 <= column <= 16384):
-                return None
-            return row, column
+                row = column = None
+            if (
+                row is not None
+                and 1 <= row <= 1048576
+                and 1 <= column <= 16384
+            ):
+                return row, column
     if pane is None:
         return None
     x_split = _parse_freeze_split(getattr(pane, "xSplit", None))
@@ -2399,7 +2405,8 @@ def _apply_typed_value(cell, parsed, fmt, default_general_format=None):
 def apply_cell_value(cell, value):
     if isinstance(value, dict):
         keys = set(value)
-        if keys == {"formula"}:
+        base_keys = keys - {"format", "number_format"}
+        if base_keys == {"formula"}:
             formula = value["formula"]
             if (
                 not isinstance(formula, str)
@@ -2407,17 +2414,29 @@ def apply_cell_value(cell, value):
                 or len(formula) < 2
             ):
                 raise ValueError("公式需要以 = 开头")
+            fmt = _extract_typed_format(value)
             cell.value = formula
+            if fmt is not None:
+                cell.number_format = fmt
             return formula
-        base_keys = keys - {"format", "number_format"}
         if base_keys == {"date"}:
             fmt = _extract_typed_format(value)
             parsed = _parse_date_value(value["date"])
-            return _apply_typed_value(cell, parsed, fmt)
+            return _apply_typed_value(
+                cell,
+                parsed,
+                fmt,
+                default_general_format="yyyy-mm-dd",
+            )
         if base_keys == {"datetime"}:
             fmt = _extract_typed_format(value)
             parsed = _parse_datetime_value(value["datetime"])
-            return _apply_typed_value(cell, parsed, fmt)
+            return _apply_typed_value(
+                cell,
+                parsed,
+                fmt,
+                default_general_format="yyyy-mm-dd hh:mm:ss",
+            )
         if base_keys == {"time"}:
             fmt = _extract_typed_format(value)
             parsed = _parse_time_value(value["time"])
@@ -2844,6 +2863,8 @@ def save(book, output, changes):
             ):
                 raise ValueError(f"回读不一致 {title}!{address}")
     output = Path(output)
+    if output.suffix.lower() != ".xlsx":
+        raise ValueError(f"输出文件必须使用 .xlsx 扩展名: {output}")
     if output.exists() or output.is_symlink():
         if output.is_dir():
             raise FileExistsError(f"输出路径是已存在的目录: {output}")
@@ -2880,6 +2901,18 @@ def save(book, output, changes):
     print(output, "打开时重算", {k: list(v) for k, v in changes.items()})
 
 
+_TOTAL_LABEL_MARKERS = (
+    "合计",
+    "合計",
+    "总计",
+    "總計",
+    "小计",
+    "小計",
+    "total",
+    "subtotal",
+)
+
+
 def _detect_total_row(sheet):
     total_rows = []
     populated_rows = sorted({cell.row for cell in sheet._cells.values()})
@@ -2888,6 +2921,13 @@ def _detect_total_row(sheet):
         for column in range(1, sheet.max_column + 1):
             cell = sheet._cells.get((row_number, column))
             row_values.append(cell.value if cell is not None else None)
+        first_value = row_values[0] if row_values else None
+        total_label = isinstance(first_value, str) and any(
+            marker in first_value.strip().lower()
+            for marker in _TOTAL_LABEL_MARKERS
+        )
+        if not total_label:
+            continue
         sum_formulas = [
             value
             for value in row_values
@@ -2896,24 +2936,79 @@ def _detect_total_row(sheet):
         has_simple_sum = bool(sum_formulas) and all(
             _SIMPLE_SUM_RE.fullmatch(value) for value in sum_formulas
         )
-        first_value = row_values[0] if row_values else None
-        total_label = isinstance(first_value, str) and any(
-            marker in first_value.strip().lower()
-            for marker in ("合计", "总计", "total", "subtotal")
-        )
-        if sum_formulas and not total_label:
-            raise ValueError(
-                f"第 {row_number} 行有 SUM 公式但未识别到合计标签",
-            )
-        if total_label and not has_simple_sum:
+        if not has_simple_sum:
             raise ValueError(
                 f"第 {row_number} 行合计公式不是可安全扩展的简单 SUM",
             )
-        if total_label and has_simple_sum:
-            total_rows.append(row_number)
+        total_rows.append(row_number)
     if len(total_rows) > 1:
         raise ValueError("发现多个可能的合计行，无法安全追加")
     return total_rows[0] if total_rows else None
+
+
+def _row_values(sheet, row_number, max_column):
+    values = []
+    for column in range(1, max_column + 1):
+        cell = sheet._cells.get((row_number, column))
+        values.append(cell.value if cell is not None else None)
+    return values
+
+
+def _row_has_nonstring_evidence(values):
+    for value in values:
+        if value is None or value == "":
+            continue
+        if not isinstance(value, str):
+            return True
+    return False
+
+
+def _row_is_string_values(values):
+    nonempty = [value for value in values if value is not None and value != ""]
+    return bool(nonempty) and all(isinstance(value, str) for value in nonempty)
+
+
+def _row_has_bold_cell(sheet, row_number, max_column):
+    for column in range(1, max_column + 1):
+        cell = sheet._cells.get((row_number, column))
+        if (
+            cell is not None
+            and cell.has_style
+            and cell.font is not None
+            and cell.font.bold
+        ):
+            return True
+    return False
+
+
+def _detail_rows_above(sheet, content_rows, boundary_row):
+    """Return rows that carry actual detail content, excluding headers/titles."""
+    rows = [row for row in content_rows if row < boundary_row]
+    if not rows:
+        return []
+    max_column = sheet.max_column
+    values_by_row = {row: _row_values(sheet, row, max_column) for row in rows}
+    first_nonstring = next(
+        (
+            row
+            for row in rows
+            if _row_has_nonstring_evidence(values_by_row[row])
+        ),
+        None,
+    )
+    header_rows = [
+        row
+        for row in rows
+        if (first_nonstring is None or row <= first_nonstring)
+        and _row_is_string_values(values_by_row[row])
+        and _row_has_bold_cell(sheet, row, max_column)
+    ]
+    if header_rows:
+        header_row = max(header_rows)
+        return [row for row in rows if row > header_row]
+    if first_nonstring is not None:
+        return [row for row in rows if row >= first_nonstring]
+    return rows
 
 
 def _check_append_capacity(sheet, insertion_row, amount, shifts_rows):
@@ -2976,7 +3071,6 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
         amount = len(values)
         if total_row is None:
             insertion_row = last_content_row + 1
-            last_detail_row = last_content_row
             _check_append_capacity(
                 sheet,
                 insertion_row,
@@ -3003,6 +3097,11 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                     "（检查行高、隐藏、行布局）",
                 )
             validate_total_row_insertion(book, sheet, insertion_row)
+            shift_freeze_panes(sheet, insertion_row, amount)
+            source_row = max(
+                _detail_rows_above(sheet, content_rows, insertion_row),
+                default=0,
+            )
         else:
             detail_rows = [
                 row_number
@@ -3012,6 +3111,10 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
             last_detail_row = max(detail_rows, default=0)
             insertion_row = (
                 last_detail_row + 1 if last_detail_row > 0 else total_row
+            )
+            source_row = max(
+                _detail_rows_above(sheet, content_rows, total_row),
+                default=0,
             )
             _check_append_capacity(
                 sheet,
@@ -3111,7 +3214,6 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                         formula,
                         origin=cell.coordinate,
                     ).translate_formula(cell.coordinate)
-        source_row = insertion_row - 1
         if source_row >= 1:
             from openpyxl.formula.translate import Translator
 
@@ -3170,7 +3272,10 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
         if (
             not append
             and cell.data_type == "f"
-            and not (isinstance(value, dict) and set(value) == {"formula"})
+            and not (
+                isinstance(value, dict)
+                and set(value) - {"format", "number_format"} == {"formula"}
+            )
         ):
             raise ValueError(
                 f"目标 {sheet.title}!{key} 是公式单元格，--set 不会覆盖"
@@ -3196,10 +3301,21 @@ def main():
             raise ValueError(f"输入文件不存在: {args.input}")
         if not input_path.is_file():
             raise ValueError(f"输入路径不是文件: {args.input}")
+        input_suffix = input_path.suffix.lower()
+        if input_suffix == ".xlsm":
+            raise ValueError(
+                f"仅支持 .xlsx 工作簿，不支持 .xlsm（宏文件）: {args.input}",
+            )
+        if input_suffix != ".xlsx":
+            raise ValueError(f"仅支持 .xlsx 工作簿: {args.input}")
         book = _load_workbook(args.input)
         if args.set or args.append:
             if not args.sheet or not args.out:
                 parser.error("编辑需要 --sheet 和 --out")
+            if Path(args.out).suffix.lower() != ".xlsx":
+                raise ValueError(
+                    f"输出文件必须使用 .xlsx 扩展名: {args.out}",
+                )
             target = _resolve_worksheet(book, args.sheet, "编辑")
             changes = edit(
                 book,

@@ -2,6 +2,7 @@
 """Inspect slides or fill a page-specific list of text shapes."""
 
 import argparse
+import difflib
 import json
 import os
 import tempfile
@@ -959,47 +960,38 @@ def remove_run(run):
 
 
 def update_runs(runs, after):
-    """Replace paragraph text while preserving formatting of unchanged runs."""
+    """Replace paragraph text while preserving formatting of unchanged text.
+
+    Characters that stay unchanged keep the formatting of the run that owned
+    them before the edit, even when they are in the middle of the paragraph.
+    Inserted or replaced characters take the formatting of the run where the
+    change begins (or the adjacent run at the paragraph boundary).
+    """
     before = "".join(run.text for run in runs)
     if len(runs) <= 1:
         runs[0].text = after
         return
-    limit = min(len(before), len(after))
-    prefix = 0
-    while prefix < limit and before[prefix] == after[prefix]:
-        prefix += 1
-    suffix = 0
-    while (
-        suffix < limit - prefix
-        and before[len(before) - 1 - suffix] == after[len(after) - 1 - suffix]
-    ):
-        suffix += 1
-    spans = []
     owners = []
-    start = 0
     for index, run in enumerate(runs):
-        end = start + len(run.text)
-        spans.append((start, end))
-        owners.extend([index] * (end - start))
-        start = end
-    middle_owner = None
-    for index, (run_start, run_end) in enumerate(spans):
-        if run_start <= prefix < run_end:
-            middle_owner = index
-            break
-    if middle_owner is None:
-        for index in range(len(runs) - 1, -1, -1):
-            if spans[index][0] < spans[index][1]:
-                middle_owner = index
-                break
-    if middle_owner is None:
-        middle_owner = 0
-    new_owners = list(owners[:prefix])
-    new_owners.extend(
-        [middle_owner] * (len(after) - prefix - suffix),
-    )
-    if suffix:
-        new_owners.extend(owners[len(before) - suffix :])
+        owners.extend([index] * len(run.text))
+    if not before:
+        new_owners = [0] * len(after)
+    else:
+        new_owners = []
+        matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+            if tag == "equal":
+                new_owners.extend(owners[i1:i2])
+            elif tag in ("replace", "insert"):
+                if i1 < len(owners):
+                    owner = owners[i1]
+                elif owners:
+                    owner = owners[-1]
+                else:
+                    owner = 0
+                new_owners.extend([owner] * (j2 - j1))
+        if len(new_owners) != len(after):
+            new_owners = [owners[0] if owners else 0] * len(after)
     assigned = [[] for _ in runs]
     for character, owner in zip(after, new_owners):
         assigned[owner].append(character)

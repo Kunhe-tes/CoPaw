@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import os
+import sys
 import tempfile
 import zipfile
 from copy import deepcopy
@@ -17,6 +18,7 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
 PAGE_BREAK_MARKER = "[分页]"
+PLACEHOLDER_TOKEN = re.compile(r"\{\{[^{}]*\}\}")
 
 
 def paragraphs(container):
@@ -183,6 +185,22 @@ def set_run_text(run, text, replaced_start, replaced_end):
         insert_marker(r, marker, max(0, min(new_offset, len(text))))
 
 
+def validate_match_boundaries(text, matches):
+    """Reject keys that match inside or across a {{...}} token partially."""
+    tokens = list(PLACEHOLDER_TOKEN.finditer(text))
+    for match in matches:
+        for token in tokens:
+            if match.end() <= token.start() or match.start() >= token.end():
+                continue
+            if match.start() <= token.start() and match.end() >= token.end():
+                continue
+            raise ValueError(
+                "字段键必须包含完整的 {{...}} 占位符标记: "
+                f"键 {match.group()!r} 匹配到占位符 "
+                f"{token.group()!r} 内部，请使用 {token.group()!r} 作为键",
+            )
+
+
 def fill(paragraph, pattern, values, counts):
     runs = paragraph.runs
     source = "".join(run.text for run in runs)
@@ -192,6 +210,7 @@ def fill(paragraph, pattern, values, counts):
     if source != paragraph_text:
         raise ValueError("含超链接的段落需要单独处理")
     matches = list(pattern.finditer(source))
+    validate_match_boundaries(source, matches)
     run_ranges = []
     offset = 0
     for run in runs:
@@ -335,11 +354,14 @@ def show_paragraphs(document, args):
                 args.column,
             )
         }
-    located = (
+    located = [
         (p, path)
         for p, path in located_paragraphs(document)
         if allowed is None or p._p in allowed
-    )
+    ]
+    if args.start > len(located):
+        print(f"已到末尾（共 {len(located)} 段）", file=sys.stderr)
+        return
     for index, (p, path) in enumerate(located, 1):
         if index >= args.start + args.limit:
             print("下一段", index)
@@ -356,6 +378,10 @@ def show_paragraphs(document, args):
 
 def load_document(input_name):
     input_path = Path(input_name)
+    if input_path.is_dir():
+        raise ValueError(
+            f"输入路径是目录，仅支持 .docx 文件: {input_name}",
+        )
     if not input_path.is_file():
         raise ValueError(f"输入文件不存在: {input_name}")
     if input_path.suffix.lower() != ".docx":
@@ -399,7 +425,7 @@ def load_fields(fields_path):
     return values
 
 
-def main():
+def main():  # pylint: disable=too-many-statements
     parser = argparse.ArgumentParser()
     parser.add_argument("input")
     parser.add_argument("--fields", type=Path)
@@ -427,6 +453,10 @@ def main():
         help="要求标记命中次数与此值一致",
     )
     args = parser.parse_args()
+    if args.start < 1:
+        parser.error("--start 必须大于等于 1")
+    if args.limit < 1:
+        parser.error("--limit 必须大于等于 1")
     if (
         args.row is not None or args.column is not None
     ) and args.table is None:
@@ -465,8 +495,15 @@ def main():
         if expected_count is not None and any(
             count != expected_count for count in counts.values()
         ):
+            hint = ""
+            if args.table is not None and args.expected_count is None:
+                hint = (
+                    "（按 --table 范围填表时默认 --expected-count=1，"
+                    "可用 --expected-count 调整）"
+                )
             raise ValueError(
-                f"命中次数不符合要求，期望 {expected_count}，实际 {counts}",
+                f"命中次数不符合要求，期望 {expected_count}，"
+                f"实际 {counts}{hint}",
             )
         missing = [key for key, count in counts.items() if not count]
         if missing:

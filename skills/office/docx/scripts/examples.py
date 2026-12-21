@@ -3,7 +3,13 @@
 
 from docx.shared import Mm
 
-from report import minutes, notice, report
+from report import (
+    minutes,
+    notice,
+    repeat_header,
+    report,
+    set_fixed_table_widths,
+)
 from word import save
 
 
@@ -13,20 +19,12 @@ def long_table_sample(path):
     doc.add_paragraph("下表用于检查长表换页、列宽和重复表头。")
     table = doc.add_table(rows=1, cols=3)
     table.style = "Light Shading Accent 1"
-    table.autofit = False
     widths = (Mm(81), Mm(40.5), Mm(40.5))
-    for column, width in zip(table.columns, widths):
-        column.width = width
-    for cell, text, width in zip(
+    for cell, text in zip(
         table.rows[0].cells,
         ("事项", "负责人", "状态"),
-        widths,
     ):
         cell.text = text
-        cell.width = width
-    from docx.oxml import OxmlElement
-
-    table.rows[0]._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
     for index in range(1, 41):
         row = table.add_row()
         for cell, text in zip(
@@ -38,8 +36,8 @@ def long_table_sample(path):
             ),
         ):
             cell.text = text
-        for cell, width in zip(row.cells, widths):
-            cell.width = width
+    set_fixed_table_widths(table, widths)
+    repeat_header(table)
     save(doc, path)
 
 
