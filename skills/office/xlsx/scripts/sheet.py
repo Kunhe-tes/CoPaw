@@ -1767,6 +1767,7 @@ def validate_total_row_insertion(
     target_sheet,
     insertion_row,
     protected_total_row=None,
+    amount=0,
 ):
     _validate_sheet_formulas(
         book,
@@ -1815,14 +1816,13 @@ def validate_total_row_insertion(
                 "无法确认插入后的对象位置",
             )
     for validation in target_sheet.data_validations.dataValidation:
-        if not _ranges_above_total_row(
+        _validate_sqref_for_insertion(
             getattr(validation, "sqref", None),
             total_row,
-        ):
-            raise ValueError(
-                f"工作表 {target_sheet.title} 包含跨越或位于待插入行的"
-                "数据验证规则，需先复核引用",
-            )
+            amount,
+            target_sheet.title,
+            "数据验证",
+        )
         for formula in _validation_formulas(validation):
             if _formula_has_unresolved_dynamic(
                 formula,
@@ -1845,14 +1845,13 @@ def validate_total_row_insertion(
                     "待插入行或其下方，需先复核引用",
                 )
     for conditional in target_sheet.conditional_formatting:
-        if not _ranges_above_total_row(
+        _validate_sqref_for_insertion(
             getattr(conditional, "sqref", None),
             total_row,
-        ):
-            raise ValueError(
-                f"工作表 {target_sheet.title} 包含跨越或位于待插入行的"
-                "条件格式规则，需先复核引用",
-            )
+            amount,
+            target_sheet.title,
+            "条件格式",
+        )
         for formula in _conditional_formatting_formulas(conditional):
             if _formula_has_unresolved_dynamic(
                 formula,
@@ -1921,12 +1920,21 @@ def validate_total_row_insertion(
                         f"待插入行的工作表 {target_sheet.title}，"
                         "无法确认插入后的引用",
                     )
-    if target_sheet.merged_cells.ranges:
-        if any(
-            cell_range.max_row >= total_row
-            for cell_range in target_sheet.merged_cells.ranges
+    for cell_range in target_sheet.merged_cells.ranges:
+        if cell_range.min_row < total_row <= cell_range.max_row:
+            raise ValueError(
+                f"工作表 {target_sheet.title} 的合并单元格 "
+                f"{cell_range.coord} 跨越待插入行，无法安全插入",
+            )
+        if (
+            amount > 0
+            and cell_range.min_row >= total_row
+            and cell_range.max_row + amount > 1048576
         ):
-            raise ValueError("待插入行及其下方包含合并单元格，无法安全插入")
+            raise ValueError(
+                f"工作表 {target_sheet.title} 的合并单元格 "
+                f"{cell_range.coord} 插入后超出工作表有效范围",
+            )
 
 
 def shift_row_dimensions(sheet, start_row, amount):
@@ -1944,6 +1952,52 @@ def shift_row_dimensions(sheet, start_row, amount):
         new_index = index + amount
         cloned.index = new_index
         sheet.row_dimensions[new_index] = cloned
+
+
+def _remove_merged_ranges_for_insert(sheet, insertion_row):
+    removed = []
+    for cell_range in list(sheet.merged_cells.ranges):
+        if cell_range.min_row >= insertion_row:
+            removed.append(
+                (
+                    cell_range.min_col,
+                    cell_range.min_row,
+                    cell_range.max_col,
+                    cell_range.max_row,
+                ),
+            )
+            sheet.merged_cells.remove(cell_range)
+    return removed
+
+
+def _drop_cells_in_ranges(sheet, ranges):
+    for min_col, min_row, max_col, max_row in ranges:
+        for row in range(min_row, max_row + 1):
+            for column in range(min_col, max_col + 1):
+                sheet._cells.pop((row, column), None)
+
+
+def _restore_shifted_merges(sheet, ranges, amount):
+    for min_col, min_row, max_col, max_row in sorted(
+        ranges,
+        key=lambda item: (item[1], item[0]),
+    ):
+        sheet.merge_cells(
+            start_row=min_row + amount,
+            start_column=min_col,
+            end_row=max_row + amount,
+            end_column=max_col,
+        )
+
+
+def shift_merged_ranges_without_insert(sheet, insertion_row, amount):
+    if amount <= 0:
+        return
+    removed = _remove_merged_ranges_for_insert(sheet, insertion_row)
+    if not removed:
+        return
+    _drop_cells_in_ranges(sheet, removed)
+    _restore_shifted_merges(sheet, removed, amount)
 
 
 def copy_previous_row_height(sheet, source_row, target_row):
@@ -2083,53 +2137,159 @@ def extend_auto_filter(sheet, last_data_row):
     )
 
 
-def _extend_sqref(sqref, boundary_row, amount):
+def _sqref_ranges(sqref):
+    if sqref is None:
+        return None
     ranges = getattr(sqref, "ranges", None)
-    if ranges is None:
+    if ranges is not None:
         try:
-            ranges = MultiCellRange(str(sqref)).ranges
+            candidates = list(ranges)
+        except TypeError:
+            return None
+    elif isinstance(sqref, str):
+        candidates = []
+        for token in sqref.split():
+            try:
+                min_col, min_row, max_col, max_row = range_boundaries(token)
+            except (ValueError, TypeError):
+                return None
+            if min_col is None:
+                min_col = 1
+            if max_col is None:
+                max_col = 16384
+            if min_row is None:
+                min_row = 1
+            if max_row is None:
+                max_row = 1048576
+            try:
+                candidates.append(
+                    CellRange(
+                        min_col=min_col,
+                        min_row=min_row,
+                        max_col=max_col,
+                        max_row=max_row,
+                    ),
+                )
+            except (ValueError, TypeError):
+                return None
+    else:
+        try:
+            return _sqref_ranges(str(sqref))
         except Exception:  # pylint: disable=broad-except
             return None
-    new_ranges = []
-    changed = False
-    for cell_range in list(ranges):
+    for cell_range in candidates:
         try:
+            min_col = cell_range.min_col
+            min_row = cell_range.min_row
+            max_col = cell_range.max_col
             max_row = cell_range.max_row
         except (AttributeError, ValueError, TypeError):
+            return None
+        if not all(
+            isinstance(value, int) and not isinstance(value, bool)
+            for value in (min_col, min_row, max_col, max_row)
+        ):
+            return None
+        if not (
+            1 <= min_col <= max_col <= 16384
+            and 1 <= min_row <= max_row <= 1048576
+        ):
+            return None
+    return candidates
+
+
+def _sqref_rows_after_insertion(cell_range, insertion_row, amount):
+    min_row = cell_range.min_row
+    max_row = cell_range.max_row
+    if min_row == 1 and max_row == 1048576:
+        return min_row, max_row
+    if max_row < insertion_row - 1:
+        return min_row, max_row
+    if max_row == insertion_row - 1:
+        return min_row, min(max_row + amount, 1048576)
+    if min_row >= insertion_row:
+        new_min_row = min_row + amount
+        new_max_row = max_row + amount
+        if new_max_row > 1048576:
+            raise ValueError("sqref range exceeds worksheet bounds")
+        return new_min_row, new_max_row
+    return min_row, min(max_row + amount, 1048576)
+
+
+def _validate_sqref_for_insertion(
+    sqref,
+    insertion_row,
+    amount,
+    sheet_title,
+    label,
+):
+    ranges = _sqref_ranges(sqref)
+    if not ranges:
+        raise ValueError(
+            f"工作表 {sheet_title} 的{label}范围无效，无法安全调整",
+        )
+    for cell_range in ranges:
+        try:
+            _sqref_rows_after_insertion(
+                cell_range,
+                insertion_row,
+                amount,
+            )
+        except ValueError as exc:
+            coordinate = getattr(cell_range, "coord", str(cell_range))
+            raise ValueError(
+                f"工作表 {sheet_title} 的{label}范围 {coordinate} "
+                "插入后超出工作表有效范围",
+            ) from exc
+
+
+def _adjust_sqref(sqref, insertion_row, amount):
+    ranges = _sqref_ranges(sqref)
+    if not ranges:
+        return None
+    new_ranges = []
+    changed = False
+    for cell_range in ranges:
+        new_min_row, new_max_row = _sqref_rows_after_insertion(
+            cell_range,
+            insertion_row,
+            amount,
+        )
+        if (
+            new_min_row == cell_range.min_row
+            and new_max_row == cell_range.max_row
+        ):
             new_ranges.append(cell_range)
-            continue
-        if max_row == boundary_row:
+        else:
+            changed = True
             new_ranges.append(
                 CellRange(
                     min_col=cell_range.min_col,
-                    min_row=cell_range.min_row,
+                    min_row=new_min_row,
                     max_col=cell_range.max_col,
-                    max_row=min(max_row + amount, 1048576),
+                    max_row=new_max_row,
                 ),
             )
-            changed = True
-        else:
-            new_ranges.append(cell_range)
     if not changed:
         return None
     return MultiCellRange(new_ranges)
 
 
-def extend_data_validations(sheet, boundary_row, amount):
-    if amount <= 0 or boundary_row < 1:
+def extend_data_validations(sheet, insertion_row, amount):
+    if amount <= 0 or insertion_row < 1:
         return
     for validation in sheet.data_validations.dataValidation:
-        extended = _extend_sqref(
+        extended = _adjust_sqref(
             getattr(validation, "sqref", None),
-            boundary_row,
+            insertion_row,
             amount,
         )
         if extended is not None:
             validation.sqref = extended
 
 
-def extend_conditional_formatting(sheet, boundary_row, amount):
-    if amount <= 0 or boundary_row < 1:
+def extend_conditional_formatting(sheet, insertion_row, amount):
+    if amount <= 0 or insertion_row < 1:
         return
     formatting = sheet.conditional_formatting
     cf_rules = getattr(formatting, "_cf_rules", None)
@@ -2137,9 +2297,9 @@ def extend_conditional_formatting(sheet, boundary_row, amount):
         updated = []
         changed = False
         for conditional, rules in list(cf_rules.items()):
-            extended = _extend_sqref(
+            extended = _adjust_sqref(
                 getattr(conditional, "sqref", None),
-                boundary_row,
+                insertion_row,
                 amount,
             )
             if extended is not None:
@@ -2158,9 +2318,9 @@ def extend_conditional_formatting(sheet, boundary_row, amount):
             cf_rules[conditional] = rules
         return
     for conditional in formatting:
-        extended = _extend_sqref(
+        extended = _adjust_sqref(
             getattr(conditional, "sqref", None),
-            boundary_row,
+            insertion_row,
             amount,
         )
         if extended is not None:
@@ -2980,6 +3140,8 @@ _TOTAL_LABEL_UNITS = frozenset(
         "英鎊",
         "人民币",
         "人民幣",
+        "人民币元",
+        "人民幣元",
         "rmb",
         "cny",
         "usd",
@@ -3024,6 +3186,18 @@ def _strip_total_label_unit(text):
     return text
 
 
+_TOTAL_LABEL_SUFFIX_MARKERS = (
+    "合计",
+    "合計",
+    "总计",
+    "總計",
+    "小计",
+    "小計",
+    "累计",
+    "累計",
+)
+
+
 def _is_total_label(value):
     text = _normalize_total_label(value)
     if text is None:
@@ -3042,6 +3216,9 @@ def _is_total_label(value):
             and candidate[len(qualifier) :] in _TOTAL_LABEL_MARKERS
         ):
             return True
+    for marker in _TOTAL_LABEL_SUFFIX_MARKERS:
+        if len(candidate) > len(marker) and candidate.endswith(marker):
+            return True
     return False
 
 
@@ -3050,19 +3227,79 @@ def _parse_simple_sum_row(reference):
     return int(match.group(1)) if match else None
 
 
+def _first_total_label_column(sheet, row_number, max_column):
+    for column in range(1, max_column + 1):
+        cell = sheet._cells.get((row_number, column))
+        value = cell.value if cell is not None else None
+        if value is None or value == "":
+            continue
+        return column if _is_total_label(value) else None
+    return None
+
+
+def _formula_is_row_local(formula, row_number):
+    saw_reference = False
+    for operand in _parse_formula_operands(formula):
+        prefix, rest = _split_sheet_qualifier(operand)
+        if prefix is not None:
+            return False
+        rest = _strip_implicit_intersection(rest)
+        if not rest:
+            continue
+        for endpoint in _split_unquoted_colon(rest):
+            endpoint = _strip_implicit_intersection(endpoint)
+            endpoint_prefix, endpoint_rest = _split_sheet_qualifier(endpoint)
+            if endpoint_prefix is not None:
+                return False
+            match = _REF_PART_RE.fullmatch(
+                _strip_implicit_intersection(endpoint_rest),
+            )
+            if match is None or int(match.group(3)) != row_number:
+                return False
+            saw_reference = True
+    return saw_reference
+
+
+def _row_total_label_column(sheet, row_number, max_column):
+    column = _first_total_label_column(sheet, row_number, max_column)
+    if column is not None:
+        return column
+    row_values = _row_values(sheet, row_number, max_column)
+    for index, value in enumerate(row_values):
+        if value is None or value == "" or not _is_total_label(value):
+            continue
+        text = _normalize_total_label(value) or ""
+        if not any("\u4e00" <= char <= "\u9fff" for char in text):
+            continue
+        formulas = [
+            candidate
+            for candidate_index, candidate in enumerate(row_values)
+            if candidate_index != index
+            and isinstance(candidate, str)
+            and candidate.startswith("=")
+        ]
+        if formulas and any(
+            not _formula_is_row_local(formula, row_number)
+            for formula in formulas
+        ):
+            return index + 1
+    return None
+
+
 def _detect_total_row(sheet):
     total_rows = []
     populated_rows = sorted({cell.row for cell in sheet._cells.values()})
     max_column = sheet.max_column
     for row_number in populated_rows:
-        row_values = _row_values(sheet, row_number, max_column)
-        label_indexes = {
-            index
-            for index, value in enumerate(row_values)
-            if _is_total_label(value)
-        }
-        if not label_indexes:
+        label_column = _row_total_label_column(
+            sheet,
+            row_number,
+            max_column,
+        )
+        if label_column is None:
             continue
+        label_indexes = {label_column - 1}
+        row_values = _row_values(sheet, row_number, max_column)
         formula_values = [
             value
             for index, value in enumerate(row_values)
@@ -3406,8 +3643,14 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                     "明细末尾存在空行样式、行级布局或其他对象，请先确认明细区"
                     "（检查行高、隐藏、行布局）",
                 )
-            validate_total_row_insertion(book, sheet, insertion_row)
+            validate_total_row_insertion(
+                book,
+                sheet,
+                insertion_row,
+                amount=amount,
+            )
             shift_freeze_panes(sheet, insertion_row, amount)
+            shift_merged_ranges_without_insert(sheet, insertion_row, amount)
             source_row = max(
                 _detail_rows_above(sheet, content_rows, insertion_row),
                 default=0,
@@ -3432,11 +3675,16 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 amount,
                 shifts_rows=True,
             )
-            total_label_columns = {
-                column
-                for column in range(1, sheet.max_column + 1)
-                if _is_total_label(sheet.cell(total_row, column).value)
-            }
+            total_label_column = _row_total_label_column(
+                sheet,
+                total_row,
+                sheet.max_column,
+            )
+            total_label_columns = (
+                {total_label_column}
+                if total_label_column is not None
+                else set()
+            )
             for column in range(1, sheet.max_column + 1):
                 if column in total_label_columns:
                     continue
@@ -3515,10 +3763,16 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 sheet,
                 insertion_row,
                 protected_total_row=total_row,
+                amount=amount,
             )
             shift_row_dimensions(sheet, insertion_row, amount)
             shift_freeze_panes(sheet, insertion_row, amount)
+            removed_merges = _remove_merged_ranges_for_insert(
+                sheet,
+                insertion_row,
+            )
             sheet.insert_rows(insertion_row, amount=amount)
+            _restore_shifted_merges(sheet, removed_merges, amount)
             moved_total = total_row + amount
             for column, formula in summary_formulas.items():
                 cell = sheet.cell(moved_total, column)
@@ -3558,8 +3812,8 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 )
         extend_auto_filter(sheet, insertion_row + amount - 1)
         extend_print_area(sheet, insertion_row, amount)
-        extend_data_validations(sheet, insertion_row - 1, amount)
-        extend_conditional_formatting(sheet, insertion_row - 1, amount)
+        extend_data_validations(sheet, insertion_row, amount)
+        extend_conditional_formatting(sheet, insertion_row, amount)
         values = {
             sheet.cell(r, c).coordinate: value
             for r, row in enumerate(values, insertion_row)

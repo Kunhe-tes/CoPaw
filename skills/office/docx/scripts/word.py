@@ -13,16 +13,44 @@ from io import BytesIO
 from pathlib import Path
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
+from docx.table import Table
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
 PAGE_BREAK_MARKER = "[分页]"
 PLACEHOLDER_TOKEN = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 
 
+def _iter_sdt_blocks(element, parent):
+    for child in element:
+        if child.tag == qn("w:sdt"):
+            content = child.find(qn("w:sdtContent"))
+            if content is not None:
+                yield from _iter_sdt_blocks(content, parent)
+        elif child.tag == qn("w:p"):
+            yield Paragraph(child, parent)
+        elif child.tag == qn("w:tbl"):
+            yield Table(child, parent)
+
+
+def _iter_blocks(container):
+    element = container._element
+    parent = container
+    if element.tag == qn("w:document"):
+        body = getattr(container, "_body", None)
+        if body is not None:
+            element = body._element
+            parent = body
+        else:
+            element = element.body
+    yield from _iter_sdt_blocks(element, parent)
+
+
 def paragraphs(container):
-    for block in container.iter_inner_content():
+    for block in _iter_blocks(container):
         if isinstance(block, Paragraph):
             yield block
         else:
@@ -37,7 +65,7 @@ def paragraphs(container):
 def located_paragraphs(container, path=()):
     """Yield (paragraph, location) with 1-based table coordinates."""
     table_number = 0
-    for block in container.iter_inner_content():
+    for block in _iter_blocks(container):
         if isinstance(block, Paragraph):
             yield block, path
         else:
@@ -58,6 +86,12 @@ def located_paragraphs(container, path=()):
                         cell,
                         path + (location,),
                     )
+
+
+def _top_level_tables(document):
+    return [
+        block for block in _iter_blocks(document) if isinstance(block, Table)
+    ]
 
 
 def content_text(child):
@@ -88,25 +122,86 @@ def _run_display_text(r):
     return "".join(parts)
 
 
-def display_text(paragraph):
-    """Paragraph text with visible markers for page breaks."""
-    parts = []
-    p_pr = paragraph._p.pPr
-    if p_pr is not None:
-        before = p_pr.find(qn("w:pageBreakBefore"))
-        if before is not None and before.get(qn("w:val")) not in (
-            "0",
-            "false",
-            "off",
-        ):
-            parts.append(PAGE_BREAK_MARKER)
-    for child in paragraph._p:
+def _paragraph_display_parts(parent):
+    for child in parent:
         if child.tag == qn("w:r"):
-            parts.append(_run_display_text(child))
+            yield _run_display_text(child)
         elif child.tag == qn("w:hyperlink"):
             for run in child:
                 if run.tag == qn("w:r"):
-                    parts.append(_run_display_text(run))
+                    yield _run_display_text(run)
+        elif child.tag == qn("w:sdt"):
+            content = child.find(qn("w:sdtContent"))
+            if content is not None:
+                yield from _paragraph_display_parts(content)
+
+
+def _on_off_enabled(element):
+    value = element.get(qn("w:val"))
+    if value is None:
+        return True
+    return value.strip().lower() not in ("0", "false", "off")
+
+
+def _ppr_page_break_before(p_pr):
+    if p_pr is None:
+        return None
+    before = p_pr.find(qn("w:pageBreakBefore"))
+    if before is None:
+        return None
+    return _on_off_enabled(before)
+
+
+def _style_page_break_before(style_elm, seen):
+    while style_elm is not None and id(style_elm) not in seen:
+        seen.add(id(style_elm))
+        value = _ppr_page_break_before(style_elm.pPr)
+        if value is not None:
+            return value
+        style_elm = style_elm.base_style
+    return None
+
+
+def _effective_page_break_before(paragraph):
+    value = _ppr_page_break_before(paragraph._p.pPr)
+    if value is not None:
+        return value
+    styles = getattr(paragraph.part, "styles", None)
+    styles_elm = styles.element if styles is not None else None
+    seen = set()
+    style = getattr(paragraph, "style", None)
+    style_elm = getattr(style, "_element", None) if style is not None else None
+    value = _style_page_break_before(style_elm, seen)
+    if value is not None:
+        return value
+    if styles is not None:
+        default_style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
+        if default_style is not None:
+            value = _style_page_break_before(
+                getattr(default_style, "_element", None),
+                seen,
+            )
+            if value is not None:
+                return value
+    if styles_elm is not None:
+        doc_defaults = styles_elm.find(qn("w:docDefaults"))
+        if doc_defaults is not None:
+            p_pr_default = doc_defaults.find(qn("w:pPrDefault"))
+            if p_pr_default is not None:
+                value = _ppr_page_break_before(
+                    p_pr_default.find(qn("w:pPr")),
+                )
+                if value is not None:
+                    return value
+    return False
+
+
+def display_text(paragraph):
+    """Paragraph text with visible markers for page breaks."""
+    parts = []
+    if _effective_page_break_before(paragraph):
+        parts.append(PAGE_BREAK_MARKER)
+    parts.extend(_paragraph_display_parts(paragraph._p))
     text = "".join(parts)
     while PAGE_BREAK_MARKER * 2 in text:
         text = text.replace(
@@ -114,6 +209,40 @@ def display_text(paragraph):
             PAGE_BREAK_MARKER,
         )
     return text
+
+
+def _paragraph_runs(paragraph):
+    runs = []
+
+    def collect(parent):
+        for child in parent:
+            if child.tag == qn("w:r"):
+                runs.append(Run(child, paragraph))
+            elif child.tag == qn("w:sdt"):
+                content = child.find(qn("w:sdtContent"))
+                if content is not None:
+                    collect(content)
+
+    collect(paragraph._p)
+    return runs
+
+
+def _paragraph_content_text(paragraph):
+    parts = []
+
+    def collect(parent):
+        for child in parent:
+            if child.tag == qn("w:r"):
+                parts.append(child.text)
+            elif child.tag == qn("w:hyperlink"):
+                parts.append(child.text)
+            elif child.tag == qn("w:sdt"):
+                content = child.find(qn("w:sdtContent"))
+                if content is not None:
+                    collect(content)
+
+    collect(paragraph._p)
+    return "".join(parts)
 
 
 def set_text_content(node, text):
@@ -225,9 +354,9 @@ def validate_match_boundaries(text, matches):
 
 
 def fill(paragraph, pattern, values, counts):
-    runs = paragraph.runs
+    runs = _paragraph_runs(paragraph)
     source = "".join(run.text for run in runs)
-    paragraph_text = paragraph.text
+    paragraph_text = _paragraph_content_text(paragraph)
     if not pattern.search(source) and not pattern.search(paragraph_text):
         return
     if source != paragraph_text:
@@ -291,8 +420,8 @@ def fill(paragraph, pattern, values, counts):
 def save(document, output):
     data = BytesIO()
     document.save(data)
-    if [p.text for p in paragraphs(Document(data))] != [
-        p.text for p in paragraphs(document)
+    if [_paragraph_content_text(p) for p in paragraphs(Document(data))] != [
+        _paragraph_content_text(p) for p in paragraphs(document)
     ]:
         raise ValueError("正文回读不一致")
     publish_new_file(output, data.getvalue())
@@ -340,9 +469,10 @@ def target_paragraphs(
     if table_index is None:
         yield from paragraphs(document)
         return
-    if not 1 <= table_index <= len(document.tables):
+    tables = _top_level_tables(document)
+    if not 1 <= table_index <= len(tables):
         raise ValueError(f"表格编号越界: {table_index}")
-    table = document.tables[table_index - 1]
+    table = tables[table_index - 1]
     rows = range(len(table.rows)) if row_index is None else [row_index - 1]
     seen = set()
     for row_number in rows:

@@ -4,8 +4,11 @@
 import argparse
 import difflib
 import json
+import math
 import os
+import re
 import tempfile
+from datetime import datetime, timedelta
 from io import BytesIO
 from math import cos, radians, sin
 from pathlib import Path
@@ -585,46 +588,296 @@ def shape_type_name(shape):
     return text.split(" ", 1)[0] if text else None
 
 
+def auto_shape_type_name(shape):
+    try:
+        auto_shape_type = shape.auto_shape_type
+    except (
+        AttributeError,
+        InvalidXmlError,
+        ValueError,
+        TypeError,
+        NotImplementedError,
+    ):
+        return None
+    if auto_shape_type is None:
+        return None
+    name = getattr(auto_shape_type, "name", None)
+    if isinstance(name, str):
+        return name
+    text = str(auto_shape_type).strip()
+    return text.split(" ", 1)[0] if text else None
+
+
+_CACHE_VALUE_TAGS = ("numCache", "numLit", "strCache", "strLit")
+_MULTI_LEVEL_CACHE_TAGS = ("multiLvlStrCache", "multiLvlStrLit")
+_DATE_FORMAT_TOKEN = re.compile(
+    r"(?<![A-Za-z])"
+    r"(?:yyyy|yy|y|mmmm|mmm|mm|m|dddd|ddd|dd|d|hh|h|ss|s)"
+    r"(?![A-Za-z])",
+    re.IGNORECASE,
+)
+
+
+def _cache_pt_count(cache):
+    count_element = cache.find(qn("c:ptCount"))
+    if count_element is None:
+        return None
+    try:
+        count = int(count_element.get("val"))
+    except (TypeError, ValueError):
+        return None
+    return max(count, 0)
+
+
+def _cache_points(cache):
+    points = {}
+    max_index = -1
+    fallback_index = 0
+    for point in cache.findall(qn("c:pt")):
+        index_text = point.get("idx")
+        try:
+            index = (
+                int(index_text) if index_text is not None else fallback_index
+            )
+        except (TypeError, ValueError):
+            index = fallback_index
+        fallback_index += 1
+        if index < 0:
+            index = fallback_index - 1
+        value_element = point.find(qn("c:v"))
+        raw = value_element.text if value_element is not None else None
+        points[index] = raw
+        max_index = max(max_index, index)
+    return points, max_index
+
+
+def _parse_numeric_value(raw):
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        # Error strings such as #N/A or #DIV/0! stay readable and JSON-safe.
+        return raw
+    return value if math.isfinite(value) else raw
+
+
+def _parse_cache_values(cache, numeric):
+    points, max_index = _cache_points(cache)
+    count = _cache_pt_count(cache)
+    length = max(max_index + 1, count if count is not None else 0)
+    if length <= 0:
+        return []
+    if numeric:
+        return [
+            _parse_numeric_value(points[index]) if index in points else None
+            for index in range(length)
+        ]
+    return [
+        points[index] if points.get(index) is not None else ""
+        for index in range(length)
+    ]
+
+
 def cached_data_values(source):
     """Read cached point values from a chart numRef/numLit/strRef/strLit."""
     if source is None:
         return None
-    for container_name in ("numCache", "numLit", "strCache", "strLit"):
-        cache = source.find(f".//{qn('c:' + container_name)}")
-        if cache is None:
-            continue
-        numeric = container_name.startswith("num")
-        points = {}
-        max_index = -1
-        fallback_index = 0
-        for point in cache.findall(qn("c:pt")):
-            index_text = point.get("idx")
-            try:
-                index = (
-                    int(index_text)
-                    if index_text is not None
-                    else fallback_index
-                )
-            except ValueError:
-                index = fallback_index
-            fallback_index += 1
-            value_element = point.find(qn("c:v"))
-            if value_element is None or value_element.text is None:
-                continue
-            raw = value_element.text
-            if numeric:
-                try:
-                    value = float(raw)
-                except ValueError:
-                    value = raw
-            else:
-                value = raw
-            points[index] = value
-            max_index = max(max_index, index)
-        if not points:
-            return []
-        return [points.get(index) for index in range(max_index + 1)]
+    for container_name in _CACHE_VALUE_TAGS:
+        cache = source.find(".//" + qn("c:" + container_name))
+        if cache is not None:
+            return _parse_cache_values(
+                cache,
+                container_name.startswith("num"),
+            )
     return None
+
+
+def _is_date_format(format_code):
+    if not isinstance(format_code, str) or not format_code:
+        return False
+    cleaned = re.sub(r'"[^"]*"', " ", format_code)
+    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)
+    cleaned = re.sub(r"\\.", " ", cleaned)
+    cleaned = re.sub(r"[_*].", " ", cleaned)
+    return bool(_DATE_FORMAT_TOKEN.search(cleaned))
+
+
+def _excel_serial_to_iso(serial, date1904=False):
+    if (
+        isinstance(serial, bool)
+        or not isinstance(serial, (int, float))
+        or not math.isfinite(serial)
+    ):
+        return None
+    try:
+        if date1904:
+            base = datetime(1904, 1, 1)
+        elif serial < 60:
+            base = datetime(1899, 12, 31)
+        else:
+            # Excel's 1900 date system counts the fictitious 1900-02-29.
+            base = datetime(1899, 12, 30)
+        result = base + timedelta(seconds=int(round(serial * 86400)))
+    except (OverflowError, ValueError):
+        return None
+    if result.hour or result.minute or result.second:
+        return (
+            f"{result.year:04d}-{result.month:02d}-{result.day:02d}"
+            f"T{result.hour:02d}:{result.minute:02d}:{result.second:02d}"
+        )
+    return f"{result.year:04d}-{result.month:02d}-{result.day:02d}"
+
+
+def _multi_level_categories(cache):
+    levels = cache.findall(qn("c:lvl"))
+    if not levels:
+        return []
+    level_maps = []
+    max_index = -1
+    for level in levels:
+        points, level_max = _cache_points(level)
+        level_maps.append(points)
+        max_index = max(max_index, level_max)
+    count = _cache_pt_count(cache)
+    length = max(max_index + 1, count if count is not None else 0)
+    if length <= 0:
+        return []
+    # Levels are stored leaf-first; flatten from outermost to leaf.
+    root_to_leaf = list(reversed(level_maps))
+    leaf_map = root_to_leaf[-1]
+    outer_items = []
+    for mapping in root_to_leaf[:-1]:
+        outer_items.append(
+            sorted(
+                (index, raw if raw is not None else "")
+                for index, raw in mapping.items()
+            ),
+        )
+    categories = []
+    for index in range(length):
+        parts = []
+        for items in outer_items:
+            if not items:
+                continue
+            chosen = items[0][1]
+            for point_index, text in items:
+                if point_index <= index:
+                    chosen = text
+                else:
+                    break
+            if chosen:
+                parts.append(chosen)
+        leaf_text = leaf_map.get(index)
+        if leaf_text:
+            parts.append(leaf_text)
+        categories.append(" / ".join(parts))
+    return categories
+
+
+def _category_cache(cat, date1904=False):
+    if cat is None:
+        return None
+    for tag in _MULTI_LEVEL_CACHE_TAGS:
+        cache = cat.find(".//" + qn("c:" + tag))
+        if cache is not None:
+            return _multi_level_categories(cache)
+    cache = None
+    numeric = False
+    for container_name in _CACHE_VALUE_TAGS:
+        cache = cat.find(".//" + qn("c:" + container_name))
+        if cache is not None:
+            numeric = container_name.startswith("num")
+            break
+    if cache is None:
+        return None
+    points, max_index = _cache_points(cache)
+    count = _cache_pt_count(cache)
+    length = max(max_index + 1, count if count is not None else 0)
+    if length <= 0:
+        return []
+    format_element = cache.find(qn("c:formatCode"))
+    format_code = format_element.text if format_element is not None else None
+    is_date = numeric and _is_date_format(format_code)
+    categories = []
+    for index in range(length):
+        raw = points.get(index)
+        if raw is None or (numeric and not raw.strip()):
+            categories.append("")
+            continue
+        if is_date:
+            parsed = _parse_numeric_value(raw)
+            if isinstance(parsed, (int, float)) and not isinstance(
+                parsed,
+                bool,
+            ):
+                converted = _excel_serial_to_iso(parsed, date1904)
+                categories.append(converted if converted is not None else raw)
+                continue
+        categories.append(raw)
+    return categories
+
+
+def _chart_series_elements(chart):
+    chart_space = getattr(chart, "_chartSpace", None)
+    if chart_space is None:
+        return []
+    try:
+        plot_area = chart_space.chart.plotArea
+    except (AttributeError, InvalidXmlError, ValueError, TypeError):
+        plot_area = None
+    if plot_area is not None:
+        try:
+            return list(plot_area.iter_sers())
+        except (
+            AttributeError,
+            InvalidXmlError,
+            KeyError,
+            TypeError,
+            ValueError,
+        ):
+            pass
+    try:
+        return list(chart_space.findall(".//" + qn("c:ser")))
+    except (AttributeError, TypeError):
+        return []
+
+
+def _chart_date1904(chart):
+    chart_space = getattr(chart, "_chartSpace", None)
+    if chart_space is None:
+        return False
+    try:
+        return bool(chart_space.date_1904)
+    except (AttributeError, InvalidXmlError, TypeError, ValueError):
+        element = chart_space.find(qn("c:date1904"))
+        if element is None:
+            return False
+        return element.get("val", "0") in ("1", "true", "True")
+
+
+def _series_name(ser):
+    tx = ser.find(qn("c:tx"))
+    if tx is None:
+        return ""
+    for point in tx.findall(".//" + qn("c:pt")):
+        value_element = point.find(qn("c:v"))
+        if value_element is not None and value_element.text is not None:
+            return value_element.text
+    return ""
+
+
+def _series_values(ser):
+    for tag in ("c:val", "c:yVal"):
+        source = ser.find(qn(tag))
+        if source is None:
+            continue
+        values = cached_data_values(source)
+        return [] if values is None else values
+    return []
 
 
 def scatter_x_values(series):
@@ -638,18 +891,18 @@ def scatter_x_values(series):
 
 
 def chart_contents(chart):
+    series_elements = _chart_series_elements(chart)
     categories = []
-    plots = getattr(chart, "plots", None) or []
-    if plots:
-        try:
-            categories = [category.label for category in plots[0].categories]
-        except (AttributeError, InvalidXmlError, ValueError, TypeError):
-            categories = []
+    if series_elements:
+        cat_element = series_elements[0].find(qn("c:cat"))
+        parsed = _category_cache(cat_element, _chart_date1904(chart))
+        if parsed is not None:
+            categories = parsed
     series_rows = []
     x_values = None
-    for series in chart.series:
-        row = {"name": series.name, "values": list(series.values)}
-        series_x = scatter_x_values(series)
+    for ser in series_elements:
+        row = {"name": _series_name(ser), "values": _series_values(ser)}
+        series_x = scatter_x_values(ser)
         if series_x is not None:
             row["x_values"] = series_x
             if x_values is None:
@@ -666,7 +919,12 @@ def contents(deck):
         for shape, left, top, width, height in walk_with_geometry(
             slide.shapes,
         ):
-            if shape.has_text_frame:
+            is_empty_autoshape = (
+                shape.has_text_frame
+                and not (shape.text or "").strip()
+                and auto_shape_type_name(shape) is not None
+            )
+            if shape.has_text_frame and not is_empty_autoshape:
                 yield {
                     "page": page,
                     "id": shape.shape_id,
@@ -741,7 +999,12 @@ def contents(deck):
                     "top": top,
                     "width": width,
                     "height": height,
-                    "shape_type": type_name or local_name or "UNKNOWN",
+                    "shape_type": (
+                        auto_shape_type_name(shape)
+                        or type_name
+                        or local_name
+                        or "UNKNOWN"
+                    ),
                 }
                 yield entry
 
@@ -767,9 +1030,17 @@ def is_connector_shape(shape):
         return False
 
 
+BACKGROUND_CARD_SHAPES = frozenset({"RECTANGLE", "ROUNDED_RECTANGLE"})
+
+
 def is_non_text_content_shape(shape):
     """Return True for content objects such as pictures, media, tables or charts."""
+    if is_text_shape(shape):
+        return False
     if getattr(shape, "has_text_frame", False):
+        geometry_name = auto_shape_type_name(shape)
+        if geometry_name is not None:
+            return geometry_name not in BACKGROUND_CARD_SHAPES
         return False
     if getattr(shape, "has_table", False) or getattr(
         shape,
@@ -922,28 +1193,46 @@ def save(deck, output):
         raise FileNotFoundError(f"输出目录不存在: {parent}")
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"输出文件已存在: {output}")
+    write_message = f"无法写入输出文件: {output}（目录不可写或权限不足）"
     temporary = None
+    failure = None
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=parent,
-            prefix=f".{output.name}.",
-            suffix=".tmp",
-            delete=False,
-        ) as target:
-            temporary = Path(target.name)
-            target.write(data.getvalue())
-            target.flush()
-            os.fsync(target.fileno())
-        os.chmod(temporary, _file_mode_from_umask())
         try:
-            os.link(temporary, output)
-        except FileExistsError as exc:
-            raise FileExistsError(f"输出文件已存在: {output}") from exc
-        except FileNotFoundError as exc:
-            raise FileNotFoundError(f"输出目录不存在: {parent}") from exc
+            with tempfile.NamedTemporaryFile(
+                dir=parent,
+                prefix=f".{output.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as target:
+                temporary = Path(target.name)
+                target.write(data.getvalue())
+                target.flush()
+                os.fsync(target.fileno())
+            os.chmod(temporary, _file_mode_from_umask())
+            try:
+                os.link(temporary, output)
+            except FileExistsError:
+                failure = FileExistsError(f"输出文件已存在: {output}")
+                raise failure from None
+            except FileNotFoundError:
+                failure = FileNotFoundError(f"输出目录不存在: {parent}")
+                raise failure from None
+        except FileExistsError:
+            failure = FileExistsError(f"输出文件已存在: {output}")
+            raise failure from None
+        except FileNotFoundError:
+            failure = FileNotFoundError(f"输出目录不存在: {parent}")
+            raise failure from None
+        except OSError:
+            failure = OSError(write_message)
+            raise failure from None
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                if failure is None:
+                    raise OSError(write_message) from None
 
 
 # SequenceMatcher is quadratic on repetitive text with autojunk disabled.
@@ -966,35 +1255,69 @@ def remove_run(run):
         parent.remove(element)
 
 
-def _run_owner_at(owners, empty_at, position):
+def _same_character_class(first, second):
+    """Return True for numeric boundary continuations such as digit after digit."""
+    return first.isdigit() and second.isdigit()
+
+
+def _run_owner_at(owners, empty_at, position, inserted="", source=None):
     """Pick the run owning text inserted or replaced at a boundary.
 
     Zero-length runs anchored at the edit boundary take precedence, in run
     order, so their formatting is not lost when text is inserted into them.
-    Otherwise inserted or replaced text inherits the run where the change
-    begins; appending at the end uses the last run.
+    At a boundary between runs, inserted digits that continue a preceding
+    digit inherit the preceding numeric run (for example 100 -> 1000 or
+    10% -> 100%); other changes inherit the following run. Appending at the
+    end uses the last run.
     """
     boundary_runs = empty_at.get(position)
     if boundary_runs:
         return boundary_runs[0]
     if 0 <= position < len(owners):
+        if (
+            inserted
+            and source
+            and 0 < position <= len(source)
+            and owners[position - 1] != owners[position]
+            and _same_character_class(inserted[0], source[position - 1])
+        ):
+            return owners[position - 1]
         return owners[position]
     if owners:
         return owners[-1]
     return 0
 
 
-def _middle_owners(owners, empty_at, middle_start, before, after):
+def _middle_owners(
+    owners,
+    empty_at,
+    middle_start,
+    before,
+    after,
+    source=None,
+):
     if not after:
         return []
     if not before:
-        owner = _run_owner_at(owners, empty_at, middle_start)
+        owner = _run_owner_at(
+            owners,
+            empty_at,
+            middle_start,
+            after[:1],
+            source,
+        )
         return [owner] * len(after)
     if (
         len(before) > MAX_SEQUENCE_MATCH_MIDDLE
         or len(after) > MAX_SEQUENCE_MATCH_MIDDLE
     ):
-        owner = _run_owner_at(owners, empty_at, middle_start)
+        owner = _run_owner_at(
+            owners,
+            empty_at,
+            middle_start,
+            after[:1],
+            source,
+        )
         return [owner] * len(after)
     result = []
     matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
@@ -1002,7 +1325,13 @@ def _middle_owners(owners, empty_at, middle_start, before, after):
         if tag == "equal":
             result.extend(owners[middle_start + i1 : middle_start + i2])
         elif tag in ("replace", "insert"):
-            owner = _run_owner_at(owners, empty_at, middle_start + i1)
+            owner = _run_owner_at(
+                owners,
+                empty_at,
+                middle_start + i1,
+                after[j1:j2],
+                source,
+            )
             result.extend([owner] * (j2 - j1))
     return result
 
@@ -1073,6 +1402,7 @@ def update_runs(runs, after):  # pylint: disable=too-many-statements
                 prefix,
                 middle_before,
                 middle_after,
+                before,
             ),
         )
         new_owners.extend(owners[before_length - suffix :])

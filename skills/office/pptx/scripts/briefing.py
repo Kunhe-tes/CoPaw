@@ -1555,6 +1555,12 @@ def _check_outputs_available(outputs):
             raise FileExistsError(f"输出文件已存在: {path}")
 
 
+def _write_error(output):
+    return OSError(
+        f"无法写入输出文件: {output}（目录不可写或权限不足）",
+    )
+
+
 def _publish_outputs(deck_outputs):
     """Stage every deck, then publish all outputs with rollback on failure."""
     outputs = [(deck, Path(output)) for deck, output in deck_outputs]
@@ -1576,16 +1582,22 @@ def _publish_outputs(deck_outputs):
             key = os.fspath(parent)
             stage_dir = stage_dirs.get(key)
             if stage_dir is None:
-                stage_dir = Path(
-                    tempfile.mkdtemp(
-                        dir=parent,
-                        prefix=f".{output.name}.",
-                        suffix=".stage",
-                    ),
-                )
+                try:
+                    stage_dir = Path(
+                        tempfile.mkdtemp(
+                            dir=parent,
+                            prefix=f".{output.name}.",
+                            suffix=".stage",
+                        ),
+                    )
+                except OSError:
+                    raise _write_error(output) from None
                 stage_dirs[key] = stage_dir
             stage_path = stage_dir / output.name
-            save(deck, stage_path)
+            try:
+                save(deck, stage_path)
+            except OSError:
+                raise _write_error(output) from None
             staged.append((stage_path, output))
         for stage_path, output in staged:
             try:
@@ -1596,6 +1608,8 @@ def _publish_outputs(deck_outputs):
                 raise FileNotFoundError(
                     f"输出目录不存在: {output.parent or Path('.')}",
                 ) from exc
+            except OSError:
+                raise _write_error(output) from None
             published.append(output)
     except BaseException:
         for output in reversed(published):
