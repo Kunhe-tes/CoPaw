@@ -1658,9 +1658,10 @@ def _validate_formula_object(
     text = _formula_object_text(formula)
     if text is None:
         references = _formula_object_reference_texts(formula)
-        if not references and _formula_object_type(formula) != "dataTable":
+        if not references:
             raise ValueError(
-                f"{cell.coordinate} 公式缺少可复核文本，需先复核引用",
+                f"{cell.coordinate} 公式缺少可复核文本或 r1/r2 引用，"
+                "需先复核引用",
             )
     else:
         references = [text]
@@ -2386,15 +2387,22 @@ def _extract_typed_format(value):
     return fmt
 
 
+def _is_general_number_format(number_format):
+    if number_format is None:
+        return True
+    if not isinstance(number_format, str):
+        return False
+    text = number_format.strip()
+    return text == "" or text.casefold() == "general"
+
+
 def _apply_typed_value(cell, parsed, fmt, default_general_format=None):
     if fmt is not None:
         cell.value = parsed
         cell.number_format = fmt
         return parsed
-    if default_general_format is not None and cell.number_format in (
-        None,
-        "",
-        "General",
+    if default_general_format is not None and _is_general_number_format(
+        cell.number_format,
     ):
         cell.value = parsed
         cell.number_format = default_general_format
@@ -2901,40 +2909,59 @@ def save(book, output, changes):
     print(output, "打开时重算", {k: list(v) for k, v in changes.items()})
 
 
-_TOTAL_LABEL_MARKERS = (
-    "合计",
-    "合計",
-    "总计",
-    "總計",
-    "小计",
-    "小計",
-    "total",
-    "subtotal",
+_TOTAL_LABEL_MARKERS = frozenset(
+    {
+        "合计",
+        "合計",
+        "总计",
+        "總計",
+        "小计",
+        "小計",
+        "累计",
+        "累計",
+        "total",
+        "subtotal",
+        "summe",
+        "sum",
+    },
 )
+
+
+def _normalize_total_label(value):
+    if not isinstance(value, str):
+        return None
+    text = "".join(value.split())
+    text = text.strip(":：").strip()
+    if not text:
+        return None
+    return text.casefold()
 
 
 def _detect_total_row(sheet):
     total_rows = []
     populated_rows = sorted({cell.row for cell in sheet._cells.values()})
     for row_number in populated_rows:
-        row_values = []
-        for column in range(1, sheet.max_column + 1):
-            cell = sheet._cells.get((row_number, column))
-            row_values.append(cell.value if cell is not None else None)
-        first_value = row_values[0] if row_values else None
-        total_label = isinstance(first_value, str) and any(
-            marker in first_value.strip().lower()
-            for marker in _TOTAL_LABEL_MARKERS
+        row_values = _row_values(sheet, row_number, sheet.max_column)
+        total_label = any(
+            _normalize_total_label(value) in _TOTAL_LABEL_MARKERS
+            for value in row_values
         )
         if not total_label:
             continue
-        sum_formulas = [
+        formula_values = [
             value
             for value in row_values
-            if isinstance(value, str) and value.upper().startswith("=SUM(")
+            if isinstance(value, str) and value.startswith("=")
         ]
-        has_simple_sum = bool(sum_formulas) and all(
-            _SIMPLE_SUM_RE.fullmatch(value) for value in sum_formulas
+        sum_formulas = [
+            value
+            for value in formula_values
+            if value.upper().startswith("=SUM(")
+        ]
+        has_simple_sum = (
+            bool(sum_formulas)
+            and len(sum_formulas) == len(formula_values)
+            and all(_SIMPLE_SUM_RE.fullmatch(value) for value in sum_formulas)
         )
         if not has_simple_sum:
             raise ValueError(
@@ -2981,6 +3008,83 @@ def _row_has_bold_cell(sheet, row_number, max_column):
     return False
 
 
+def _row_has_fill_cell(sheet, row_number, max_column):
+    for column in range(1, max_column + 1):
+        cell = sheet._cells.get((row_number, column))
+        if cell is None or not cell.has_style:
+            continue
+        fill = getattr(cell, "fill", None)
+        if fill is None:
+            continue
+        fill_type = getattr(fill, "fill_type", None)
+        if fill_type not in (None, "", "none"):
+            return True
+    return False
+
+
+def _row_has_border_cell(sheet, row_number, max_column):
+    for column in range(1, max_column + 1):
+        cell = sheet._cells.get((row_number, column))
+        if cell is None or not cell.has_style:
+            continue
+        border = getattr(cell, "border", None)
+        if border is None:
+            continue
+        if any(
+            getattr(getattr(border, side, None), "style", None) is not None
+            for side in ("left", "right", "top", "bottom", "diagonal")
+        ):
+            return True
+    return False
+
+
+def _row_has_height(sheet, row_number):
+    dimension = sheet.row_dimensions.get(row_number)
+    return dimension is not None and dimension.height is not None
+
+
+def _row_has_header_style(sheet, row_number, max_column):
+    return (
+        _row_has_bold_cell(sheet, row_number, max_column)
+        or _row_has_fill_cell(sheet, row_number, max_column)
+        or _row_has_border_cell(sheet, row_number, max_column)
+        or _row_has_height(sheet, row_number)
+    )
+
+
+def _row_has_content(values):
+    return any(value is not None and value != "" for value in values)
+
+
+def _row_is_sparse_string_title(values):
+    nonempty = [value for value in values if value is not None and value != ""]
+    return len(nonempty) == 1 and isinstance(nonempty[0], str)
+
+
+def _is_header_like_row(
+    sheet,
+    row_number,
+    values,
+    max_column,
+    first_row,
+    after_title=False,
+):
+    if not _row_has_content(values):
+        return False
+    if not _row_has_header_style(sheet, row_number, max_column):
+        return False
+    if _row_is_string_values(values):
+        return True
+    # Numeric headers (for example year columns) are accepted when bold, in
+    # the leading content row, or directly below a sparse title row;
+    # otherwise styled numeric rows are details.
+    return (
+        _row_has_bold_cell(sheet, row_number, max_column)
+        or first_row
+        or after_title
+    )
+
+
 def _detail_rows_above(sheet, content_rows, boundary_row):
     """Return rows that carry actual detail content, excluding headers/titles."""
     rows = [row for row in content_rows if row < boundary_row]
@@ -2988,27 +3092,54 @@ def _detail_rows_above(sheet, content_rows, boundary_row):
         return []
     max_column = sheet.max_column
     values_by_row = {row: _row_values(sheet, row, max_column) for row in rows}
-    first_nonstring = next(
-        (
-            row
-            for row in rows
-            if _row_has_nonstring_evidence(values_by_row[row])
-        ),
-        None,
-    )
-    header_rows = [
-        row
-        for row in rows
-        if (first_nonstring is None or row <= first_nonstring)
-        and _row_is_string_values(values_by_row[row])
-        and _row_has_bold_cell(sheet, row, max_column)
-    ]
-    if header_rows:
-        header_row = max(header_rows)
-        return [row for row in rows if row > header_row]
-    if first_nonstring is not None:
-        return [row for row in rows if row >= first_nonstring]
-    return rows
+    header_count = 0
+    for index, row in enumerate(rows):
+        values = values_by_row[row]
+        after_title = (
+            index > 0
+            and header_count == index
+            and _row_is_sparse_string_title(values_by_row[rows[index - 1]])
+        )
+        if _is_header_like_row(
+            sheet,
+            row,
+            values,
+            max_column,
+            index == 0,
+            after_title=after_title,
+        ):
+            header_count = index + 1
+            continue
+        if (
+            index == 0
+            and _row_is_sparse_string_title(values)
+            and len(rows) > 1
+            and _is_header_like_row(
+                sheet,
+                rows[1],
+                values_by_row[rows[1]],
+                max_column,
+                False,
+                after_title=True,
+            )
+        ):
+            header_count = 1
+            continue
+        break
+    if header_count == len(rows):
+        if len(rows) >= 3:
+            # A leading styled block of three or more rows is treated as a
+            # header region followed by its final detail row, avoiding loss
+            # of a styled/bold detail row beneath multi-row headers.
+            return [rows[-1]]
+        if len(rows) == 2 and not _row_is_sparse_string_title(
+            values_by_row[rows[0]],
+        ):
+            # A full-width styled row followed by another styled row is a
+            # header plus a styled detail row rather than two headers.
+            return [rows[-1]]
+        return []
+    return rows[header_count:]
 
 
 def _check_append_capacity(sheet, insertion_row, amount, shifts_rows):
@@ -3302,12 +3433,23 @@ def main():
         if not input_path.is_file():
             raise ValueError(f"输入路径不是文件: {args.input}")
         input_suffix = input_path.suffix.lower()
-        if input_suffix == ".xlsm":
+        input_resolved = input_path.resolve()
+        resolved_suffix = input_resolved.suffix.lower()
+        input_abspath = Path(os.path.abspath(args.input))
+        input_target = (
+            f"（实际文件 {input_resolved}）"
+            if input_resolved != input_abspath
+            else ""
+        )
+        if input_suffix == ".xlsm" or resolved_suffix == ".xlsm":
             raise ValueError(
-                f"仅支持 .xlsx 工作簿，不支持 .xlsm（宏文件）: {args.input}",
+                f"仅支持 .xlsx 工作簿，不支持 .xlsm（宏文件）: "
+                f"{args.input}{input_target}",
             )
-        if input_suffix != ".xlsx":
-            raise ValueError(f"仅支持 .xlsx 工作簿: {args.input}")
+        if input_suffix != ".xlsx" or resolved_suffix != ".xlsx":
+            raise ValueError(
+                f"仅支持 .xlsx 工作簿: {args.input}{input_target}",
+            )
         book = _load_workbook(args.input)
         if args.set or args.append:
             if not args.sheet or not args.out:

@@ -18,7 +18,7 @@ from docx.oxml.ns import qn
 from docx.text.paragraph import Paragraph
 
 PAGE_BREAK_MARKER = "[分页]"
-PLACEHOLDER_TOKEN = re.compile(r"\{\{[^{}]*\}\}")
+PLACEHOLDER_TOKEN = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 
 
 def paragraphs(container):
@@ -187,7 +187,11 @@ def set_run_text(run, text, replaced_start, replaced_end):
 
 def validate_match_boundaries(text, matches):
     """Reject keys that match inside or across a {{...}} token partially."""
-    tokens = list(PLACEHOLDER_TOKEN.finditer(text))
+    tokens = []
+    for opener in re.finditer(r"\{\{", text):
+        token = PLACEHOLDER_TOKEN.match(text, opener.start())
+        if token is not None:
+            tokens.append(token)
     for match in matches:
         for token in tokens:
             if match.end() <= token.start() or match.start() >= token.end():

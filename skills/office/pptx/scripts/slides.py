@@ -946,6 +946,12 @@ def save(deck, output):
             temporary.unlink(missing_ok=True)
 
 
+# SequenceMatcher is quadratic on repetitive text with autojunk disabled.
+# Longer middle regions fall back to the change-boundary run style so edits
+# stay responsive.
+MAX_SEQUENCE_MATCH_MIDDLE = 1200
+
+
 def remove_run(run):
     """Remove an emptied run unless it carries non-text content."""
     element = run._r
@@ -959,50 +965,128 @@ def remove_run(run):
         parent.remove(element)
 
 
-def update_runs(runs, after):
+def _run_owner_at(owners, empty_at, position):
+    """Pick the run owning text inserted or replaced at a boundary.
+
+    Zero-length runs anchored at the edit boundary take precedence, in run
+    order, so their formatting is not lost when text is inserted into them.
+    Otherwise inserted or replaced text inherits the run where the change
+    begins; appending at the end uses the last run.
+    """
+    boundary_runs = empty_at.get(position)
+    if boundary_runs:
+        return boundary_runs[0]
+    if 0 <= position < len(owners):
+        return owners[position]
+    if owners:
+        return owners[-1]
+    return 0
+
+
+def _middle_owners(owners, empty_at, middle_start, before, after):
+    if not after:
+        return []
+    if not before:
+        owner = _run_owner_at(owners, empty_at, middle_start)
+        return [owner] * len(after)
+    if (
+        len(before) > MAX_SEQUENCE_MATCH_MIDDLE
+        or len(after) > MAX_SEQUENCE_MATCH_MIDDLE
+    ):
+        owner = _run_owner_at(owners, empty_at, middle_start)
+        return [owner] * len(after)
+    result = []
+    matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+        if tag == "equal":
+            result.extend(owners[middle_start + i1 : middle_start + i2])
+        elif tag in ("replace", "insert"):
+            owner = _run_owner_at(owners, empty_at, middle_start + i1)
+            result.extend([owner] * (j2 - j1))
+    return result
+
+
+def update_runs(runs, after):  # pylint: disable=too-many-statements
     """Replace paragraph text while preserving formatting of unchanged text.
 
-    Characters that stay unchanged keep the formatting of the run that owned
-    them before the edit, even when they are in the middle of the paragraph.
-    Inserted or replaced characters take the formatting of the run where the
-    change begins (or the adjacent run at the paragraph boundary).
+    The longest common prefix and suffix are anchored first and mapped
+    directly to their original runs, including repeated text near either
+    end. SequenceMatcher only aligns the remaining middle region (bounded by
+    MAX_SEQUENCE_MATCH_MIDDLE characters); unchanged characters keep the
+    formatting of the run that owned them, while inserted or replaced
+    characters inherit the run where the change begins, or the adjacent
+    zero-length run at that boundary. Originally empty runs are kept when
+    they receive inserted text or remain as formatting placeholders.
     """
     before = "".join(run.text for run in runs)
-    if len(runs) <= 1:
+    if not runs:
+        if after:
+            raise ValueError("没有可更新的文本运行")
+        return
+    if len(runs) == 1:
         runs[0].text = after
         return
+    original_texts = [run.text for run in runs]
     owners = []
+    empty_at = {}
+    position = 0
     for index, run in enumerate(runs):
-        owners.extend([index] * len(run.text))
+        text = run.text
+        if text:
+            owners.extend([index] * len(text))
+            position += len(text)
+        else:
+            empty_at.setdefault(position, []).append(index)
     if not before:
-        new_owners = [0] * len(after)
+        owners_for_after = _run_owner_at(owners, empty_at, 0)
+        new_owners = [owners_for_after] * len(after)
     else:
-        new_owners = []
-        matcher = difflib.SequenceMatcher(None, before, after, autojunk=False)
-        for tag, i1, i2, j1, j2 in matcher.get_opcodes():
-            if tag == "equal":
-                new_owners.extend(owners[i1:i2])
-            elif tag in ("replace", "insert"):
-                if i1 < len(owners):
-                    owner = owners[i1]
-                elif owners:
-                    owner = owners[-1]
-                else:
-                    owner = 0
-                new_owners.extend([owner] * (j2 - j1))
+        before_length = len(before)
+        after_length = len(after)
+        prefix = 0
+        prefix_limit = min(before_length, after_length)
+        while prefix < prefix_limit and before[prefix] == after[prefix]:
+            prefix += 1
+        suffix = 0
+        suffix_limit = min(
+            before_length - prefix,
+            after_length - prefix,
+        )
+        while (
+            suffix < suffix_limit
+            and before[before_length - 1 - suffix]
+            == after[after_length - 1 - suffix]
+        ):
+            suffix += 1
+        new_owners = list(owners[:prefix])
+        middle_before = before[prefix : before_length - suffix]
+        middle_after = after[prefix : after_length - suffix]
+        new_owners.extend(
+            _middle_owners(
+                owners,
+                empty_at,
+                prefix,
+                middle_before,
+                middle_after,
+            ),
+        )
+        new_owners.extend(owners[before_length - suffix :])
         if len(new_owners) != len(after):
             new_owners = [owners[0] if owners else 0] * len(after)
     assigned = [[] for _ in runs]
     for character, owner in zip(after, new_owners):
         assigned[owner].append(character)
-    pieces = [
-        (run, "".join(characters)) for run, characters in zip(runs, assigned)
-    ]
-    keep_any = any(text for _, text in pieces)
-    for index, (run, text) in enumerate(pieces):
+    keep_any = any(assigned)
+    for index, (run, characters) in enumerate(zip(runs, assigned)):
+        text = "".join(characters)
         if text:
             run.text = text
-        elif keep_any or index > 0:
+        elif not keep_any:
+            if index > 0:
+                remove_run(run)
+            else:
+                run.text = ""
+        elif original_texts[index]:
             remove_run(run)
         else:
             run.text = ""

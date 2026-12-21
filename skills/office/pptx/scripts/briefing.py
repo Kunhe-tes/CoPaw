@@ -2,8 +2,13 @@
 """Editable 16:9 briefing layouts with native PowerPoint objects."""
 
 import math
+import os
+import shutil
 import sys
+import tempfile
 import unicodedata
+from datetime import date, datetime
+from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
 
@@ -146,6 +151,30 @@ def _orphan_severity(text, width_inches, font_size):
     return max(0.0, 0.22 - ratio)
 
 
+def _valid_xml_text(value):
+    return all(
+        character in "\t\n\r"
+        or 0x20 <= ord(character) <= 0xD7FF
+        or 0xE000 <= ord(character) <= 0xFFFD
+        or 0x10000 <= ord(character) <= 0x10FFFF
+        for character in value
+    )
+
+
+def _require_text(value, field_name):
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name}必须是字符串")
+    if not _valid_xml_text(value):
+        raise ValueError(f"{field_name}包含无法写入演示文稿的控制字符")
+    return value
+
+
+def _require_path(value, field_name):
+    if not isinstance(value, (str, os.PathLike)):
+        raise ValueError(f"{field_name}必须是字符串或路径对象")
+    return value
+
+
 def _title_bottom(title, width=11.7, size=32, top=0.45, min_height=0.85):
     lines = len(_wrap_line_units(str(title), width, size))
     height = max(min_height, lines * size * 1.35 / 72.0 + 0.05)
@@ -168,6 +197,7 @@ def _fit_title(
     min_height=TITLE_MIN_HEIGHT,
 ):
     """Fit a title above content, preferring non-orphan wrapped lines."""
+    _require_text(title, "标题")
     available_height = max_bottom - top
     best = None
     best_severity = None
@@ -197,6 +227,25 @@ def _fit_title(
     )
 
 
+def _valid_chart_category(value):
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, str):
+        return _valid_xml_text(value)
+    if isinstance(value, datetime):
+        return value.tzinfo is None
+    if isinstance(value, date):
+        return True
+    if isinstance(value, int):
+        try:
+            return math.isfinite(float(value))
+        except OverflowError:
+            return False
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
 def _validate_chart_pairs(pairs):
     try:
         raw_pairs = list(pairs)
@@ -205,8 +254,10 @@ def _validate_chart_pairs(pairs):
     if not raw_pairs:
         raise ValueError("图表数据不能为空")
     items = []
+    numeric_count = 0
+    value_containers = (list, tuple, dict, set, bytes, bytearray)
     for index, pair in enumerate(raw_pairs, 1):
-        if isinstance(pair, (str, bytes)):
+        if isinstance(pair, (str, bytes, bytearray)):
             raise ValueError(f"第 {index} 项图表数据必须包含分类和数值")
         try:
             name, value = pair
@@ -214,7 +265,23 @@ def _validate_chart_pairs(pairs):
             raise ValueError(
                 f"第 {index} 项图表数据必须包含分类和数值",
             ) from exc
+        if not _valid_chart_category(name):
+            raise ValueError(
+                f"第 {index} 项图表数据的分类必须是字符串、有限数值或日期",
+            )
+        if value is not None:
+            if isinstance(value, value_containers) or not isinstance(
+                value,
+                (bool, int, float, str, Decimal),
+            ):
+                raise ValueError(
+                    f"第 {index} 项图表数据的数值必须是有限数字或空值",
+                )
+        if _finite_number(value) is not None:
+            numeric_count += 1
         items.append((name, value))
+    if not numeric_count:
+        raise ValueError("图表数据至少需要一个有效数值")
     return items
 
 
@@ -318,6 +385,9 @@ def _configure_axis(chart, minimum, maximum, unit):
 
 
 def cover(deck, title, subtitle, period):
+    _require_text(title, "主标题")
+    _require_text(subtitle, "副标题")
+    _require_text(period, "报告周期")
     palette = THEMES[deck.office_theme]
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     fill = slide.background.fill
@@ -356,6 +426,7 @@ def _chart_layout(
     max_bottom=6.35,
 ):
     """Fit a conclusion title and the chart below it above the note label."""
+    _require_text(title, "结论标题")
     top = 0.45
     label_gap = 0.12
     chart_gap = 0.75
@@ -406,10 +477,20 @@ def _chart_layout(
     if chart_height < min_height:
         chart_height = max_bottom - chart_top
     chart_height = max(min_height, min(chart_height, max_bottom - chart_top))
+    if chart_height + 1e-9 < min_chart_height:
+        raise ValueError(
+            "结论标题过长，无法在保留最小图表区域的情况下完整显示"
+            f"（图表高度 {max(0.0, chart_height):.2f} 英寸，"
+            f"至少需要 {min_chart_height:.2f} 英寸），"
+            "请缩短标题或拆分为多页",
+        )
     return title_size, title_height, label_top, chart_top, chart_height
 
 
 def comparison(deck, title, series, pairs, note):
+    _require_text(title, "结论标题")
+    _require_text(series, "图表系列名称")
+    _require_text(note, "口径说明")
     accent = THEMES[deck.office_theme]["accent"]
     items = _validate_chart_pairs(pairs)
     title_size, title_height, label_top, chart_top, chart_height = (
@@ -457,6 +538,9 @@ def comparison(deck, title, series, pairs, note):
 
 
 def trend(deck, title, series, pairs, note):
+    _require_text(title, "结论标题")
+    _require_text(series, "图表系列名称")
+    _require_text(note, "口径说明")
     accent = THEMES[deck.office_theme]["accent"]
     items = _validate_chart_pairs(pairs)
     title_size, title_height, label_top, chart_top, chart_height = (
@@ -515,8 +599,8 @@ def key_metrics(  # pylint: disable=too-many-statements
     metrics,
     note,
 ):
-    if not 1 <= len(metrics) <= 4:
-        raise ValueError("关键指标页支持 1 至 4 项指标")
+    _require_text(title, "结论标题")
+    _require_text(note, "口径说明")
     try:
         raw_metrics = list(metrics)
     except TypeError as exc:
@@ -707,8 +791,8 @@ def options(  # pylint: disable=too-many-statements
     alternatives,
     note,
 ):
-    if not 1 <= len(alternatives) <= 3:
-        raise ValueError("方案对照页支持 1 至 3 个方案")
+    _require_text(title, "结论标题")
+    _require_text(note, "口径说明")
     try:
         raw_alternatives = list(alternatives)
     except TypeError as exc:
@@ -903,8 +987,8 @@ def _milestone_text_layout(steps, inner_width):
     meta_size = 14
     for candidate_size in (16, 15, 14):
         fits = True
-        for _, date, owner in steps:
-            for line_text in (str(date), str(owner)):
+        for _, due_date, owner in steps:
+            for line_text in (str(due_date), str(owner)):
                 if (
                     len(
                         _wrap_line_units(
@@ -944,8 +1028,8 @@ def milestones(  # pylint: disable=too-many-statements
     steps,
     note,
 ):
-    if not 1 <= len(steps) <= 5:
-        raise ValueError("里程碑页支持 1 至 5 个步骤")
+    _require_text(title, "结论标题")
+    _require_text(note, "口径说明")
     try:
         raw_steps = list(steps)
     except TypeError as exc:
@@ -1089,11 +1173,11 @@ def _action_font_sizes(items, column_widths, row_height):
         if task_size < 10 or body_size < 9 or accept_size < 9:
             break
         fits = True
-        for task, owner, date, acceptance in items:
+        for task, owner, due_date, acceptance in items:
             cells = (
                 (str(task), column_widths[0], task_size),
                 (str(owner), column_widths[1], body_size),
-                (str(date), column_widths[2], body_size),
+                (str(due_date), column_widths[2], body_size),
                 (str(acceptance), column_widths[3], accept_size),
             )
             for text, width, size in cells:
@@ -1113,8 +1197,8 @@ def action(  # pylint: disable=too-many-statements
     items,
     note,
 ):
-    if not 1 <= len(items) <= 5:
-        raise ValueError("行动页支持 1 至 5 项行动")
+    _require_text(title, "结论标题")
+    _require_text(note, "口径说明")
     try:
         raw_items = list(items)
     except TypeError as exc:
@@ -1311,6 +1395,8 @@ def action(  # pylint: disable=too-many-statements
 
 
 def chapter(deck, title, subtitle):
+    _require_text(title, "章节标题")
+    _require_text(subtitle, "章节说明")
     title_size, title_height, title_bottom = _fit_title(
         title,
         max_bottom=6.9 - 0.8 - 0.15,
@@ -1349,6 +1435,10 @@ def chapter(deck, title, subtitle):
 
 
 def image_evidence(deck, title, image_path, observation, source):
+    _require_text(title, "证据标题")
+    _require_text(observation, "观察要点")
+    _require_text(source, "图片来源")
+    _require_path(image_path, "图片路径")
     try:
         with open(image_path, "rb") as stream:
             image_data = stream.read()
@@ -1421,6 +1511,52 @@ def _check_outputs_available(outputs):
             raise FileExistsError(f"输出文件已存在: {path}")
 
 
+def _publish_outputs(deck_outputs):
+    """Stage every deck, then publish all outputs with rollback on failure."""
+    outputs = [(deck, Path(output)) for deck, output in deck_outputs]
+    _check_outputs_available([output for _, output in outputs])
+    stage_dirs = {}
+    staged = []
+    published = []
+    try:
+        for deck, output in outputs:
+            parent = output.parent if str(output.parent) else Path(".")
+            key = os.fspath(parent)
+            stage_dir = stage_dirs.get(key)
+            if stage_dir is None:
+                stage_dir = Path(
+                    tempfile.mkdtemp(
+                        dir=parent,
+                        prefix=f".{output.name}.",
+                        suffix=".stage",
+                    ),
+                )
+                stage_dirs[key] = stage_dir
+            stage_path = stage_dir / output.name
+            save(deck, stage_path)
+            staged.append((stage_path, output))
+        for stage_path, output in staged:
+            try:
+                os.link(stage_path, output)
+            except FileExistsError as exc:
+                raise FileExistsError(f"输出文件已存在: {output}") from exc
+            except FileNotFoundError as exc:
+                raise FileNotFoundError(
+                    f"输出目录不存在: {output.parent or Path('.')}",
+                ) from exc
+            published.append(output)
+    except BaseException:
+        for output in reversed(published):
+            try:
+                os.unlink(output)
+            except OSError:
+                pass
+        raise
+    finally:
+        for stage_dir in stage_dirs.values():
+            shutil.rmtree(stage_dir, ignore_errors=True)
+
+
 def build_demo():
     deck = presentation()
     cover(
@@ -1484,9 +1620,9 @@ def build_demo():
         [("四月", 12), ("五月", 10), ("六月", 8)],
         "示例数据，按月统计已办结业务。",
     )
-    _check_outputs_available(("汇报.pptx", "数据分析示例.pptx"))
-    save(deck, "汇报.pptx")
-    save(analysis, "数据分析示例.pptx")
+    _publish_outputs(
+        ((deck, "汇报.pptx"), (analysis, "数据分析示例.pptx")),
+    )
 
 
 if __name__ == "__main__":

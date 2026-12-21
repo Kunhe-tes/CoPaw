@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from docx import Document
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Mm, Pt, RGBColor
+from docx.shared import Mm, Pt, RGBColor, Twips
 from word import save
 
 
@@ -24,6 +24,25 @@ def _clear_template_metadata(doc, title):
 
 def set_fixed_table_widths(table, widths):
     """Use fixed table layout with explicit grid and cell widths."""
+    widths = list(widths)
+    if not widths:
+        raise ValueError("列宽不能为空")
+    if len(widths) != len(table.columns):
+        raise ValueError(
+            f"列宽数量与表格列数不一致: {len(widths)} != {len(table.columns)}",
+        )
+    twips = []
+    for width in widths:
+        if isinstance(width, bool) or not isinstance(width, int):
+            raise ValueError(f"列宽必须为正数: {width!r}")
+        if width <= 0:
+            raise ValueError(f"列宽必须为正数: {width!r}")
+        value = (
+            int(width.twips) if hasattr(width, "twips") else int(width / 635)
+        )
+        if value <= 0:
+            raise ValueError(f"列宽必须为正数: {width!r}")
+        twips.append(value)
     table.autofit = False
     tbl_pr = table._tbl.tblPr
     tbl_w = tbl_pr.find(qn("w:tblW"))
@@ -45,14 +64,24 @@ def set_fixed_table_widths(table, widths):
                 break
         else:
             tbl_pr.append(tbl_w)
-    total = sum(int(width.twips) for width in widths)
+    total = sum(twips)
     tbl_w.set(qn("w:type"), "dxa")
     tbl_w.set(qn("w:w"), str(total))
-    for column, width in zip(table.columns, widths):
-        column.width = width
+    for column, width in zip(table.columns, twips):
+        column.width = Twips(width)
+    seen = set()
     for row in table.rows:
-        for cell, width in zip(row.cells, widths):
-            cell.width = width
+        cells = row.cells
+        index = 0
+        while index < len(cells):
+            tc = cells[index]._tc
+            end = index + 1
+            while end < len(cells) and cells[end]._tc is tc:
+                end += 1
+            if tc not in seen:
+                seen.add(tc)
+                cells[index].width = Twips(sum(twips[index:end]))
+            index = end
 
 
 _set_fixed_table_widths = set_fixed_table_widths
@@ -63,8 +92,28 @@ def repeat_header(table):
     if not table.rows:
         raise ValueError("表格没有表头行")
     tr_pr = table.rows[0]._tr.get_or_add_trPr()
-    if tr_pr.find(qn("w:tblHeader")) is None:
-        tr_pr.append(OxmlElement("w:tblHeader"))
+    header = tr_pr.find(qn("w:tblHeader"))
+    if header is not None:
+        header.attrib.pop(qn("w:val"), None)
+        return
+    header = OxmlElement("w:tblHeader")
+    successors = {
+        qn(tag)
+        for tag in (
+            "w:tblCellSpacing",
+            "w:jc",
+            "w:hidden",
+            "w:ins",
+            "w:del",
+            "w:trPrChange",
+        )
+    }
+    for index, child in enumerate(tr_pr):
+        if child.tag in successors:
+            tr_pr.insert(index, header)
+            break
+    else:
+        tr_pr.append(header)
 
 
 def _new_list_number_num_id(doc):
