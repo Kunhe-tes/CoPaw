@@ -947,9 +947,10 @@ def save(deck, output):
 
 
 # SequenceMatcher is quadratic on repetitive text with autojunk disabled.
-# Longer middle regions fall back to the change-boundary run style so edits
-# stay responsive.
-MAX_SEQUENCE_MATCH_MIDDLE = 1200
+# Keep the matched middle short enough that even periodic anti-matches stay
+# well below interactive latency; longer middle regions fall back to the
+# change-boundary run style so edits stay responsive.
+MAX_SEQUENCE_MATCH_MIDDLE = 128
 
 
 def remove_run(run):
@@ -1011,12 +1012,16 @@ def update_runs(runs, after):  # pylint: disable=too-many-statements
 
     The longest common prefix and suffix are anchored first and mapped
     directly to their original runs, including repeated text near either
-    end. SequenceMatcher only aligns the remaining middle region (bounded by
-    MAX_SEQUENCE_MATCH_MIDDLE characters); unchanged characters keep the
-    formatting of the run that owned them, while inserted or replaced
-    characters inherit the run where the change begins, or the adjacent
-    zero-length run at that boundary. Originally empty runs are kept when
-    they receive inserted text or remain as formatting placeholders.
+    end. SequenceMatcher only aligns the remaining middle region when both
+    sides stay within MAX_SEQUENCE_MATCH_MIDDLE characters (128), keeping
+    even periodic inputs fast; longer middle regions use the change-boundary
+    run style. Unchanged characters keep the formatting of the run that
+    owned them, while inserted or replaced characters inherit the run where
+    the change begins, or the adjacent zero-length run at that boundary.
+    Originally empty runs are kept when they receive inserted text, remain
+    as formatting placeholders, or represent empty formatted runs. When all
+    text is cleared, the first run stays empty together with any originally
+    empty runs; other cleared non-empty runs are removed.
     """
     before = "".join(run.text for run in runs)
     if not runs:
@@ -1082,7 +1087,7 @@ def update_runs(runs, after):  # pylint: disable=too-many-statements
         if text:
             run.text = text
         elif not keep_any:
-            if index > 0:
+            if index > 0 and original_texts[index]:
                 remove_run(run)
             else:
                 run.text = ""

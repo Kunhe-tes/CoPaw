@@ -185,14 +185,33 @@ def set_run_text(run, text, replaced_start, replaced_end):
         insert_marker(r, marker, max(0, min(new_offset, len(text))))
 
 
+def _placeholder_tokens(text):
+    """Return {{...}} tokens without letting an outer opener absorb a nested one."""
+    opener_positions = [
+        opener.start() for opener in re.finditer(r"(?=\{\{)", text)
+    ]
+    tokens = []
+    for index, start in enumerate(opener_positions):
+        token = PLACEHOLDER_TOKEN.match(text, start)
+        if token is None:
+            continue
+        next_start = (
+            opener_positions[index + 1]
+            if index + 1 < len(opener_positions)
+            else None
+        )
+        if next_start is not None and next_start < token.end():
+            continue
+        tokens.append(token)
+    return tokens
+
+
 def validate_match_boundaries(text, matches):
     """Reject keys that match inside or across a {{...}} token partially."""
-    tokens = []
-    for opener in re.finditer(r"\{\{", text):
-        token = PLACEHOLDER_TOKEN.match(text, opener.start())
-        if token is not None:
-            tokens.append(token)
+    tokens = _placeholder_tokens(text)
     for match in matches:
+        if match.group().startswith("{{") and match.group().endswith("}}"):
+            continue
         for token in tokens:
             if match.end() <= token.start() or match.start() >= token.end():
                 continue

@@ -2,11 +2,13 @@
 """Editable 16:9 briefing layouts with native PowerPoint objects."""
 
 import math
+import numbers
 import os
 import shutil
 import sys
 import tempfile
 import unicodedata
+from collections.abc import Mapping, Sequence, Set
 from datetime import date, datetime
 from decimal import Decimal
 from io import BytesIO
@@ -227,8 +229,89 @@ def _fit_title(
     )
 
 
-def _valid_chart_category(value):
+_CHART_CONTAINERS = (Mapping, Set, Sequence, bytes, bytearray, memoryview)
+
+
+def _is_bool_like(value):
+    """Return True for Python and numpy-like boolean scalars."""
     if isinstance(value, bool):
+        return True
+    return getattr(getattr(value, "dtype", None), "kind", None) == "b"
+
+
+def _is_chart_container(value):
+    """Reject mappings, collections and array-like containers (not strings)."""
+    if isinstance(value, str):
+        return False
+    return isinstance(value, _CHART_CONTAINERS) or hasattr(value, "__len__")
+
+
+def _is_complex_number(value):
+    """Return True for built-in, numpy-like and custom complex numbers."""
+    if isinstance(value, complex):
+        return True
+    return isinstance(value, numbers.Complex) and not isinstance(
+        value,
+        numbers.Real,
+    )
+
+
+def _finite_number(value):
+    """Return a finite float for numeric values, excluding booleans."""
+    if (
+        _is_bool_like(value)
+        or _is_chart_container(value)
+        or _is_complex_number(value)
+    ):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _is_chart_number(value):
+    """Whether value is a real numeric scalar, including non-finite gaps."""
+    if (
+        _is_bool_like(value)
+        or _is_chart_container(value)
+        or _is_complex_number(value)
+    ):
+        return False
+    if isinstance(value, (int, float, Decimal, numbers.Real)):
+        return True
+    try:
+        float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def _raw_sequence(value, message):
+    """Materialize a top-level sequence, rejecting mappings/sets/strings."""
+    if isinstance(value, (Mapping, Set, str, bytes, bytearray)):
+        raise ValueError(message)
+    try:
+        return list(value)
+    except TypeError as exc:
+        raise ValueError(message) from exc
+
+
+def _require_item_fields(item, item_name, count, field_description):
+    if not isinstance(item, (tuple, list)):
+        raise ValueError(
+            f"{item_name}必须是包含{field_description}的元组或列表",
+        )
+    if len(item) != count:
+        raise ValueError(f"{item_name}必须包含{field_description}")
+    return item
+
+
+def _valid_chart_category(value):
+    if _is_bool_like(value):
         return False
     if isinstance(value, str):
         return _valid_xml_text(value)
@@ -236,46 +319,34 @@ def _valid_chart_category(value):
         return value.tzinfo is None
     if isinstance(value, date):
         return True
-    if isinstance(value, int):
-        try:
-            return math.isfinite(float(value))
-        except OverflowError:
-            return False
-    if isinstance(value, float):
-        return math.isfinite(value)
-    return False
+    return _finite_number(value) is not None
 
 
 def _validate_chart_pairs(pairs):
-    try:
-        raw_pairs = list(pairs)
-    except TypeError as exc:
-        raise ValueError("图表数据必须是 (分类, 数值) 序列") from exc
+    raw_pairs = _raw_sequence(
+        pairs,
+        "图表数据必须是 (分类, 数值) 序列",
+    )
     if not raw_pairs:
         raise ValueError("图表数据不能为空")
     items = []
     numeric_count = 0
-    value_containers = (list, tuple, dict, set, bytes, bytearray)
     for index, pair in enumerate(raw_pairs, 1):
-        if isinstance(pair, (str, bytes, bytearray)):
-            raise ValueError(f"第 {index} 项图表数据必须包含分类和数值")
-        try:
-            name, value = pair
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"第 {index} 项图表数据必须包含分类和数值",
-            ) from exc
+        item_name = f"第 {index} 项图表数据"
+        _require_item_fields(pair, item_name, 2, "分类和数值")
+        name, value = pair
+        if _is_bool_like(name):
+            raise ValueError(f"{item_name}的分类不能是布尔值")
         if not _valid_chart_category(name):
             raise ValueError(
-                f"第 {index} 项图表数据的分类必须是字符串、有限数值或日期",
+                f"{item_name}的分类必须是字符串、有限数值或日期",
             )
         if value is not None:
-            if isinstance(value, value_containers) or not isinstance(
-                value,
-                (bool, int, float, str, Decimal),
-            ):
+            if _is_bool_like(value):
+                raise ValueError(f"{item_name}的数值不能是布尔值")
+            if not isinstance(value, str) and not _is_chart_number(value):
                 raise ValueError(
-                    f"第 {index} 项图表数据的数值必须是有限数字或空值",
+                    f"{item_name}的数值必须是有限数字或空值",
                 )
         if _finite_number(value) is not None:
             numeric_count += 1
@@ -304,19 +375,6 @@ def _nice_step(raw_step):
     else:
         nice = 10
     return nice * (10**exponent)
-
-
-def _finite_number(value):
-    """Return a finite float for numeric values, excluding booleans."""
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return number
 
 
 def _chart_values(pairs):
@@ -601,22 +659,21 @@ def key_metrics(  # pylint: disable=too-many-statements
 ):
     _require_text(title, "结论标题")
     _require_text(note, "口径说明")
-    try:
-        raw_metrics = list(metrics)
-    except TypeError as exc:
-        raise ValueError("关键指标必须是 (数值, 名称, 单位) 序列") from exc
+    raw_metrics = _raw_sequence(
+        metrics,
+        "关键指标必须是 (数值, 名称, 单位) 序列",
+    )
     if not 1 <= len(raw_metrics) <= 4:
         raise ValueError("关键指标页支持 1 至 4 项指标")
     items = []
     for index, item in enumerate(raw_metrics, 1):
-        if isinstance(item, (str, bytes)):
-            raise ValueError(f"第 {index} 项指标必须包含数值、名称和单位")
-        try:
-            value, name, unit = item
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"第 {index} 项指标必须包含数值、名称和单位",
-            ) from exc
+        _require_item_fields(
+            item,
+            f"第 {index} 项指标",
+            3,
+            "数值、名称和单位",
+        )
+        value, name, unit = item
         items.append((value, name, unit))
     count = len(items)
     gap = 0.5 if count <= 2 else 0.3
@@ -793,26 +850,21 @@ def options(  # pylint: disable=too-many-statements
 ):
     _require_text(title, "结论标题")
     _require_text(note, "口径说明")
-    try:
-        raw_alternatives = list(alternatives)
-    except TypeError as exc:
-        raise ValueError(
-            "方案对照必须是 (名称, 成本, 收益, 条件) 序列",
-        ) from exc
+    raw_alternatives = _raw_sequence(
+        alternatives,
+        "方案对照必须是 (名称, 成本, 收益, 条件) 序列",
+    )
     if not 1 <= len(raw_alternatives) <= 3:
         raise ValueError("方案对照页支持 1 至 3 个方案")
     items = []
     for index, item in enumerate(raw_alternatives, 1):
-        if isinstance(item, (str, bytes)):
-            raise ValueError(
-                f"第 {index} 个方案必须包含名称、成本、收益和条件",
-            )
-        try:
-            name, cost, benefit, condition = item
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"第 {index} 个方案必须包含名称、成本、收益和条件",
-            ) from exc
+        _require_item_fields(
+            item,
+            f"第 {index} 个方案",
+            4,
+            "名称、成本、收益和条件",
+        )
+        name, cost, benefit, condition = item
         items.append((name, cost, benefit, condition))
     count = len(items)
     if count == 1:
@@ -1030,24 +1082,21 @@ def milestones(  # pylint: disable=too-many-statements
 ):
     _require_text(title, "结论标题")
     _require_text(note, "口径说明")
-    try:
-        raw_steps = list(steps)
-    except TypeError as exc:
-        raise ValueError("里程碑必须是 (步骤, 时间, 负责人) 序列") from exc
+    raw_steps = _raw_sequence(
+        steps,
+        "里程碑必须是 (步骤, 时间, 负责人) 序列",
+    )
     if not 1 <= len(raw_steps) <= 5:
         raise ValueError("里程碑页支持 1 至 5 个步骤")
     items = []
     for index, item in enumerate(raw_steps, 1):
-        if isinstance(item, (str, bytes)):
-            raise ValueError(
-                f"第 {index} 个步骤必须包含步骤、时间和负责人",
-            )
-        try:
-            name, date, owner = item
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"第 {index} 个步骤必须包含步骤、时间和负责人",
-            ) from exc
+        _require_item_fields(
+            item,
+            f"第 {index} 个步骤",
+            3,
+            "步骤、时间和负责人",
+        )
+        name, date, owner = item
         items.append((name, date, owner))
     count = len(items)
     gap = 0.32
@@ -1199,26 +1248,21 @@ def action(  # pylint: disable=too-many-statements
 ):
     _require_text(title, "结论标题")
     _require_text(note, "口径说明")
-    try:
-        raw_items = list(items)
-    except TypeError as exc:
-        raise ValueError(
-            "行动必须是 (行动, 负责人, 时间, 验收条件) 序列",
-        ) from exc
+    raw_items = _raw_sequence(
+        items,
+        "行动必须是 (行动, 负责人, 时间, 验收条件) 序列",
+    )
     if not 1 <= len(raw_items) <= 5:
         raise ValueError("行动页支持 1 至 5 项行动")
     entries = []
     for index, item in enumerate(raw_items, 1):
-        if isinstance(item, (str, bytes)):
-            raise ValueError(
-                f"第 {index} 项行动必须包含行动、负责人、时间和验收条件",
-            )
-        try:
-            task, owner, date, acceptance = item
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"第 {index} 项行动必须包含行动、负责人、时间和验收条件",
-            ) from exc
+        _require_item_fields(
+            item,
+            f"第 {index} 项行动",
+            4,
+            "行动、负责人、时间和验收条件",
+        )
+        task, owner, date, acceptance = item
         entries.append((task, owner, date, acceptance))
     column_widths = (4.1, 2.55, 1.55, 2.65)
     column_gap = 0.25
@@ -1514,6 +1558,14 @@ def _check_outputs_available(outputs):
 def _publish_outputs(deck_outputs):
     """Stage every deck, then publish all outputs with rollback on failure."""
     outputs = [(deck, Path(output)) for deck, output in deck_outputs]
+    seen = {}
+    for _, output in outputs:
+        key = os.path.normcase(
+            os.path.realpath(os.path.abspath(os.fspath(output))),
+        )
+        if key in seen:
+            raise ValueError(f"输出文件路径重复: {output}")
+        seen[key] = output
     _check_outputs_available([output for _, output in outputs])
     stage_dirs = {}
     staged = []

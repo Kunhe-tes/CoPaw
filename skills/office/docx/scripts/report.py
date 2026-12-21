@@ -22,6 +22,30 @@ def _clear_template_metadata(doc, title):
     props.modified = now
 
 
+_EMUS_PER_TWIP = 635
+_MAX_TABLE_WIDTH_TWIPS = 22 * 1440
+
+
+def _width_to_twips(width):
+    """Convert an EMU width to twips with exact half-even rounding."""
+    if isinstance(width, bool) or not isinstance(width, int):
+        raise ValueError(f"列宽必须为正数: {width!r}")
+    if width <= 0:
+        raise ValueError(f"列宽必须为正数: {width!r}")
+    twips, remainder = divmod(width, _EMUS_PER_TWIP)
+    if remainder * 2 > _EMUS_PER_TWIP or (
+        remainder * 2 == _EMUS_PER_TWIP and twips % 2
+    ):
+        twips += 1
+    if twips <= 0:
+        raise ValueError(f"列宽必须为正数: {width!r}")
+    if twips > _MAX_TABLE_WIDTH_TWIPS:
+        raise ValueError(
+            f"列宽超出 Word 上限 {_MAX_TABLE_WIDTH_TWIPS} twips: {width!r}",
+        )
+    return twips
+
+
 def set_fixed_table_widths(table, widths):
     """Use fixed table layout with explicit grid and cell widths."""
     widths = list(widths)
@@ -31,18 +55,22 @@ def set_fixed_table_widths(table, widths):
         raise ValueError(
             f"列宽数量与表格列数不一致: {len(widths)} != {len(table.columns)}",
         )
-    twips = []
-    for width in widths:
-        if isinstance(width, bool) or not isinstance(width, int):
-            raise ValueError(f"列宽必须为正数: {width!r}")
-        if width <= 0:
-            raise ValueError(f"列宽必须为正数: {width!r}")
-        value = (
-            int(width.twips) if hasattr(width, "twips") else int(width / 635)
+    twips = [_width_to_twips(width) for width in widths]
+    total = sum(twips)
+    if total > _MAX_TABLE_WIDTH_TWIPS:
+        raise ValueError(
+            f"列宽总和超出 Word 上限 {_MAX_TABLE_WIDTH_TWIPS} twips: {total}",
         )
-        if value <= 0:
-            raise ValueError(f"列宽必须为正数: {width!r}")
-        twips.append(value)
+    cell_widths = []
+    for tr in table._tbl.tr_lst:
+        for tc in tr.tc_lst:
+            start = tc.grid_offset
+            end = start + tc.grid_span
+            if start < 0 or end > len(twips):
+                raise ValueError(
+                    f"表格单元格超出列宽范围: {start}..{end}",
+                )
+            cell_widths.append((tc, sum(twips[start:end])))
     table.autofit = False
     tbl_pr = table._tbl.tblPr
     tbl_w = tbl_pr.find(qn("w:tblW"))
@@ -51,11 +79,17 @@ def set_fixed_table_widths(table, widths):
         successors = {
             qn(tag)
             for tag in (
+                "w:jc",
+                "w:tblCellSpacing",
+                "w:tblInd",
+                "w:tblBorders",
+                "w:shd",
                 "w:tblLayout",
                 "w:tblCellMar",
                 "w:tblLook",
                 "w:tblCaption",
                 "w:tblDescription",
+                "w:tblPrChange",
             )
         }
         for index, child in enumerate(tbl_pr):
@@ -64,24 +98,12 @@ def set_fixed_table_widths(table, widths):
                 break
         else:
             tbl_pr.append(tbl_w)
-    total = sum(twips)
     tbl_w.set(qn("w:type"), "dxa")
     tbl_w.set(qn("w:w"), str(total))
     for column, width in zip(table.columns, twips):
         column.width = Twips(width)
-    seen = set()
-    for row in table.rows:
-        cells = row.cells
-        index = 0
-        while index < len(cells):
-            tc = cells[index]._tc
-            end = index + 1
-            while end < len(cells) and cells[end]._tc is tc:
-                end += 1
-            if tc not in seen:
-                seen.add(tc)
-                cells[index].width = Twips(sum(twips[index:end]))
-            index = end
+    for tc, width in cell_widths:
+        tc.width = Twips(width)
 
 
 _set_fixed_table_widths = set_fixed_table_widths

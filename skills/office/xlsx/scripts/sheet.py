@@ -2909,6 +2909,8 @@ def save(book, output, changes):
     print(output, "打开时重算", {k: list(v) for k, v in changes.items()})
 
 
+_SIMPLE_STRING_FORMULA_RE = re.compile(r'^=\s*"((?:[^"]|"")*)"\s*$')
+
 _TOTAL_LABEL_MARKERS = frozenset(
     {
         "合计",
@@ -2919,10 +2921,79 @@ _TOTAL_LABEL_MARKERS = frozenset(
         "小計",
         "累计",
         "累計",
+        "共计",
+        "共計",
+        "汇总",
+        "匯總",
         "total",
         "subtotal",
+        "grandtotal",
+        "grandtotalamount",
+        "grandtotalsum",
+        "totalamount",
+        "totalsum",
+        "totalvalue",
+        "subtotalamount",
+        "subtotalsum",
+        "subtotalvalue",
+        "amounttotal",
         "summe",
         "sum",
+    },
+)
+
+_TOTAL_LABEL_QUALIFIERS = (
+    "总金额",
+    "總金額",
+    "金额",
+    "金額",
+    "数量",
+    "數量",
+    "税额",
+    "稅額",
+    "总额",
+    "總額",
+    "价税",
+    "價稅",
+    "含税",
+    "含稅",
+    "不含税",
+    "不含稅",
+)
+
+_TOTAL_LABEL_UNITS = frozenset(
+    {
+        "元",
+        "万元",
+        "萬元",
+        "千元",
+        "亿元",
+        "億元",
+        "美元",
+        "港元",
+        "港币",
+        "港幣",
+        "欧元",
+        "歐元",
+        "日元",
+        "英镑",
+        "英鎊",
+        "人民币",
+        "人民幣",
+        "rmb",
+        "cny",
+        "usd",
+        "eur",
+        "jpy",
+        "hkd",
+        "gbp",
+        "%",
+        "％",
+        "¥",
+        "￥",
+        "$",
+        "€",
+        "£",
     },
 )
 
@@ -2930,43 +3001,105 @@ _TOTAL_LABEL_MARKERS = frozenset(
 def _normalize_total_label(value):
     if not isinstance(value, str):
         return None
-    text = "".join(value.split())
+    if value.startswith("="):
+        match = _SIMPLE_STRING_FORMULA_RE.fullmatch(value)
+        if match is None:
+            return None
+        value = match.group(1).replace('""', '"')
+    text = value.replace("（", "(").replace("）", ")")
+    text = "".join(text.split())
     text = text.strip(":：").strip()
     if not text:
         return None
     return text.casefold()
 
 
+def _strip_total_label_unit(text):
+    match = re.fullmatch(r"(.+?)\(([^()]+)\)", text)
+    if match is None:
+        return text
+    unit = match.group(2)
+    if unit in _TOTAL_LABEL_UNITS or re.fullmatch(r"[a-z]{1,4}", unit):
+        return match.group(1)
+    return text
+
+
+def _is_total_label(value):
+    text = _normalize_total_label(value)
+    if text is None:
+        return False
+    candidate = _strip_total_label_unit(text)
+    if candidate in _TOTAL_LABEL_MARKERS:
+        return True
+    for qualifier in _TOTAL_LABEL_QUALIFIERS:
+        if (
+            candidate.endswith(qualifier)
+            and candidate[: -len(qualifier)] in _TOTAL_LABEL_MARKERS
+        ):
+            return True
+        if (
+            candidate.startswith(qualifier)
+            and candidate[len(qualifier) :] in _TOTAL_LABEL_MARKERS
+        ):
+            return True
+    return False
+
+
+def _parse_simple_sum_row(reference):
+    match = re.search(r"(\d+)$", reference)
+    return int(match.group(1)) if match else None
+
+
 def _detect_total_row(sheet):
     total_rows = []
     populated_rows = sorted({cell.row for cell in sheet._cells.values()})
+    max_column = sheet.max_column
     for row_number in populated_rows:
-        row_values = _row_values(sheet, row_number, sheet.max_column)
-        total_label = any(
-            _normalize_total_label(value) in _TOTAL_LABEL_MARKERS
-            for value in row_values
-        )
-        if not total_label:
+        row_values = _row_values(sheet, row_number, max_column)
+        label_indexes = {
+            index
+            for index, value in enumerate(row_values)
+            if _is_total_label(value)
+        }
+        if not label_indexes:
             continue
         formula_values = [
             value
-            for value in row_values
-            if isinstance(value, str) and value.startswith("=")
+            for index, value in enumerate(row_values)
+            if index not in label_indexes
+            and isinstance(value, str)
+            and value.startswith("=")
         ]
+        if not formula_values:
+            continue
         sum_formulas = [
             value
             for value in formula_values
             if value.upper().startswith("=SUM(")
         ]
-        has_simple_sum = (
-            bool(sum_formulas)
-            and len(sum_formulas) == len(formula_values)
-            and all(_SIMPLE_SUM_RE.fullmatch(value) for value in sum_formulas)
-        )
-        if not has_simple_sum:
+        if (
+            not sum_formulas
+            or len(sum_formulas) != len(formula_values)
+            or not all(
+                _SIMPLE_SUM_RE.fullmatch(value) for value in sum_formulas
+            )
+        ):
             raise ValueError(
                 f"第 {row_number} 行合计公式不是可安全扩展的简单 SUM",
             )
+        row_level_sums = []
+        for formula in sum_formulas:
+            match = _SIMPLE_SUM_RE.fullmatch(formula)
+            start_row = _parse_simple_sum_row(match.group(1))
+            end_row = _parse_simple_sum_row(match.group(2))
+            row_level_sums.append(
+                start_row == row_number and end_row == row_number,
+            )
+        if all(row_level_sums):
+            # Detail rows may carry a column labelled like a total while
+            # summing only cells on their own row (for example a 小计 column
+            # using =SUM(B2:C2)). Those are detail formulas, not total rows.
+            continue
         total_rows.append(row_number)
     if len(total_rows) > 1:
         raise ValueError("发现多个可能的合计行，无法安全追加")
@@ -3061,6 +3194,21 @@ def _row_is_sparse_string_title(values):
     return len(nonempty) == 1 and isinstance(nonempty[0], str)
 
 
+def _row_has_horizontal_merge(sheet, row_number):
+    return any(
+        merged.min_row <= row_number <= merged.max_row
+        and merged.max_col > merged.min_col
+        for merged in sheet.merged_cells.ranges
+    )
+
+
+def _row_is_title_like(sheet, row_number, values):
+    return _row_is_sparse_string_title(values) and _row_has_horizontal_merge(
+        sheet,
+        row_number,
+    )
+
+
 def _is_header_like_row(
     sheet,
     row_number,
@@ -3075,30 +3223,72 @@ def _is_header_like_row(
         return False
     if _row_is_string_values(values):
         return True
-    # Numeric headers (for example year columns) are accepted when bold, in
-    # the leading content row, or directly below a sparse title row;
-    # otherwise styled numeric rows are details.
-    return (
-        _row_has_bold_cell(sheet, row_number, max_column)
-        or first_row
-        or after_title
+    # Numeric headers (for example year columns) are accepted only when
+    # they also contain a text label and are either the leading content row
+    # or directly below a genuine (horizontally merged) title row. Styled
+    # numeric detail rows below a header stay details even when bold.
+    has_text_label = any(
+        isinstance(value, str) and value != "" and not value.startswith("=")
+        for value in values
     )
+    if not has_text_label:
+        return False
+    return first_row or after_title
 
 
 def _detail_rows_above(sheet, content_rows, boundary_row):
-    """Return rows that carry actual detail content, excluding headers/titles."""
+    """Return rows that carry actual detail content, excluding headers/titles.
+
+    Styling and position drive header/title detection:
+
+    - A leading row with text values and bold/fill/border/height is a
+      header/title; multiple styled all-string rows above the detail region
+      (including two-row headers and title+header blocks) are all headers.
+    - Mixed string/numeric rows (for example year column headers) count as
+      a header only in the leading row or directly below a horizontally
+      merged sparse title; styled numeric rows elsewhere are details.
+    - A lone non-bold bordered all-string row, or a lone non-bold filled
+      all-string row without row height, is treated as a detail row
+      (preserving no-header single-row detail templates).
+    - A lone bold or height-only filled all-string row is a header template.
+
+    Remaining structural ambiguity is inherent to cell styling and stored
+    values: a single styled all-string row without bold can also be a
+    single-row header; a block of two or more purely styled all-string rows
+    with no plain or numeric detail row is treated as a header/title-only
+    template and yields no detail source even though it could be text-only
+    detail rows.
+    """
     rows = [row for row in content_rows if row < boundary_row]
     if not rows:
         return []
     max_column = sheet.max_column
     values_by_row = {row: _row_values(sheet, row, max_column) for row in rows}
+    if len(rows) == 1:
+        row = rows[0]
+        values = values_by_row[row]
+        if (
+            _row_is_string_values(values)
+            and _row_has_header_style(sheet, row, max_column)
+            and not _row_has_bold_cell(sheet, row, max_column)
+            and (
+                not _row_has_height(sheet, row)
+                or _row_has_border_cell(sheet, row, max_column)
+            )
+        ):
+            return rows
     header_count = 0
     for index, row in enumerate(rows):
         values = values_by_row[row]
+        previous_row = rows[index - 1] if index > 0 else None
         after_title = (
-            index > 0
+            previous_row is not None
             and header_count == index
-            and _row_is_sparse_string_title(values_by_row[rows[index - 1]])
+            and _row_is_title_like(
+                sheet,
+                previous_row,
+                values_by_row[previous_row],
+            )
         )
         if _is_header_like_row(
             sheet,
@@ -3120,24 +3310,13 @@ def _detail_rows_above(sheet, content_rows, boundary_row):
                 values_by_row[rows[1]],
                 max_column,
                 False,
-                after_title=True,
+                after_title=_row_is_title_like(sheet, row, values),
             )
         ):
             header_count = 1
             continue
         break
     if header_count == len(rows):
-        if len(rows) >= 3:
-            # A leading styled block of three or more rows is treated as a
-            # header region followed by its final detail row, avoiding loss
-            # of a styled/bold detail row beneath multi-row headers.
-            return [rows[-1]]
-        if len(rows) == 2 and not _row_is_sparse_string_title(
-            values_by_row[rows[0]],
-        ):
-            # A full-width styled row followed by another styled row is a
-            # header plus a styled detail row rather than two headers.
-            return [rows[-1]]
         return []
     return rows[header_count:]
 
@@ -3253,7 +3432,14 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 amount,
                 shifts_rows=True,
             )
+            total_label_columns = {
+                column
+                for column in range(1, sheet.max_column + 1)
+                if _is_total_label(sheet.cell(total_row, column).value)
+            }
             for column in range(1, sheet.max_column + 1):
+                if column in total_label_columns:
+                    continue
                 formula = sheet.cell(total_row, column).value
                 if (
                     isinstance(formula, str)
@@ -3267,7 +3453,8 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
             summary_formulas = {
                 column: sheet.cell(total_row, column).value
                 for column in range(1, sheet.max_column + 1)
-                if isinstance(sheet.cell(total_row, column).value, str)
+                if column not in total_label_columns
+                and isinstance(sheet.cell(total_row, column).value, str)
                 and sheet.cell(total_row, column).value.startswith("=")
             }
             expanded_formulas = {}
@@ -3428,12 +3615,18 @@ def main():
     args = parser.parse_args()
     try:
         input_path = Path(args.input)
-        if not input_path.exists():
-            raise ValueError(f"输入文件不存在: {args.input}")
-        if not input_path.is_file():
+        try:
+            input_resolved = input_path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            if input_path.is_symlink():
+                raise ValueError(
+                    f"输入文件符号链接无法解析（可能已损坏或循环）: "
+                    f"{args.input}",
+                ) from exc
+            raise ValueError(f"输入文件不存在: {args.input}") from exc
+        if not input_resolved.is_file():
             raise ValueError(f"输入路径不是文件: {args.input}")
         input_suffix = input_path.suffix.lower()
-        input_resolved = input_path.resolve()
         resolved_suffix = input_resolved.suffix.lower()
         input_abspath = Path(os.path.abspath(args.input))
         input_target = (
@@ -3450,7 +3643,9 @@ def main():
             raise ValueError(
                 f"仅支持 .xlsx 工作簿: {args.input}{input_target}",
             )
-        book = _load_workbook(args.input)
+        # Bind loading to the already validated resolved target rather than
+        # reopening args.input, which could have been swapped after validation.
+        book = _load_workbook(input_resolved)
         if args.set or args.append:
             if not args.sheet or not args.out:
                 parser.error("编辑需要 --sheet 和 --out")
@@ -3470,7 +3665,7 @@ def main():
             parser.error("请指定 --set 或 --append")
         else:
             target = _resolve_worksheet(book, args.sheet, "读取")
-            inspect(args.input, book, target, args.area)
+            inspect(input_resolved, book, target, args.area)
     except (
         ValueError,
         FileExistsError,
