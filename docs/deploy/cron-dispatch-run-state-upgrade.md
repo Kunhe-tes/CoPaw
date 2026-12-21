@@ -125,11 +125,13 @@ SQLite 持久化测试去掉了 MySQL 锁语法，不能单独证明行锁行为
 
 实库测试复现并修复了两类问题：不同父任务初始化的间隙锁死锁；交接及人工重试在等待控制锁期间读到旧快照。覆盖还包括同父并发初始化幂等、启停后不覆盖初始状态、暂停先于交接、交接先于暂停、同模型容量限制、旧 token 拒绝、父任务关闭不连带停批、恢复时间微秒精度及入队事务回滚。该结果不代替行内具体版本和部署配置的预发布验收。
 
-### 重跑真实数据库测试
+### 历史真实数据库验收
+
+旧版批调度退役后，以下测试文件和命令作为历史验收记录保留。当前 Scheduler 数据库驱动的隔离库验证见 [`test_cron_foundation_mysql.py`](../../tests/integrated/scheduler/test_cron_foundation_mysql.py)。
 
 文件：`tests/integrated/scheduler/test_batch_run_state_mysql.py`。默认跳过；只接受显式配置的 loopback 临时实例。测试不读取业务 DB 配置，校验服务端数据目录、server_id=6060910 和非默认高位端口后，才创建随机测试 schema；每个用例结束删除自己的 schema。
 
-运行前启动独立 MySQL 实例：使用 `--no-defaults`，仅绑定 127.0.0.1，端口例如 33379，`--server-id=6060910`，数据目录为 `copaw-cron-mysql-<随机标识>/data`。使用一次性密码，禁止复用业务库。项目虚拟环境需要 Scheduler 已声明的 aiomysql 依赖；本轮使用 aiomysql 0.3.2 / PyMySQL 1.2.0。
+历史测试使用独立 MySQL 实例，启动参数为 `--no-defaults`，仅绑定 127.0.0.1，端口例如 33379，`--server-id=6060910`，数据目录为 `copaw-cron-mysql-<随机标识>/data`。测试使用一次性密码及 aiomysql 0.3.2 / PyMySQL 1.2.0。
 
 ```powershell
 $env:PYTHONPATH='scheduler/src;monitor/src'

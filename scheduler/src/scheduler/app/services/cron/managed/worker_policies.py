@@ -6,7 +6,7 @@ import json
 import math
 from typing import Annotated, Literal
 
-from aiomysql import IntegrityError
+from mysql.connector.errors import IntegrityError
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -185,7 +185,7 @@ async def create_worker_strategy(db, strategy: WorkerStrategyCreate):
             if default and default["strategy_id"] == strategy.strategy_id:
                 raise PolicyConflict("worker_strategy_reserved_id")
     except IntegrityError as exc:
-        if exc.args[0] != 1062:
+        if exc.errno != 1062:
             raise
         raise PolicyConflict("worker_strategy_already_exists") from exc
     return {

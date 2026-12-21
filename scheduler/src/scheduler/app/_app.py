@@ -110,6 +110,14 @@ async def lifespan(fastapi_app: FastAPI):
         await _close_database()
 
 
+def _log_report_pool_exit(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        logger.error("个人报告池调度循环异常退出", exc_info=error)
+
+
 @asynccontextmanager
 async def _report_pool_lifespan(app: FastAPI, db):
     worker = None
@@ -138,6 +146,7 @@ async def _report_pool_lifespan(app: FastAPI, db):
         worker.run_loop(stop_event),
         name="cron-report-pool-service",
     )
+    task.add_done_callback(_log_report_pool_exit)
     app.state.report_pool_task = task
     app.state.report_pool_stop_event = stop_event
     logger.info("个人报告池调度循环已启动")
@@ -145,12 +154,9 @@ async def _report_pool_lifespan(app: FastAPI, db):
         yield
     finally:
         stop_event.set()
-        try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=10)
-        except asyncio.TimeoutError:
+        _, pending = await asyncio.wait({task}, timeout=10)
+        if pending:
             task.cancel()
-        except Exception:
-            logger.exception("个人报告池调度循环停止异常")
         await asyncio.gather(task, return_exceptions=True)
         logger.info("个人报告池调度循环已停止")
 

@@ -1,121 +1,80 @@
 # -*- coding: utf-8 -*-
-"""Async database connection pool for the standalone Scheduler service."""
+"""Async database connection facade for the standalone Scheduler service."""
 
 from __future__ import annotations
 
-import logging
+import asyncio
 from contextlib import asynccontextmanager
-from typing import Any
 
 from scheduler.config.constant import (
     SchedulerDatabaseConfig,
     get_scheduler_database_config,
 )
 
-logger = logging.getLogger(__name__)
-
-try:
-    import aiomysql
-
-    AIOMYSQL_AVAILABLE = True
-except ImportError:  # pragma: no cover - exercised only without optional dep
-    aiomysql = None
-    AIOMYSQL_AVAILABLE = False
+from .pool import ConnectionPool
+from .session import DatabaseSession
 
 
 class DatabaseConnection:
-    """Small aiomysql-backed database wrapper used by Scheduler."""
-
     def __init__(self, config: SchedulerDatabaseConfig) -> None:
         self.config = config
-        self._pool: Any | None = None
-        self._connected = False
+        self._pool: ConnectionPool | None = None
+        self._lifecycle_lock = asyncio.Lock()
 
     @property
     def is_connected(self) -> bool:
-        return self._connected and self._pool is not None
+        return self._pool is not None
 
     async def connect(self) -> None:
-        if not AIOMYSQL_AVAILABLE:
-            raise RuntimeError(
-                "aiomysql is not installed. Install scheduler dependencies first.",
-            )
-        if self._pool is not None:
-            return
-        try:
-            self._pool = await aiomysql.create_pool(
-                host=self.config.host,
-                port=self.config.port,
-                user=self.config.user,
-                password=self.config.password,
-                db=self.config.database,
-                charset=self.config.charset,
-                minsize=self.config.min_connections,
-                maxsize=self.config.max_connections,
-                autocommit=True,
-            )
-            self._connected = True
-            logger.info(
-                "Scheduler database pool created: %s:%s/%s",
-                self.config.host,
-                self.config.port,
-                self.config.database,
-            )
-        except Exception:
-            self._connected = False
-            logger.exception("Failed to create Scheduler database pool")
-            raise
+        async with self._lifecycle_lock:
+            if self._pool is not None:
+                return
+            pool = ConnectionPool(self.config)
+            await pool.initialize()
+            self._pool = pool
 
     async def close(self) -> None:
-        if self._pool is not None:
-            self._pool.close()
-            await self._pool.wait_closed()
-            self._pool = None
-            self._connected = False
-            logger.info("Scheduler database pool closed")
+        async with self._lifecycle_lock:
+            pool, self._pool = self._pool, None
+            if pool is not None:
+                await pool.close()
 
     @asynccontextmanager
     async def acquire(self):
-        if self._pool is None:
+        pool = self._pool
+        if pool is None:
             raise RuntimeError("Scheduler database is not connected")
-        async with self._pool.acquire() as conn:
-            yield conn
+        async with pool.acquire() as connection:
+            yield connection
 
     async def execute(self, query: str, params: tuple | None = None) -> int:
-        async with self.acquire() as conn:
-            async with conn.cursor() as cur:
-                await cur.execute(query, params)
-                return cur.rowcount
+        async with self.acquire() as connection:
+            return await DatabaseSession(connection).execute(query, params)
 
     async def execute_many(self, query: str, params_list: list[tuple]) -> int:
         if not params_list:
             return 0
-        async with self.acquire() as conn:
-            async with conn.cursor() as cur:
-                await cur.executemany(query, params_list)
-                return cur.rowcount
+        async with self.acquire() as connection:
+            return await DatabaseSession(connection).execute_many(
+                query,
+                params_list,
+            )
 
     async def fetch_one(
         self,
         query: str,
         params: tuple | None = None,
     ) -> dict | None:
-        async with self.acquire() as conn:
-            async with conn.cursor(aiomysql.DictCursor) as cur:
-                await cur.execute(query, params)
-                row = await cur.fetchone()
-                return dict(row) if row else None
+        async with self.acquire() as connection:
+            return await DatabaseSession(connection).fetch_one(query, params)
 
     async def fetch_all(
         self,
         query: str,
         params: tuple | None = None,
     ) -> list[dict]:
-        async with self.acquire() as conn:
-            async with conn.cursor(aiomysql.DictCursor) as cur:
-                await cur.execute(query, params)
-                rows = await cur.fetchall()
-                return [dict(row) for row in rows] if rows else []
+        async with self.acquire() as connection:
+            return await DatabaseSession(connection).fetch_all(query, params)
 
 
 _db_connection: DatabaseConnection | None = None
@@ -135,9 +94,10 @@ async def init_db_connection(
 ) -> DatabaseConnection:
     global _db_connection
 
-    _db_connection = DatabaseConnection(config or get_scheduler_database_config())
-    await _db_connection.connect()
-    return _db_connection
+    connection = DatabaseConnection(config or get_scheduler_database_config())
+    await connection.connect()
+    _db_connection = connection
+    return connection
 
 
 async def close_db_connection() -> None:

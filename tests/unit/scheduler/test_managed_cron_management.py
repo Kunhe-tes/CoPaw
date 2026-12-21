@@ -720,6 +720,8 @@ async def test_transaction_deadlock_is_retried_without_duplicate_creation(
     setup,
     monkeypatch,
 ):
+    from mysql.connector.errors import InternalError
+
     db, resources, platform, caller, service = setup
     original = db.fetch_one
     calls = 0
@@ -728,7 +730,7 @@ async def test_transaction_deadlock_is_retried_without_duplicate_creation(
         nonlocal calls
         calls += 1
         if calls == 1:
-            raise RuntimeError(1213, "deadlock")
+            raise InternalError(msg="deadlock", errno=1213)
         return await original(query, params)
 
     monkeypatch.setattr(db, "fetch_one", transient)

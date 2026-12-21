@@ -1,7 +1,15 @@
 # -*- coding: utf-8 -*-
 """系统固定Body触发和管理员核实接口，与用户队列及回执路径隔离。"""
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Body,
+    Depends,
+    HTTPException,
+    Query,
+    Request,
+)
 from pydantic import BaseModel, ConfigDict, Field
 
 from .managed_callbacks import callback_caller, callback_params
@@ -29,6 +37,7 @@ class ConfirmEndedRequest(BaseModel):
 @router.post("/callback", status_code=202, summary="受理新版系统任务平台触发")
 async def callback(
     request: Request,
+    background_tasks: BackgroundTasks,
     body: dict = Body(...),
     db=Depends(system_database),
 ):
@@ -36,9 +45,13 @@ async def callback(
     try:
         params = callback_params(body)
         caller = callback_caller(request.headers, params)
-        return await SystemExecutionStore(db).accept(caller, params)
+        receipt = await SystemExecutionStore(db).accept(caller, params)
     except Exception as error:
         _raise(error)
+    worker = getattr(request.app.state, "system_cron_dispatch_worker", None)
+    if receipt["accepted"] and worker is not None:
+        background_tasks.add_task(worker.dispatch, receipt["execution_id"])
+    return receipt
 
 
 @router.get(

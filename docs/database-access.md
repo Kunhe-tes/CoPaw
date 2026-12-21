@@ -1,6 +1,6 @@
 # 核心数据库接入
 
-核心 `src/swe` 使用 `mysql-connector-python==26.7.0` 的异步驱动。安装 `pip install '.[mysql]'`，从应用依赖注入取得共享 `DatabaseConnection`；Store 不自行创建连接池，不导入驱动或操作游标。独立 market、monitor、scheduler 服务不在本次迁移范围。
+核心 `src/swe` 使用 `mysql-connector-python==26.7.0` 的异步驱动。安装 `pip install '.[mysql]'`，从应用依赖注入取得共享 `DatabaseConnection`。Store 通过该封装查询和写入。独立 Scheduler 服务使用同版本驱动，下文描述其独立部署配置。
 
 ## 增删改查
 
@@ -122,3 +122,19 @@ MySQL 会话时区，会影响 `NOW()` 与 `TIMESTAMP` 的会话转换，不转�
 隔离库 smoke test 位于 `tests/integrated/test_database_mysql.py`，默认跳过。显式设置 `SWE_TEST_DB_HOST`、`SWE_TEST_DB_NAME`、`SWE_TEST_DB_USER`、`SWE_TEST_DB_PASSWORD` 后运行。测试会创建并删除唯一命名的表，必须使用隔离测试库。此处测试密码直接使用，不套生产前缀解析。
 
 真实 TDSQL 的代理 prepared、认证/TLS、故障注入、容器和 Python 矩阵、A/B 性能仍是上线验收项；本地单元/协议测试不能代替这些结果。
+
+## Scheduler 数据库连接
+
+安装 `pip install ./scheduler` 会安装异步驱动。连接沿用 `SCHEDULER_DB_HOST/PORT/USER/ACCESS/NAME/MIN_CONN/MAX_CONN`。普通语句自动提交，显式事务在同一物理连接上执行。字符集使用 `utf8mb4`，数据库会话沿用服务端时区。
+
+| 环境变量 | 默认值 | 用途 |
+|---|---:|---|
+| `SCHEDULER_DB_ACQUIRE_TIMEOUT` | 30 秒 | 等待池内连接名额 |
+| `SCHEDULER_DB_CONNECT_TIMEOUT` | 10 秒 | 新建连接或检查闲置连接 |
+| `SCHEDULER_DB_READ_TIMEOUT` | 600 秒 | 驱动读取响应 |
+| `SCHEDULER_DB_WRITE_TIMEOUT` | 600 秒 | 驱动发送请求 |
+| `SCHEDULER_DB_SSL_CA` | 空 | 设置 CA 文件路径可启用 TLS，并校验服务端证书和主机名 |
+
+连接池会在借出闲置连接前探测它。失败或事务状态不确定的连接会被丢弃，等待连接的任务可继续尝试建立新连接。提交响应丢失时，数据库层直接向调用方返回错误。主备切换后，新连接能否到达可写节点取决于 `SCHEDULER_DB_HOST` 的路由。
+
+启用 `caching_sha2_password` 且需要完整密码认证的部署，应配置 TLS，并在目标库验证首次连接与切换后的连接。

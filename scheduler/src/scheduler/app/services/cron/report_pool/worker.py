@@ -54,14 +54,25 @@ class ReportPoolWorker:
 
     async def _scan_until_stopped(self, stop_event, deliveries):
         next_maintenance_at = monotonic()
+        scan_failed = False
         while not stop_event.is_set():
             if monotonic() >= next_maintenance_at:
                 await self._maintain_queue()
                 next_maintenance_at = (
                     monotonic() + MAINTENANCE_INTERVAL_SECONDS
                 )
-            if await self._submit_due(stop_event, deliveries):
-                continue
+            try:
+                submitted = await self._submit_due(stop_event, deliveries)
+            except Exception:
+                if not scan_failed:
+                    logger.exception("报告池到期队列扫描失败，将继续重试")
+                scan_failed = True
+            else:
+                if scan_failed:
+                    logger.info("报告池到期队列扫描恢复")
+                    scan_failed = False
+                if submitted:
+                    continue
             try:
                 await asyncio.wait_for(
                     stop_event.wait(),

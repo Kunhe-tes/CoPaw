@@ -6,12 +6,15 @@ import shutil
 import socket
 import subprocess
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+from mysql.connector.aio import connect
 
-aiomysql = pytest.importorskip("aiomysql")
+from scheduler.app.database import DatabaseConnection
+from scheduler.config.constant import SchedulerDatabaseConfig
 
 
 def _stop(process, binary, port):
@@ -108,60 +111,40 @@ def private_mysql(tmp_path_factory):
                     "user": "root",
                     "password": "",
                     "charset": "utf8mb4",
-                    "autocommit": True,
                 }
             finally:
                 _stop(process, binary, port)
 
 
-class ProfileDatabase:
-    """真实池连接适配器，用于执行生产事务与人工 SQL。"""
-
-    is_connected = True
-
-    def __init__(self, pool):
-        self.pool = pool
-
-    def acquire(self):
-        return self.pool.acquire()
-
-    async def execute(self, query, params=None):
-        async with self.pool.acquire() as connection:
-            async with connection.cursor() as cursor:
-                await cursor.execute(query, params)
-                return cursor.rowcount
-
-    async def fetch_all(self, query, params=None):
-        async with self.pool.acquire() as connection:
-            async with connection.cursor(aiomysql.DictCursor) as cursor:
-                await cursor.execute(query, params)
-                return await cursor.fetchall()
-
-    async def fetch_one(self, query, params=None):
-        rows = await self.fetch_all(query, params)
-        return rows[0] if rows else None
+@asynccontextmanager
+async def scheduler_test_database(private_mysql, prefix):
+    """在测试实例创建随机库，通过 Scheduler 的生产适配器访问。"""
+    name = prefix + uuid4().hex
+    async with await connect(**private_mysql) as connection:
+        async with await connection.cursor() as cursor:
+            await cursor.execute(
+                f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
+            )
+    db = DatabaseConnection(
+        SchedulerDatabaseConfig(
+            **private_mysql,
+            database=name,
+            min_connections=2,
+            max_connections=4,
+        ),
+    )
+    await db.connect()
+    try:
+        yield db
+    finally:
+        await db.close()
 
 
 @pytest.fixture
 async def mysql_db(private_mysql):
     """每个测试使用新实例内的随机库，不建其他功能的表。"""
-    connection = await aiomysql.connect(**private_mysql)
-    name = "cron_profile_test_" + uuid4().hex
-    try:
-        async with connection.cursor() as cursor:
-            await cursor.execute(
-                f"CREATE DATABASE `{name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
-            )
-    finally:
-        connection.close()
-    pool = await aiomysql.create_pool(
-        **private_mysql,
-        db=name,
-        minsize=2,
-        maxsize=4,
-    )
-    try:
-        yield ProfileDatabase(pool)
-    finally:
-        pool.close()
-        await pool.wait_closed()
+    async with scheduler_test_database(
+        private_mysql,
+        "cron_profile_test_",
+    ) as db:
+        yield db

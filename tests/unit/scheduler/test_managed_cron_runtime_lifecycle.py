@@ -20,7 +20,13 @@ class Worker:
         self.started = asyncio.Event()
         self.stopped = asyncio.Event()
 
-    async def run_loop(self, *, stop_event, interval_seconds=2):
+    async def run_loop(
+        self,
+        *,
+        stop_event,
+        interval_seconds=2,
+        temp_queue_clear_scan_interval_seconds=None,
+    ):
         self.started.set()
         try:
             await stop_event.wait()
@@ -73,6 +79,42 @@ async def test_actual_app_lifespan_starts_and_stops_new_worker_inside_old_lifecy
     assert not app.state.managed_cron_runtime_ready
     assert not capacity_claim.MANAGED_PRIORITY_ENABLED
     assert order == ["legacy_start", "legacy_stop"]
+
+
+@pytest.mark.asyncio
+async def test_report_pool_logs_worker_crash_before_shutdown(
+    monkeypatch,
+    caplog,
+):
+    from scheduler.app import _app
+
+    class FailedWorker:
+        @staticmethod
+        async def assert_storage_ready(_db):
+            pass
+
+        def __init__(self, _db):
+            pass
+
+        async def run_loop(self, _stop_event):
+            raise RuntimeError("unexpected worker failure")
+
+    monkeypatch.setenv(
+        "SCHEDULER_REPORT_POOL_EXTERNAL_BASE_URL",
+        "http://report.example",
+    )
+    monkeypatch.setattr(_app, "ReportPoolWorker", FailedWorker)
+    app = FastAPI()
+    app.state.managed_cron_worker = object()
+
+    async with _app._report_pool_lifespan(app, object()):
+        task = app.state.report_pool_task
+        done, _ = await asyncio.wait({task}, timeout=2)
+        assert task in done
+        assert "个人报告池调度循环异常退出" in caplog.text
+        assert "unexpected worker failure" in caplog.text
+
+    assert caplog.text.count("个人报告池调度循环异常退出") == 1
 
 
 @pytest.mark.asyncio

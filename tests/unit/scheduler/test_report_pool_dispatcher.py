@@ -47,7 +47,7 @@ class FakeDb:
     async def __aexit__(self, *_args):
         pass
 
-    async def begin(self):
+    async def start_transaction(self):
         pass
 
     async def commit(self):
@@ -250,6 +250,61 @@ async def test_claim_batch_reserves_available_capacity_atomically(
     update_sql, update_params = update.await_args.args
     assert "WHERE id IN (%s, %s) AND status='queued'" in update_sql
     assert update_params[3:] == (8, 3)
+
+
+@pytest.mark.asyncio
+async def test_worker_resumes_queue_scan_after_database_disconnect(caplog):
+    from mysql.connector.errors import OperationalError
+    from scheduler.app.services.cron.report_pool.worker import ReportPoolWorker
+
+    caplog.set_level("INFO")
+    stop = asyncio.Event()
+    delivered = asyncio.Event()
+    scan_results = iter(
+        (
+            OperationalError(msg="Lost connection during query", errno=2013),
+            OperationalError(msg="Cannot connect to MySQL server", errno=2003),
+            [{"source_id": "SRC"}],
+        ),
+    )
+    queued_row = {"id": 42}
+
+    async def fetch_all(_query):
+        result = next(scan_results, None)
+        if isinstance(result, Exception):
+            raise result
+        if result is not None:
+            return result
+        await delivered.wait()
+        stop.set()
+        return []
+
+    async def dispatch_claimed(_row):
+        delivered.set()
+
+    db = SimpleNamespace(fetch_all=AsyncMock(side_effect=fetch_all))
+    worker = ReportPoolWorker(db, interval_seconds=0.001)
+    worker.dispatcher = SimpleNamespace(
+        recover_stale_claims=AsyncMock(),
+        prepare_capacity=AsyncMock(
+            return_value=SimpleNamespace(policy={"effective_workers": 1}),
+        ),
+        claim_batch_result=AsyncMock(
+            return_value=SimpleNamespace(
+                rows=[queued_row],
+                outcome="claimed",
+                available=1,
+            ),
+        ),
+        dispatch_claimed=AsyncMock(side_effect=dispatch_claimed),
+    )
+
+    await asyncio.wait_for(worker.run_loop(stop), timeout=2)
+
+    assert db.fetch_all.await_count == 4
+    worker.dispatcher.dispatch_claimed.assert_awaited_once_with(queued_row)
+    assert caplog.text.count("报告池到期队列扫描失败") == 1
+    assert "报告池到期队列扫描恢复" in caplog.text
 
 
 @pytest.mark.asyncio

@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import pytest
 
-aiomysql = pytest.importorskip("aiomysql")
+from mysql.connector.errors import Error, IntegrityError, ReadTimeoutError
 
 from scheduler.app.services.cron.system.schema import (
     assert_system_schema_ready,
@@ -22,6 +22,11 @@ from scheduler.app.services.cron.workday_calendar import (
     CalendarService,
     CalendarStore,
 )
+from scheduler.app.database import DatabaseConnection
+from scheduler.app.database.session import DatabaseSession
+from scheduler.app.services.cron.managed.storage import transaction
+
+from tests.fakes.cron_profile_mysql import scheduler_test_database
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("CRON_TEST_PRIVATE_MYSQL") != "1",
@@ -133,67 +138,89 @@ def private_mysql(tmp_path_factory):
                 process.wait(timeout=20)
 
 
-class TestDatabase:
-    """每次操作从真实连接池领取连接，不伪造 MySQL 查询或锁行为。"""
-
-    __test__ = False
-
-    def __init__(self, pool):
-        self.pool = pool
-
-    @property
-    def is_connected(self):
-        """按真实测试连接池状态实现生产查询边界。"""
-        return not self.pool.closed
-
-    def acquire(self):
-        """允许生产事务适配器使用真实连接池验证行锁竞争。"""
-        return self.pool.acquire()
-
-    async def execute(self, query, params=None):
-        async with self.pool.acquire() as conn:
-            async with conn.cursor() as cursor:
-                await cursor.execute(query, params)
-                return cursor.rowcount
-
-    async def fetch_all(self, query, params=None):
-        async with self.pool.acquire() as conn:
-            async with conn.cursor(aiomysql.DictCursor) as cursor:
-                await cursor.execute(query, params)
-                return await cursor.fetchall()
-
-    async def fetch_one(self, query, params=None):
-        rows = await self.fetch_all(query, params)
-        return rows[0] if rows else None
-
-
 @pytest.fixture
 async def mysql_db(private_mysql):
     """仅在刚初始化的专用实例创建随机数据库并执行人工 DDL。"""
-    conn = await aiomysql.connect(**private_mysql)
-    database = "cron_test_" + uuid4().hex
-    async with conn.cursor() as cursor:
-        await cursor.execute(
-            f"CREATE DATABASE `{database}` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
-        )
-    conn.close()
-    pool = await aiomysql.create_pool(
-        **private_mysql,
-        db=database,
-        minsize=2,
-        maxsize=4,
-    )
-    db = TestDatabase(pool)
-    try:
+    async with scheduler_test_database(private_mysql, "cron_test_") as db:
         for name in ("cron_workday_calendar.sql", "cron_system_tasks.sql"):
             sql = (ROOT / "scripts/sql" / name).read_text(encoding="utf-8")
             for statement in sql.split(";"):
                 if statement.strip():
                     await db.execute(statement)
         yield db
+
+
+@pytest.mark.asyncio
+async def test_private_mysql_closed_lease_wakes_waiter_and_replaces_connection(
+    mysql_db,
+):
+    config = mysql_db.config.model_copy(
+        update={
+            "min_connections": 1,
+            "max_connections": 1,
+            "acquire_timeout": 3,
+            "read_timeout": 1,
+        },
+    )
+    db = DatabaseConnection(config)
+    await db.connect()
+    waiter = None
+    try:
+        with pytest.raises(Error) as error:
+            async with db.acquire() as connection:
+                session = DatabaseSession(connection)
+                query = "SELECT CONNECTION_ID() AS id"
+                lost = (await session.fetch_one(query))["id"]
+                waiter = asyncio.create_task(db.fetch_one(query))
+                await asyncio.sleep(0)
+                assert not waiter.done()
+                await mysql_db.execute("KILL CONNECTION %s", (lost,))
+                await session.fetch_one(query)
+        assert error.value.errno in {2006, 2013, 2055}
+        replacement = (await waiter)["id"]
+        assert replacement != lost
+
+        await mysql_db.execute("KILL CONNECTION %s", (replacement,))
+        after_idle_disconnect = (await db.fetch_one(query))["id"]
+        assert after_idle_disconnect != replacement
+
+        with pytest.raises(ReadTimeoutError):
+            await db.fetch_one("SELECT SLEEP(5)")
+        assert (await db.fetch_one(query))["id"] != after_idle_disconnect
     finally:
-        pool.close()
-        await pool.wait_closed()
+        if waiter is not None:
+            waiter.cancel()
+            await asyncio.gather(waiter, return_exceptions=True)
+        await db.close()
+
+
+@pytest.mark.asyncio
+async def test_private_mysql_scheduler_transaction_keeps_write_and_read_contracts(
+    mysql_db,
+):
+    await mysql_db.execute(
+        "CREATE TABLE driver_test (id BIGINT AUTO_INCREMENT PRIMARY KEY, "
+        "name VARCHAR(64) NOT NULL) ENGINE=InnoDB",
+    )
+    insert = "INSERT INTO driver_test (name) VALUES (%s)"
+    async with transaction(mysql_db) as tx:
+        row_id = await tx.execute_with_lastrowid(insert, ("成功🌱",))
+        assert isinstance(row_id, int) and row_id > 0
+        assert await tx.fetch_one(
+            "SELECT name FROM driver_test WHERE id=%s",
+            (row_id,),
+        ) == {"name": "成功🌱"}
+        assert await tx.execute_many(insert, [("test 1",), ("test 2",)]) == 2
+        assert await mysql_db.fetch_all("SELECT name FROM driver_test") == []
+
+    with pytest.raises(RuntimeError, match="abort transaction"):
+        async with transaction(mysql_db) as tx:
+            await tx.execute(insert, ("rollback",))
+            raise RuntimeError("abort transaction")
+
+    assert await mysql_db.fetch_all(
+        "SELECT name FROM driver_test ORDER BY id",
+    ) == [{"name": "成功🌱"}, {"name": "test 1"}, {"name": "test 2"}]
 
 
 @pytest.mark.asyncio
@@ -210,7 +237,7 @@ async def test_private_mysql_ddl_and_binary_system_identity(mysql_db):
         insert,
         (str(uuid4()), "bank", str(uuid4()), now, now),
     )
-    with pytest.raises(aiomysql.IntegrityError):
+    with pytest.raises(IntegrityError):
         await mysql_db.execute(
             insert,
             (str(uuid4()), "bank", str(uuid4()), now, now),

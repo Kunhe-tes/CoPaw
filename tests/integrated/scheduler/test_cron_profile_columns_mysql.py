@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from scheduler.app.services.cron.managed.storage import TransactionConnection
+from scheduler.app.database.session import DatabaseSession
 from tests.fakes.cron_profile_mysql import (
     mysql_db,
     private_mysql,
@@ -80,8 +80,8 @@ async def test_mysql_upgrade_and_safe_repeatable_backfill(mysql_db):
     original = await mysql_db.fetch_all(
         "SELECT * FROM swe_cron_jobs_v2 ORDER BY job_id",
     )
-    async with mysql_db.pool.acquire() as connection:
-        db = TransactionConnection(connection)
+    async with mysql_db.acquire() as connection:
+        db = DatabaseSession(connection)
         for statement in statements(
             "cron_profile_columns_manual_backfill.sql",
         ):
@@ -101,8 +101,8 @@ async def test_mysql_upgrade_and_safe_repeatable_backfill(mysql_db):
         for item in await mysql_db.fetch_all("SELECT * FROM swe_cron_jobs_v2")
     }
     assert first["concurrent"]["bbk_id"] == "keep"
-    async with mysql_db.pool.acquire() as connection:
-        db = TransactionConnection(connection)
+    async with mysql_db.acquire() as connection:
+        db = DatabaseSession(connection)
         for statement in statements(
             "cron_profile_columns_manual_backfill.sql",
         ):

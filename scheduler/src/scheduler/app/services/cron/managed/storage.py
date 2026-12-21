@@ -1,40 +1,14 @@
 # -*- coding: utf-8 -*-
-"""最小事务适配层，不自动建表，不改变旧数据库封装。"""
+"""将托管任务的数据库操作绑定到同一个事务连接。"""
 
+import asyncio
+import logging
 from contextlib import asynccontextmanager
 
+from ....database.pool import CLEANUP_TIMEOUT
+from ....database.session import DatabaseSession
 
-class TransactionConnection:
-    is_connected = True
-
-    def __init__(self, connection):
-        self.connection = connection
-
-    async def execute(self, query, params=None):
-        async with self.connection.cursor() as cursor:
-            await cursor.execute(query, params)
-            return cursor.rowcount
-
-    async def execute_with_lastrowid(self, query, params=None):
-        async with self.connection.cursor() as cursor:
-            await cursor.execute(query, params)
-            return cursor.lastrowid
-
-    async def execute_many(self, query, params_list):
-        async with self.connection.cursor() as cursor:
-            await cursor.executemany(query, params_list)
-            return cursor.rowcount
-
-    async def fetch_all(self, query, params=None):
-        import aiomysql
-
-        async with self.connection.cursor(aiomysql.DictCursor) as cursor:
-            await cursor.execute(query, params)
-            return [dict(row) for row in await cursor.fetchall()]
-
-    async def fetch_one(self, query, params=None):
-        rows = await self.fetch_all(query, params)
-        return rows[0] if rows else None
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -46,11 +20,17 @@ async def transaction(db):
             yield db
         return
     async with db.acquire() as connection:
-        await connection.begin()
+        await connection.start_transaction()
         try:
-            yield TransactionConnection(connection)
+            yield DatabaseSession(connection)
         except BaseException:
-            await connection.rollback()
+            try:
+                await asyncio.wait_for(connection.rollback(), CLEANUP_TIMEOUT)
+            except Exception as error:
+                logger.warning(
+                    "Scheduler 事务回滚未确认 error_type=%s",
+                    type(error).__name__,
+                )
             raise
         await connection.commit()
 

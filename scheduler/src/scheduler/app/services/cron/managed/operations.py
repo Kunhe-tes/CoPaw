@@ -145,7 +145,7 @@ class ManagementStore:
             try:
                 return await self._begin(caller, action, payload, job_id)
             except Exception as exc:
-                code = exc.args[0] if exc.args else None
+                code = getattr(exc, "errno", None)
                 if code not in (1062, 1205, 1213) or attempt == 2:
                     raise
                 await asyncio.sleep(0)

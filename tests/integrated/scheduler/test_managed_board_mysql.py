@@ -263,8 +263,8 @@ async def test_mysql_board_query_and_concurrent_retry_one_current_attempt(
 async def test_mysql_manual_backfill_restores_only_missing_real_members(
     mysql_pair,
 ):
-    from scheduler.app.services.cron.managed.storage import (
-        TransactionConnection,
+    from scheduler.app.database.session import (
+        DatabaseSession,
     )
 
     caller, batch = await failed_mysql_batch(mysql_pair)
@@ -287,7 +287,7 @@ async def test_mysql_manual_backfill_restores_only_missing_real_members(
         f"SET @cron_board_source = '{SOURCE}'",
     )
     async with db.acquire() as connection:
-        tx = TransactionConnection(connection)
+        tx = DatabaseSession(connection)
         for statement in source.split(";"):
             if statement.strip():
                 await tx.execute(statement)

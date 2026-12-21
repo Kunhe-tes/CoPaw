@@ -80,7 +80,6 @@ def _viewer_heat_score_from_row(row: Mapping[str, Any]) -> Decimal:
 class CronDispatchIntentService:
     """Durable queue service for cron dispatch intents."""
 
-
     async def acquire_scope_lease(
         self,
         *,
