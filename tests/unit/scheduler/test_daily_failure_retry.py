@@ -148,6 +148,8 @@ async def test_manual_does_not_mask_failure_and_other_source_is_not_scanned(
     [
         ("CRON AUTH USER_INFO IS EXPIRED", "other"),
         ("workflow sapId does not match target user", "other"),
+        ("workflow secret value missing: cookie", "other"),
+        ("workflow secret value missing: auth_token", "other"),
         ("技能任务结果不可用", "other"),
         ("authentication", "auth_expired"),
     ],
@@ -166,7 +168,8 @@ async def test_batch_exclusion_rules_also_apply_to_ordinary(
 @pytest.mark.asyncio
 async def test_daily_retry_keeps_token_fetch_rate_limit_eligible(scenario):
     await scenario.run(
-        detail="获取token失败: 系统限流", category="auth_expired"
+        detail="获取token失败: 系统限流",
+        category="auth_expired",
     )
     result = await scan(scenario)
     assert result["call"]["queued_count"] == 1

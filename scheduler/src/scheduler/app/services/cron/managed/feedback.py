@@ -7,7 +7,11 @@ from .executions import RUN_TABLE
 from .operations import IDENTITY_FIELDS
 from .settlement import WORKER_RUN
 from .run_accounting import occupied_run_sql, text_run_sql
-from .failure_policy import worker_history_join_sql, worker_model_failure_sql
+from .failure_policy import (
+    worker_history_join_sql,
+    worker_missing_workflow_auth_sql,
+    worker_model_failure_sql,
+)
 
 METRICS = (
     "pending_count",
@@ -174,7 +178,8 @@ class ManagedCapacityFeedback:
         rows = await self.db.fetch_all(
             f"SELECT {', '.join(fields)} FROM {RUN_TABLE} r "
             f"LEFT JOIN swe_cron_executions h ON {worker_history_join_sql()} "
-            f"WHERE {WORKER_RUN} AND r.settled_at BETWEEN %s AND %s{unused}{clause}",
+            f"WHERE {WORKER_RUN} AND r.settled_at BETWEEN %s AND %s{unused}{clause} "
+            f"AND NOT ({worker_missing_workflow_auth_sql()})",
             (start, now, *params),
         )
         # 跳过的未开始工作、未知 HTTP 回执不伪装成模型执行失败。

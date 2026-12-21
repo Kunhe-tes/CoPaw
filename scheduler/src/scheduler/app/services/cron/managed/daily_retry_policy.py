@@ -58,18 +58,15 @@ def failure_time(row):
 def excluded_failure(row, history):
     """复用批自动重试排除文本；结果未知另按资格门槛处理。"""
     meta = json_object(row.get("result_json"))
-    text = " ".join(
-        str(value or "")
-        for value in (history.get("error_message"), meta.get("error_detail"))
-    ).casefold()
-    if is_terminal_auth_error(text, meta.get("failure_type")):
+    messages = (history.get("error_message"), meta.get("error_detail"))
+    if is_terminal_auth_error(messages, meta.get("failure_type")):
         return "cron_daily_retry_auth_expired"
     if (
         row.get("error_code") in UNKNOWN_ERRORS
         or meta.get("failure_type") == "outcome_unknown"
     ):
         return "cron_daily_retry_outcome_unknown"
-    if "技能任务结果不可用" in text:
+    if any("技能任务结果不可用" in str(message or "") for message in messages):
         return "cron_daily_retry_excluded_failure"
     if not is_model_failure(row, history):
         return "cron_daily_retry_non_model_failure"

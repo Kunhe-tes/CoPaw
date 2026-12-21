@@ -38,6 +38,46 @@ def _config(**overrides) -> WorkflowConfig:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("secret_key", "failure_type"),
+    [
+        ("cookie", "auth_expired"),
+        ("auth_token", "auth_expired"),
+        ("cookie_alt", "other"),
+    ],
+)
+async def test_missing_workflow_secret_is_classified_before_request(
+    secret_key,
+    failure_type,
+):
+    from swe.app.crons.managed_execution import _failure_outcome
+
+    def unexpected_request(_timeout):
+        pytest.fail(
+            "Workflow must validate its credentials before sending a request",
+        )
+
+    engine = WorkflowEngine(
+        allowed_hosts={"workflow.example"},
+        client_factory=unexpected_request,
+    )
+    message = f"workflow secret value missing: {secret_key}"
+    with pytest.raises(ValueError, match=message) as error:
+        await engine.execute(
+            _config(
+                headers={"Cookie": {"source": "secret", "key": secret_key}},
+            ),
+            env={"sapId": "user-1"},
+            target_user_id="user-1",
+            runtime={},
+        )
+
+    outcome = _failure_outcome(error.value)
+    assert outcome.execution_meta["failure_type"] == failure_type
+    assert outcome.execution_meta["error_detail"] == message
+
+
+@pytest.mark.asyncio
 async def test_workflow_engine_maps_request_and_extracts_result():
     requests: list[httpx.Request] = []
 

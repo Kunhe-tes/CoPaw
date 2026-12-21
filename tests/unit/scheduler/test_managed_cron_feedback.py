@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """只根据已确认的共库收敛事实提供新队列容量反馈。"""
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -104,10 +105,20 @@ async def test_direct_result_does_not_enter_worker_feedback(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["success", "error"])
-async def test_workflow_without_subtasks_does_not_contribute_main_feedback(
+@pytest.mark.parametrize(
+    ("status", "task_type", "error_detail"),
+    [
+        ("success", "workflow", ""),
+        ("error", "workflow", ""),
+        ("error", "", "workflow secret value missing: cookie"),
+        ("error", "", "workflow secret value missing: auth_token"),
+    ],
+)
+async def test_workflow_without_subtasks_or_credentials_skips_main_feedback(
     execution_setup,
     status,
+    task_type,
+    error_detail,
 ):
     from scheduler.app.services.cron.managed.feedback import (
         ManagedCapacityFeedback,
@@ -123,9 +134,15 @@ async def test_workflow_without_subtasks_does_not_contribute_main_feedback(
     )
     await db.execute(
         "UPDATE swe_cron_execution_runs "
-        "SET spec_json=JSON_SET(spec_json,'$.task_type','workflow') "
+        "SET spec_json=JSON_SET(spec_json,'$.task_type',%s), result_json=%s "
         "WHERE execution_id=%s",
-        (run["execution_id"],),
+        (
+            task_type,
+            json.dumps(
+                {"failure_type": "other", "error_detail": error_detail},
+            ),
+            run["execution_id"],
+        ),
     )
     feedback = ManagedCapacityFeedback(db)
     assert await ExecutionSettlement(db).tick() == 1
