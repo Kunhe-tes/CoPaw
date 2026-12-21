@@ -2,6 +2,8 @@
 # pylint: disable=no-name-in-module
 
 import asyncio
+import re
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Annotated, Any, List, Optional
 
@@ -48,40 +50,116 @@ router = APIRouter(prefix="/config", tags=["config"])
 
 _SKILL_SCAN_HISTORY_FLUSH_TIMEOUT_SECONDS = 5.0
 _CHANNEL_SECRET_MASK = "******"
+_CHANNEL_SECRET_FIELDS = frozenset(
+    {
+        "secret",
+        "password",
+        "token",
+        "credential",
+        "credentials",
+        "auth",
+        "ak",
+        "sk",
+    },
+)
+
+
+def _normalize_channel_field_name(value: Any) -> str:
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", str(value))
+    return name.lower().replace("-", "_")
+
+
+def _is_channel_secret_field(value: Any) -> bool:
+    name = _normalize_channel_field_name(value)
+    return name in _CHANNEL_SECRET_FIELDS or name.endswith(
+        (
+            "_secret",
+            "_password",
+            "_token",
+            "_credential",
+            "_credentials",
+            "_auth",
+            "_api_key",
+            "_private_key",
+            "_encrypt_key",
+            "_open_id",
+        ),
+    )
+
+
+def _channel_mapping(value: Any) -> dict[str, Any] | None:
+    if isinstance(value, BaseModel):
+        return value.model_dump()
+    if isinstance(value, Mapping):
+        return dict(value)
+    if hasattr(value, "__dict__"):
+        return vars(value).copy()
+    return None
 
 
 def _redact_channel_secrets(value: Any) -> Any:
     """Mask secret-like values in a channel management response."""
-    if isinstance(value, dict):
+    mapping = _channel_mapping(value)
+    if mapping is not None:
         redacted = {}
-        for key, item in value.items():
-            normalized_key = str(key).lower().replace("-", "_")
-            sensitive = normalized_key in {
-                "secret",
-                "password",
-                "token",
-                "credential",
-                "credentials",
-            } or normalized_key.endswith(
-                (
-                    "_secret",
-                    "_password",
-                    "_token",
-                    "_credential",
-                    "_credentials",
-                    "_key",
-                    "_open_id",
-                ),
-            )
+        for key, item in mapping.items():
+            sensitive = _is_channel_secret_field(key)
             redacted[key] = (
-                _CHANNEL_SECRET_MASK
-                if sensitive and item not in (None, "")
+                _redact_channel_secret_value(item)
+                if sensitive
                 else _redact_channel_secrets(item)
             )
         return redacted
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return [_redact_channel_secrets(item) for item in value]
     return value
+
+
+def _redact_channel_secret_value(value: Any) -> Any:
+    mapping = _channel_mapping(value)
+    if mapping is not None:
+        return _redact_channel_secrets(mapping)
+    if isinstance(value, (list, tuple)):
+        return [_redact_channel_secret_value(item) for item in value]
+    return _CHANNEL_SECRET_MASK if value not in (None, "") else value
+
+
+def _restore_channel_secret_masks(
+    submitted: Any,
+    stored: Any,
+) -> Any:
+    submitted_mapping = _channel_mapping(submitted)
+    stored_mapping = _channel_mapping(stored)
+    if submitted_mapping is not None:
+        stored_mapping = stored_mapping or {}
+        return {
+            key: _restore_channel_secret_masks(value, stored_mapping.get(key))
+            for key, value in submitted_mapping.items()
+        }
+    if isinstance(submitted, list):
+        stored_items = stored if isinstance(stored, list) else []
+        return [
+            _restore_channel_secret_masks(
+                value,
+                stored_items[index] if index < len(stored_items) else None,
+            )
+            for index, value in enumerate(submitted)
+        ]
+    if submitted == _CHANNEL_SECRET_MASK:
+        return stored if stored is not None else submitted
+    return submitted
+
+
+def _get_channel_config(channels: Any, channel_name: str) -> Any:
+    if channels is None:
+        return None
+    channel = getattr(channels, channel_name, None)
+    if channel is not None:
+        return channel
+    extra = getattr(channels, "__pydantic_extra__", None) or {}
+    if isinstance(channels, Mapping):
+        extra = channels
+    return extra.get(channel_name)
 
 
 class ChannelDistributionRequest(BaseModel):
@@ -255,11 +333,18 @@ async def put_channels(
     from ..agent_context import agent_config_update_scope
     from ...config.config import save_agent_config
 
-    normalized_channels = normalize_channel_config_set(
-        channels_config,
-        materialize_missing_console=True,
-    )
     async with agent_config_update_scope(request) as (agent, agent_config):
+        submitted_channels = channels_config.model_dump()
+        stored_channels = agent_config.channels
+        for key, value in submitted_channels.items():
+            submitted_channels[key] = _restore_channel_secret_masks(
+                value,
+                _get_channel_config(stored_channels, key),
+            )
+        normalized_channels = normalize_channel_config_set(
+            ChannelConfig.model_validate(submitted_channels),
+            materialize_missing_console=True,
+        )
         agent_config.channels = normalized_channels
         save_agent_config(
             agent.agent_id,
@@ -275,10 +360,12 @@ async def put_channels(
     )
 
     return {
-        key: _channel_to_management_payload(
-            key,
-            getattr(normalized_channels, key, None),
-            materialize_missing=(key == "console"),
+        key: _redact_channel_secrets(
+            _channel_to_management_payload(
+                key,
+                getattr(normalized_channels, key, None),
+                materialize_missing=(key == "console"),
+            ),
         )
         for key in include_mandatory_channels(get_available_channels())
     }
@@ -417,10 +504,12 @@ async def get_channel(
     _, agent_config = await get_agent_and_config_for_request(request)
     channels = agent_config.channels
     if channels is None and channel_name == "console":
-        return _channel_to_management_payload(
-            channel_name,
-            None,
-            materialize_missing=True,
+        return _redact_channel_secrets(
+            _channel_to_management_payload(
+                channel_name,
+                None,
+                materialize_missing=True,
+            ),
         )
     if channels is None:
         raise HTTPException(
@@ -434,19 +523,23 @@ async def get_channel(
         single_channel_config = extra.get(channel_name)
     if single_channel_config is None:
         if channel_name == "console":
-            return _channel_to_management_payload(
-                channel_name,
-                None,
-                materialize_missing=True,
+            return _redact_channel_secrets(
+                _channel_to_management_payload(
+                    channel_name,
+                    None,
+                    materialize_missing=True,
+                ),
             )
         raise HTTPException(
             status_code=404,
             detail=f"Channel '{channel_name}' not found",
         )
-    return _channel_to_management_payload(
-        channel_name,
-        single_channel_config,
-        materialize_missing=(channel_name == "console"),
+    return _redact_channel_secrets(
+        _channel_to_management_payload(
+            channel_name,
+            single_channel_config,
+            materialize_missing=(channel_name == "console"),
+        ),
     )
 
 
@@ -478,29 +571,32 @@ async def put_channel(
             detail=f"Channel '{channel_name}' not found",
         )
 
-    single_channel_config = strip_channel_management_meta(
-        single_channel_config,
-    )
-    config_class = _CHANNEL_CONFIG_CLASS_MAP.get(channel_name)
-    if config_class is not None:
-        channel_config = config_class(**single_channel_config)
-        channel_config = normalize_single_channel_config(
-            channel_name,
-            channel_config,
-            materialize_missing=(channel_name == "console"),
-        )
-    else:
-        # For custom channels, just use the dict
-        channel_config = normalize_single_channel_config(
-            channel_name,
-            single_channel_config,
-            materialize_missing=(channel_name == "console"),
-        )
-
     async with agent_config_update_scope(request) as (agent, agent_config):
         if agent_config.channels is None:
             agent_config.channels = _ensure_manageable_channel_config(
                 agent_config.channels,
+            )
+        stored_channel_config = _get_channel_config(
+            agent_config.channels,
+            channel_name,
+        )
+        single_channel_config = _restore_channel_secret_masks(
+            strip_channel_management_meta(single_channel_config),
+            stored_channel_config,
+        )
+        config_class = _CHANNEL_CONFIG_CLASS_MAP.get(channel_name)
+        if config_class is not None:
+            channel_config = config_class(**single_channel_config)
+            channel_config = normalize_single_channel_config(
+                channel_name,
+                channel_config,
+                materialize_missing=(channel_name == "console"),
+            )
+        else:
+            channel_config = normalize_single_channel_config(
+                channel_name,
+                single_channel_config,
+                materialize_missing=(channel_name == "console"),
             )
         setattr(agent_config.channels, channel_name, channel_config)
         save_agent_config(
@@ -524,10 +620,12 @@ async def put_channel(
         priority=10,
     )
 
-    return _channel_to_management_payload(
-        channel_name,
-        channel_config,
-        materialize_missing=(channel_name == "console"),
+    return _redact_channel_secrets(
+        _channel_to_management_payload(
+            channel_name,
+            channel_config,
+            materialize_missing=(channel_name == "console"),
+        ),
     )
 
 
