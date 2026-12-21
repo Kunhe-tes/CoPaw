@@ -1947,23 +1947,36 @@ def copy_previous_row_height(sheet, source_row, target_row):
     sheet.row_dimensions[target_row].height = source.height
 
 
-def _freeze_pane_row(sheet):
-    if not sheet.freeze_panes:
+def _parse_freeze_pane(sheet):
+    freeze_panes = sheet.freeze_panes
+    if not isinstance(freeze_panes, str):
+        return None
+    normalized = freeze_panes.strip().replace("$", "").upper()
+    if not normalized or not _REF_PART_RE.fullmatch(normalized):
         return None
     try:
-        row, _column = coordinate_to_tuple(sheet.freeze_panes)
+        row, column = coordinate_to_tuple(normalized)
     except (ValueError, TypeError, UnboundLocalError, AttributeError):
         return None
-    return row
+    if not (1 <= row <= 1048576 and 1 <= column <= 16384):
+        return None
+    return row, column
+
+
+def _freeze_pane_row(sheet):
+    parsed = _parse_freeze_pane(sheet)
+    if parsed is None:
+        return None
+    return parsed[0]
 
 
 def shift_freeze_panes(sheet, start_row, amount):
-    if amount <= 0 or not sheet.freeze_panes:
+    if amount <= 0:
         return
-    try:
-        row, column = coordinate_to_tuple(sheet.freeze_panes)
-    except (ValueError, TypeError, UnboundLocalError, AttributeError):
+    parsed = _parse_freeze_pane(sheet)
+    if parsed is None:
         return
+    row, column = parsed
     if row >= start_row:
         new_row = row + amount
         if new_row > 1048576:
@@ -1972,6 +1985,18 @@ def shift_freeze_panes(sheet, start_row, amount):
                 f"（最大受影响行 {new_row}，上限 1048576）",
             )
         sheet.freeze_panes = f"{get_column_letter(column)}{new_row}"
+
+
+def _row_dimension_has_layout(dimension):
+    return (
+        dimension.height is not None
+        or bool(dimension.hidden)
+        or bool(dimension.outlineLevel)
+        or bool(dimension.collapsed)
+        or bool(dimension.thickTop)
+        or bool(dimension.thickBot)
+        or bool(dimension.has_style)
+    )
 
 
 def extend_auto_filter(sheet, last_data_row):
@@ -2898,11 +2923,21 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 amount,
                 shifts_rows=False,
             )
-            if any(
-                cell.value is not None or cell.has_style
-                for (row_number, _column), cell in sheet._cells.items()
-                if row_number > last_content_row
-            ):
+            has_trailing_objects = False
+            if sheet.max_row > last_content_row:
+                has_trailing_objects = any(
+                    cell.value is not None or cell.has_style
+                    for (row_number, _column), cell in sheet._cells.items()
+                    if row_number > last_content_row
+                )
+            if not has_trailing_objects and sheet.row_dimensions:
+                if max(sheet.row_dimensions) > last_content_row:
+                    has_trailing_objects = any(
+                        index > last_content_row
+                        and _row_dimension_has_layout(dimension)
+                        for index, dimension in sheet.row_dimensions.items()
+                    )
+            if has_trailing_objects:
                 raise ValueError(
                     "明细末尾存在空行样式或其他对象，请先确认明细区",
                 )
