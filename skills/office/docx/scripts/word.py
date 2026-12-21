@@ -16,7 +16,7 @@ from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
 from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
-from docx.table import Table
+from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
@@ -49,14 +49,82 @@ def _iter_blocks(container):
     yield from _iter_sdt_blocks(element, parent)
 
 
+def _iter_wrapped_children(element, tag):
+    for child in element:
+        if child.tag == qn("w:sdt"):
+            content = child.find(qn("w:sdtContent"))
+            if content is not None:
+                yield from _iter_wrapped_children(content, tag)
+        elif child.tag == tag:
+            yield child
+
+
+def _table_rows(table):
+    return list(_iter_wrapped_children(table._tbl, qn("w:tr")))
+
+
+def _row_tcs(tr):
+    return list(_iter_wrapped_children(tr, qn("w:tc")))
+
+
+def _tc_grid_offset(tcs, tc):
+    offset = 0
+    for item in tcs:
+        if item is tc:
+            return offset
+        offset += item.grid_span
+    return offset
+
+
+def _row_tc_at_grid_offset(tr, tcs, grid_offset):
+    remaining = grid_offset - tr.grid_before
+    for tc in tcs:
+        if remaining < 0:
+            break
+        if remaining == 0:
+            return tc
+        remaining -= tc.grid_span
+    return None
+
+
+def _anchor_tc(rows, row_index, tc, tcs):
+    visited = set()
+    while tc.vMerge == "continue" and id(tc) not in visited:
+        visited.add(id(tc))
+        grid_offset = rows[row_index].grid_before + _tc_grid_offset(tcs, tc)
+        row_index -= 1
+        if row_index < 0:
+            break
+        tr = rows[row_index]
+        tcs = _row_tcs(tr)
+        above = _row_tc_at_grid_offset(tr, tcs, grid_offset)
+        if above is None:
+            break
+        tc = above
+    return tc
+
+
+def _row_cells(table, rows, row_index):
+    tr = rows[row_index]
+    tcs = _row_tcs(tr)
+    cells = []
+    for tc in tcs:
+        anchor = _anchor_tc(rows, row_index, tc, tcs)
+        cell = _Cell(anchor, table)
+        for _ in range(anchor.grid_span):
+            cells.append(cell)
+    return cells
+
+
 def paragraphs(container):
     for block in _iter_blocks(container):
         if isinstance(block, Paragraph):
             yield block
         else:
+            rows = _table_rows(block)
             seen = set()
-            for row in block.rows:
-                for cell in row.cells:
+            for row_index in range(len(rows)):
+                for cell in _row_cells(block, rows, row_index):
                     if cell._tc not in seen:
                         seen.add(cell._tc)
                         yield from paragraphs(cell)
@@ -71,9 +139,11 @@ def located_paragraphs(container, path=()):
         else:
             table_number += 1
             label = "嵌套表" if path else "表"
+            rows = _table_rows(block)
             seen = set()
-            for row_number, row in enumerate(block.rows, 1):
-                for column_number, cell in enumerate(row.cells, 1):
+            for row_number, row_index in enumerate(range(len(rows)), 1):
+                cells = _row_cells(block, rows, row_index)
+                for column_number, cell in enumerate(cells, 1):
                     if cell._tc in seen:
                         continue
                     seen.add(cell._tc)
@@ -162,37 +232,53 @@ def _style_page_break_before(style_elm, seen):
     return None
 
 
+def _style_by_id(styles_elm, style_id):
+    if styles_elm is None or style_id is None:
+        return None
+    for style_elm in styles_elm:
+        if style_elm.tag != qn("w:style"):
+            continue
+        if style_elm.get(qn("w:styleId")) == style_id:
+            return style_elm
+    return None
+
+
+def _doc_defaults_page_break_before(styles_elm):
+    if styles_elm is None:
+        return None
+    doc_defaults = styles_elm.find(qn("w:docDefaults"))
+    if doc_defaults is None:
+        return None
+    p_pr_default = doc_defaults.find(qn("w:pPrDefault"))
+    if p_pr_default is None:
+        return None
+    return _ppr_page_break_before(p_pr_default.find(qn("w:pPr")))
+
+
 def _effective_page_break_before(paragraph):
-    value = _ppr_page_break_before(paragraph._p.pPr)
+    p_pr = paragraph._p.pPr
+    value = _ppr_page_break_before(p_pr)
     if value is not None:
         return value
     styles = getattr(paragraph.part, "styles", None)
     styles_elm = styles.element if styles is not None else None
-    seen = set()
-    style = getattr(paragraph, "style", None)
-    style_elm = getattr(style, "_element", None) if style is not None else None
-    value = _style_page_break_before(style_elm, seen)
-    if value is not None:
-        return value
-    if styles is not None:
+    p_style = p_pr.find(qn("w:pStyle")) if p_pr is not None else None
+    style_elm = None
+    if p_style is not None:
+        style_elm = _style_by_id(
+            styles_elm,
+            p_style.get(qn("w:val")),
+        )
+    elif styles is not None:
         default_style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
         if default_style is not None:
-            value = _style_page_break_before(
-                getattr(default_style, "_element", None),
-                seen,
-            )
-            if value is not None:
-                return value
-    if styles_elm is not None:
-        doc_defaults = styles_elm.find(qn("w:docDefaults"))
-        if doc_defaults is not None:
-            p_pr_default = doc_defaults.find(qn("w:pPrDefault"))
-            if p_pr_default is not None:
-                value = _ppr_page_break_before(
-                    p_pr_default.find(qn("w:pPr")),
-                )
-                if value is not None:
-                    return value
+            style_elm = getattr(default_style, "_element", None)
+    value = _style_page_break_before(style_elm, set())
+    if value is not None:
+        return value
+    value = _doc_defaults_page_break_before(styles_elm)
+    if value is not None:
+        return value
     return False
 
 
@@ -473,21 +559,20 @@ def target_paragraphs(
     if not 1 <= table_index <= len(tables):
         raise ValueError(f"表格编号越界: {table_index}")
     table = tables[table_index - 1]
-    rows = range(len(table.rows)) if row_index is None else [row_index - 1]
+    rows = _table_rows(table)
+    row_numbers = range(len(rows)) if row_index is None else [row_index - 1]
     seen = set()
-    for row_number in rows:
-        if not 0 <= row_number < len(table.rows):
+    for row_number in row_numbers:
+        if not 0 <= row_number < len(rows):
             raise ValueError(f"行号越界: {row_number + 1}")
-        row = table.rows[row_number]
+        cells = _row_cells(table, rows, row_number)
         columns = (
-            range(len(row.cells))
-            if column_index is None
-            else [column_index - 1]
+            range(len(cells)) if column_index is None else [column_index - 1]
         )
         for column_number in columns:
-            if not 0 <= column_number < len(row.cells):
+            if not 0 <= column_number < len(cells):
                 raise ValueError(f"列号越界: {column_number + 1}")
-            cell = row.cells[column_number]
+            cell = cells[column_number]
             if cell._tc in seen:
                 continue
             seen.add(cell._tc)

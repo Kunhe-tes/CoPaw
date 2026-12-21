@@ -588,7 +588,20 @@ def shape_type_name(shape):
     return text.split(" ", 1)[0] if text else None
 
 
+def _has_custom_geometry(shape):
+    element = getattr(shape, "_element", None)
+    if element_local_name(element) != "sp":
+        return False
+    sp_pr = element.find(qn("p:spPr"))
+    return sp_pr is not None and sp_pr.find(qn("a:custGeom")) is not None
+
+
 def auto_shape_type_name(shape):
+    element = getattr(shape, "_element", None)
+    if element_local_name(element) != "sp":
+        return None
+    if _has_custom_geometry(shape):
+        return "FREEFORM"
     try:
         auto_shape_type = shape.auto_shape_type
     except (
@@ -880,29 +893,62 @@ def _series_values(ser):
     return []
 
 
-def scatter_x_values(series):
+def _x_cache_values(source, date1904=False):
+    if source is None:
+        return None
+    for container_name in _CACHE_VALUE_TAGS:
+        cache = source.find(".//" + qn("c:" + container_name))
+        if cache is None:
+            continue
+        numeric = container_name.startswith("num")
+        values = _parse_cache_values(cache, numeric)
+        if numeric:
+            format_element = cache.find(qn("c:formatCode"))
+            format_code = (
+                format_element.text if format_element is not None else None
+            )
+            if _is_date_format(format_code):
+                converted = []
+                for value in values:
+                    if isinstance(value, (int, float)) and not isinstance(
+                        value,
+                        bool,
+                    ):
+                        iso = _excel_serial_to_iso(value, date1904)
+                        converted.append(iso if iso is not None else value)
+                    else:
+                        converted.append(value)
+                values = converted
+        return values
+    return None
+
+
+def scatter_x_values(series, date1904=False):
     element = getattr(series, "_element", None)
     if element is None:
+        element = series
+    if element is None or not hasattr(element, "find"):
         return None
     x_value = element.find(qn("c:xVal"))
     if x_value is None:
         return None
-    return cached_data_values(x_value)
+    return _x_cache_values(x_value, date1904)
 
 
 def chart_contents(chart):
     series_elements = _chart_series_elements(chart)
+    date1904 = _chart_date1904(chart)
     categories = []
     if series_elements:
         cat_element = series_elements[0].find(qn("c:cat"))
-        parsed = _category_cache(cat_element, _chart_date1904(chart))
+        parsed = _category_cache(cat_element, date1904)
         if parsed is not None:
             categories = parsed
     series_rows = []
     x_values = None
     for ser in series_elements:
         row = {"name": _series_name(ser), "values": _series_values(ser)}
-        series_x = scatter_x_values(ser)
+        series_x = scatter_x_values(ser, date1904)
         if series_x is not None:
             row["x_values"] = series_x
             if x_values is None:

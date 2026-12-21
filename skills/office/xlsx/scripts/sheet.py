@@ -3085,6 +3085,7 @@ _TOTAL_LABEL_MARKERS = frozenset(
         "共計",
         "汇总",
         "匯總",
+        "彙總",
         "total",
         "subtotal",
         "grandtotal",
@@ -3124,24 +3125,56 @@ _TOTAL_LABEL_QUALIFIERS = (
 _TOTAL_LABEL_UNITS = frozenset(
     {
         "元",
+        "元整",
         "万元",
         "萬元",
+        "万元整",
+        "萬元整",
         "千元",
         "亿元",
         "億元",
+        "万",
+        "萬",
+        "亿",
+        "億",
         "美元",
+        "美金",
         "港元",
         "港币",
         "港幣",
         "欧元",
         "歐元",
         "日元",
+        "日圆",
+        "日圓",
         "英镑",
         "英鎊",
         "人民币",
         "人民幣",
         "人民币元",
         "人民幣元",
+        "人民币万元",
+        "人民幣萬元",
+        "万元人民币",
+        "萬元人民幣",
+        "人民币千元",
+        "人民幣千元",
+        "千元人民币",
+        "千元人民幣",
+        "人民币亿元",
+        "人民幣億元",
+        "亿元人民币",
+        "億元人民幣",
+        "台币",
+        "臺幣",
+        "新台币",
+        "新臺幣",
+        "澳元",
+        "加元",
+        "韩元",
+        "韓元",
+        "瑞郎",
+        "瑞士法郎",
         "rmb",
         "cny",
         "usd",
@@ -3177,12 +3210,18 @@ def _normalize_total_label(value):
 
 
 def _strip_total_label_unit(text):
+    text = text.replace("（", "(").replace("）", ")")
     match = re.fullmatch(r"(.+?)\(([^()]+)\)", text)
     if match is None:
         return text
-    unit = match.group(2)
-    if unit in _TOTAL_LABEL_UNITS or re.fullmatch(r"[a-z]{1,4}", unit):
-        return match.group(1)
+    unit = "".join(match.group(2).split())
+    unit_key = unit.casefold()
+    if (
+        unit in _TOTAL_LABEL_UNITS
+        or unit_key in _TOTAL_LABEL_UNITS
+        or re.fullmatch(r"[a-z]{1,4}", unit_key)
+    ):
+        return match.group(1).strip()
     return text
 
 
@@ -3195,6 +3234,11 @@ _TOTAL_LABEL_SUFFIX_MARKERS = (
     "小計",
     "累计",
     "累計",
+    "共计",
+    "共計",
+    "汇总",
+    "匯總",
+    "彙總",
 )
 
 
@@ -3227,63 +3271,24 @@ def _parse_simple_sum_row(reference):
     return int(match.group(1)) if match else None
 
 
+def _is_blank_cell_value(value):
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def _first_total_label_column(sheet, row_number, max_column):
     for column in range(1, max_column + 1):
         cell = sheet._cells.get((row_number, column))
         value = cell.value if cell is not None else None
-        if value is None or value == "":
+        if _is_blank_cell_value(value):
             continue
+        # Only the first meaningful non-empty cell decides whether the row
+        # carries a total label; later status/summary columns never do.
         return column if _is_total_label(value) else None
     return None
 
 
-def _formula_is_row_local(formula, row_number):
-    saw_reference = False
-    for operand in _parse_formula_operands(formula):
-        prefix, rest = _split_sheet_qualifier(operand)
-        if prefix is not None:
-            return False
-        rest = _strip_implicit_intersection(rest)
-        if not rest:
-            continue
-        for endpoint in _split_unquoted_colon(rest):
-            endpoint = _strip_implicit_intersection(endpoint)
-            endpoint_prefix, endpoint_rest = _split_sheet_qualifier(endpoint)
-            if endpoint_prefix is not None:
-                return False
-            match = _REF_PART_RE.fullmatch(
-                _strip_implicit_intersection(endpoint_rest),
-            )
-            if match is None or int(match.group(3)) != row_number:
-                return False
-            saw_reference = True
-    return saw_reference
-
-
 def _row_total_label_column(sheet, row_number, max_column):
-    column = _first_total_label_column(sheet, row_number, max_column)
-    if column is not None:
-        return column
-    row_values = _row_values(sheet, row_number, max_column)
-    for index, value in enumerate(row_values):
-        if value is None or value == "" or not _is_total_label(value):
-            continue
-        text = _normalize_total_label(value) or ""
-        if not any("\u4e00" <= char <= "\u9fff" for char in text):
-            continue
-        formulas = [
-            candidate
-            for candidate_index, candidate in enumerate(row_values)
-            if candidate_index != index
-            and isinstance(candidate, str)
-            and candidate.startswith("=")
-        ]
-        if formulas and any(
-            not _formula_is_row_local(formula, row_number)
-            for formula in formulas
-        ):
-            return index + 1
-    return None
+    return _first_total_label_column(sheet, row_number, max_column)
 
 
 def _detect_total_row(sheet):
