@@ -1947,25 +1947,60 @@ def copy_previous_row_height(sheet, source_row, target_row):
     sheet.row_dimensions[target_row].height = source.height
 
 
+def _parse_freeze_split(value):
+    if value is None:
+        return 0
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return 0
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+    elif isinstance(value, (int, float)):
+        number = float(value)
+    else:
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return int(number)
+
+
 def _parse_freeze_pane(sheet):
     view = getattr(sheet, "sheet_view", None)
+    pane = getattr(view, "pane", None) if view is not None else None
     if view is not None:
-        pane = getattr(view, "pane", None)
         if pane is None or getattr(pane, "state", None) not in (
             "frozen",
             "frozenSplit",
         ):
             return None
     freeze_panes = sheet.freeze_panes
-    if not isinstance(freeze_panes, str):
+    if freeze_panes is not None:
+        if not isinstance(freeze_panes, str):
+            return None
+        normalized = freeze_panes.strip().replace("$", "").upper()
+        if normalized:
+            if not _REF_PART_RE.fullmatch(normalized):
+                return None
+            try:
+                row, column = coordinate_to_tuple(normalized)
+            except (ValueError, TypeError, UnboundLocalError, AttributeError):
+                return None
+            if not (1 <= row <= 1048576 and 1 <= column <= 16384):
+                return None
+            return row, column
+    if pane is None:
         return None
-    normalized = freeze_panes.strip().replace("$", "").upper()
-    if not normalized or not _REF_PART_RE.fullmatch(normalized):
+    x_split = _parse_freeze_split(getattr(pane, "xSplit", None))
+    y_split = _parse_freeze_split(getattr(pane, "ySplit", None))
+    if x_split is None or y_split is None:
         return None
-    try:
-        row, column = coordinate_to_tuple(normalized)
-    except (ValueError, TypeError, UnboundLocalError, AttributeError):
-        return None
+    row = y_split + 1
+    column = x_split + 1
     if not (1 <= row <= 1048576 and 1 <= column <= 16384):
         return None
     return row, column
@@ -2000,9 +2035,8 @@ def shift_freeze_panes(sheet, start_row, amount):
         sheet.freeze_panes = coordinate
         return
     pane.topLeftCell = coordinate
-    if column > 1:
-        pane.xSplit = column - 1
-    pane.ySplit = new_row - 1
+    pane.xSplit = column - 1 if column > 1 else None
+    pane.ySplit = new_row - 1 if new_row > 1 else None
 
 
 def _row_dimension_has_layout(dimension):
