@@ -1,0 +1,53 @@
+.loading {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 4px;
+  min-width: 3em;
+  height: 22px;
+  vertical-align: middle;
+
+  > i {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    animation: namePulse 1.2s ease-in-out 4 both;
+
+    &:nth-child(2) {
+      animation-delay: 150ms;
+    }
+
+    &:nth-child(3) {
+      animation-delay: 300ms;
+    }
+  }
+}
+
+@keyframes namePulse {
+  0%,
+  65%,
+  100% {
+    opacity: 0.45;
+  }
+  32% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .loading {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .loadingText {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}
