@@ -157,7 +157,7 @@ async def test_worker_policy_route_uses_trusted_source_and_manager_role(
 async def test_manager_can_create_a_strategy_then_assign_it(
     policy_db, monkeypatch
 ):
-    from aiomysql import IntegrityError
+    from mysql.connector.errors import IntegrityError
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
     from scheduler.app.routers.managed_batch_operations import worker_router
@@ -171,7 +171,7 @@ async def test_manager_can_create_a_strategy_then_assign_it(
         try:
             return await execute(query, params)
         except sqlite3.IntegrityError as exc:
-            raise IntegrityError(1062, str(exc)) from exc
+            raise IntegrityError(msg=str(exc), errno=1062) from exc
 
     monkeypatch.setattr(policy_db, "execute", execute_with_duplicate_error)
     app = FastAPI()

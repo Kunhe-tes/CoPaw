@@ -329,7 +329,7 @@ def legacy_database(db):
             self.connection = db.conn
             self.before_update = None
 
-        def cursor(self):
+        async def cursor(self, *, buffered=True):
             return LegacyCursor(self)
 
     db.conn.executescript("""

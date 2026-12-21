@@ -25,7 +25,7 @@ pytestmark = [
 
 @pytest_asyncio.fixture
 async def mysql_db(monkeypatch):
-    aiomysql = pytest.importorskip("aiomysql")
+    from mysql.connector.aio import connect
     from monitor.app.database.schema import CREATE_CRON_JOBS_TABLE
     from scheduler.app.database import schema
     from scheduler.app.database.batch_run_state_schema import (
@@ -41,19 +41,19 @@ async def mysql_db(monkeypatch):
     assert 10000 <= port <= 65535 and port != 3306
     assert expected.parent.name.startswith("copaw-cron-mysql-")
     password = os.environ["CRON_MYSQL_TEST_PASSWORD"]
-    admin = await aiomysql.connect(
+    admin = await connect(
         host="127.0.0.1",
         port=port,
         user="root",
         password=password,
         autocommit=True,
-        connect_timeout=5,
+        connection_timeout=5,
     )
     name = "cron_dispatch_test_" + uuid4().hex
     created = False
     db = None
     try:
-        async with admin.cursor(aiomysql.DictCursor) as cur:
+        async with await admin.cursor(buffered=True, dictionary=True) as cur:
             await cur.execute(
                 "SELECT @@datadir AS data_dir, @@server_id AS sid"
             )
@@ -71,6 +71,7 @@ async def mysql_db(monkeypatch):
                 user="root",
                 password=password,
                 database=name,
+                ssl_ca=os.environ.get("CRON_MYSQL_TEST_SSL_CA"),
                 min_connections=2,
                 max_connections=8,
             )
@@ -99,9 +100,9 @@ async def mysql_db(monkeypatch):
             await db.close()
         if created:
             # name is generated above, never supplied by configuration or user.
-            async with admin.cursor() as cur:
+            async with await admin.cursor(buffered=True) as cur:
                 await cur.execute(f"DROP DATABASE `{name}`")
-        admin.close()
+        await admin.close()
 
 
 async def job(db, name, *, parent=None, enabled=True):
@@ -413,9 +414,9 @@ async def test_definition_changed_while_waiting_is_checked_fresh(mysql_db):
     row = (await seed_batch(db, claimed=True))[0]
     task = None
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 await cur.execute(
                     "SELECT paused FROM swe_cron_dispatch_controls FOR UPDATE"
                 )
@@ -513,9 +514,9 @@ async def test_manual_retry_rechecks_job_closed_while_waiting(mysql_db):
     body = ops.RetryRequest(candidates=[{"id": row["id"], "attempt_count": 1}])
     task = None
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 await cur.execute(
                     "SELECT paused FROM swe_cron_dispatch_controls FOR UPDATE"
                 )

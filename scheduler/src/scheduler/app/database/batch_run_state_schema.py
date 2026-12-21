@@ -29,5 +29,5 @@ async def apply_schema(db) -> None:
         try:
             await db.execute(statement)
         except Exception as exc:
-            if not exc.args or exc.args[0] != 1060:
+            if getattr(exc, "errno", None) != 1060:
                 raise

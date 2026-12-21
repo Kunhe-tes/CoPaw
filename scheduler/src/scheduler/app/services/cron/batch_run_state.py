@@ -97,9 +97,9 @@ async def initialize_parent(db, row: Mapping[str, Any]) -> bool:
     if not all(identity) or not is_batch_parent_definition(row):
         return False
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 definitions = await cursor_rows(
                     cur,
                     f"SELECT {JOB_COLUMNS} FROM swe_cron_jobs "
@@ -320,9 +320,9 @@ async def set_run_state(
     identity = (source, tenant, parent)
     await validated_parent(db, identity)
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 rows = await cursor_rows(
                     cur,
                     f"SELECT {CONTROL_COLUMNS} "

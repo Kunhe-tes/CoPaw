@@ -141,9 +141,9 @@ async def _record_admission(cur, batch, rows, intents):
 
 async def admit_batch(db, batch, rows, *, physical_fire_at):
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 result = await _admit_locked(
                     cur, batch, rows, physical_fire_at
                 )

@@ -163,9 +163,9 @@ async def retry_failed(
     now = datetime.now(timezone(timedelta(hours=8))).replace(tzinfo=None)
     # Batch lock serializes manual operations, including duplicate submissions.
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 control = await lock_batch_control(
                     cur,
                     batch,
@@ -363,9 +363,9 @@ async def refresh_batch_counts(batch: str, now: datetime, *, db=None) -> None:
     """Serialize result projection with manual retries using the batch row."""
     db = db if db is not None else get_db_connection()
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 await cur.execute(
                     "SELECT source_id FROM swe_cron_dispatch_batches "
                     "WHERE batch_id=%s FOR UPDATE",

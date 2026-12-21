@@ -976,12 +976,12 @@ class CronDispatchIntentService:
         )
 
         async with db.acquire() as conn:
-            await conn.begin()
+            await conn.start_transaction()
             retryable_rows: list[Any] = []
             exhausted_rows: list[Any] = []
             refunded_rows: list[Any] = []
             try:
-                async with conn.cursor() as cur:
+                async with await conn.cursor(buffered=True) as cur:
                     refunded_rows = await self._refund_stale_claims(
                         cur,
                         normalized_now,
@@ -1128,9 +1128,9 @@ class CronDispatchIntentService:
         )
 
         async with db.acquire() as conn:
-            await conn.begin()
+            await conn.start_transaction()
             try:
-                async with conn.cursor() as cur:
+                async with await conn.cursor(buffered=True) as cur:
                     if capacity is not None:
                         scope = (
                             (source_ids or [""])[0],
@@ -2798,9 +2798,9 @@ async def _execute_write_return_last_id(
 ) -> int:
     db = get_db_connection()
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 await cur.execute(sql, params)
                 await cur.execute("SELECT LAST_INSERT_ID()")
                 row = await cur.fetchone()

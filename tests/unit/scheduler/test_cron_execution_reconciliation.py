@@ -185,6 +185,9 @@ class _Cursor:
     async def fetchall(self):
         return self.rows
 
+    async def fetchone(self):
+        return self.rows[0] if self.rows else None
+
 
 class _SqliteDb:
     """Run the service's SELECT/UPDATE SQL; omit MySQL locking syntax only."""
@@ -255,7 +258,7 @@ class _SqliteDb:
     async def __aexit__(self, *_args):
         return False
 
-    async def begin(self):
+    async def start_transaction(self):
         self.connection.execute("BEGIN")
 
     async def commit(self):
@@ -264,7 +267,7 @@ class _SqliteDb:
     async def rollback(self):
         self.connection.rollback()
 
-    def cursor(self):
+    async def cursor(self, *, buffered=True, dictionary=False):
         return _Cursor(self)
 
     def insert(self, table, **row):
@@ -812,7 +815,7 @@ async def test_claim_fallback_does_not_reexecute_a_current_terminal_result(
     """)
     db.add_intent(status=status)
     db.add_execution(async_status="success")
-    cursor = db.cursor()
+    cursor = await db.cursor()
     scope = {"scope_filter_clause": "", "scope_filter_params": ()}
     times = {
         "stale_before": NOW - timedelta(seconds=600),

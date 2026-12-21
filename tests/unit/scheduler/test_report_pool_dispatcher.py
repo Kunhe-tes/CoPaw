@@ -47,7 +47,7 @@ class FakeDb:
     async def __aexit__(self, *_args):
         pass
 
-    async def begin(self):
+    async def start_transaction(self):
         pass
 
     async def commit(self):
@@ -254,7 +254,7 @@ async def test_claim_batch_reserves_available_capacity_atomically(
 
 @pytest.mark.asyncio
 async def test_worker_resumes_queue_scan_after_database_disconnect(caplog):
-    from pymysql.err import OperationalError
+    from mysql.connector.errors import OperationalError
     from scheduler.app.services.cron.report_pool.worker import ReportPoolWorker
 
     caplog.set_level("INFO")
@@ -262,8 +262,8 @@ async def test_worker_resumes_queue_scan_after_database_disconnect(caplog):
     delivered = asyncio.Event()
     scan_results = iter(
         (
-            OperationalError(2013, "Lost connection during query"),
-            OperationalError(2003, "Cannot connect to MySQL server"),
+            OperationalError(msg="Lost connection during query", errno=2013),
+            OperationalError(msg="Cannot connect to MySQL server", errno=2003),
             [{"source_id": "SRC"}],
         ),
     )

@@ -175,7 +175,7 @@ async def accept_bulk(db, request_id, targets, remote_ip=None):
                 (record["request_pk"],),
             )
     except Exception as exc:
-        if not exc.args or exc.args[0] != 1062:
+        if getattr(exc, "errno", None) != 1062:
             raise
         saved = await _existing(db, record)
         if not saved:

@@ -135,7 +135,7 @@ async def test_record_execution_writes_dispatch_identity_values(
             captured["params"] = params
 
     class _Connection:
-        def cursor(self):
+        async def cursor(self, *, buffered=True):
             return _Cursor()
 
     class _Acquire:
@@ -387,7 +387,7 @@ async def test_stale_dispatch_requeues_retryable_and_fails_exhausted(
             )
 
     class _Connection:
-        async def begin(self):
+        async def start_transaction(self):
             return None
 
         async def commit(self):
@@ -396,7 +396,7 @@ async def test_stale_dispatch_requeues_retryable_and_fails_exhausted(
         async def rollback(self):
             return None
 
-        def cursor(self):
+        async def cursor(self, *, buffered=True):
             return _Cursor()
 
     class _Acquire:

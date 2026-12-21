@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 _TRUE_ENV_VALUES = {"1", "true", "yes", "on"}
 
@@ -18,9 +18,20 @@ class SchedulerDatabaseConfig(BaseModel):
     user: str = Field(default="root")
     password: str = Field(default="")
     database: str = Field(default="copaw_scheduler")
-    min_connections: int = Field(default=2)
-    max_connections: int = Field(default=10)
+    min_connections: int = Field(default=2, ge=0)
+    max_connections: int = Field(default=10, gt=0)
     charset: str = Field(default="utf8mb4")
+    ssl_ca: str | None = None
+    acquire_timeout: int = Field(default=30, gt=0)
+    connect_timeout: int = Field(default=10, gt=0)
+    read_timeout: int = Field(default=600, gt=0)
+    write_timeout: int = Field(default=600, gt=0)
+
+    @model_validator(mode="after")
+    def validate_pool_size(self):
+        if self.min_connections > self.max_connections:
+            raise ValueError("min_connections must not exceed max_connections")
+        return self
 
 
 def _get_str(name: str, default: str = "") -> str:
@@ -132,4 +143,17 @@ def get_scheduler_database_config() -> SchedulerDatabaseConfig:
         database=DB_NAME or "copaw_scheduler",
         min_connections=DB_MIN_CONN,
         max_connections=DB_MAX_CONN,
+        ssl_ca=_get_str("SCHEDULER_DB_SSL_CA").strip() or None,
+        acquire_timeout=_get_int(
+            "SCHEDULER_DB_ACQUIRE_TIMEOUT",
+            30,
+            min_value=1,
+        ),
+        connect_timeout=_get_int(
+            "SCHEDULER_DB_CONNECT_TIMEOUT",
+            10,
+            min_value=1,
+        ),
+        read_timeout=_get_int("SCHEDULER_DB_READ_TIMEOUT", 600, min_value=1),
+        write_timeout=_get_int("SCHEDULER_DB_WRITE_TIMEOUT", 600, min_value=1),
     )

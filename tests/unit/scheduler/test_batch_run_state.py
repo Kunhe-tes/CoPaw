@@ -21,7 +21,7 @@ class ControlCursor(_Cursor):
 
 
 class ControlDb(_SqliteDb):
-    def cursor(self):
+    async def cursor(self, *, buffered=True):
         return ControlCursor(self)
 
     def __init__(self):

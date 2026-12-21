@@ -252,12 +252,14 @@ def test_http_error_details_never_include_body_input_or_context(
     [(1205, "lock_wait_timeout"), (1213, "deadlock")],
 )
 def test_database_error_keeps_number_not_raw_statement(number, meaning):
-    from pymysql.err import OperationalError
+    from mysql.connector.errors import OperationalError
     from scheduler.app.services.cron.managed.diagnostics import (
         format_management_error,
     )
 
-    detail = format_management_error(OperationalError(number, "private-sql"))
+    detail = format_management_error(
+        OperationalError(msg="private-sql", errno=number),
+    )
     assert f"error_number={number}" in detail
     assert meaning in detail
     assert "private-sql" not in detail

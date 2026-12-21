@@ -129,7 +129,7 @@ SQLite 持久化测试去掉了 MySQL 锁语法，不能单独证明行锁行为
 
 文件：`tests/integrated/scheduler/test_batch_run_state_mysql.py`。默认跳过；只接受显式配置的 loopback 临时实例。测试不读取业务 DB 配置，校验服务端数据目录、server_id=6060910 和非默认高位端口后，才创建随机测试 schema；每个用例结束删除自己的 schema。
 
-运行前启动独立 MySQL 实例：使用 `--no-defaults`，仅绑定 127.0.0.1，端口例如 33379，`--server-id=6060910`，数据目录为 `copaw-cron-mysql-<随机标识>/data`。使用一次性密码，禁止复用业务库。项目虚拟环境需要 Scheduler 已声明的 aiomysql 依赖；本轮使用 aiomysql 0.3.2 / PyMySQL 1.2.0。
+运行前启动独立 MySQL 实例，使用 `--no-defaults`，仅绑定 127.0.0.1，端口例如 33379，`--server-id=6060910`，数据目录为 `copaw-cron-mysql-<随机标识>/data`。使用一次性密码，禁止复用业务库。复跑时安装 Scheduler 当前声明的 MySQL 驱动。本节既有验收记录使用 aiomysql 0.3.2 / PyMySQL 1.2.0。
 
 ```powershell
 $env:PYTHONPATH='scheduler/src;monitor/src'
