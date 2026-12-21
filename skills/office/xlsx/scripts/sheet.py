@@ -1948,6 +1948,14 @@ def copy_previous_row_height(sheet, source_row, target_row):
 
 
 def _parse_freeze_pane(sheet):
+    view = getattr(sheet, "sheet_view", None)
+    if view is not None:
+        pane = getattr(view, "pane", None)
+        if pane is None or getattr(pane, "state", None) not in (
+            "frozen",
+            "frozenSplit",
+        ):
+            return None
     freeze_panes = sheet.freeze_panes
     if not isinstance(freeze_panes, str):
         return None
@@ -1977,14 +1985,24 @@ def shift_freeze_panes(sheet, start_row, amount):
     if parsed is None:
         return
     row, column = parsed
-    if row >= start_row:
-        new_row = row + amount
-        if new_row > 1048576:
-            raise ValueError(
-                f"冻结窗格下移后行号超出工作表有效范围"
-                f"（最大受影响行 {new_row}，上限 1048576）",
-            )
-        sheet.freeze_panes = f"{get_column_letter(column)}{new_row}"
+    if row <= start_row:
+        return
+    new_row = row + amount
+    if new_row > 1048576:
+        raise ValueError(
+            f"冻结窗格下移后行号超出工作表有效范围"
+            f"（最大受影响行 {new_row}，上限 1048576）",
+        )
+    coordinate = f"{get_column_letter(column)}{new_row}"
+    view = getattr(sheet, "sheet_view", None)
+    pane = getattr(view, "pane", None) if view is not None else None
+    if pane is None:
+        sheet.freeze_panes = coordinate
+        return
+    pane.topLeftCell = coordinate
+    if column > 1:
+        pane.xSplit = column - 1
+    pane.ySplit = new_row - 1
 
 
 def _row_dimension_has_layout(dimension):
@@ -2865,7 +2883,7 @@ def _check_append_capacity(sheet, insertion_row, amount, shifts_rows):
     )
     if shifts_rows:
         freeze_row = _freeze_pane_row(sheet)
-        if freeze_row is not None:
+        if freeze_row is not None and freeze_row > insertion_row:
             max_existing_row = max(max_existing_row, freeze_row)
         max_result_row = max_existing_row + amount
     else:
@@ -2939,7 +2957,8 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                     )
             if has_trailing_objects:
                 raise ValueError(
-                    "明细末尾存在空行样式或其他对象，请先确认明细区",
+                    "明细末尾存在空行样式、行级布局或其他对象，请先确认明细区"
+                    "（检查行高、隐藏、行布局）",
                 )
             validate_total_row_insertion(book, sheet, insertion_row)
         else:
