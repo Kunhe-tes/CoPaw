@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Empty, Input, Select, Tooltip } from "antd";
 import { RotateCw } from "lucide-react";
 import {
@@ -75,12 +75,14 @@ function sortRecords<T extends { id: string; date: string }>(
 
 export function InsuranceTracking({
   refreshKey,
+  renderCustomerName = (customer) => customer.name,
   onExecute,
   onShowScheme,
   onBusyChange,
   onViewInsuranceTasks,
 }: {
   refreshKey: number;
+  renderCustomerName?: (customer: InsuranceCustomer) => ReactNode;
   onBusyChange?: (busy: boolean) => void;
   onViewInsuranceTasks?: () => void;
   onShowScheme: (customer: InsuranceCustomer) => void;
@@ -601,7 +603,9 @@ export function InsuranceTracking({
                         : undefined
                     }
                   >
-                    <td className={workbenchStyles.name}>{customer.name}</td>
+                    <td className={workbenchStyles.name}>
+                      {renderCustomerName(customer)}
+                    </td>
                     <td>
                       <strong>
                         {customer.assets === "" ? "—" : customer.assets ?? "—"}
