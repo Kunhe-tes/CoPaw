@@ -2735,16 +2735,20 @@ def _sum_detail_rows(
     booleans, and numeric/date cells in other columns.
 
     A definite header is a header-like row with non-empty text inside the
-    SUM span, or a merged range covering the SUM span whose anchor is
-    text. Once such a header appears, later numeric/date rows are treated
-    as detail rows rather than titles. A leading single-cell numeric/date
-    title is skipped when followed by a supported numeric detail row or a
-    header/non-numeric row, but kept when followed by another single-cell
-    numeric row (unlabeled numeric detail rows cannot be distinguished
-    from a single-column numeric title). A leading multi-cell numeric/date
-    title is skipped only when followed (possibly after more numeric/date
-    subtitle rows) by a header-like row with text or merged span header
-    semantics that is strictly above the SUM start row. A header-like row
+    SUM span, or a merged range that fully covers every SUM span column
+    and whose anchor is text. Once such a header appears, later
+    numeric/date rows are treated as detail rows rather than titles. A
+    leading single-cell numeric/date title is skipped when followed by a
+    supported numeric detail row or a header/non-numeric row, but kept
+    when followed by another single-cell numeric row (unlabeled numeric
+    detail rows cannot be distinguished from a single-column numeric
+    title). A leading multi-cell numeric/date title is skipped only when
+    followed (possibly after more numeric/date subtitle rows) by a
+    header-like row with header semantics: non-empty text anywhere in
+    the row (inside or outside the SUM span, including a row whose
+    SUM-span cells are blank or omitted), or a merged range fully
+    covering every SUM span column with a text anchor. That header-like
+    row must be strictly above the SUM start row. A header-like row
     inside or at the SUM start is not treated as a header for skipping a
     preceding numeric row. Once the first detail row is found, every row
     from it through last_detail_row counts as detail, including
@@ -2754,13 +2758,22 @@ def _sum_detail_rows(
     - A header containing a numeric/date value inside the SUM span is
       indistinguishable from a labeled numeric detail row, so it is
       treated as detail rather than guessed as a header.
-    - An unmerged header-like row with text only outside the SUM span
-      (for example a blank SUM-span header cell) is not a definite header;
-      when it follows a labeled numeric row and the SUM starts at the next
-      detail row, that pair is indistinguishable from an omitted labeled
-      detail row followed by a label-only note row. Such ambiguous cases
-      are treated as detail/title only by the rules above rather than
-      silently assumed safe.
+    - Unless it is a definite header, an unmerged header-like row with
+      blank or omitted SUM-span cells (or text only outside the SUM
+      span) still has header semantics for title skipping because any
+      non-empty text in the row counts.
+      If such a row is strictly above the SUM start row, it is accepted
+      as the header that lets preceding contiguous numeric/date rows be
+      skipped as titles. In particular, if a label/note row sits between
+      numeric detail rows, the numeric row immediately above it (and
+      contiguous numeric rows above that) can be treated as titles and
+      excluded from the required SUM range, so a detail value can be
+      omitted without error. This pattern is indistinguishable from a
+      legitimate labeled numeric title followed by a label-only header
+      row, so it is resolved silently by the title-skipping rule rather
+      than reported for manual confirmation. Ensure the SUM starts at or
+      before the first actual detail row, or avoid such label/note rows
+      between numeric detail rows.
     - A leading title with text inside the SUM span can look like a
       definite header; without external context the two are identical.
     """
@@ -2798,14 +2811,14 @@ def _sum_detail_rows(
         cells = row_cells(row_number)
         return bool(cells) and not has_numeric(row_number)
 
+    span_min = min(span_columns)
+    span_max = max(span_columns)
+
     def is_merged_span_header(row_number):
         for merged in merged_ranges:
             if not merged.min_row <= row_number <= merged.max_row:
                 continue
-            if not any(
-                merged.min_col <= column <= merged.max_col
-                for column in span_columns
-            ):
+            if merged.min_col > span_min or merged.max_col < span_max:
                 continue
             anchor = row_cells(merged.min_row).get(merged.min_col)
             if (
