@@ -1958,13 +1958,21 @@ def _parse_freeze_split(value):
             return 0
         try:
             number = float(text)
-        except ValueError:
+        except (ValueError, OverflowError):
             return None
-    elif isinstance(value, (int, float)):
-        number = float(value)
+    elif isinstance(value, int):
+        if value < 0 or value > 1048575:
+            return None
+        return value
+    elif isinstance(value, float):
+        number = value
     else:
         return None
     if not math.isfinite(number) or number < 0:
+        return None
+    if not number.is_integer():
+        return None
+    if number > 1048575:
         return None
     return int(number)
 
