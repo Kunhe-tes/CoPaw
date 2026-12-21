@@ -21,6 +21,12 @@ from .managed_cron_management import (
     management_database,
     require_managed_runtime,
 )
+from ..services.cron.managed.batch_pause import (
+    SkipRemainingConflict,
+    preview_skip_remaining,
+    set_batch_paused,
+    skip_remaining,
+)
 from ..services.cron.managed.batch_retry import (
     BatchRetryConflict,
     BatchRetryService,
@@ -238,6 +244,8 @@ def batch_service(request: Request, db=Depends(management_database)):
 
 
 def batch_error(exc):
+    if isinstance(exc, SkipRemainingConflict):
+        return HTTPException(409, str(exc))
     if isinstance(exc, PermissionError):
         return HTTPException(403, "cron_batch_manager_required")
     if isinstance(exc, LookupError):
@@ -405,9 +413,43 @@ async def pause_batch(
     caller: CallerIdentity = Depends(caller_identity),
     db=Depends(management_database),
 ):
-    from ..services.cron.managed.batch_pause import set_batch_paused
-
     try:
         return await set_batch_paused(db, caller, batch_id, body.paused)
+    except Exception as exc:
+        raise batch_error(exc) from exc
+
+
+class SkipRemainingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_count: int = Field(strict=True, gt=0)
+
+
+@router.get(
+    "/{batch_id}/skip-remaining",
+    dependencies=[Depends(require_managed_runtime)],
+)
+async def preview_batch_skip(
+    batch_id: str,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    try:
+        return await preview_skip_remaining(db, caller, batch_id)
+    except Exception as exc:
+        raise batch_error(exc) from exc
+
+
+@router.post(
+    "/{batch_id}/skip-remaining",
+    dependencies=[Depends(require_managed_runtime)],
+)
+async def skip_batch_remaining(
+    batch_id: str,
+    body: SkipRemainingRequest,
+    caller: CallerIdentity = Depends(caller_identity),
+    db=Depends(management_database),
+):
+    try:
+        return await skip_remaining(db, caller, batch_id, body.expected_count)
     except Exception as exc:
         raise batch_error(exc) from exc

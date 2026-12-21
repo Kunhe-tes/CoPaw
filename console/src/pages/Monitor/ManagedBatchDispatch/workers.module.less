@@ -35,13 +35,35 @@
   min-width: 0;
 }
 
-.reportSkillSummary :global(.ant-btn-link) {
-  max-width: 100%;
-  padding-inline: 0;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  height: auto;
-  text-align: left;
+.statsHeader {
+  flex-wrap: wrap;
+
+  button > span {
+    margin-top: 0;
+    color: inherit;
+  }
+}
+
+.summaryLabel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+
+  > button[aria-haspopup="dialog"] {
+    min-width: 0;
+    padding-inline: 0;
+  }
+
+  > button > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  > span {
+    flex-shrink: 0;
+    margin-inline-end: 0;
+  }
 }
 
 .completedCounts {

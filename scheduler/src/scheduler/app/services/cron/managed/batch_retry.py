@@ -40,6 +40,14 @@ from .temp_queue_control import (
 logger = logging.getLogger(__name__)
 
 
+def _resolved_retry_model(row, temp_generation, resolved_model):
+    if resolved_model is not None:
+        return resolved_model
+    if temp_generation is not None:
+        return {"provider_id": row["provider_id"], "model": row["model_id"]}
+    return None
+
+
 class BatchRetryGrant:
     """授权只来自已锁定批成员，不制造目标用户的管理员身份。"""
 
@@ -358,6 +366,7 @@ class BatchRetryService:
         grant=None,
         retry_at=None,
         temp_generation=None,
+        resolved_model=None,
     ):
         key = tuple(row[name] for name in IDENTITY_FIELDS)
         target = replace(
@@ -441,13 +450,18 @@ class BatchRetryService:
             target,
             row["job_id"],
             command,
-            resolved_model=(
-                {"provider_id": row["provider_id"], "model": row["model_id"]}
-                if temp_generation is not None
-                else None
+            resolved_model=_resolved_retry_model(
+                row,
+                temp_generation,
+                resolved_model,
             ),
         )
-        await update(
+        await BatchRetryService._advance_member(tx, batch_id, row, run)
+        return run
+
+    @staticmethod
+    async def _advance_member(tx, batch_id, row, run):
+        changed = await update(
             tx,
             MEMBERS,
             {
@@ -459,7 +473,8 @@ class BatchRetryService:
             "batch_id=%s AND member_id=%s AND version=%s",
             (batch_id, row["member_id"], row["member_version"]),
         )
-        return run
+        if changed != 1:
+            raise ExecutionConflict("cron_batch_member_version_conflict")
 
     @staticmethod
     async def _decision(

@@ -281,6 +281,7 @@ export interface ReportPoolSkillStats {
   success: number;
   failed: number;
   skipped: number;
+  paused?: boolean;
 }
 export interface ReportPoolJobStat {
   main_job_id: string;
@@ -299,6 +300,12 @@ export interface ReportPoolSkillStatsResponse {
 export interface ReportPoolJobStatsResponse {
   source_id?: string;
   job_stats: ReportPoolJobStat[];
+}
+export interface ReportPoolPauseStatus {
+  source_id?: string;
+  all_paused: boolean;
+  skill_paused?: boolean | null;
+  paused: boolean;
 }
 export interface ReportPoolOccupantsResponse {
   source_id?: string;
@@ -762,6 +769,20 @@ export const managedBatchBoard = {
       {},
       signal,
     ),
+  previewSkipRemaining: (source: string, batch: string) =>
+    request<{ batch_id: string; skippable: number }>(
+      `${SCHEDULER}/${idPath(batch)}/skip-remaining`,
+      { headers: { "X-Source-Id": source } },
+    ),
+  skipRemaining: (source: string, batch: string, count: number) =>
+    request<{ batch_id: string; skipped: number; batch_paused: boolean }>(
+      `${SCHEDULER}/${idPath(batch)}/skip-remaining`,
+      {
+        method: "POST",
+        headers: { "X-Source-Id": source },
+        body: JSON.stringify({ expected_count: count }),
+      },
+    ),
   pause: (source: string, batch: string, paused: boolean) =>
     request<{ batch_id: string; batch_paused: boolean }>(
       `${SCHEDULER}/${idPath(batch)}/pause`,
@@ -1099,6 +1120,26 @@ export const managedBatchBoard = {
         signal,
       },
     ),
+  reportPoolPauseStatus: (
+    source: string,
+    skillId?: string,
+    signal?: AbortSignal,
+  ) =>
+    call<ReportPoolPauseStatus>(
+      source,
+      `${REPORT_POOL_VIEW}/pause-status`,
+      { skillId },
+      signal,
+    ),
+  setReportPoolPaused: (
+    source: string,
+    body: { sourceId: string; paused: boolean; skillId?: string },
+  ) =>
+    request<ReportPoolPauseStatus>(`${REPORT_POOL_SCHEDULER}/pause`, {
+      method: "POST",
+      headers: { "X-Source-Id": source },
+      body: JSON.stringify(body),
+    }),
   retryReportPool: (
     source: string,
     body: {

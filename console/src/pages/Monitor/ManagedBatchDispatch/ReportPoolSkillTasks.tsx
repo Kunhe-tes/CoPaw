@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { managedBatchBoard } from "@/api/modules/managedBatchBoard";
+import ReportPoolPauseButton from "./ReportPoolPauseButton";
 import ReportPoolReportList, {
   type ReportPoolListQuery,
 } from "./ReportPoolReportList";
@@ -79,6 +80,14 @@ export default function ReportPoolSkillTasks({
       showSkill={false}
       loadReports={loadReports}
       onClose={onClose}
+      headerActions={
+        <ReportPoolPauseButton
+          source={source}
+          skillId={skillId}
+          scopeLabel={skillName}
+          onChanged={onSkipped}
+        />
+      }
       onChanged={onSkipped}
       onRetryFailedBatch={retryFailed}
       onRerunCompletedBatch={rerunCompleted}

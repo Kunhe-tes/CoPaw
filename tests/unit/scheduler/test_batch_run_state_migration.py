@@ -49,14 +49,22 @@ async def test_default_migration_is_read_only():
 
 @pytest.mark.asyncio
 async def test_schema_apply_only_tolerates_duplicate_columns():
+    from mysql.connector.errors import ProgrammingError
     from scheduler.app.database.batch_run_state_schema import apply_schema
 
     db = AsyncMock()
-    db.execute.side_effect = [0, Exception(1060, "duplicate column"), 0]
+    db.execute.side_effect = [
+        0,
+        ProgrammingError(msg="duplicate column", errno=1060),
+        0,
+    ]
     await apply_schema(db)
     assert db.execute.await_count == 3
-    db.execute.side_effect = Exception(1142, "ALTER command denied")
-    with pytest.raises(Exception, match="denied"):
+    db.execute.side_effect = ProgrammingError(
+        msg="ALTER command denied",
+        errno=1142,
+    )
+    with pytest.raises(ProgrammingError, match="denied"):
         await apply_schema(db)
 
 

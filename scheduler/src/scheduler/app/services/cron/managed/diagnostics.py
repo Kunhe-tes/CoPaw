@@ -124,15 +124,15 @@ def _description(error):
     code = _safe_code(str(error))
     if code:
         return f"detail={code}"
-    number = error.args[0] if error.args else None
+    if isinstance(error, OSError):
+        return f"errno={error.errno}"
+    number = getattr(error, "errno", None)
     if isinstance(number, int):
         meaning = {
             1205: "lock_wait_timeout",
             1213: "deadlock",
         }.get(number, "see_exception_type")
         return f"error_number={number} detail={meaning}"
-    if isinstance(error, OSError):
-        return f"errno={error.errno}"
     return "detail=omitted_non_code_message"
 
 

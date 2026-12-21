@@ -102,3 +102,10 @@ class ReportPoolMemberStatus(BaseModel):
 
 class ReportPoolStatusesResponse(BaseModel):
     items: list[ReportPoolMemberStatus] = Field(default_factory=list)
+
+
+class ReportPoolPauseStatus(BaseModel):
+    source_id: str
+    all_paused: bool
+    skill_paused: bool | None = None
+    paused: bool

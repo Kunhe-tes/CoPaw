@@ -5,6 +5,7 @@ import {
   Button,
   Space,
   message,
+  Modal,
   Input,
   Pagination,
   Popconfirm,
@@ -292,6 +293,9 @@ const memberColumns = (
     title: "结果 / 错误",
     width: 180,
     render: (_, item) => {
+      if (item.error_code === "cron_batch_manually_skipped") {
+        return "人工跳过未执行任务";
+      }
       const failed =
         ["error", "dispatch_failed"].includes(item.status) ||
         item.settled_status === "error";
@@ -362,6 +366,43 @@ export default function BatchDetail({
     [source, batch.batch_id, filters, refresh],
   );
   const [pausing, setPausing] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [skipCount, setSkipCount] = useState<number | null>(null);
+  const [skipping, setSkipping] = useState(false);
+  const previewSkip = async () => {
+    setPreviewing(true);
+    try {
+      const { skippable } = await managedBatchBoard.previewSkipRemaining(
+        source,
+        batch.batch_id,
+      );
+      if (skippable > 0) setSkipCount(skippable);
+      else message.info("没有可跳过的首次排队任务，本批仍保持暂停");
+    } catch {
+      message.error("无法获取可跳过的任务数量，请刷新后重试");
+    } finally {
+      setPreviewing(false);
+    }
+  };
+  const confirmSkip = async () => {
+    if (skipCount === null || skipping) return;
+    setSkipping(true);
+    try {
+      const result = await managedBatchBoard.skipRemaining(
+        source,
+        batch.batch_id,
+        skipCount,
+      );
+      message.success(`已跳过 ${result.skipped} 个任务，本批已解除暂停`);
+    } catch {
+      message.error("未能确认跳过结果，请核对最新批次状态后重试");
+    } finally {
+      setSkipping(false);
+      setSkipCount(null);
+      setFilters((value) => ({ ...value }));
+      onPauseChanged?.();
+    }
+  };
   const [retryingReports, setRetryingReports] = useState(false);
   const retryBatchReports = async () => {
     setRetryingReports(true);
@@ -516,9 +557,42 @@ export default function BatchDetail({
           ) : current.batch_paused ? (
             <>
               <span>本批已暂停</span>
-              <Button loading={pausing} onClick={() => void changePause(false)}>
+              <Button
+                loading={pausing}
+                disabled={previewing || skipping}
+                onClick={() => void changePause(false)}
+              >
                 恢复本批
               </Button>
+              {!finished && (
+                <Button
+                  danger
+                  loading={previewing}
+                  disabled={pausing || skipping}
+                  onClick={previewSkip}
+                >
+                  跳过未执行任务
+                </Button>
+              )}
+              <Modal
+                title="确认跳过未执行任务？"
+                open={skipCount !== null}
+                okText="确认跳过"
+                okButtonProps={{ danger: true }}
+                cancelText="取消"
+                confirmLoading={skipping}
+                onCancel={() => !skipping && setSkipCount(null)}
+                onOk={confirmSkip}
+              >
+                <p>
+                  将跳过本批中尚未派发的 {skipCount}{" "}
+                  个首次排队任务，并解除本批暂停。
+                </p>
+                <p>
+                  已尝试派发的任务、重试任务和其他批次共享的任务会保留。正在运行的任务继续执行，失败后仍可按原规则自动重试。
+                </p>
+                <strong>跳过后无法恢复这些任务。</strong>
+              </Modal>
             </>
           ) : (
             !finished && (

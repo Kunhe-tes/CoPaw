@@ -184,9 +184,9 @@ async def prepare_handoff(db, row, owner: str, now) -> str:
     # RR snapshot that could outlive a concurrent job-disable operation.
     identity = await read_batch_identity(db, row["batch_id"], row["source_id"])
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 outcome = await _prepare_locked(cur, row, owner, now, identity)
             await conn.commit()
             return outcome
@@ -198,9 +198,9 @@ async def prepare_handoff(db, row, owner: str, now) -> str:
 async def settle_callback_skip(db, row, owner: str, now) -> bool:
     row = row.model_dump() if hasattr(row, "model_dump") else dict(row)
     async with db.acquire() as conn:
-        await conn.begin()
+        await conn.start_transaction()
         try:
-            async with conn.cursor() as cur:
+            async with await conn.cursor(buffered=True) as cur:
                 records = await cursor_rows(
                     cur,
                     "SELECT id FROM swe_cron_dispatch_intents WHERE id=%s "

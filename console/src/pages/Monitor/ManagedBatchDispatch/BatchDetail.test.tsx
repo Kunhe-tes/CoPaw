@@ -13,6 +13,8 @@ import type { ManagedBatch } from "@/api/modules/managedBatchBoard";
 const api = vi.hoisted(() => ({
   detail: vi.fn(),
   pause: vi.fn(),
+  previewSkipRemaining: vi.fn(),
+  skipRemaining: vi.fn(),
   dependencies: vi.fn(),
   attemptSubtasks: vi.fn(),
   reportPoolStatuses: vi.fn().mockResolvedValue({ items: [] }),
@@ -831,6 +833,58 @@ it.each(["completed", "failed"])(
     ).not.toBeInTheDocument();
   },
 );
+
+it("只跳过预览确认的首次排队任务，取消及空预览不解除暂停", async () => {
+  const batch = {
+    batch_id: "batch",
+    job_id: "parent",
+    member_count: 10,
+    status: "running",
+    batch_paused: true,
+  } as ManagedBatch;
+  let paused = true;
+  api.detail.mockImplementation(async () => ({
+    batch: { ...batch, batch_paused: paused },
+    members: [],
+    member_total: 0,
+    events: [],
+    event_total: 0,
+  }));
+  api.previewSkipRemaining
+    .mockResolvedValueOnce({ skippable: 0 })
+    .mockResolvedValue({ skippable: 3 });
+  api.skipRemaining.mockImplementation(async () => {
+    paused = false;
+    return { skipped: 3, batch_paused: false };
+  });
+  const changed = vi.fn();
+  render(
+    <BatchDetail
+      source="bank"
+      actor="manager"
+      batch={batch}
+      refresh={0}
+      onQueued={() => {}}
+      onPauseChanged={changed}
+    />,
+  );
+  const skip = await screen.findByText("跳过未执行任务");
+  fireEvent.click(skip);
+  await screen.findByText("没有可跳过的首次排队任务，本批仍保持暂停");
+  expect(api.skipRemaining).not.toHaveBeenCalled();
+  fireEvent.click(skip);
+  const dialog = await screen.findByRole("dialog");
+  expect(dialog).toHaveTextContent("尚未派发的 3 个首次排队任务");
+  fireEvent.click(within(dialog).getByRole("button", { name: /取\s*消/ }));
+  expect(api.skipRemaining).not.toHaveBeenCalled();
+  fireEvent.click(skip);
+  fireEvent.click(await screen.findByText("确认跳过"));
+  await screen.findByText("暂停本批");
+  expect(api.previewSkipRemaining).toHaveBeenCalledWith("bank", "batch");
+  expect(api.skipRemaining.mock.calls).toEqual([["bank", "batch", 3]]);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(screen.queryByText("跳过未执行任务")).toBeNull();
+});
 
 it("暂停当前批并刷新，恢复使用同一批次身份", async () => {
   const batch = {

@@ -3,17 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from ..managed.storage import transaction
 from .dispatcher import OUTCOME_UNKNOWN
-
-PROMPT_SUBTASK = (
-    "EXISTS (SELECT 1 FROM swe_cron_subtasks p "
-    "WHERE p.trace_id=failed.trace_id AND p.task_id=failed.task_id "
-    "AND p.task_type='plan' AND p.custuid=failed.custuid "
-    "AND (p.skill_id=failed.skill_id OR p.skill_id IS NULL) "
-    "AND p.status IN ('FAIL','PART_SUC','TIMEOUT') "
-    "AND INSTR(LOWER(COALESCE(p.error_type,'')),'prompt')>0)"
-)
 
 LINEAGE_COLUMNS = (
     "sap_id",
@@ -24,8 +14,7 @@ LINEAGE_COLUMNS = (
     "skill_id",
 )
 LINEAGE_WHERE = " AND ".join(f"{column}=%s" for column in LINEAGE_COLUMNS)
-AUTO_ROUND_LIMIT = 3
-_RETRY_KINDS = {"auto", "manual", "rerun"}
+_RETRY_KINDS = {"manual", "rerun"}
 
 
 def add_reason(reasons: dict[str, int], name: str, count: int = 1) -> None:
@@ -34,48 +23,6 @@ def add_reason(reasons: dict[str, int], name: str, count: int = 1) -> None:
 
 def lineage_params(target) -> tuple:
     return tuple(target[column] for column in LINEAGE_COLUMNS)
-
-
-def _lineage_match(alias: str, reference: str) -> str:
-    return " AND ".join(
-        f"{alias}.{column}={reference}.{column}" for column in LINEAGE_COLUMNS
-    )
-
-
-def _round_start_sql(reference: str) -> str:
-    """自动重试轮次起点。
-
-    口径（decisions 0.2）：取「谱系内最后一个 retry_kind='rerun' 行 id」与
-    「最新 enqueue 的首行 id」的较大值；SQL 用 CASE 表达 GREATEST 并兼容
-    MySQL/SQLite 单测，NULL 视为 0。
-    """
-    last_rerun = (
-        "(SELECT MAX(rerun.id) FROM swe_cron_report_pool_tasks rerun "
-        f"WHERE {_lineage_match('rerun', reference)} "
-        "AND rerun.retry_kind='rerun')"
-    )
-    latest_enqueue_first = (
-        "(SELECT MIN(first_row.id) FROM swe_cron_report_pool_tasks first_row "
-        f"WHERE {_lineage_match('first_row', reference)} "
-        "AND first_row.enqueue_id=("
-        "SELECT MAX(latest_enqueue.enqueue_id) "
-        "FROM swe_cron_report_pool_tasks latest_enqueue "
-        f"WHERE {_lineage_match('latest_enqueue', reference)}))"
-    )
-    return (
-        "CASE WHEN COALESCE({last},0)>COALESCE({first},0) "
-        "THEN COALESCE({last},0) ELSE COALESCE({first},0) END"
-    ).format(last=last_rerun, first=latest_enqueue_first)
-
-
-def _auto_round_count_sql(reference: str) -> str:
-    """当前运行轮次内 retry_kind IN ('auto','rerun') 的行数（含首行/重跑行）。"""
-    return (
-        "(SELECT COUNT(*) FROM swe_cron_report_pool_tasks attempt_row "
-        f"WHERE {_lineage_match('attempt_row', reference)} "
-        f"AND attempt_row.id>={_round_start_sql(reference)} "
-        "AND attempt_row.retry_kind IN ('auto','rerun'))"
-    )
 
 
 async def next_attempt(tx, target) -> int:
@@ -230,54 +177,3 @@ async def retry_report_pool_tasks(
             add_reason(reasons, result)
     skipped = sum(reasons.values())
     return {"queued": queued, "skipped": skipped, "reasons": reasons}
-
-
-async def enqueue_due_auto_retries(db, *, limit: int = 100) -> int:
-    now = datetime.now()
-    rows = await db.fetch_all(
-        "SELECT failed.* FROM swe_cron_report_pool_tasks failed "
-        "WHERE failed.status='failed' "
-        "AND COALESCE(failed.error_type,'')<>%s "
-        f"AND {PROMPT_SUBTASK} "
-        "AND failed.finished_at<=DATE_SUB(%s, INTERVAL 5 MINUTE) "
-        f"AND {_auto_round_count_sql('failed')}<{AUTO_ROUND_LIMIT} "
-        "AND NOT EXISTS (SELECT 1 FROM swe_cron_report_pool_tasks newer "
-        f"WHERE {_lineage_match('newer', 'failed')} AND newer.id>failed.id) "
-        "ORDER BY failed.id LIMIT %s",
-        (OUTCOME_UNKNOWN, now, limit),
-    )
-    queued = 0
-    for candidate in rows:
-        async with transaction(db) as tx:
-            latest = await tx.fetch_one(
-                "SELECT failed.* FROM swe_cron_report_pool_tasks failed "
-                f"WHERE failed.id=%s AND {PROMPT_SUBTASK} FOR UPDATE",
-                (candidate["id"],),
-            )
-            if (
-                latest is None
-                or latest["status"] != "failed"
-                or latest.get("error_type") == OUTCOME_UNKNOWN
-            ):
-                continue
-            newer = await tx.fetch_one(
-                "SELECT id FROM swe_cron_report_pool_tasks newer WHERE "
-                + " AND ".join(
-                    f"newer.{column}=%s" for column in LINEAGE_COLUMNS
-                )
-                + " AND newer.id>%s LIMIT 1",
-                (*lineage_params(latest), latest["id"]),
-            )
-            if newer:
-                continue
-            round_count = await tx.fetch_one(
-                "SELECT " + _auto_round_count_sql("failed") + " AS total "
-                "FROM swe_cron_report_pool_tasks failed WHERE failed.id=%s",
-                (latest["id"],),
-            )
-            if int((round_count or {}).get("total") or 0) >= AUTO_ROUND_LIMIT:
-                continue
-            attempt = await next_attempt(tx, latest)
-            await insert_attempt(tx, latest, "auto", attempt, now)
-            queued += 1
-    return queued

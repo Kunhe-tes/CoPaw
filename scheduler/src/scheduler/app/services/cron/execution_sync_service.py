@@ -89,9 +89,9 @@ class ExecutionSyncService:
         if not all(identity):
             raise RuntimeError("missing dispatch execution identity")
         async with get_db_connection().acquire() as conn:
-            await conn.begin()
+            await conn.start_transaction()
             try:
-                async with conn.cursor() as cursor:
+                async with await conn.cursor(buffered=True) as cursor:
                     current = await self._validate_locked_intent(
                         cursor,
                         request,
@@ -214,7 +214,7 @@ class ExecutionSyncService:
         request: ExecutionSyncRequest,
     ) -> Optional[int]:
         async with get_db_connection().acquire() as conn:
-            async with conn.cursor() as cursor:
+            async with await conn.cursor(buffered=True) as cursor:
                 return await self._insert_execution(cursor, request)
 
     async def _insert_execution(

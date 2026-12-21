@@ -41,6 +41,10 @@ MANAGED_RECOVERY_LIMIT_DEFAULT = 32
 MANAGED_RECOVERY_INTERVAL_ENV = "SCHEDULER_MANAGED_RECOVERY_INTERVAL_SECONDS"
 MANAGED_RECOVERY_INTERVAL_DEFAULT = 2
 MANAGED_RECOVERY_INTERVAL_MAX = 60
+TEMP_QUEUE_CLEAR_SCAN_INTERVAL_ENV = (
+    "SCHEDULER_TEMP_QUEUE_CLEAR_SCAN_INTERVAL_SECONDS"
+)
+TEMP_QUEUE_CLEAR_SCAN_INTERVAL_DEFAULT = 15
 MANAGED_DISPATCH_BUDGET_ENV = "SCHEDULER_MANAGED_DISPATCH_BUDGET_SECONDS"
 MANAGED_DISPATCH_BUDGET_MAX = 60
 
@@ -201,6 +205,11 @@ async def managed_lifespan(app):
         worker.run_loop(
             stop_event=stop_event,
             interval_seconds=managed_recovery_interval(),
+            temp_queue_clear_scan_interval_seconds=_bounded_int_env(
+                TEMP_QUEUE_CLEAR_SCAN_INTERVAL_ENV,
+                TEMP_QUEUE_CLEAR_SCAN_INTERVAL_DEFAULT,
+                MANAGED_RECOVERY_INTERVAL_MAX,
+            ),
         ),
         name="managed-cron-service",
     )

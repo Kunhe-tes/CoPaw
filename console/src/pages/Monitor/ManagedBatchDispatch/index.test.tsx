@@ -27,6 +27,8 @@ const api = vi.hoisted(() => ({
   reportPoolSkillReports: vi.fn(),
   reportPoolJobReports: vi.fn(),
   reportPoolReportHistory: vi.fn(),
+  reportPoolPauseStatus: vi.fn(),
+  setReportPoolPaused: vi.fn(),
   workerOccupants: vi.fn(),
   attemptSubtasks: vi.fn(),
   previewWorkerCleanup: vi.fn(),
@@ -95,10 +97,18 @@ beforeEach(() => {
     skill_names: {},
     skills: [],
   });
-  api.reportPoolJobStats.mockResolvedValue({
+  api.reportPoolPauseStatus.mockResolvedValue({
     source_id: "RMASSIST",
-    job_stats: [],
+    all_paused: false,
+    skill_paused: null,
+    paused: false,
   });
+  api.setReportPoolPaused.mockImplementation(async (_source, body) => ({
+    source_id: "RMASSIST",
+    all_paused: !body.skillId && body.paused,
+    skill_paused: body.skillId ? body.paused : null,
+    paused: body.paused,
+  }));
   api.reportPoolOccupants.mockResolvedValue({
     source_id: "RMASSIST",
     occupants: [],
@@ -138,7 +148,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it("RMASSIST 渠道默认展示个人报告池，四张表分别加载", async () => {
+it("RMASSIST 渠道默认展示个人报告池，主任务统计固定展示不请求接口", async () => {
   context.source = "RMASSIST";
   api.reportPoolSkillStats.mockResolvedValue({
     source_id: "RMASSIST",
@@ -155,37 +165,15 @@ it("RMASSIST 渠道默认展示个人报告池，四张表分别加载", async (
     skill_names: { SK1: "经营方案" },
     skills: ["SK1"],
   });
-  api.reportPoolJobStats.mockResolvedValue({
-    source_id: "RMASSIST",
-    job_stats: [
-      {
-        main_job_id: "MAIN1",
-        queued: 1,
-        in_progress: 0,
-        success: 2,
-        failed: 1,
-        skipped: 0,
-      },
-    ],
-  });
   render(<ManagedBatchDispatchPage />);
   expect(await screen.findByText("报告池变动")).toBeVisible();
   expect(screen.getByText("客户列表池")).toBeVisible();
   expect(screen.queryByText("模型池")).toBeNull();
   expect(screen.queryByText(/每份报告取最新尝试/)).toBeNull();
-  expect(await screen.findByRole("button", { name: "MAIN1" })).toBeVisible();
+  expect(await screen.findByText("主任务统计待接口接入")).toBeVisible();
   expect(await screen.findByText("经营方案")).toBeVisible();
-  expect(screen.queryByText("待接口接入")).toBeNull();
   await waitFor(() => {
     expect(api.reportPoolSkillStats).toHaveBeenCalledWith(
-      "RMASSIST",
-      {
-        start_time: expect.any(String),
-        end_time: expect.any(String),
-      },
-      expect.any(AbortSignal),
-    );
-    expect(api.reportPoolJobStats).toHaveBeenCalledWith(
       "RMASSIST",
       {
         start_time: expect.any(String),
@@ -209,8 +197,56 @@ it("RMASSIST 渠道默认展示个人报告池，四张表分别加载", async (
       expect.any(AbortSignal),
     );
   });
+  expect(api.reportPoolJobStats).not.toHaveBeenCalled();
   expect(api.reportPoolWorkers).not.toHaveBeenCalled();
 }, 20000);
+
+it("按技能统计卡片的刷新按钮旁提供一键暂停和恢复", async () => {
+  context.source = "RMASSIST";
+  let allPaused = false;
+  api.reportPoolPauseStatus.mockImplementation(async () => ({
+    source_id: "RMASSIST",
+    all_paused: allPaused,
+    skill_paused: null,
+    paused: allPaused,
+  }));
+  api.setReportPoolPaused.mockImplementation(async (_source, body) => {
+    allPaused = body.paused;
+    return {
+      source_id: "RMASSIST",
+      all_paused: allPaused,
+      skill_paused: null,
+      paused: allPaused,
+    };
+  });
+  render(<ManagedBatchDispatchPage />);
+  const pause = (await screen.findByText("一键暂停")).closest("button")!;
+  await waitFor(() => expect(pause).not.toHaveClass("ant-btn-loading"));
+  expect(pause).toHaveClass("ant-btn-dangerous");
+  const header = screen.getByRole("heading", { name: "按技能统计" })
+    .parentElement!;
+  expect(header).toContainElement(pause);
+  expect(within(header).getByText("刷新技能统计")).toBeVisible();
+  fireEvent.click(pause);
+  expect(await screen.findByText("一键暂停所有个人报告？")).toBeInTheDocument();
+  expect(api.setReportPoolPaused).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "确认暂停" }));
+  await waitFor(() =>
+    expect(api.setReportPoolPaused).toHaveBeenCalledWith("RMASSIST", {
+      sourceId: "RMASSIST",
+      paused: true,
+    }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "恢复所有个人报告" }),
+  );
+  await waitFor(() =>
+    expect(api.setReportPoolPaused).toHaveBeenLastCalledWith("RMASSIST", {
+      sourceId: "RMASSIST",
+      paused: false,
+    }),
+  );
+}, 30000);
 
 it("临时任务批次可以点击并加载详情", async () => {
   const first = {

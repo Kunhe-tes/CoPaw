@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS `swe_cron_executions` (
     `duration_ms` INT DEFAULT 0 COMMENT '执行耗时 (毫秒)',
     `status` VARCHAR(16) NOT NULL COMMENT '状态: success/error/cancelled/timeout/skipped',
     `async_status` VARCHAR(16) DEFAULT NULL COMMENT '异步任务执行状态: success/error',
+    `need_notification` TINYINT(1) DEFAULT 0 COMMENT '是否需要通知: 0-否, 1-是',
     `error_message` VARCHAR(2048) DEFAULT '' COMMENT '错误信息',
     `instance_id` VARCHAR(64) DEFAULT '' COMMENT '执行实例标识',
     `executor_leader` VARCHAR(64) DEFAULT '' COMMENT '执行者 leader ID',
@@ -89,10 +90,15 @@ CREATE TABLE IF NOT EXISTS `swe_cron_executions` (
     INDEX `idx_tenant_id` (`tenant_id`),
     INDEX `idx_status` (`status`),
     INDEX `idx_async_status` (`async_status`),
+    INDEX `idx_execution_async_candidates` (`status`, `async_status`),
     INDEX `idx_scheduled_time` (`scheduled_time`),
     INDEX `idx_actual_time` (`actual_time`),
     INDEX `idx_trace_id` (`trace_id`),
     INDEX `idx_notification_scan` (`notification_status`, `notification_due_at`),
+    INDEX `idx_notification_claim_due` (
+        `notification_status`, `status`, `async_status`, `need_notification`,
+        `notification_due_at`
+    ),
     INDEX `idx_notification_lock` (`notification_lock_owner`, `notification_locked_at`),
     INDEX `idx_execution_read` (`is_read`, `read_at`),
     INDEX `idx_cron_execution_dispatch` (

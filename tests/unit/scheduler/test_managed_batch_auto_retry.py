@@ -16,7 +16,9 @@ from tests.unit.scheduler.test_managed_cron_callbacks import callback_setup
 
 
 async def failed_setup(setup, detail="model service unavailable"):
-    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+    from scheduler.app.services.cron.managed.settlement import (
+        ExecutionSettlement,
+    )
 
     caller, batch = await failed_batch(setup)
     db = setup[0]
@@ -30,8 +32,23 @@ async def failed_setup(setup, detail="model service unavailable"):
         (detail,),
     )
     now = datetime.fromisoformat(run["finished_at"])
-    worker = AutoBatchRetry(db, clock=lambda: now)
+    worker = ExecutionSettlement(db, clock=lambda: now)
     return db, caller, batch, run, now, worker
+
+
+@pytest.mark.asyncio
+async def test_candidates_keep_overdue_unsettled_runs_across_midnight(
+    callback_setup,
+):
+    db, _, _, run, now, worker = await failed_setup(callback_setup)
+    worker.clock = lambda: now + timedelta(days=2) + worker.subtask_timeout
+    await db.execute(
+        "UPDATE swe_cron_execution_runs SET status='success', "
+        "settled_status=NULL, started_at=%s WHERE execution_id=%s",
+        (now, run["execution_id"]),
+    )
+    rows = await worker._candidates(0)
+    assert [r["execution_id"] for r in rows] == [run["execution_id"]]
 
 
 async def complete_run(db, run, status="error"):
@@ -75,8 +92,8 @@ async def test_auto_retry_waits_five_minutes_and_replaces_history_on_completion(
         (upstream_b3,),
     )
     await set_batch_follow_level(db, caller, batch, 4)
-    assert await worker.tick() == 1
-    assert await worker.tick() == 0
+    assert await worker.tick_counts() == (1, 1)
+    assert (await worker.tick_counts())[1] == 0
     retry = await db.fetch_one(
         "SELECT * FROM swe_cron_execution_runs WHERE execution_id<>%s",
         (original["execution_id"],),
@@ -109,7 +126,7 @@ async def test_auto_retry_waits_five_minutes_and_replaces_history_on_completion(
         ("error", 0),
         ("success", 1),
     ]
-    assert await worker.tick() == 0
+    assert (await worker.tick_counts())[1] == 0
 
 
 @pytest.mark.asyncio
@@ -149,7 +166,7 @@ async def test_token_fetch_rate_limit_retries_without_worker_penalty(
         (original["execution_id"],),
     )
     feedback = ManagedCapacityFeedback(db)
-    assert await feedback.tick() == 1
+    assert await retry.tick_counts() == (1, 1)
     now = utc_now()
     counts = await feedback.summarize(
         since=now - timedelta(minutes=1),
@@ -159,7 +176,7 @@ async def test_token_fetch_rate_limit_retries_without_worker_penalty(
     assert counts["feedback_samples"]["managed_runs"] == [
         original["execution_id"],
     ]
-    assert await retry.tick() == 1
+    assert await retry.tick_counts() == (0, 0)
     assert (
         counts["success_count"],
         counts["failure_count"],
@@ -170,22 +187,26 @@ async def test_token_fetch_rate_limit_retries_without_worker_penalty(
 async def test_auto_retry_stops_after_three_business_attempts(callback_setup):
     db, _, _, _, _, worker = await failed_setup(callback_setup)
     for _ in range(2):
-        assert await worker.tick() == 1
+        assert await worker.tick_counts() == (1, 1)
         run = await db.fetch_one(
             "SELECT * FROM swe_cron_execution_runs ORDER BY queue_order DESC LIMIT 1",
         )
         await complete_run(db, run)
-    assert await worker.tick() == 0
+        due = datetime.fromisoformat(run["not_before_at"])
+        worker.clock = lambda due=due: due
+    assert (await worker.tick_counts())[1] == 0
     assert (
         await db.fetch_one("SELECT COUNT(*) AS n FROM swe_cron_execution_runs")
     )["n"] == 3
 
 
 @pytest.mark.asyncio
-async def test_auto_retry_reloads_source_limit_without_restarting(
+async def test_auto_retry_limit_change_does_not_reopen_settled_failure(
     callback_setup,
 ):
-    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+    from scheduler.app.services.cron.managed.settlement import (
+        ExecutionSettlement,
+    )
 
     db, caller, _, _, now, _ = await failed_setup(callback_setup)
     overrides = {caller.source_id: 1, caller.source_id.upper(): 4}
@@ -193,21 +214,17 @@ async def test_auto_retry_reloads_source_limit_without_restarting(
     async def read_overrides():
         return dict(overrides)
 
-    worker = AutoBatchRetry(
+    worker = ExecutionSettlement(
         db,
         clock=lambda: now,
         retry_overrides=read_overrides,
     )
-    assert await worker.tick() == 0
+    assert await worker.tick_counts() == (1, 0)
     overrides[caller.source_id] = 2
-    assert await worker.tick() == 1
-    run = await db.fetch_one(
-        "SELECT * FROM swe_cron_execution_runs ORDER BY queue_order DESC LIMIT 1",
-    )
-    await complete_run(db, run)
-    assert await worker.tick() == 0
-    del overrides[caller.source_id]
-    assert await worker.tick() == 1
+    assert await worker.tick_counts() == (0, 0)
+    assert (
+        await db.fetch_one("SELECT COUNT(*) AS n FROM swe_cron_execution_runs")
+    )["n"] == 1
 
 
 @pytest.mark.asyncio
@@ -225,10 +242,10 @@ async def test_incomplete_batch_relation_is_quiet_and_can_retry_after_repair(
         ("{}", batch),
     )
     caplog.set_level(logging.WARNING)
-    assert await worker.tick() == 0
-    assert await worker.tick() == 0
+    assert (await worker.tick_counts())[1] == 0
+    assert (await worker.tick_counts())[1] == 0
     assert not any(
-        item.name == "scheduler.app.services.cron.managed.auto_retry"
+        item.name == "scheduler.app.services.cron.managed.settlement"
         and item.levelno >= logging.WARNING
         for item in caplog.records
     )
@@ -239,7 +256,7 @@ async def test_incomplete_batch_relation_is_quiet_and_can_retry_after_repair(
         "UPDATE swe_cron_managed_trigger_receipts SET members_json=%s WHERE batch_id=%s",
         (receipt["members_json"], batch),
     )
-    assert await worker.tick() == 1
+    assert await worker.tick_counts() == (1, 1)
 
 
 @pytest.mark.asyncio
@@ -253,7 +270,8 @@ async def test_incomplete_batch_relation_is_quiet_and_can_retry_after_repair(
 )
 async def test_terminal_errors_do_not_auto_retry(callback_setup, detail):
     db, _, _, _, _, worker = await failed_setup(callback_setup, detail)
-    assert await worker.tick() == 0
+    assert await worker.tick_counts() == (1, 0)
+    assert await worker._candidates(0) == []
     assert (
         await db.fetch_one("SELECT COUNT(*) AS n FROM swe_cron_execution_runs")
     )["n"] == 1
@@ -273,14 +291,16 @@ async def test_terminal_errors_do_not_auto_retry(callback_setup, detail):
 async def test_auto_retry_does_not_revive_invalid_jobs(callback_setup, change):
     db, _, _, _, _, worker = await failed_setup(callback_setup)
     await db.execute(change)
-    assert await worker.tick() == 0
+    assert await worker.tick_counts() == (1, 0)
 
 
 @pytest.mark.asyncio
 async def test_workers_and_manual_retry_cannot_add_duplicate_attempts(
     callback_setup,
 ):
-    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+    from scheduler.app.services.cron.managed.settlement import (
+        ExecutionSettlement,
+    )
     from scheduler.app.services.cron.managed.batch_retry import (
         BatchRetryService,
     )
@@ -290,7 +310,7 @@ async def test_workers_and_manual_retry_cannot_add_duplicate_attempts(
     command = retry_body(await manual.preview(caller, batch))
     await asyncio.gather(
         worker.tick(),
-        AutoBatchRetry(db).tick(),
+        ExecutionSettlement(db).tick(),
         manual.retry(caller, batch, command),
     )
     assert (
@@ -326,9 +346,6 @@ async def test_async_failure_and_old_timeout_rule(
     elapsed,
     expected,
 ):
-    from scheduler.app.services.cron.managed.settlement import (
-        ExecutionSettlement,
-    )
 
     db, _, _, _, now, worker = await failed_setup(callback_setup)
     await db.execute(
@@ -339,8 +356,7 @@ async def test_async_failure_and_old_timeout_rule(
         "UPDATE swe_cron_executions SET status='success',async_status=%s,error_type=%s",
         (async_status, error_type),
     )
-    await ExecutionSettlement(db, clock=lambda: now).tick()
-    assert await worker.tick() == expected
+    assert (await worker.tick_counts())[1] == expected
     history = await db.fetch_one(
         "SELECT status,async_status FROM swe_cron_executions",
     )
@@ -361,7 +377,9 @@ async def test_subtask_settlement_uses_configured_stale_timeout(
     configured,
     timeout,
 ):
-    from scheduler.app.services.cron.managed.auto_retry import AutoBatchRetry
+    from scheduler.app.services.cron.managed.settlement import (
+        ExecutionSettlement,
+    )
 
     if configured is None:
         monkeypatch.delenv(
@@ -374,7 +392,7 @@ async def test_subtask_settlement_uses_configured_stale_timeout(
             configured,
         )
     db, _, _, _, now, _ = await failed_setup(callback_setup)
-    worker = AutoBatchRetry(db, clock=lambda: now)
+    worker = ExecutionSettlement(db, clock=lambda: now)
     await db.execute(
         "UPDATE swe_cron_execution_runs SET status='success',settled_status=NULL,"
         "error_code=NULL,result_json=NULL,started_at=%s",
@@ -383,14 +401,14 @@ async def test_subtask_settlement_uses_configured_stale_timeout(
     await db.execute(
         "UPDATE swe_cron_executions SET status='success',async_status='pending'",
     )
-    assert await worker.tick() == 0
+    assert (await worker.tick_counts())[1] == 0
     before = await db.fetch_one(
         "SELECT settled_status FROM swe_cron_execution_runs",
     )
     assert before["settled_status"] is None
 
     now += timedelta(seconds=1)
-    assert await worker.tick() == 0
+    assert (await worker.tick_counts())[1] == 0
     after = await db.fetch_one(
         "SELECT settled_status,settled_error_code FROM swe_cron_execution_runs",
     )
@@ -424,8 +442,8 @@ async def test_task_pause_records_one_retry_block_event(
         (pause_reason, original["enqueued_state_version"] + 1),
     )
     assert await ExecutionSettlement(db, clock=lambda: now).tick() == 1
-    assert await worker.tick() == 0
-    assert await worker.tick() == 0
+    assert (await worker.tick_counts())[1] == 0
+    assert (await worker.tick_counts())[1] == 0
     events = await db.fetch_all(
         "SELECT * FROM swe_cron_managed_dispatch_events "
         "WHERE event_type='auto_retry_blocked'",
@@ -440,21 +458,67 @@ async def test_task_pause_records_one_retry_block_event(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("from_history", [True, False])
 async def test_error_metadata_and_history_both_prevent_terminal_retry(
     callback_setup,
+    from_history,
 ):
     db, _, _, _, _, worker = await failed_setup(
         callback_setup,
         "技能任务结果不可用",
     )
-    await db.execute("UPDATE swe_cron_execution_runs SET result_json='{}'")
-    assert await worker.tick() == 0
-    await db.execute("UPDATE swe_cron_executions SET error_message='' ")
-    await db.execute(
-        "UPDATE swe_cron_execution_runs SET result_json=%s",
-        (json.dumps({"failure_type": "auth_expired"}),),
+    if from_history:
+        await db.execute("UPDATE swe_cron_execution_runs SET result_json='{}'")
+    else:
+        await db.execute("UPDATE swe_cron_executions SET error_message='' ")
+        await db.execute(
+            "UPDATE swe_cron_execution_runs SET result_json=%s",
+            (json.dumps({"failure_type": "auth_expired"}),),
+        )
+    assert await worker.tick_counts() == (1, 0)
+    assert await worker.tick_counts() == (0, 0)
+
+
+@pytest.mark.asyncio
+async def test_policy_outage_keeps_retryable_failure_unsettled(callback_setup):
+    from scheduler.app.services.cron.managed.batch_retry_policy import (
+        BatchRetryPolicyUnavailable,
     )
-    assert await worker.tick() == 0
+
+    db, _, _, _, _, worker = await failed_setup(callback_setup)
+
+    async def unavailable():
+        assert not db.conn.in_transaction
+        raise BatchRetryPolicyUnavailable()
+
+    worker.retry_overrides = unavailable
+    assert await worker.tick_counts() == (0, 0)
+    worker.retry_overrides = None
+    assert await worker.tick_counts() == (1, 1)
+
+
+@pytest.mark.asyncio
+async def test_member_version_conflict_rolls_back_settlement_and_queue(
+    callback_setup,
+    monkeypatch,
+):
+    from scheduler.app.services.cron.managed import batch_retry
+
+    db, _, _, _, _, worker = await failed_setup(callback_setup)
+    update = batch_retry.update
+
+    async def conflict(tx, table, *args):
+        if table == batch_retry.MEMBERS:
+            return 0
+        return await update(tx, table, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batch_retry, "update", conflict)
+        assert await worker.tick_counts() == (0, 0)
+    assert await db.fetch_all(
+        "SELECT settled_status FROM swe_cron_execution_runs",
+    ) == [{"settled_status": None}]
+    assert await worker.tick_counts() == (1, 1)
 
 
 @pytest.mark.asyncio
@@ -465,19 +529,23 @@ async def test_enqueue_failure_rolls_back_member_pointer_and_new_execution(
 ):
     from scheduler.app.services.cron.managed import auto_retry
 
-    db, _, batch, _, _, worker = await failed_setup(callback_setup)
+    db, _, _, _, _, worker = await failed_setup(callback_setup)
 
     async def fail_event(*args, **kwargs):
         raise RuntimeError("event storage unavailable")
 
     with monkeypatch.context() as patch:
         patch.setattr(auto_retry, "append_run_event", fail_event)
-        assert await worker.tick() == 0
+        assert await worker.tick_counts() == (0, 0)
+    assert (
+        await db.fetch_one(
+            "SELECT settled_status FROM swe_cron_execution_runs",
+        )
+    )["settled_status"] is None
     assert any(
-        item.name == "scheduler.app.services.cron.managed.auto_retry"
+        item.name == "scheduler.app.services.cron.managed.settlement"
         and item.levelno == logging.WARNING
         and "error_type=RuntimeError" in item.getMessage()
-        and batch in item.getMessage()
         for item in caplog.records
     )
     assert (
@@ -488,7 +556,7 @@ async def test_enqueue_failure_rolls_back_member_pointer_and_new_execution(
             "SELECT business_attempt FROM swe_cron_managed_batch_members",
         )
     )["business_attempt"] == 1
-    assert await worker.tick() == 1
+    assert await worker.tick_counts() == (1, 1)
 
 
 @pytest.mark.asyncio
@@ -537,7 +605,7 @@ async def test_last_attempt_subtask_timeout_settles_without_fourth_attempt(
     await db.execute(
         "UPDATE swe_cron_executions SET status='success',async_status='pending'",
     )
-    assert await worker.tick() == 0
+    assert (await worker.tick_counts())[1] == 0
     run = await db.fetch_one(
         "SELECT * FROM swe_cron_execution_runs WHERE execution_id=%s",
         (original["execution_id"],),

@@ -1,4 +1,5 @@
-import { Alert, Button, Table } from "antd";
+import type { ReactNode } from "react";
+import { Alert, Button, Space, Table, Tag } from "antd";
 import styles from "../CronBatchDispatch/index.module.less";
 import workerStyles from "./workers.module.less";
 
@@ -10,6 +11,7 @@ export type ReportPoolSummaryRow = {
   success: number;
   failed: number;
   skipped: number;
+  paused?: boolean;
 };
 
 /** 按技能统计 / 按主任务统计共用的卡片表格，刷新按钮只影响所属统计。 */
@@ -21,6 +23,7 @@ export default function ReportPoolStatsTable({
   error,
   emptyText = "暂无报告任务记录",
   onOpen,
+  headerActions,
   refreshLabel,
   onRefresh,
 }: {
@@ -31,21 +34,25 @@ export default function ReportPoolStatsTable({
   error?: string;
   emptyText?: string;
   onOpen?: (item: ReportPoolSummaryRow) => void;
+  headerActions?: ReactNode;
   refreshLabel: string;
   onRefresh: () => void;
 }) {
   return (
     <article className={`${styles.panel} ${workerStyles.reportSkillSummary}`}>
-      <div className={styles.panelHeader}>
+      <div className={`${styles.panelHeader} ${workerStyles.statsHeader}`}>
         <h2>{title}</h2>
-        <Button
-          size="small"
-          onClick={onRefresh}
-          loading={loading}
-          disabled={loading}
-        >
-          {refreshLabel}
-        </Button>
+        <Space size={8}>
+          {headerActions}
+          <Button
+            size="small"
+            onClick={onRefresh}
+            loading={loading}
+            disabled={loading}
+          >
+            {refreshLabel}
+          </Button>
+        </Space>
       </div>
       {error ? (
         <Alert
@@ -70,18 +77,24 @@ export default function ReportPoolStatsTable({
           columns={[
             {
               title: groupTitle,
-              render: (_, item) =>
-                onOpen ? (
-                  <Button
-                    type="link"
-                    aria-haspopup="dialog"
-                    onClick={() => onOpen(item)}
-                  >
-                    {item.label}
-                  </Button>
-                ) : (
-                  item.label
-                ),
+              width: headerActions ? "34%" : undefined,
+              render: (_, item) => (
+                <div className={workerStyles.summaryLabel}>
+                  {onOpen ? (
+                    <Button
+                      type="link"
+                      title={item.label}
+                      aria-haspopup="dialog"
+                      onClick={() => onOpen(item)}
+                    >
+                      {item.label}
+                    </Button>
+                  ) : (
+                    <span>{item.label}</span>
+                  )}
+                  {item.paused && <Tag color="warning">已暂停</Tag>}
+                </div>
+              ),
             },
             { title: "排队中", dataIndex: "queued", align: "right" },
             { title: "运行中", dataIndex: "in_progress", align: "right" },

@@ -61,21 +61,24 @@ async def test_platform_to_scheduler_to_swe_writes_final_result_without_callback
             base_url="http://swe",
         ) as http,
     ):
-        path = "/api/scheduler/cron/system/callback"
-        trigger = await platform.post(path, json=body)
-        assert trigger.status_code == 202
-        execution_id = trigger.json()["execution_id"]
         worker = SystemDispatchWorker(
             store,
             management,
             SystemSweClient("http://swe", http=http),
         )
-        await worker.process(execution_id)
+        dispatch = AsyncMock(wraps=worker.dispatch)
+        worker.dispatch = dispatch
+        scheduler.state.system_cron_dispatch_worker = worker
+        path = "/api/scheduler/cron/system/callback"
+        trigger = await platform.post(path, json=body)
+        assert trigger.status_code == 202
+        execution_id = trigger.json()["execution_id"]
         await asyncio.wait_for(started.wait(), timeout=2)
         assert (await store.get(execution_id))["status"] == "running"
         second = await platform.post(path, json=body)
         assert second.json()["status"] == "skipped"
         assert second.json()["execution_id"] != execution_id
+        dispatch.assert_awaited_once_with(execution_id)
         tasks = list(swe.state.system_cron_tasks.values())
         release.set()
         await asyncio.gather(*tasks)

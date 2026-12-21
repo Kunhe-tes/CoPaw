@@ -11,7 +11,7 @@ from ..managed.capacity import ManagedCapacityGate
 from ..scheduling_service import get_cron_scheduling_service
 from .dispatcher import ReportPoolDispatcher
 from .external_client import ReportPoolExternalClient
-from .retry import enqueue_due_auto_retries
+from .pause import ALL_SKILLS, PAUSE_TABLE
 
 logger = logging.getLogger(__name__)
 MAINTENANCE_INTERVAL_SECONDS = 2
@@ -34,7 +34,12 @@ class ReportPoolWorker:
         await db.fetch_all(
             "SELECT id,enqueue_id,source_id,trace_id,job_id,skill_id,sap_id,bbk,"
             "custuid,status,retry_kind,attempt,task_id,index_synced,"
-            "worker_feedback_used,dispatch_token FROM swe_cron_report_pool_tasks LIMIT 0",
+            "worker_feedback_used,dispatch_token FROM swe_cron_report_pool_tasks "
+            "FORCE INDEX (idx_report_pool_source_queue) LIMIT 0",
+        )
+        await db.fetch_all(
+            "SELECT source_id,skill_id,paused_by,paused_at "
+            "FROM swe_cron_report_pool_skill_pauses LIMIT 0",
         )
 
     async def run_loop(self, stop_event: asyncio.Event) -> None:
@@ -49,14 +54,25 @@ class ReportPoolWorker:
 
     async def _scan_until_stopped(self, stop_event, deliveries):
         next_maintenance_at = monotonic()
+        scan_failed = False
         while not stop_event.is_set():
             if monotonic() >= next_maintenance_at:
                 await self._maintain_queue()
                 next_maintenance_at = (
                     monotonic() + MAINTENANCE_INTERVAL_SECONDS
                 )
-            if await self._submit_due(stop_event, deliveries):
-                continue
+            try:
+                submitted = await self._submit_due(stop_event, deliveries)
+            except Exception:
+                if not scan_failed:
+                    logger.exception("报告池到期队列扫描失败，将继续重试")
+                scan_failed = True
+            else:
+                if scan_failed:
+                    logger.info("报告池到期队列扫描恢复")
+                    scan_failed = False
+                if submitted:
+                    continue
             try:
                 await asyncio.wait_for(
                     stop_event.wait(),
@@ -68,15 +84,19 @@ class ReportPoolWorker:
     async def _maintain_queue(self):
         try:
             await self.dispatcher.recover_stale_claims()
-            await enqueue_due_auto_retries(self.db)
         except Exception:
-            logger.exception("报告池自动重试扫描失败")
+            logger.exception("报告池过期领取恢复失败")
 
     async def _submit_due(self, stop_event, deliveries):
         rows = await self.db.fetch_all(
-            "SELECT DISTINCT source_id FROM swe_cron_report_pool_tasks "
-            "WHERE status='queued' "
-            "AND (not_before_at IS NULL OR not_before_at<=NOW())",
+            "SELECT DISTINCT t.source_id FROM swe_cron_report_pool_tasks t "
+            f"LEFT JOIN {PAUSE_TABLE} channel_pause ON channel_pause.source_id=t.source_id "
+            f"AND channel_pause.skill_id='{ALL_SKILLS}' "
+            f"LEFT JOIN {PAUSE_TABLE} skill_pause ON skill_pause.source_id=t.source_id "
+            "AND skill_pause.skill_id=t.skill_id "
+            "WHERE t.status='queued' "
+            "AND (t.not_before_at IS NULL OR t.not_before_at<=NOW()) "
+            "AND channel_pause.source_id IS NULL AND skill_pause.source_id IS NULL",
         )
         if not rows:
             # 没有到期排队任务：记录 no_due，便于观测 1 秒等待扫描。

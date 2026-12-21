@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   Alert,
   Button,
@@ -58,6 +64,7 @@ type Props = {
     query: ReportPoolListQuery,
     signal: AbortSignal,
   ) => Promise<ReportPoolReportsResponse>;
+  headerActions?: ReactNode;
   onClose: () => void;
   onChanged?: () => void;
   onRetryFailedBatch: () => Promise<ReportPoolRetryResponse>;
@@ -103,6 +110,7 @@ export default function ReportPoolReportList({
   showSapId,
   showSkill,
   loadReports,
+  headerActions,
   onClose,
   onChanged,
   onRetryFailedBatch,
@@ -464,6 +472,7 @@ export default function ReportPoolReportList({
           <div className={styles.reportListTitle}>
             <span>{title}</span>
             <Space wrap size={8}>
+              {headerActions}
               <Popconfirm
                 title="重试所有失败报告？"
                 description={`覆盖${scopeDescription}内的全部失败报告，不受列表筛选与分页影响。受理结果未知的报告会跳过，不会自动重放。`}

@@ -49,22 +49,22 @@ async def test_stale_free_slot_snapshot_cannot_overclaim():
     }
     db.add_intent(id=1, status="dispatched")
     assert (
-        await available_capacity(db.cursor(), scope, "worker-1", NOW, policy)
+        await available_capacity(await db.cursor(), scope, "worker-1", NOW, policy)
         == 1
     )
     db.add_intent(id=2, status="claimed")
     # A second caller's stale capacity=10 cannot reserve the same slot again.
     assert (
-        await available_capacity(db.cursor(), scope, "worker-1", NOW, policy)
+        await available_capacity(await db.cursor(), scope, "worker-1", NOW, policy)
         == 0
     )
     assert (
-        await available_capacity(db.cursor(), scope, "worker-2", NOW, policy)
+        await available_capacity(await db.cursor(), scope, "worker-2", NOW, policy)
         == 0
     )
     assert (
         await available_capacity(
-            db.cursor(), scope, "worker-1", NOW + timedelta(minutes=6), policy
+            await db.cursor(), scope, "worker-1", NOW + timedelta(minutes=6), policy
         )
         == 0
     )
@@ -72,7 +72,7 @@ async def test_stale_free_slot_snapshot_cannot_overclaim():
         "UPDATE swe_cron_dispatch_intents SET source_id='source-b' WHERE id=2"
     )
     assert (
-        await available_capacity(db.cursor(), scope, "worker-1", NOW, policy)
+        await available_capacity(await db.cursor(), scope, "worker-1", NOW, policy)
         == 1
     )
     db.connection.close()
