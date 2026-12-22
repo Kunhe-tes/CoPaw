@@ -31,6 +31,20 @@ _openai_stream_close: ContextVar[list[Any] | None] = ContextVar(
 )
 
 
+def _with_session_header(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """Add the current chat ID to one OpenAI-compatible model request."""
+    from ..config.context import get_current_task_progress_chat_id
+
+    chat_id = get_current_task_progress_chat_id()
+    if not chat_id:
+        return kwargs
+    updated = dict(kwargs)
+    headers = dict(updated.get("extra_headers") or {})
+    headers["X-Session-Id"] = chat_id
+    updated["extra_headers"] = headers
+    return updated
+
+
 class _ObservableOpenAICompletions:
     def __init__(self, completions: Any) -> None:
         self._completions = completions
@@ -39,6 +53,7 @@ class _ObservableOpenAICompletions:
         return getattr(self._completions, name)
 
     async def create(self, **kwargs: Any) -> Any:
+        kwargs = _with_session_header(kwargs)
         streaming = bool(kwargs.get("stream"))
         record_openai_request(
             streaming=streaming,
@@ -64,6 +79,7 @@ class _ObservableOpenAICompletions:
         return response
 
     async def parse(self, **kwargs: Any) -> Any:
+        kwargs = _with_session_header(kwargs)
         record_openai_request(
             streaming=False,
             request_model=kwargs["model"],
@@ -88,6 +104,7 @@ class _ObservableStructuredStream:
         self._manager = None
 
     async def __aenter__(self) -> Any:
+        self._kwargs = _with_session_header(self._kwargs)
         self._manager = self._completions.stream(**self._kwargs)
         record_openai_request(
             streaming=True,

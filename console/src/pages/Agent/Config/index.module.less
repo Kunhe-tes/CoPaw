@@ -128,6 +128,134 @@
   padding: 16px;
 }
 
+.workbench {
+  display: grid;
+  gap: 24px;
+  padding: 20px 24px 32px;
+}
+
+.sectionHeading {
+  margin: 0 0 10px;
+  color: var(--console-management-text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.capabilityCard {
+  display: grid;
+  width: 100%;
+  min-height: 126px;
+  gap: 8px;
+  padding: 16px 18px;
+  color: var(--console-management-text);
+  text-align: left;
+  background: var(--console-management-surface);
+  border: 1px solid var(--console-management-border);
+  border-radius: 10px;
+  cursor: pointer;
+  transition:
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+
+  &:hover {
+    border-color: var(--console-management-border-strong);
+    box-shadow: var(--console-management-shadow);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--console-management-primary);
+    outline-offset: 2px;
+  }
+}
+
+.capabilityTitle {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.capabilityDescription,
+.capabilitySummary {
+  color: var(--console-management-text-secondary);
+  font-size: 12px;
+  line-height: 19px;
+  overflow-wrap: anywhere;
+}
+
+.cardAction {
+  color: var(--console-management-primary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.drawerDescription {
+  margin: 0 0 16px;
+  color: var(--console-management-text-secondary);
+  font-size: 12px;
+  line-height: 19px;
+}
+
+.personalAnswerInsertion {
+  min-height: 0;
+}
+
+.capabilityCard + .capabilityCard {
+  margin-top: 12px;
+}
+
+.personalAnswerControl {
+  margin-top: 20px;
+  padding: 16px;
+  border: 1px solid var(--console-management-border);
+  border-radius: 10px;
+
+  h3 {
+    margin: 0 0 8px;
+    font-size: 15px;
+  }
+
+  p {
+    overflow-wrap: anywhere;
+  }
+
+  fieldset {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 0;
+    border: 0;
+  }
+}
+
+.personalAnswerChoice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.personalAnswerSave {
+  margin-top: 16px;
+  padding: 6px 14px;
+  color: var(--console-management-surface);
+  background: var(--console-management-primary);
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+
+  &:disabled,
+  &[aria-disabled="true"] {
+    opacity: 0.5;
+    cursor: default;
+  }
+}
+
+.configDrawer {
+  max-width: 100vw;
+
+  :global(.ant-drawer-body) {
+    overflow-x: hidden;
+  }
+}
+
 .sliderValue {
   font-weight: 500;
   color: #1890ff;
@@ -168,6 +296,22 @@
   border-top: 1px solid #eae9e7;
   background: #fff;
   flex-shrink: 0;
+}
+
+@media (max-width: 600px) {
+  .workbench {
+    padding-inline: 14px;
+  }
+
+  .footerActions {
+    padding-inline: 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capabilityCard {
+    transition: none;
+  }
 }
 
 /* ─── Dark mode ─────────────────────────────────────────────────────────────── */

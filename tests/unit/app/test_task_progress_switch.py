@@ -81,6 +81,54 @@ class TestReactAgentTaskProgressPrompt:
         agent._agent_config = SimpleNamespace(heartbeat=None)
         return agent
 
+    @pytest.mark.parametrize(
+        ("feature_enabled", "tool_enabled", "expected"),
+        [(False, True, False), (True, False, False), (True, True, True)],
+    )
+    def test_task_progress_tool_registration_respects_both_switches(
+        self,
+        feature_enabled,
+        tool_enabled,
+        expected,
+    ):
+        agent = self._build_agent()
+        agent._agent_config = SimpleNamespace(
+            tools=SimpleNamespace(
+                builtin_tools={
+                    "update_task_progress": SimpleNamespace(
+                        enabled=tool_enabled,
+                        async_execution=False,
+                    ),
+                },
+            ),
+        )
+
+        with bind_source_system_config(
+            _build_effective_config(feature_enabled),
+        ):
+            enabled_tools, _ = agent._tool_settings({}, False)
+
+        assert enabled_tools["update_task_progress"] is expected
+
+    def test_task_progress_tool_is_disabled_for_subagents_with_feature_off(
+        self,
+    ):
+        agent = self._build_agent()
+        agent._agent_config = SimpleNamespace(tools=None)
+
+        with bind_source_system_config(_build_effective_config(False)):
+            enabled_tools, _ = agent._tool_settings(
+                {
+                    "agent_role": "subagent",
+                    "subagent_policy": {
+                        "tools": {"allow": ["update_task_progress"]},
+                    },
+                },
+                False,
+            )
+
+        assert enabled_tools["update_task_progress"] is False
+
     def test_rebuild_sys_prompt_skips_file_reads_when_freshness_unchanged(
         self,
         monkeypatch,

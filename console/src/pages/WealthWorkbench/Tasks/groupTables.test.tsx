@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -10,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Customer } from "../types";
 import { htmlPreviewEventsApi } from "@/api/modules/htmlPreviewEvents";
 import * as wealthApi from "../api";
+import * as insuranceApi from "./InsuranceTracking/api";
+import { useIframeStore } from "@/stores/iframeStore";
 import Tasks from "./index";
 import styles from "../index.module.less";
 
@@ -1075,4 +1078,243 @@ describe("客户清单操作埋点", () => {
       expect(win.location.href).not.toBe("");
     },
   );
+});
+
+it("姓名悬停满 400ms 才查询，再次聚焦复用进行中和已完成的查询", async () => {
+  vi.useFakeTimers();
+  let finish!: (name: string) => void;
+  const lookup = vi.spyOn(wealthApi, "fetchCustomerName").mockImplementation(
+    () =>
+      new Promise<string>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  try {
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    const name = screen.getByText("客户0");
+    fireEvent.mouseEnter(name);
+    act(() => vi.advanceTimersByTime(399));
+    fireEvent.mouseLeave(name);
+    act(() => vi.advanceTimersByTime(500));
+    expect(lookup).not.toHaveBeenCalled();
+    fireEvent.mouseEnter(name);
+    act(() => vi.advanceTimersByTime(400));
+    expect(lookup).toHaveBeenCalledWith("c0", expect.any(AbortSignal));
+    fireEvent.mouseLeave(name);
+    fireEvent.focus(name);
+    act(() => vi.advanceTimersByTime(400));
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await act(async () => finish("朱风"));
+    expect(screen.getByText("朱风")).toBeInTheDocument();
+    expect(name).toHaveTextContent("客户0");
+    fireEvent.blur(name);
+    await act(async () => {
+      fireEvent.focus(name);
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByText("朱风")).toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledTimes(1);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+    lookup.mockRestore();
+  }
+});
+
+it("切换用户或分行后重新查询同一客户，离开任务页时取消请求", async () => {
+  vi.useFakeTimers();
+  const { userId, bbk } = useIframeStore.getState();
+  const lookup = vi
+    .spyOn(wealthApi, "fetchCustomerName")
+    .mockResolvedValueOnce("甲客户")
+    .mockResolvedValueOnce("乙客户")
+    .mockImplementationOnce(() => new Promise(() => {}));
+  try {
+    useIframeStore.getState().setContext({ userId: "first", bbk: "110" });
+    const view = render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    fireEvent.focus(screen.getByText("客户0"));
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByText("甲客户")).toBeInTheDocument();
+    act(() => useIframeStore.getState().setContext({ userId: "second" }));
+    expect(screen.queryByText("甲客户")).toBeNull();
+    fireEvent.focus(screen.getByText("客户0"));
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(screen.getByText("乙客户")).toBeInTheDocument();
+    act(() => useIframeStore.getState().setContext({ bbk: "120" }));
+    expect(screen.queryByText("乙客户")).toBeNull();
+    fireEvent.focus(screen.getByText("客户0"));
+    await act(async () => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(lookup).toHaveBeenCalledTimes(3);
+    view.unmount();
+    expect(lookup.mock.calls[2][1].aborted).toBe(true);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+    useIframeStore.getState().setContext({ userId, bbk });
+    lookup.mockRestore();
+  }
+});
+
+it("姓名查询显示加载态，5 秒超时后仅在再次悬停时重试", async () => {
+  vi.useFakeTimers();
+  const lookup = vi
+    .spyOn(wealthApi, "fetchCustomerName")
+    .mockImplementationOnce(() => new Promise(() => {}))
+    .mockResolvedValueOnce("朱风");
+  try {
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    const name = screen.getByText("客户0");
+    fireEvent.mouseEnter(name);
+    act(() => vi.advanceTimersByTime(400));
+    act(() => vi.advanceTimersByTime(4999));
+    expect(screen.getByText("查询中…")).toBeInTheDocument();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(screen.getByText("姓名查询失败，请重试")).toBeInTheDocument();
+    act(() => vi.advanceTimersByTime(5000));
+    expect(lookup).toHaveBeenCalledTimes(1);
+    fireEvent.mouseLeave(name);
+    fireEvent.mouseEnter(name);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400);
+    });
+    expect(screen.getByText("朱风")).toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+    lookup.mockRestore();
+  }
+});
+
+it("快速聚焦或按 Esc 不查询，键盘和鼠标切换时只保留一个真实姓名", async () => {
+  vi.useFakeTimers();
+  const lookup = vi
+    .spyOn(wealthApi, "fetchCustomerName")
+    .mockResolvedValueOnce("甲客户")
+    .mockResolvedValueOnce("乙客户");
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  try {
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    const first = screen.getByText("客户0");
+    const second = screen.getByText("客户1");
+    fireEvent.focus(first);
+    await advance(399);
+    fireEvent.blur(first);
+    fireEvent.focus(second);
+    await advance(399);
+    fireEvent.keyDown(second, { key: "Escape" });
+    await advance(500);
+    expect(lookup).not.toHaveBeenCalled();
+    fireEvent.blur(second);
+    fireEvent.focus(first);
+    await advance(400);
+    expect(screen.getByText("甲客户")).toBeInTheDocument();
+    fireEvent.mouseEnter(second);
+    await advance(200);
+    expect(screen.queryByText("甲客户")).toBeNull();
+    fireEvent.blur(first);
+    fireEvent.focus(second);
+    await advance(199);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(screen.getByText("乙客户")).toBeInTheDocument();
+    expect(screen.queryByText("甲客户")).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await advance(500);
+    expect(screen.queryByText("乙客户")).toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(2);
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+    lookup.mockRestore();
+  }
+});
+
+it("保险核心跟踪与经营清单按客户 UID 共用姓名缓存和气泡", async () => {
+  vi.useFakeTimers();
+  const lookup = vi
+    .spyOn(wealthApi, "fetchCustomerName")
+    .mockResolvedValueOnce("朱风")
+    .mockResolvedValueOnce("林芳");
+  const tracking = vi
+    .spyOn(insuranceApi, "fetchInsuranceTracking")
+    .mockResolvedValue({
+      customers: [
+        { id: "trace-1", custUid: "c0", name: "朱*", intention: 2 },
+        { id: "trace-2", custUid: "insurance-only", name: "林*", intention: 3 },
+        { id: "trace-3", custUid: "", name: "缺少编号", intention: 0 },
+      ],
+      counts: { customers: 3, highIntention: 1, tracking: 3 },
+    });
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  };
+  try {
+    render(
+      <MemoryRouter>
+        <Tasks page="today" />
+      </MemoryRouter>,
+    );
+    fireEvent.mouseEnter(screen.getByText("客户0"));
+    await advance(400);
+    expect(screen.getByText("朱风")).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: /我的关注\s*保险核心跟踪/ }),
+    );
+    await advance(0);
+    expect(screen.queryByText("朱风")).toBeNull();
+    expect(screen.getByText("缺少编号")).not.toHaveAttribute("tabindex");
+    fireEvent.mouseEnter(screen.getByText("朱*"));
+    await advance(400);
+    expect(screen.getByText("朱风")).toBeInTheDocument();
+    expect(lookup).toHaveBeenCalledTimes(1);
+    fireEvent.focus(screen.getByText("林*"));
+    await advance(399);
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(lookup).toHaveBeenLastCalledWith(
+      "insurance-only",
+      expect.any(AbortSignal),
+    );
+    expect(screen.queryByText("朱风")).toBeNull();
+    expect(screen.getByText("林芳")).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await advance(200);
+    expect(screen.queryByText("林芳")).toBeNull();
+  } finally {
+    cleanup();
+    vi.useRealTimers();
+    lookup.mockRestore();
+    tracking.mockRestore();
+  }
 });

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .sanitizer import sanitize_trace_value
@@ -185,16 +186,56 @@ def bounded_payload(payload: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+def _copy_sequence(value: Any) -> list[Any] | None:
+    """Copy materialized sequences without consuming iterators or mappings."""
+    if isinstance(value, (str, bytes, bytearray, Mapping)):
+        return None
+    if isinstance(value, (list, tuple)):
+        return list(value)
+    if isinstance(value, Sequence):
+        try:
+            return list(value)
+        except Exception:
+            return None
+    return None
+
+
+def latest_message_window(messages: Any) -> list[Any] | None:
+    """Return a one-message snapshot of the latest message, or ``None``.
+
+    ``None`` means the container cannot be indexed safely without consuming
+    it (for example a generator or an arbitrary iterable).  Callers must keep
+    passing the original object to the business model in that case.
+    """
+    if isinstance(messages, (str, bytes, bytearray, Mapping)):
+        return None
+    if isinstance(messages, (list, tuple)):
+        return [messages[-1]] if messages else []
+    if isinstance(messages, Sequence):
+        try:
+            size = len(messages)
+            if size <= 0:
+                return []
+            return [messages[size - 1]]
+        except Exception:
+            return None
+    return None
+
+
 def project_chat_input(
     messages: Any,
     tools: Any,
     tool_choice: Any,
 ) -> dict[str, Any]:
+    message_items = _copy_sequence(messages) or []
+    tool_items = _copy_sequence(tools) or []
     return bounded_payload(
         {
             "schema_version": 2,
-            "messages": [project_message(message) for message in messages],
-            "tools": list(tools or []),
+            "messages": [
+                project_message(message) for message in message_items
+            ],
+            "tools": tool_items,
             "tool_choice": tool_choice,
         },
     )

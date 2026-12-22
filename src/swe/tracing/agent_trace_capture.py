@@ -29,6 +29,90 @@ _capture_task_handoff: ContextVar[asyncio.Task[Any] | None] = ContextVar(
     "agent_chat_capture_task_handoff",
     default=None,
 )
+_chat_input_holder: ContextVar[dict[str, Any] | None] = ContextVar(
+    "agent_chat_input_holder",
+    default=None,
+)
+
+
+@contextmanager
+def chat_input_capture_holder(span: Any = None):
+    """Keep projected chat input available until the SDK decorator finalizes.
+
+    The holder is owned by the task that creates it.  Only that task, or a
+    model-call child task explicitly authorized through the capture handoff
+    scopes, may write the captured input.
+    """
+    holder: dict[str, Any] = {
+        "task": _current_task(),
+        "span": span,
+        "explicit_span": span is not None,
+        "capture": None,
+        "payload": None,
+    }
+    token = _chat_input_holder.set(holder)
+    try:
+        yield holder
+    finally:
+        _chat_input_holder.reset(token)
+
+
+def _current_task() -> asyncio.Task[Any] | None:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+def _chat_input_holder_accessible(
+    holder: dict[str, Any],
+    task: asyncio.Task[Any] | None,
+) -> bool:
+    owner = holder.get("task")
+    capture = _current.get()
+    bound_capture = holder.get("capture")
+    span = holder.get("span")
+    if owner is task:
+        if bound_capture is not None and capture is not None:
+            if capture is not bound_capture:
+                return False
+        if (
+            span is not None
+            and capture is not None
+            and getattr(capture, "span", None) is not span
+        ):
+            return False
+        return True
+    if _authorized_capture_task.get() is not task:
+        return False
+    if capture is None or getattr(capture, "task", None) is not owner:
+        return False
+    if bound_capture is not None and capture is not bound_capture:
+        return False
+    return span is None or getattr(capture, "span", None) is span
+
+
+def record_chat_input(payload: Any) -> None:
+    """Store the latest projected model input for the active chat call."""
+    holder = _chat_input_holder.get()
+    if holder is None:
+        return
+    if not _chat_input_holder_accessible(holder, _current_task()):
+        logger.debug(
+            "Ignored chat input capture from a task not owning the holder",
+        )
+        return
+    holder["payload"] = payload
+
+
+def current_chat_input_payload() -> Any | None:
+    """Return the projected model input captured for the active chat call."""
+    holder = _chat_input_holder.get()
+    if holder is None:
+        return None
+    if not _chat_input_holder_accessible(holder, _current_task()):
+        return None
+    return holder.get("payload")
 
 
 def write_payload(span: Any, key: str, payload: Any) -> None:
@@ -185,6 +269,19 @@ def chat_capture_scope():
         return
     capture = ChatCapture(span, asyncio.current_task())
     token = _current.set(capture)
+    holder = _chat_input_holder.get()
+    bound_holder = None
+    previous_capture = None
+    previous_span = None
+    span_bound = False
+    if holder is not None and holder.get("task") is capture.task:
+        bound_holder = holder
+        previous_capture = holder.get("capture")
+        holder["capture"] = capture
+        if not holder.get("explicit_span"):
+            previous_span = holder.get("span")
+            holder["span"] = span
+            span_bound = True
     try:
         yield
     except BaseException as exc:
@@ -208,6 +305,10 @@ def chat_capture_scope():
         write_payload(span, "cmb.output.arguments", output)
         raise
     finally:
+        if bound_holder is not None:
+            bound_holder["capture"] = previous_capture
+            if span_bound:
+                bound_holder["span"] = previous_span
         _current.reset(token)
 
 

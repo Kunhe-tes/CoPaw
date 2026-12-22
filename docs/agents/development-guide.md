@@ -31,7 +31,6 @@
 
 ## 开发与部署上下文
 
-- 部署目标为 Linux 容器和 Kubernetes 多实例，外部依赖包括 Redis 和 MySQL。连接信息见仓库本地 `.agents/database_info.md`。
 - Console 浏览器兼容要求和验收细节见 [console/DESIGN.md](../../console/DESIGN.md#browser-compatibility)。
 - Python 风格遵循现有目录模式和 Black 配置。Sonar 建议普通函数圈复杂度不超过 15、参数不超过 7。重复的错误、状态和字段文案优先集中定义。
 

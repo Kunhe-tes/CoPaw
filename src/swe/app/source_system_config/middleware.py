@@ -10,6 +10,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 from starlette.types import ASGIApp
 
+from .models import SOURCE_ID_MAX_LENGTH
 from .runtime import (
     reset_current_source_system_config,
     set_current_source_system_config,
@@ -123,6 +124,12 @@ class SourceSystemConfigMiddleware(BaseHTTPMiddleware):
                 call_next,
                 source_id,
                 service,
+            )
+
+        if len(source_id) > SOURCE_ID_MAX_LENGTH:
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "Invalid X-Source-Id format"},
             )
 
         token = None

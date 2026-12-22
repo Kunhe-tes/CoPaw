@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { DownOutlined } from "@ant-design/icons";
 import type { ScenarioPresetScenario } from "@/api/types/scenarioPreset";
+import { sceneWidths } from "./sceneWidths";
 
 interface Props {
   scenarios: ScenarioPresetScenario[];
@@ -26,18 +27,49 @@ export default function SceneStrip({
     const row = list.current!;
     const layout = root.closest<HTMLElement>(".welcome-center-layout");
     function measure() {
-      // Test the full row without reserving space for the toggle.
+      const buttons = Array.from(row.children) as HTMLButtonElement[];
+      // Measure in catalog order without the toggle or a vertical scrollbar.
       root.classList.add("is-measuring");
+      for (const button of buttons) button.style.width = "";
+      const natural = new Map(
+        buttons.map((button) => [button, button.getBoundingClientRect().width]),
+      );
+      const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+      function pack(width: number) {
+        const sizes = sceneWidths(
+          buttons.map((button) => natural.get(button)!),
+          width,
+          gap,
+        );
+        buttons.forEach((button, index) => {
+          button.style.width = sizes[index] + "px";
+        });
+      }
+
+      pack(row.getBoundingClientRect().width);
       const wraps = row.scrollHeight > row.clientHeight;
       root.classList.remove("is-measuring");
       setOverflow(wraps);
       if (!wraps) setExpanded(false);
 
-      const first = row.firstElementChild as HTMLElement;
-      for (const button of Array.from(row.children) as HTMLElement[]) {
-        button.style.visibility =
-          !expanded && button.offsetTop > 0 ? "hidden" : "";
+      if (wraps && overflow) {
+        // Match the selected-first order of the collapsed list.
+        const active = buttons.findIndex((button) =>
+          button.classList.contains("is-active"),
+        );
+        if (!expanded && active > 0)
+          buttons.unshift(...buttons.splice(active, 1));
+        const width = row.getBoundingClientRect().width;
+        pack(width);
+        // Windows classic scrollbars take space away from the last label.
+        const scrollbar = row.offsetWidth - row.clientWidth;
+        if (scrollbar > 0) pack(width - scrollbar);
       }
+      const first = buttons[0];
+      const hidden = buttons.map((button) => !expanded && button.offsetTop > 0);
+      buttons.forEach((button, index) => {
+        button.style.visibility = hidden[index] ? "hidden" : "";
+      });
       // Compensate for the extra height in the vertically centered welcome page.
       const extra = expanded ? row.clientHeight - first.offsetHeight : 0;
       layout?.style.setProperty("--scene-extra", Math.max(0, extra) + "px");
@@ -94,7 +126,7 @@ export default function SceneStrip({
           onClick={() => setExpanded(!expanded)}
         >
           {expanded ? "收起" : "更多"}
-          <DownOutlined aria-hidden rotate={expanded ? 180 : 0} />
+          <DownOutlined aria-hidden />
         </button>
       )}
     </div>

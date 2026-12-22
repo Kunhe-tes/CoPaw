@@ -19,6 +19,8 @@ from .registry import (
     normalize_registered_setting_values,
 )
 
+SOURCE_ID_MAX_LENGTH = 64
+
 
 class SourceSystemConfig(BaseModel):
     """Source 系统配置载荷，业务 key 由具体使用方自行约定。"""
@@ -73,7 +75,7 @@ class _SchedulerSyncResponse(BaseModel):
 class SourceSystemConfigRecord(_SchedulerSyncResponse):
     """Source 系统配置持久化记录。"""
 
-    source_id: str = Field(..., min_length=1, max_length=64)
+    source_id: str = Field(..., min_length=1, max_length=SOURCE_ID_MAX_LENGTH)
     config: SourceSystemConfig
     version: int = Field(default=1, ge=1)
     updated_by: str | None = Field(default=None, max_length=128)
@@ -83,7 +85,7 @@ class SourceSystemConfigRecord(_SchedulerSyncResponse):
 class EffectiveSourceSystemConfig(BaseModel):
     """运行时合成后的 source 系统配置。"""
 
-    source_id: str = Field(..., min_length=1, max_length=64)
+    source_id: str = Field(..., min_length=1, max_length=SOURCE_ID_MAX_LENGTH)
     config: SourceSystemConfig
     raw_config: SourceSystemConfig | None = Field(default=None, exclude=True)
     version: int = Field(default=0, ge=0)
@@ -97,7 +99,7 @@ class EffectiveSourceSystemConfig(BaseModel):
 class CurrentSourceSystemConfigResponse(_SchedulerSyncResponse):
     """当前请求 source 的原始配置响应。"""
 
-    source_id: str = Field(..., min_length=1, max_length=64)
+    source_id: str = Field(..., min_length=1, max_length=SOURCE_ID_MAX_LENGTH)
     config: SourceSystemConfig
     version: int = Field(default=0, ge=0)
     is_default: bool = False

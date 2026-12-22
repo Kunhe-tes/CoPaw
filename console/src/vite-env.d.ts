@@ -19,6 +19,7 @@ interface RuntimeEnvConfig {
   voiceRecorderUserWhitelist?: string[];
   directAccessUserWhitelist?: string[];
   operationsUsersByBranch?: Record<string, readonly string[]>;
+  wealthLabelsToken?: string;
   wealthExcelDistributionUsers?: readonly string[];
   wealthInsuranceJoinTrackingUsers?: readonly string[];
   wealthInsuranceJoinTrackingBranches?: readonly string[];

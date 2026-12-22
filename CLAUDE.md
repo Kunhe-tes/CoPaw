@@ -1,8 +1,4 @@
-# CLAUDE.md
-
-<!-- CODEGRAPH_START -->
-仓库根目录存在 `.codegraph/` 时，定位或理解代码前优先使用 CodeGraph MCP 的 `codegraph_explore`，或运行 `codegraph explore "<问题或符号>"`。没有索引时跳过，不要自行初始化。
-<!-- CODEGRAPH_END -->
+# AGENTS.md
 
 ## 项目地图
 
@@ -34,7 +30,9 @@ pnpm test:run src/<相关测试文件>
 pnpm typecheck
 ```
 
-先确认目标测试文件存在且被收集，再按风险运行相关目录或全量检查。`No test files found` 表示没有匹配到测试。运行命令前确认工作目录，并按该目录解释相对路径。详细后端与前端约定分别见 [`src/swe/AGENTS.md`](src/swe/AGENTS.md) 和 [`console/AGENTS.md`](console/AGENTS.md)。
+先确认目标测试文件存在且被收集，再按风险运行相关目录或全量检查。`No test files found` 表示没有匹配到测试。运行命令前确认工作目录，并按该目录解释相对路径。
+详细后端约定见 [`src/swe/AGENTS.md`](src/swe/AGENTS.md)
+详细前端约定见 [`console/AGENTS.md`](console/AGENTS.md)。
 
 ## 前端浏览器验收
 
@@ -43,9 +41,8 @@ pnpm typecheck
 ## 项目约定
 
 - 项目结构、运行入口和开发环境补充说明见 [`docs/agents/development-guide.md`](docs/agents/development-guide.md)。
-- 需求规格与实施待办放在 `.scratch/<feature>/`，按 [`issue tracker 约定`](docs/agents/issue-tracker.md) 组织。
-- 领域术语与已确认架构决策维护在 `GLOSSARY.md` 和 `docs/adr/`，遵循 [`domain docs 约定`](docs/agents/domain.md)。
 - `analysis/` 的职责及时效边界见 [`analysis/README.md`](analysis/README.md)。排查流程见 [`analysis/playbook/README.md`)，遇到文档与当前源码、有效规格或部署文档冲突时，以后者为准。
+- 部署目标为 Linux 容器和 Kubernetes 多实例，外部依赖 MySQL。连接信息见仓库本地 [`.agents/database_info.md`](.agents/database_info.md)。
 
 ## Agent skills
 

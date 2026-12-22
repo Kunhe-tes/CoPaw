@@ -9,6 +9,7 @@ import asyncio
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import wraps
 import logging
 import os
 from pathlib import Path
@@ -82,7 +83,10 @@ from .utils import (
 )
 from ..utils.fs_text import sanitize_text_for_json
 from ..tracing.agent_trace_sdk import chat_traced
-from ..tracing.agent_trace_capture import chat_capture_scope
+from ..tracing.agent_trace_capture import (
+    chat_capture_scope,
+    current_chat_input_payload,
+)
 from ..constant import (
     AGENT_INTERRUPT_TIMEOUT,
     AGENT_WATCHDOG_TIMEOUT,
@@ -466,6 +470,28 @@ def _agent_operation_span():
     return span if span is not None else nullcontext()
 
 
+def _bind_chat_id_context(method: Any) -> Any:
+    """Bind the agent chat ID for the full request and restore its caller."""
+
+    @wraps(method)
+    async def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
+        from ..config.context import (
+            reset_current_task_progress_chat_id,
+            set_current_task_progress_chat_id,
+        )
+
+        request_context = getattr(self, "_request_context", {}) or {}
+        token = set_current_task_progress_chat_id(
+            request_context.get("chat_id"),
+        )
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            reset_current_task_progress_chat_id(token)
+
+    return wrapped
+
+
 class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
     """SWE Agent with integrated tools, skills, and memory management.
 
@@ -746,6 +772,14 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
                 f"Failed to load agent tools config: {exc}, "
                 "canonical tool defaults will be used",
             )
+        from ..app.source_system_config.runtime import (
+            get_current_source_system_config,
+        )
+        from ..app.source_system_config import is_chat_task_progress_enabled
+
+        task_progress_enabled = is_chat_task_progress_enabled(
+            get_current_source_system_config(),
+        )
         if request_context.get("agent_role") == "completion_judge":
             return (
                 {
@@ -754,9 +788,14 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
                 },
                 async_execution_tools,
             )
+        if not task_progress_enabled:
+            enabled_tools["update_task_progress"] = False
         if request_context.get("agent_role") == "subagent":
+            subagent_tools = self._subagent_tool_settings(request_context)
+            if not task_progress_enabled:
+                subagent_tools["update_task_progress"] = False
             return (
-                self._subagent_tool_settings(request_context),
+                subagent_tools,
                 async_execution_tools,
             )
         if plan_mode_enabled:
@@ -2119,7 +2158,9 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         provider_name_factory=lambda self, *args, **kwargs: (
             self._resolved_model_slot.get("provider_id")
         ),
-        input_arguments_factory=lambda self, tool_choice=None: {},
+        input_arguments_factory=lambda self, tool_choice=None: (
+            current_chat_input_payload() or {}
+        ),
         output_arguments_factory=build_chat_output_arguments,
     )
     async def _run_reasoning_with_internal_context(
@@ -2736,6 +2777,7 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
 
         return total_stripped
 
+    @_bind_chat_id_context
     async def run_research_phase(
         self,
         msg: Msg | list[Msg] | None,
@@ -2746,7 +2788,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         instead of invoking AgentScope's free-form summarization fallback.
         """
         from ..config.context import (
-            set_current_task_progress_chat_id,
             set_current_task_progress_tracker,
             set_current_task_progress_turn_id,
             set_current_workspace_dir,
@@ -2762,9 +2803,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         )
         set_current_recent_max_bytes(tool_result_compact.recent_max_bytes)
         set_current_task_progress_tracker(self._task_tracker)
-        set_current_task_progress_chat_id(
-            self._request_context.get("chat_id"),
-        )
         set_current_task_progress_turn_id(
             self._request_context.get("turn_id"),
         )
@@ -2824,6 +2862,7 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         return tuple(await self.memory.get_memory())
 
     # pylint: disable=protected-access
+    @_bind_chat_id_context
     async def reply(
         self,
         msg: Msg | list[Msg] | None = None,
@@ -2840,7 +2879,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         """
         # Set workspace_dir and recent_max_bytes in context for tool functions
         from ..config.context import (
-            set_current_task_progress_chat_id,
             set_current_task_progress_tracker,
             set_current_task_progress_turn_id,
             set_current_workspace_dir,
@@ -2856,9 +2894,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         )
         set_current_recent_max_bytes(tool_result_compact.recent_max_bytes)
         set_current_task_progress_tracker(self._task_tracker)
-        set_current_task_progress_chat_id(
-            self._request_context.get("chat_id"),
-        )
         set_current_task_progress_turn_id(
             self._request_context.get("turn_id"),
         )

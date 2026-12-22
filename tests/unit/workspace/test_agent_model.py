@@ -292,6 +292,28 @@ def test_agent_running_config_has_llm_retry_defaults(
     assert agent_config.running.llm_backoff_cap == LLM_BACKOFF_CAP
 
 
+def test_legacy_memory_backend_field_still_selects_remelight():
+    """Existing agent.json values still initialize the configured backend."""
+    from swe.app.workspace.workspace import _resolve_memory_class
+    from swe.agents.memory.reme_light_memory_manager import (
+        ReMeLightMemoryManager,
+    )
+
+    agent_config = AgentProfileConfig.model_validate(
+        {
+            "id": "legacy-agent",
+            "name": "Legacy agent",
+            "running": {"memory_manager_backend": "remelight"},
+        },
+    )
+
+    assert agent_config.running.memory_manager_backend == "remelight"
+    assert (
+        _resolve_memory_class(agent_config.running.memory_manager_backend)
+        is ReMeLightMemoryManager
+    )
+
+
 def test_agent_running_config_llm_retry_persists(
     mock_agent_workspace,
 ):  # pylint: disable=redefined-outer-name,unused-argument
