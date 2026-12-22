@@ -6,17 +6,16 @@ from urllib.parse import urlencode
 
 from .report_pool_lineage import (
     LINEAGE_KEYS,
+    failure_summary,
     fetch_lineage_rows_for,
     lineage_counts,
     lineage_rows_sql,
     main_job_id_sql,
     normalize_status_filter,
-    read_failure_summary,
     report_page_sql,
     resolve_error_fields,
     resolve_main_job_ids,
     row_lineage_key,
-    scoped_latest_from_sql,
     to_db_time,
     validate_sort,
 )
@@ -228,7 +227,6 @@ class ReportPoolQueryService:
         if int(page) < 1 or not 1 <= int(page_size) <= 100:
             raise ValueError("invalid_cron_report_page")
         sort_by, sort_order = validate_sort(sort_by, sort_order)
-        from_sql = scoped_latest_from_sql(scope_sql)
         clauses = ["1=1"]
         params = list(scope_params)
         allowed = normalize_status_filter(status)
@@ -240,27 +238,22 @@ class ReportPoolQueryService:
             clauses.append(main_job_id_sql("t") + "=%s")
             params.append(main_job_id)
         where_sql = "WHERE " + " AND ".join(clauses)
-        bound_params = tuple(params)
-        count = await self.db.fetch_one(
-            "SELECT COUNT(*) AS total " + from_sql + where_sql,
-            bound_params,
-        )
-        total = int(count["total"])
         offset = (int(page) - 1) * int(page_size)
-        page_rows = []
-        if offset < total:
-            page_rows = await self.db.fetch_all(
-                report_page_sql(from_sql, where_sql, sort_by, sort_order),
-                (*bound_params, int(page_size), offset),
-            )
-        failure_summary = {"total": 0, "types": []}
-        if total and (allowed is None or "failed" in allowed):
-            failure_summary = await read_failure_summary(
-                self.db,
-                from_sql,
+        rows = await self.db.fetch_all(
+            report_page_sql(
+                scope_sql,
                 where_sql,
-                bound_params,
-            )
+                sort_by,
+                sort_order,
+                include_failures=allowed is None or "failed" in allowed,
+            ),
+            (*params, int(page_size), offset),
+        )
+        total = next(
+            int(row["row_count"]) for row in rows if row["row_kind"] == "total"
+        )
+        page_rows = [row for row in rows if row["row_kind"] == "page"]
+        failures = [row for row in rows if row["row_kind"] == "failure"]
         identities = [
             (row["sap_id"], row["trace_id"], row["job_id"])
             for row in page_rows
@@ -279,7 +272,7 @@ class ReportPoolQueryService:
             "total": total,
             "page": int(page),
             "page_size": int(page_size),
-            "failure_summary": failure_summary,
+            "failure_summary": failure_summary(failures),
         }
 
     def _history_items(self, rows):

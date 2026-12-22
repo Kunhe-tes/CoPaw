@@ -36,8 +36,8 @@ SORT_FIELDS = frozenset({"started_at", "finished_at"})
 SORT_ORDERS = frozenset({"asc", "desc"})
 IN_FLIGHT_STATUSES = frozenset({"queued", "dispatching", "running"})
 
-_ROW_SELECT = (
-    "SELECT t.id, t.enqueue_id, t.task_id, t.sap_id, t.source_id, "
+_ROW_COLUMNS = (
+    "t.id, t.enqueue_id, t.task_id, t.sap_id, t.source_id, "
     "t.trace_id, t.job_id, t.custuid, t.cust_name, t.skill_id, "
     "t.job_level, t.status, t.attempt, t.retry_kind, "
     "t.enqueue_time, t.not_before_at, t.started_at, t.finished_at, "
@@ -85,48 +85,72 @@ def row_lineage_key(row):
     return tuple(row.get(key) for key in LINEAGE_KEYS)
 
 
-def scoped_latest_from_sql(where_sql):
-    """先按作用域过滤执行行，再按谱系取 MAX(id)。"""
-    return (
-        "FROM swe_cron_report_pool_tasks t "
-        "JOIN (SELECT MAX(t.id) AS id FROM swe_cron_report_pool_tasks t "
-        f"WHERE {where_sql} "
-        "GROUP BY t.source_id,t.sap_id,t.trace_id,t.job_id,t.custuid,t.skill_id"
-        ") latest ON latest.id=t.id "
+def report_page_sql(
+    scope_sql,
+    where_sql,
+    sort_by,
+    sort_order,
+    *,
+    include_failures,
+):
+    """先取范围内最新尝试，再筛选和分页。排序参数已经 validate_sort 校验。"""
+    order = (
+        f"ORDER BY t.{sort_by} IS NULL, t.{sort_by} {sort_order}, t.id DESC"
     )
+    failure_columns = ""
+    failure_counts = ""
+    if include_failures:
+        failure_columns = (
+            ", t.trace_id, t.task_id, t.custuid, t.skill_id, t.status"
+        )
+        failure_counts = f"""
+            UNION ALL
+            SELECT 'failure', NULL, COUNT(*), failures.error_type
+            FROM (
+                SELECT DISTINCT t.trace_id, t.task_id,
+                    CASE WHEN TRIM(p.error_type)<>'' THEN p.error_type END AS error_type
+                FROM filtered t
+                {_PLAN_JOIN}
+                WHERE t.status='failed' AND p.status IN ('FAIL','PART_SUC','TIMEOUT')
+                  AND t.task_id IS NOT NULL AND t.task_id<>''
+            ) failures
+            GROUP BY failures.error_type
+        """
+    # DISTINCT 让 MySQL 物化并复用筛选结果。只为当前页的 ID 读取详情。
+    return f"""
+        WITH latest AS (
+            SELECT MAX(t.id) AS id
+            FROM swe_cron_report_pool_tasks t
+            WHERE {scope_sql}
+            GROUP BY t.source_id,t.sap_id,t.trace_id,t.job_id,t.custuid,t.skill_id
+        ), filtered AS (
+            SELECT DISTINCT t.id, t.{sort_by}{failure_columns}
+            FROM latest JOIN swe_cron_report_pool_tasks t ON t.id=latest.id
+            {where_sql}
+        ), page_ids AS (
+            SELECT t.id FROM filtered t
+            {order} LIMIT %s OFFSET %s
+        ), results AS (
+            SELECT 'total' AS row_kind, NULL AS report_id,
+                   COUNT(*) AS row_count, NULL AS failure_type FROM filtered
+            UNION ALL
+            SELECT 'page', id, NULL, NULL FROM page_ids
+            {failure_counts}
+        )
+        SELECT results.row_kind, results.row_count, results.failure_type, {_ROW_COLUMNS}
+        FROM results
+        LEFT JOIN swe_cron_report_pool_tasks t ON t.id=results.report_id
+        {_PLAN_JOIN}
+        {order}
+    """
 
 
-def report_page_sql(from_sql, where_sql, sort_by, sort_order):
-    """排序字段与方向由 validate_sort 校验。"""
-    return (
-        _ROW_SELECT
-        + from_sql
-        + _PLAN_JOIN
-        + where_sql
-        + f" ORDER BY t.{sort_by} IS NULL, t.{sort_by} {sort_order}, t.id DESC"
-        + " LIMIT %s OFFSET %s"
-    )
-
-
-async def read_failure_summary(db, from_sql, where_sql, params):
-    """对当前范围的最新失败尝试聚合，忽略分页和排序。"""
-    rows = await db.fetch_all(
-        "SELECT error_type, COUNT(*) AS count FROM ("
-        "SELECT DISTINCT t.trace_id, t.task_id, "
-        "CASE WHEN TRIM(p.error_type)<>'' THEN p.error_type END AS error_type "
-        + from_sql
-        + _PLAN_JOIN
-        + where_sql
-        + " AND t.status='failed' AND p.status IN ('FAIL','PART_SUC','TIMEOUT') "
-        "AND t.task_id IS NOT NULL AND t.task_id<>''"
-        ") failures GROUP BY error_type",
-        params,
-    )
+def failure_summary(rows):
     types = [
         {
-            "type": row["error_type"],
-            "label": row["error_type"] or UNRECORDED_FAILURE_LABEL,
-            "count": int(row["count"]),
+            "type": row["failure_type"],
+            "label": row["failure_type"] or UNRECORDED_FAILURE_LABEL,
+            "count": int(row["row_count"]),
         }
         for row in rows
     ]
@@ -143,7 +167,8 @@ async def read_failure_summary(db, from_sql, where_sql, params):
 def lineage_rows_sql(where_sql):
     """返回匹配作用域的整条谱系尝试（按 id 升序）。"""
     return (
-        _ROW_SELECT
+        "SELECT "
+        + _ROW_COLUMNS
         + "FROM swe_cron_report_pool_tasks t "
         + _PLAN_JOIN
         + f"WHERE {where_sql} ORDER BY t.id"
