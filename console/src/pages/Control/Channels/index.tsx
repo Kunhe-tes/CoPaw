@@ -12,6 +12,7 @@ import {
 } from "./components";
 import { PageHeader } from "@/components/PageHeader";
 import { useAppMessage } from "../../../hooks/useAppMessage";
+import { channelFormValues, channelUpdateValues } from "./channelSecrets";
 import styles from "./index.module.less";
 
 type FilterType = "all" | "builtin" | "custom";
@@ -57,8 +58,9 @@ function ChannelsPage() {
     setActiveKey(key);
     setDrawerOpen(true);
     const channelConfig = channels[key] || { enabled: false, bot_prefix: "" };
+    form.resetFields();
     form.setFieldsValue({
-      ...channelConfig,
+      ...channelFormValues(channelConfig),
       filter_tool_messages: !channelConfig.filter_tool_messages,
       filter_thinking: !channelConfig.filter_thinking,
     });
@@ -69,14 +71,17 @@ function ChannelsPage() {
     setActiveKey(null);
   };
 
-  const handleSubmit = async (values: Record<string, unknown>) => {
+  const handleSubmit = async () => {
     if (!activeKey) return;
 
-    const savedConfig = { ...(channels[activeKey] || {}) };
-    delete savedConfig.isBuiltin;
-    delete savedConfig._constraints;
-    const updatedChannel: Record<string, unknown> = {
-      ...savedConfig,
+    const values = channelUpdateValues(form.getFieldsValue(true));
+    if (!values) {
+      message.error(t("channels.invalidSecretMask"));
+      return;
+    }
+    delete values.isBuiltin;
+    delete values._constraints;
+    const updatedChannel = {
       ...values,
       filter_tool_messages: !values.filter_tool_messages,
       filter_thinking: !values.filter_thinking,

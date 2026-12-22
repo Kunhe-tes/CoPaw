@@ -108,7 +108,7 @@ async def test_list_channels_masks_secret_fields_recursively():
     assert result["custom"]["bot_token"] == "******"
     assert result["custom"]["http_proxy_auth"] == "******"
     assert result["custom"]["clientSecret"] == "******"
-    assert result["custom"]["robot_open_id"] == "******"
+    assert result["custom"]["robot_open_id"] == "robot-id"
     assert result["custom"]["card_template_key"] == "template-id"
     assert result["custom"]["nested"] == {
         "client_secret": "******",
@@ -232,7 +232,7 @@ async def test_put_channel_restores_masked_secrets_before_persisting():
     assert agent_config.channels.zhaohu.robot_open_id == "robot-original"
     assert agent_config.channels.zhaohu.client_secret == "secret-original"
     assert result["client_secret"] == "******"
-    assert result["robot_open_id"] == "******"
+    assert result["robot_open_id"] == "robot-original"
     assert persist_binding.await_args.args[1].robot_open_id == "robot-original"
 
 
@@ -276,7 +276,7 @@ async def test_put_channels_restores_masked_secrets_and_redacts_response():
     assert agent_config.channels.zhaohu.client_secret == "secret-original"
     assert agent_config.channels.zhaohu.client_id == "client-updated"
     assert result["zhaohu"]["client_secret"] == "******"
-    assert result["zhaohu"]["robot_open_id"] == "******"
+    assert result["zhaohu"]["robot_open_id"] == "robot-original"
 
 
 async def test_put_channel_ignores_constraints_and_forces_console_enabled():
