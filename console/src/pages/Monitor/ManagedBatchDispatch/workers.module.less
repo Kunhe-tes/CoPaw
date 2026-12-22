@@ -44,6 +44,22 @@
   }
 }
 
+.skillFilterHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+
+  > span {
+    white-space: nowrap;
+  }
+
+  :global(.ant-input-affix-wrapper) {
+    flex: 1 1 96px;
+    min-width: 80px;
+  }
+}
+
 .summaryLabel {
   display: flex;
   align-items: center;

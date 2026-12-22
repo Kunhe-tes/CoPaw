@@ -166,6 +166,17 @@ class ReportPoolScopeRequest(BaseModel):
         return self
 
 
+class ReportPoolSourceRetryRequest(BaseModel):
+    """按当前渠道和所选入队时间范围重试所有技能的失败任务。"""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    source_id: str = Field(alias="sourceId", min_length=1, max_length=64)
+    scope: Literal["source"]
+    start_time: datetime = Field(alias="startTime")
+    end_time: datetime = Field(alias="endTime")
+
+
 class ReportPoolTaskSkipRequest(BaseModel):
     """单条排队任务跳过；按执行行主键与被调用渠道定位。"""
 

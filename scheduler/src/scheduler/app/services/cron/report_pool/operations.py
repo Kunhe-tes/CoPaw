@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ReportPoolScope:
-    """批量操作作用域：成员、技能或主任务（技能/主任务带入队时间范围）。"""
+    """批量操作作用域。失败重试还支持按渠道和入队时间范围查询。"""
 
     source_id: str
     scope: str
@@ -61,9 +61,9 @@ def _scope_filter(scope: ReportPoolScope, *, unfinished: bool = False):
     elif scope.scope == "skill":
         clauses.append("skill_id=%s")
         params.append(scope.skill_id)
-    elif scope.scope != "job":
+    elif scope.scope not in ("job", "source"):
         raise ValueError("invalid_report_pool_scope")
-    if scope.scope in ("skill", "job"):
+    if scope.scope != "member":
         start = beijing_naive(scope.start_time)
         end = beijing_naive(scope.end_time)
         if start is not None and end is not None and start > end:
@@ -151,7 +151,7 @@ def _target_from_row(row: dict) -> dict:
 
 
 def _scope_time_bounds(scope: ReportPoolScope):
-    if scope.scope not in ("skill", "job"):
+    if scope.scope == "member":
         return None, None
     return beijing_naive(scope.start_time), beijing_naive(scope.end_time)
 
