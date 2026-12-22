@@ -9,6 +9,7 @@ import asyncio
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, replace
 from enum import Enum
+from functools import wraps
 import logging
 import os
 from pathlib import Path
@@ -467,6 +468,28 @@ def _agent_operation_span():
     except Exception:
         span = None
     return span if span is not None else nullcontext()
+
+
+def _bind_chat_id_context(method: Any) -> Any:
+    """Bind the agent chat ID for the full request and restore its caller."""
+
+    @wraps(method)
+    async def wrapped(self: Any, *args: Any, **kwargs: Any) -> Any:
+        from ..config.context import (
+            reset_current_task_progress_chat_id,
+            set_current_task_progress_chat_id,
+        )
+
+        request_context = getattr(self, "_request_context", {}) or {}
+        token = set_current_task_progress_chat_id(
+            request_context.get("chat_id"),
+        )
+        try:
+            return await method(self, *args, **kwargs)
+        finally:
+            reset_current_task_progress_chat_id(token)
+
+    return wrapped
 
 
 class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
@@ -2754,6 +2777,7 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
 
         return total_stripped
 
+    @_bind_chat_id_context
     async def run_research_phase(
         self,
         msg: Msg | list[Msg] | None,
@@ -2764,7 +2788,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         instead of invoking AgentScope's free-form summarization fallback.
         """
         from ..config.context import (
-            set_current_task_progress_chat_id,
             set_current_task_progress_tracker,
             set_current_task_progress_turn_id,
             set_current_workspace_dir,
@@ -2780,9 +2803,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         )
         set_current_recent_max_bytes(tool_result_compact.recent_max_bytes)
         set_current_task_progress_tracker(self._task_tracker)
-        set_current_task_progress_chat_id(
-            self._request_context.get("chat_id"),
-        )
         set_current_task_progress_turn_id(
             self._request_context.get("turn_id"),
         )
@@ -2842,6 +2862,7 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         return tuple(await self.memory.get_memory())
 
     # pylint: disable=protected-access
+    @_bind_chat_id_context
     async def reply(
         self,
         msg: Msg | list[Msg] | None = None,
@@ -2858,7 +2879,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         """
         # Set workspace_dir and recent_max_bytes in context for tool functions
         from ..config.context import (
-            set_current_task_progress_chat_id,
             set_current_task_progress_tracker,
             set_current_task_progress_turn_id,
             set_current_workspace_dir,
@@ -2874,9 +2894,6 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
         )
         set_current_recent_max_bytes(tool_result_compact.recent_max_bytes)
         set_current_task_progress_tracker(self._task_tracker)
-        set_current_task_progress_chat_id(
-            self._request_context.get("chat_id"),
-        )
         set_current_task_progress_turn_id(
             self._request_context.get("turn_id"),
         )

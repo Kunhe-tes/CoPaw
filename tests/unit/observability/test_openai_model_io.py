@@ -8,6 +8,10 @@ from types import SimpleNamespace as Obj
 import pytest
 from pydantic import BaseModel
 
+from swe.config.context import (
+    reset_current_task_progress_chat_id,
+    set_current_task_progress_chat_id,
+)
 from swe.observability.context import bind_context
 from swe.observability.emitter import JsonlEmitter
 from swe.observability.instrumentation import (
@@ -66,6 +70,88 @@ def context():
 
 class Answer(BaseModel):
     value: str
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["create", "parse", "stream"])
+async def test_openai_model_request_includes_current_chat_id(method):
+    calls = []
+
+    class Manager:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+    class SDK:
+        async def create(self, **kwargs):
+            calls.append(kwargs)
+            return Obj(choices=[])
+
+        async def parse(self, **kwargs):
+            calls.append(kwargs)
+            return Obj(choices=[])
+
+        def stream(self, **kwargs):
+            calls.append(kwargs)
+            return Manager()
+
+    completions = _ObservableOpenAICompletions(SDK())
+    token = set_current_task_progress_chat_id("chat-123")
+    try:
+        kwargs = {
+            "model": "model",
+            "messages": [],
+            "extra_headers": {"X-Existing": "kept"},
+        }
+        if method == "stream":
+            async with completions.stream(**kwargs):
+                pass
+        else:
+            await getattr(completions, method)(**kwargs)
+    finally:
+        reset_current_task_progress_chat_id(token)
+
+    assert calls[0]["extra_headers"] == {
+        "X-Existing": "kept",
+        "X-Session-Id": "chat-123",
+    }
+
+
+@pytest.mark.asyncio
+async def test_openai_model_request_omits_session_header_without_chat_id():
+    calls = []
+
+    class SDK:
+        async def create(self, **kwargs):
+            calls.append(kwargs)
+            return Obj(choices=[])
+
+    await _ObservableOpenAICompletions(SDK()).create(
+        model="model",
+        messages=[],
+    )
+
+    assert "extra_headers" not in calls[0]
+
+
+@pytest.mark.asyncio
+async def test_openai_model_request_uses_each_agent_chat_id_in_sequence():
+    from swe.agents.react_agent import _bind_chat_id_context
+    from swe.config.context import get_current_task_progress_chat_id
+
+    class Agent:
+        def __init__(self, chat_id):
+            self._request_context = {"chat_id": chat_id}
+
+        @_bind_chat_id_context
+        async def model_call(self):
+            return get_current_task_progress_chat_id()
+
+    assert await Agent("chat-one").model_call() == "chat-one"
+    assert await Agent("chat-two").model_call() == "chat-two"
+    assert get_current_task_progress_chat_id() is None
 
 
 @pytest.mark.asyncio
