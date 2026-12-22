@@ -23,6 +23,9 @@ import { CustomerSchemePreview } from "../components/CustomerSchemePreview";
 import { CustomerMetrics } from "../components/CustomerMetrics";
 import { CustomerScenes } from "../components/CustomerScenes";
 import { buildCustomerGroups, sortCustomersByAum } from "./customerGroups";
+import { CustomerNameCache } from "./customerNameCache";
+import { useWealthOperations } from "../operations";
+import { CustomerName } from "./CustomerName";
 import { CustomerListSkeleton } from "./CustomerListSkeleton";
 import skeletonStyles from "./CustomerListSkeleton.module.less";
 import { ContactStatusFilter } from "./ContactStatusFilter";
@@ -273,6 +276,21 @@ export function CustomerLabel({ label }: { label: string }) {
 export default function Tasks({ page }: { page: TaskPageKind }) {
   const userId = useIframeStore((s) => s.userId);
   const loginBbk = useIframeStore((s) => s.bbk);
+  const operationsBranch = useWealthOperations((s) => s.branchId);
+  const dismissActiveName = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    function onEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") dismissActiveName.current?.();
+    }
+    document.addEventListener("keydown", onEscape);
+    return () => document.removeEventListener("keydown", onEscape);
+  }, []);
+  const nameScope = JSON.stringify([userId, loginBbk, operationsBranch]);
+  const nameCache = useMemo(
+    () => new CustomerNameCache(nameScope),
+    [nameScope],
+  );
+  useEffect(() => () => nameCache.clear(), [nameCache]);
   const canViewTasks = useCanAccess("tasks");
   const customers = useWealthStore((s) => s.customers);
   const counts = useWealthStore((s) =>
@@ -508,6 +526,22 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
   // 角色门禁：无任务页权限的角色回到看板（权限矩阵见 permissions.ts）
   if (!canViewTasks) {
     return <Navigate to="/wealth/board" replace />;
+  }
+
+  function renderCustomerName({
+    custUid,
+    name,
+  }: Pick<Customer, "custUid" | "name">) {
+    if (!custUid) return name;
+    return (
+      <CustomerName
+        key={`${nameCache.scope}:${custUid}`}
+        cache={nameCache}
+        dismissActive={dismissActiveName}
+        custUid={custUid}
+        name={name}
+      />
+    );
   }
 
   const toggleTagFilter = () => {
@@ -849,6 +883,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
         {isInsurance ? (
           <InsuranceTracking
             refreshKey={insuranceRefreshKey}
+            renderCustomerName={renderCustomerName}
             onExecute={openOutboundLink}
             onShowScheme={(customer) =>
               showScheme({
@@ -1123,7 +1158,9 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                           ) : group.customers.length ? (
                             group.customers.map((c) => (
                               <tr key={c.id}>
-                                <td className={styles.name}>{c.name}</td>
+                                <td className={styles.name}>
+                                  {renderCustomerName(c)}
+                                </td>
                                 {!isBiz && (
                                   <td>
                                     <CustomerLabel label={c.label} />

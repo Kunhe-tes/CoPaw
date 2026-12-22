@@ -8,7 +8,7 @@ import {
   Select,
 } from "@agentscope-ai/design";
 import { useAppMessage } from "../../../../hooks/useAppMessage";
-import { Alert, ConfigProvider, Modal, Spin } from "antd";
+import { Alert, ConfigProvider, Modal, Space, Spin } from "antd";
 import { LinkOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
 import type { FormInstance } from "antd";
@@ -17,6 +17,7 @@ import { getChannelLabel, type ChannelKey } from "./constants";
 import { getUserId } from "../../../../utils/identity";
 import { useIframeStore } from "../../../../stores/iframeStore";
 import { TenantSelector } from "../../../../components/TenantSelector";
+import { CONFIGURED_SECRET, isChannelSecretField } from "../channelSecrets";
 import styles from "../index.module.less";
 import { useTheme } from "../../../../contexts/ThemeContext";
 import { api } from "../../../../api";
@@ -107,7 +108,45 @@ const BASE_FIELDS = [
   "filter_tool_messages",
   "filter_thinking",
   "isBuiltin",
+  "_constraints",
 ];
+
+function ChannelSecretInput({
+  value,
+  onChange,
+  placeholder,
+  allowClearConfigured = false,
+  ...inputProps
+}: {
+  value?: string | typeof CONFIGURED_SECRET | null;
+  onChange?: (value: string) => void;
+  placeholder?: string;
+  allowClearConfigured?: boolean;
+  id?: string;
+}) {
+  const { t } = useTranslation();
+  const configured = value === CONFIGURED_SECRET;
+  const input = (
+    <Input.Password
+      {...inputProps}
+      autoComplete="new-password"
+      value={configured ? "" : value ?? ""}
+      onChange={(event) => onChange?.(event.target.value)}
+      placeholder={configured ? t("channels.secretConfigured") : placeholder}
+    />
+  );
+  if (!allowClearConfigured) return input;
+  return (
+    <Space.Compact block>
+      {input}
+      {configured && (
+        <Button onClick={() => onChange?.("")}>
+          {t("channels.clearSecret")}
+        </Button>
+      )}
+    </Space.Compact>
+  );
+}
 
 interface ChannelDrawerProps {
   open: boolean;
@@ -287,7 +326,18 @@ export function ChannelDrawer({
     try {
       const result = await api.distributeChannelConfig(activeKey, {
         target_tenant_ids: selectedDistributeTenantIds,
-        fields: ["enabled", "bot_prefix", "filter_tool_messages", "filter_thinking", "robot_open_id", "client_id", "client_secret", "session_end_push_enabled", "session_end_push_link_prefix", "session_end_push_link_id_type"],
+        fields: [
+          "enabled",
+          "bot_prefix",
+          "filter_tool_messages",
+          "filter_thinking",
+          "robot_open_id",
+          "client_id",
+          "client_secret",
+          "session_end_push_enabled",
+          "session_end_push_link_prefix",
+          "session_end_push_link_id_type",
+        ],
         overwrite: distributeOverwrite,
       });
       const items = result.results || [];
@@ -403,7 +453,7 @@ export function ChannelDrawer({
               label="Access Token"
               rules={[{ required: true }]}
             >
-              <Input.Password placeholder="syt_..." />
+              <ChannelSecretInput placeholder="syt_..." />
             </Form.Item>
           </>
         );
@@ -438,13 +488,16 @@ export function ChannelDrawer({
               label="Bot Token"
               rules={[{ required: true }]}
             >
-              <Input.Password placeholder="Discord bot token" />
+              <ChannelSecretInput placeholder="Discord bot token" />
             </Form.Item>
             <Form.Item name="http_proxy" label="HTTP Proxy">
               <Input placeholder="http://127.0.0.1:18118" />
             </Form.Item>
             <Form.Item name="http_proxy_auth" label="HTTP Proxy Auth">
-              <Input placeholder="user:password" />
+              <ChannelSecretInput
+                allowClearConfigured
+                placeholder="user:password"
+              />
             </Form.Item>
             <Form.Item
               name="accept_bot_messages"
@@ -472,7 +525,7 @@ export function ChannelDrawer({
               label="Client Secret"
               rules={[{ required: true }]}
             >
-              <Input.Password />
+              <ChannelSecretInput />
             </Form.Item>
             <Form.Item
               name="message_type"
@@ -560,13 +613,16 @@ export function ChannelDrawer({
               label="App Secret"
               rules={[{ required: true }]}
             >
-              <Input.Password placeholder="App Secret" />
+              <ChannelSecretInput placeholder="App Secret" />
             </Form.Item>
             <Form.Item name="encrypt_key" label="Encrypt Key">
-              <Input placeholder="Optional, for event encryption" />
+              <ChannelSecretInput
+                allowClearConfigured
+                placeholder="Optional, for event encryption"
+              />
             </Form.Item>
             <Form.Item name="verification_token" label="Verification Token">
-              <Input placeholder="Optional" />
+              <ChannelSecretInput allowClearConfigured placeholder="Optional" />
             </Form.Item>
             <Form.Item name="media_dir" label={t("channels.weixinMediaDir")}>
               <Input placeholder="~/.copaw/media" />
@@ -589,7 +645,7 @@ export function ChannelDrawer({
               label="Client Secret"
               rules={[{ required: true }]}
             >
-              <Input.Password />
+              <ChannelSecretInput />
             </Form.Item>
           </>
         );
@@ -602,13 +658,16 @@ export function ChannelDrawer({
               label="Bot Token"
               rules={[{ required: true }]}
             >
-              <Input.Password placeholder="Telegram bot token from BotFather" />
+              <ChannelSecretInput placeholder="Telegram bot token from BotFather" />
             </Form.Item>
             <Form.Item name="http_proxy" label="HTTP Proxy">
               <Input placeholder="http://127.0.0.1:18118" />
             </Form.Item>
             <Form.Item name="http_proxy_auth" label="HTTP Proxy Auth">
-              <Input placeholder="user:password" />
+              <ChannelSecretInput
+                allowClearConfigured
+                placeholder="user:password"
+              />
             </Form.Item>
             <Form.Item
               name="show_typing"
@@ -686,7 +745,10 @@ export function ChannelDrawer({
               <Input placeholder="Leave blank to disable / not use" />
             </Form.Item>
             <Form.Item name="password" label="MQTT Password">
-              <Input.Password placeholder="Leave blank to disable / not use" />
+              <ChannelSecretInput
+                allowClearConfigured
+                placeholder="Leave blank to disable / not use"
+              />
             </Form.Item>
             <Form.Item
               name="subscribe_topic"
@@ -736,7 +798,7 @@ export function ChannelDrawer({
               label="Bot Token"
               rules={[{ required: true }]}
             >
-              <Input.Password placeholder="Mattermost bot token" />
+              <ChannelSecretInput placeholder="Mattermost bot token" />
             </Form.Item>
             <Form.Item name="media_dir" label={t("channels.weixinMediaDir")}>
               <Input placeholder="~/.copaw/media/mattermost" />
@@ -781,7 +843,7 @@ export function ChannelDrawer({
               label={t("channels.twilioAuthToken")}
               rules={[{ required: true }]}
             >
-              <Input.Password />
+              <ChannelSecretInput />
             </Form.Item>
             <Form.Item name="phone_number" label={t("channels.phoneNumber")}>
               <Input placeholder="+15551234567" />
@@ -844,7 +906,7 @@ export function ChannelDrawer({
               label="Secret"
               rules={[{ required: true, message: "Please input Secret" }]}
             >
-              <Input.Password placeholder="Secret from WeCom backend" />
+              <ChannelSecretInput placeholder="Secret from WeCom backend" />
             </Form.Item>
             <Form.Item name="media_dir" label={t("channels.weixinMediaDir")}>
               <Input placeholder="~/.copaw/media" />
@@ -875,14 +937,14 @@ export function ChannelDrawer({
               label="Access Key (AK)"
               rules={[{ required: true, message: "Please input Access Key" }]}
             >
-              <Input placeholder="Access Key from Huawei Developer Platform" />
+              <ChannelSecretInput placeholder="Access Key from Huawei Developer Platform" />
             </Form.Item>
             <Form.Item
               name="sk"
               label="Secret Key (SK)"
               rules={[{ required: true, message: "Please input Secret Key" }]}
             >
-              <Input.Password placeholder="Secret Key from Huawei Developer Platform" />
+              <ChannelSecretInput placeholder="Secret Key from Huawei Developer Platform" />
             </Form.Item>
             <Form.Item
               name="agent_id"
@@ -952,7 +1014,8 @@ export function ChannelDrawer({
               label={t("channels.weixinBotToken")}
               tooltip={t("channels.weixinBotTokenTooltip")}
             >
-              <Input.Password
+              <ChannelSecretInput
+                allowClearConfigured
                 placeholder={t("channels.weixinBotTokenPlaceholder")}
               />
             </Form.Item>
@@ -991,7 +1054,7 @@ export function ChannelDrawer({
               label="Client Secret"
               rules={[{ required: true }]}
             >
-              <Input.Password />
+              <ChannelSecretInput />
             </Form.Item>
           </>
         );
@@ -1007,28 +1070,54 @@ export function ChannelDrawer({
     values: Record<string, unknown> | undefined,
   ) => {
     if (!values) return null;
-    const extraKeys = Object.keys(values).filter(
-      (k) => !BASE_FIELDS.includes(k),
+    const fields = Object.entries(values).filter(
+      ([key]) => !BASE_FIELDS.includes(key),
     );
-    if (extraKeys.length === 0) return null;
+    if (fields.length === 0) return null;
+
+    const renderField = (
+      value: unknown,
+      path: (string | number)[],
+      secret: boolean,
+    ): React.ReactNode => {
+      if (Array.isArray(value)) {
+        return value.map((item, index) =>
+          renderField(item, [...path, index], secret),
+        );
+      }
+      if (value !== null && typeof value === "object") {
+        return Object.entries(value).map(([key, item]) =>
+          renderField(item, [...path, key], isChannelSecretField(key)),
+        );
+      }
+      return (
+        <Form.Item
+          key={JSON.stringify(path)}
+          name={path}
+          label={path.join(".")}
+          valuePropName={
+            !secret && typeof value === "boolean" ? "checked" : "value"
+          }
+        >
+          {secret ? (
+            <ChannelSecretInput allowClearConfigured />
+          ) : typeof value === "boolean" ? (
+            <Switch />
+          ) : typeof value === "number" ? (
+            <InputNumber style={{ width: "100%" }} />
+          ) : (
+            <Input />
+          )}
+        </Form.Item>
+      );
+    };
 
     return (
       <>
         <div style={{ marginBottom: 8, fontWeight: 500 }}>Custom Fields</div>
-        {extraKeys.map((fieldKey) => {
-          const value = values[fieldKey];
-          return (
-            <Form.Item key={fieldKey} name={fieldKey} label={fieldKey}>
-              {typeof value === "boolean" ? (
-                <Switch />
-              ) : typeof value === "number" ? (
-                <InputNumber style={{ width: "100%" }} />
-              ) : (
-                <Input />
-              )}
-            </Form.Item>
-          );
-        })}
+        {fields.map(([key, value]) =>
+          renderField(value, [key], isChannelSecretField(key)),
+        )}
       </>
     );
   };
@@ -1112,12 +1201,7 @@ export function ChannelDrawer({
       footer={drawerFooter}
     >
       {activeKey && (
-        <Form
-          form={form}
-          layout="vertical"
-          initialValues={initialValues}
-          onFinish={onSubmit}
-        >
+        <Form form={form} layout="vertical" onFinish={onSubmit}>
           <Form.Item
             name="enabled"
             label={t("common.enabled")}
@@ -1152,29 +1236,29 @@ export function ChannelDrawer({
                 <Switch />
               </Form.Item>
               <Form.Item
-              name="session_end_push_enabled"
-              label={t("channels.sessionEndPushEnabled")}
-              valuePropName="checked"
-            >
-              <Switch />
-            </Form.Item>
-                        <Form.Item
-              name="session_end_push_link_prefix"
-              label={t("channels.sessionEndPushLinkPrefix")}
-              tooltip={t("channels.sessionEndPushLinkPrefixTooltip")}
-            >
-              <Input placeholder="https://example.com/push" />
-            </Form.Item>
-            <Form.Item
-              name="session_end_push_link_id_type"
-              label={t("channels.sessionEndPushLinkIdType")}
-              initialValue="session_id"
-            >
-              <Select>
-                <Select.Option value="chat_id">Chat ID</Select.Option>
-                <Select.Option value="session_id">Session ID</Select.Option>
-              </Select>
-            </Form.Item>
+                name="session_end_push_enabled"
+                label={t("channels.sessionEndPushEnabled")}
+                valuePropName="checked"
+              >
+                <Switch />
+              </Form.Item>
+              <Form.Item
+                name="session_end_push_link_prefix"
+                label={t("channels.sessionEndPushLinkPrefix")}
+                tooltip={t("channels.sessionEndPushLinkPrefixTooltip")}
+              >
+                <Input placeholder="https://example.com/push" />
+              </Form.Item>
+              <Form.Item
+                name="session_end_push_link_id_type"
+                label={t("channels.sessionEndPushLinkIdType")}
+                initialValue="session_id"
+              >
+                <Select>
+                  <Select.Option value="chat_id">Chat ID</Select.Option>
+                  <Select.Option value="session_id">Session ID</Select.Option>
+                </Select>
+              </Form.Item>
             </>
           )}
 

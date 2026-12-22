@@ -21,8 +21,43 @@ from swe.observability import (
     bind_context,
 )
 from swe.observability.emitter import JsonlEmitter
-from trace_sdk import chat_traced
+from swe.tracing.agent_trace_sdk import chat_traced as swe_chat_traced
+from trace_sdk import OperationName, SpanKind, chat_traced
 from trace_sdk._records import reset, spans
+
+
+class _StaticSpan:
+    def __init__(self, *, is_recording: bool) -> None:
+        self.is_recording = is_recording
+        self.attributes = {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_args):
+        return False
+
+    def set_attribute(self, key, value) -> None:
+        self.attributes[key] = value
+
+
+class _StaticTracer:
+    def __init__(self, span) -> None:
+        self.span = span
+        self.calls = []
+
+    def start_as_current_span(self, name, **kwargs):
+        self.calls.append((name, kwargs))
+        return self.span
+
+
+def _raising_factory(*_args, **_kwargs):
+    raise RuntimeError("factory failed")
+
+
+def _record_and_return(calls: list, value, label=None):
+    calls.append(value if label is None else label)
+    return value
 
 
 class _ToolTraceAgent(ToolGuardMixin):
@@ -93,8 +128,385 @@ def test_reasoning_uses_chat_traced_with_structured_output_capture() -> None:
     assert output["text"] == "model output"
 
 
+def test_chat_input_factory_returns_captured_model_input() -> None:
+    from swe.tracing.agent_trace_capture import (
+        chat_input_capture_holder,
+        record_chat_input,
+    )
+
+    config = SWEAgent._run_reasoning_with_internal_context._trace_sdk_config
+    agent = SimpleNamespace()
+    payload = {
+        "schema_version": 2,
+        "messages": [{"role": "user", "content": "latest question"}],
+    }
+
+    with chat_input_capture_holder():
+        assert config["input_arguments_factory"](agent, None) == {}
+        record_chat_input(payload)
+        assert config["input_arguments_factory"](agent, None) == payload
+    assert config["input_arguments_factory"](agent, None) == {}
+
+
 def test_only_main_reasoning_uses_chat_traced() -> None:
     assert not hasattr(SWEAgent._summarizing, "_trace_sdk_config")
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_keeps_model_wrapper_latest_message() -> (
+    None
+):
+    from swe.tracing.agent_trace_capture import chat_capture_scope
+    from swe.tracing.agent_trace_model_wrapper import AgentTraceModelWrapper
+
+    reset()
+
+    async def model(messages, **kwargs):
+        return Msg(name="assistant", content="done", role="assistant")
+
+    @swe_chat_traced(
+        output_arguments_factory=lambda result: {"answer": "done"},
+    )
+    async def reasoning():
+        with chat_capture_scope():
+            return await AgentTraceModelWrapper(model)(
+                [
+                    {"role": "system", "content": "system prompt"},
+                    {"role": "user", "content": "latest question"},
+                ],
+                tools=[{"name": "lookup"}],
+                tool_choice="auto",
+            )
+
+    await reasoning()
+
+    captured = json.loads(spans[0]["attributes"]["cmb.input.arguments"])
+    assert captured["messages"] == [
+        {"role": "user", "content": "latest question"},
+    ]
+    assert captured["tools"] == [{"name": "lookup"}]
+    assert captured["tool_choice"] == "auto"
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_normal_path_records_attributes_and_payloads() -> (
+    None
+):
+    reset()
+    input_payload = {
+        "keep": "yes",
+        "secret": "drop",
+        "nested": {"secret": "keep"},
+    }
+    ignored = ["secret"]
+
+    @swe_chat_traced(
+        request_model_factory=lambda self, *args, **kwargs: "model-1",
+        provider_name_factory=lambda self, *args, **kwargs: "provider-1",
+        input_arguments_factory=lambda self, *args, **kwargs: input_payload,
+        output_arguments_factory=lambda result: {"answer": result},
+        attributes={
+            "custom.static": "static",
+            "custom.override": "static",
+            "gen_ai.operation.name": "other",
+            "cmb.task.id": "spoofed",
+        },
+        attributes_factory=lambda self, *args, **kwargs: {
+            "custom.override": "dynamic",
+            "custom.dynamic": "dynamic",
+        },
+        ignore_input_argument_fields=ignored,
+    )
+    async def chat(self):
+        return "done"
+
+    ignored.clear()
+    assert await chat(object()) == "done"
+
+    record = spans[0]
+    attributes = record["attributes"]
+    assert record["name"] == "chat model-1"
+    assert record["kind"] == SpanKind.CLIENT.value
+    assert attributes["gen_ai.operation.name"] == "chat"
+    assert attributes["gen_ai.provider.name"] == "provider-1"
+    assert attributes["gen_ai.request.model"] == "model-1"
+    assert attributes["custom.static"] == "static"
+    assert attributes["custom.override"] == "dynamic"
+    assert attributes["custom.dynamic"] == "dynamic"
+    assert "cmb.task.id" not in attributes
+    assert json.loads(attributes["cmb.input.arguments"]) == {
+        "keep": "yes",
+        "nested": {"secret": "keep"},
+    }
+    assert input_payload["secret"] == "drop"
+    assert json.loads(attributes["cmb.output.arguments"]) == {"answer": "done"}
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_skips_factories_when_span_is_not_recording(
+    monkeypatch,
+) -> None:
+    from swe.tracing import agent_trace_sdk
+
+    calls = []
+    span = _StaticSpan(is_recording=False)
+    tracer = _StaticTracer(span)
+    monkeypatch.setattr(agent_trace_sdk, "global_tracer", tracer)
+
+    @swe_chat_traced(
+        request_model="fixed-model",
+        provider_name_factory=lambda *args, **kwargs: _record_and_return(
+            calls,
+            "provider",
+        ),
+        input_arguments_factory=lambda *args, **kwargs: _record_and_return(
+            calls,
+            {},
+            "input",
+        ),
+        output_arguments_factory=lambda result: _record_and_return(
+            calls,
+            {},
+            "output",
+        ),
+        attributes={"custom": "value"},
+        attributes_factory=lambda *args, **kwargs: _record_and_return(
+            calls,
+            {},
+            "attributes",
+        ),
+    )
+    async def chat():
+        return "ok"
+
+    assert await chat() == "ok"
+    assert calls == []
+    assert span.attributes == {}
+    name, kwargs = tracer.calls[0]
+    assert name == "chat fixed-model"
+    assert kwargs["kind"] == SpanKind.CLIENT
+    assert kwargs["operation_name"] == OperationName.CHAT
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_missing_sdk_short_circuits_without_side_effects(
+    monkeypatch,
+) -> None:
+    from swe.tracing import agent_trace_sdk
+
+    calls = []
+
+    class _ExplodingTracer:
+        def start_as_current_span(self, *args, **kwargs):
+            raise AssertionError("span must not be created")
+
+    def tracker(label, value):
+        def factory(*_args, **_kwargs):
+            calls.append(label)
+            return value
+
+        return factory
+
+    monkeypatch.setattr(agent_trace_sdk, "_TRACE_SDK_AVAILABLE", False)
+    monkeypatch.setattr(agent_trace_sdk, "global_tracer", _ExplodingTracer())
+
+    @swe_chat_traced(
+        request_model_factory=tracker("model", "model"),
+        provider_name_factory=tracker("provider", "provider"),
+        input_arguments_factory=tracker("input", {}),
+        output_arguments_factory=tracker("output", {}),
+        attributes_factory=tracker("attributes", {}),
+    )
+    async def chat():
+        return "ok"
+
+    assert await chat() == "ok"
+    assert calls == []
+
+
+def test_project_chat_traced_rejects_static_and_factory_conflicts() -> None:
+    with pytest.raises(ValueError, match="chat_traced"):
+        swe_chat_traced(
+            request_model="model",
+            request_model_factory=lambda: "model",
+        )
+    with pytest.raises(ValueError, match="chat_traced"):
+        swe_chat_traced(
+            provider_name="provider",
+            provider_name_factory=lambda: "provider",
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "factory",
+    [
+        _raising_factory,
+        lambda *args, **kwargs: 123,
+        lambda *args, **kwargs: "",
+        lambda *args, **kwargs: "   ",
+    ],
+    ids=["exception", "non-string", "empty", "whitespace"],
+)
+async def test_project_chat_traced_degrades_invalid_name_factories(
+    factory,
+) -> None:
+    reset()
+
+    @swe_chat_traced(
+        request_model_factory=factory,
+        provider_name_factory=factory,
+    )
+    async def chat():
+        return "ok"
+
+    assert await chat() == "ok"
+    attributes = spans[0]["attributes"]
+    assert spans[0]["name"] == "chat"
+    assert "gen_ai.request.model" not in attributes
+    assert "gen_ai.provider.name" not in attributes
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_attributes_factory_failure_keeps_static() -> (
+    None
+):
+    reset()
+
+    @swe_chat_traced(
+        attributes={"custom.static": "value"},
+        attributes_factory=_raising_factory,
+    )
+    async def chat():
+        return "ok"
+
+    assert await chat() == "ok"
+    assert spans[0]["attributes"]["custom.static"] == "value"
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_records_captured_input_on_exception() -> (
+    None
+):
+    from swe.tracing.agent_trace_capture import record_chat_input
+
+    reset()
+    input_calls = []
+    output_calls = []
+    payload = {
+        "schema_version": 2,
+        "messages": [{"role": "user", "content": "before failure"}],
+    }
+
+    @swe_chat_traced(
+        input_arguments_factory=lambda *args, **kwargs: _record_and_return(
+            input_calls,
+            {},
+            "input",
+        ),
+        output_arguments_factory=lambda result: _record_and_return(
+            output_calls,
+            {},
+            result,
+        ),
+    )
+    async def failing():
+        record_chat_input(payload)
+        raise RuntimeError("business failed")
+
+    with pytest.raises(RuntimeError, match="business failed"):
+        await failing()
+
+    attributes = spans[0]["attributes"]
+    assert json.loads(attributes["cmb.input.arguments"]) == payload
+    assert "cmb.output.arguments" not in attributes
+    assert input_calls == []
+    assert output_calls == []
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_records_factory_input_on_cancel() -> None:
+    reset()
+    output_calls = []
+    input_payload = {
+        "schema_version": 2,
+        "messages": [{"role": "user", "content": "cancelled"}],
+    }
+
+    @swe_chat_traced(
+        input_arguments_factory=lambda *args, **kwargs: input_payload,
+        output_arguments_factory=lambda result: _record_and_return(
+            output_calls,
+            {},
+            result,
+        ),
+    )
+    async def cancelled():
+        raise asyncio.CancelledError()
+
+    with pytest.raises(asyncio.CancelledError):
+        await cancelled()
+
+    attributes = spans[0]["attributes"]
+    assert json.loads(attributes["cmb.input.arguments"]) == input_payload
+    assert "cmb.output.arguments" not in attributes
+    assert output_calls == []
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_output_factory_failure_keeps_result() -> (
+    None
+):
+    reset()
+
+    @swe_chat_traced(
+        input_arguments_factory=lambda *args, **kwargs: {"arg": 1},
+        output_arguments_factory=_raising_factory,
+    )
+    async def chat():
+        return "kept"
+
+    assert await chat() == "kept"
+    attributes = spans[0]["attributes"]
+    assert json.loads(attributes["cmb.input.arguments"]) == {"arg": 1}
+    assert "cmb.output.arguments" not in attributes
+
+
+@pytest.mark.asyncio
+async def test_project_chat_traced_skips_when_capture_disabled() -> None:
+    from swe.tracing.agent_trace_sdk import sdk_capture_policy
+
+    reset()
+    calls = []
+
+    @swe_chat_traced(
+        request_model_factory=lambda *args, **kwargs: _record_and_return(
+            calls,
+            "model",
+        ),
+        provider_name_factory=lambda *args, **kwargs: _record_and_return(
+            calls,
+            "provider",
+        ),
+        input_arguments_factory=lambda *args, **kwargs: _record_and_return(
+            calls,
+            {},
+            "input",
+        ),
+        output_arguments_factory=lambda result: _record_and_return(
+            calls,
+            {},
+            "output",
+        ),
+    )
+    async def chat():
+        return "ok"
+
+    with sdk_capture_policy(False):
+        assert await chat() == "ok"
+
+    assert spans == []
+    assert calls == []
 
 
 def test_common_tool_execution_uses_execute_tool_traced() -> None:

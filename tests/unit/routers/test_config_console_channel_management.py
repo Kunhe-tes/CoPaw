@@ -12,6 +12,7 @@ from swe.config.config import (
     AgentProfileConfig,
     ChannelConfig,
     ConsoleConfig,
+    ZhaohuConfig,
 )
 from swe.app.routers.config import (
     ChannelDistributionRequest,
@@ -20,6 +21,7 @@ from swe.app.routers.config import (
     list_channels,
     list_channel_types,
     put_channel,
+    put_channels,
 )
 
 
@@ -69,6 +71,56 @@ async def test_list_channels_keeps_console_visible_when_env_filter_excludes_it()
     assert result["console"]["enabled"] is True
 
 
+async def test_list_channels_masks_secret_fields_recursively():
+    request = Mock()
+    channel = SimpleNamespace(
+        enabled=True,
+        bot_prefix="",
+        bot_token="bot-secret",
+        http_proxy_auth="proxy-secret",
+        clientSecret="camel-secret",
+        card_template_key="template-id",
+        robot_open_id="robot-id",
+        nested={
+            "client_secret": "client-secret",
+            "credentials": {
+                "accessToken": "nested-token",
+                "expires_at": "tomorrow",
+            },
+            "label": "visible",
+        },
+        password="",
+    )
+    agent_config = SimpleNamespace(channels=SimpleNamespace(custom=channel))
+
+    with (
+        patch(
+            "swe.app.agent_context.get_agent_and_config_for_request",
+            return_value=(SimpleNamespace(), agent_config),
+        ),
+        patch(
+            "swe.app.routers.config.get_available_channels",
+            return_value=["custom"],
+        ),
+    ):
+        result = await list_channels(request)
+
+    assert result["custom"]["bot_token"] == "******"
+    assert result["custom"]["http_proxy_auth"] == "******"
+    assert result["custom"]["clientSecret"] == "******"
+    assert result["custom"]["robot_open_id"] == "robot-id"
+    assert result["custom"]["card_template_key"] == "template-id"
+    assert result["custom"]["nested"] == {
+        "client_secret": "******",
+        "credentials": {
+            "accessToken": "******",
+            "expires_at": "tomorrow",
+        },
+        "label": "visible",
+    }
+    assert result["custom"]["password"] == ""
+
+
 async def test_list_channel_types_keeps_console_visible_when_env_filter_excludes_it():
     with patch(
         "swe.app.routers.config.get_available_channels",
@@ -116,6 +168,115 @@ async def test_get_channel_keeps_console_accessible_when_env_filter_excludes_it(
         result = await get_channel(request, "console")
 
     assert result["enabled"] is True
+
+
+async def test_get_channel_redacts_secret_fields():
+    request = Mock()
+    agent_config = SimpleNamespace(
+        channels=SimpleNamespace(
+            custom=SimpleNamespace(client_secret="visible-only-in-storage"),
+        ),
+    )
+
+    with (
+        patch(
+            "swe.app.agent_context.get_agent_and_config_for_request",
+            return_value=(SimpleNamespace(), agent_config),
+        ),
+        patch(
+            "swe.app.routers.config.get_available_channels",
+            return_value=["custom"],
+        ),
+    ):
+        result = await get_channel(request, "custom")
+
+    assert result["client_secret"] == "******"
+
+
+async def test_put_channel_restores_masked_secrets_before_persisting():
+    request = Mock()
+    agent = SimpleNamespace(agent_id="default", tenant_id="tenant-a")
+    original = ZhaohuConfig(
+        robot_open_id="robot-original",
+        client_id="client-original",
+        client_secret="secret-original",
+    )
+    agent_config = SimpleNamespace(channels=ChannelConfig(zhaohu=original))
+
+    with (
+        patch(
+            "swe.app.agent_context.agent_config_update_scope",
+            lambda _request: _agent_config_update_scope(agent, agent_config),
+        ),
+        patch(
+            "swe.app.routers.config.get_available_channels",
+            return_value=["zhaohu"],
+        ),
+        patch("swe.app.routers.config.schedule_agent_reload"),
+        patch(
+            "swe.app.routers.config._persist_zhaohu_binding",
+        ) as persist_binding,
+        patch("swe.config.config.save_agent_config"),
+    ):
+        result = await put_channel(
+            request,
+            "zhaohu",
+            {
+                "enabled": False,
+                "robot_open_id": "******",
+                "client_id": "client-original",
+                "client_secret": "******",
+            },
+        )
+
+    assert agent_config.channels.zhaohu.robot_open_id == "robot-original"
+    assert agent_config.channels.zhaohu.client_secret == "secret-original"
+    assert result["client_secret"] == "******"
+    assert result["robot_open_id"] == "robot-original"
+    assert persist_binding.await_args.args[1].robot_open_id == "robot-original"
+
+
+async def test_put_channels_restores_masked_secrets_and_redacts_response():
+    request = Mock()
+    agent = SimpleNamespace(agent_id="default", tenant_id="tenant-a")
+    agent_config = SimpleNamespace(
+        channels=ChannelConfig(
+            console=ConsoleConfig(),
+            zhaohu=ZhaohuConfig(
+                robot_open_id="robot-original",
+                client_id="client-original",
+                client_secret="secret-original",
+            ),
+        ),
+    )
+    submitted = ChannelConfig(
+        console=ConsoleConfig(),
+        zhaohu=ZhaohuConfig(
+            robot_open_id="******",
+            client_id="client-updated",
+            client_secret="******",
+        ),
+    )
+
+    with (
+        patch(
+            "swe.app.agent_context.agent_config_update_scope",
+            lambda _request: _agent_config_update_scope(agent, agent_config),
+        ),
+        patch(
+            "swe.app.routers.config.get_available_channels",
+            return_value=["zhaohu"],
+        ),
+        patch("swe.app.routers.config.schedule_agent_reload"),
+        patch("swe.config.config.save_agent_config"),
+    ):
+        result = await put_channels(request, submitted)
+
+    assert agent_config.channels.zhaohu.robot_open_id == "robot-original"
+    assert agent_config.channels.zhaohu.client_secret == "secret-original"
+    assert agent_config.channels.zhaohu.client_id == "client-updated"
+    assert result["zhaohu"]["client_secret"] == "******"
+    assert result["zhaohu"]["robot_open_id"] == "robot-original"
 
 
 async def test_put_channel_ignores_constraints_and_forces_console_enabled():

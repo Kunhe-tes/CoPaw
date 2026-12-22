@@ -180,3 +180,84 @@ it.each([
   expect(new Headers(options?.headers).get("X-Source-Id")).toBe("RCZT");
   expect(options?.signal).toBeInstanceOf(AbortSignal);
 });
+
+it("查询姓名使用当前分行和运行时配置的 token，仅返回匹配 UID 的姓名", async () => {
+  window.__env__ = { wealthLabelsToken: "labels-test" };
+  useIframeStore.getState().setContext({ token: "current", userChange: true });
+  const signal = new AbortController().signal;
+  const fetchMock = vi.mocked(fetch);
+  fetchMock.mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({
+        code: "0",
+        data: [
+          { custId: "other", G_BB1Q: "其他客户" },
+          { custId: "u1", UID: "u1", G_BB1Q: "朱风" },
+        ],
+      }),
+    ),
+  );
+  await expect(api.fetchCustomerName("u1", signal)).resolves.toBe("朱风");
+  expect(fetchMock).toHaveBeenCalledWith(
+    "/getLabels",
+    expect.objectContaining({
+      method: "POST",
+      signal,
+    }),
+  );
+  expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+    data: [{ custId: "u1", bbknbr: "100" }],
+    token: "labels-test",
+    custType: "uid",
+    fields: [{ id: "G_BB1Q" }],
+  });
+  fetchMock.mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({
+        code: "0",
+        data: [{ UID: "other", G_BB1Q: "其他客户" }],
+      }),
+    ),
+  );
+  await expect(api.fetchCustomerName("u1", signal)).resolves.toBeNull();
+  fetchMock.mockResolvedValueOnce(
+    new Response(
+      JSON.stringify({ code: "403", data: [{ UID: "u1", G_BB1Q: "朱风" }] }),
+    ),
+  );
+  await expect(api.fetchCustomerName("u1", signal)).rejects.toThrow();
+});
+
+it("查询姓名无需登录 token", async () => {
+  window.__env__ = { wealthLabelsToken: "labels-test" };
+  useIframeStore.getState().setContext({ token: null, userChange: true });
+  vi.mocked(fetch).mockResolvedValueOnce(
+    Response.json({ code: "0", data: [] }),
+  );
+  await expect(
+    api.fetchCustomerName("u1", new AbortController().signal),
+  ).resolves.toBeNull();
+  expect(
+    JSON.parse(String(vi.mocked(fetch).mock.calls[0][1]?.body)).token,
+  ).toBe("labels-test");
+});
+
+it.each([undefined, "", "   "])(
+  "配置 token 缺失或为空时不查询姓名 (%s)",
+  async (wealthLabelsToken) => {
+    window.__env__ = { wealthLabelsToken };
+    await expect(
+      api.fetchCustomerName("u1", new AbortController().signal),
+    ).rejects.toThrow("未配置客户姓名查询 token");
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("缺少分行时不查询姓名", async () => {
+  window.__env__ = { wealthLabelsToken: "labels-test" };
+  useIframeStore.getState().setContext({ bbk: null });
+  await expect(
+    api.fetchCustomerName("u1", new AbortController().signal),
+  ).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+});

@@ -95,6 +95,36 @@ def test_fallback_b3_context_is_callable_with_complete_headers() -> None:
     assert result.returncode == 0, result.stderr
 
 
+def test_fallback_chat_traced_is_a_pure_noop_without_calling_factories() -> (
+    None
+):
+    result = _import_app_without_trace_sdk(
+        allow_fallback=True,
+        additional_code=(
+            "\nimport asyncio"
+            "\nfrom swe.tracing.agent_trace_sdk import chat_traced"
+            "\ncalls = []"
+            "\ndef factory(*_args, **_kwargs):"
+            "\n    calls.append('factory')"
+            "\n    return 'value'"
+            "\n@chat_traced("
+            "request_model_factory=factory,"
+            "provider_name_factory=factory,"
+            "input_arguments_factory=factory,"
+            "output_arguments_factory=factory,"
+            "attributes_factory=factory"
+            ")"
+            "\nasync def run():"
+            "\n    calls.append('body')"
+            "\n    return 'ok'"
+            "\nassert asyncio.run(run()) == 'ok'"
+            "\nassert calls == ['body']"
+        ),
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
 def test_app_keeps_missing_trace_sdk_as_a_startup_error_by_default() -> None:
     result = _import_app_without_trace_sdk(allow_fallback=False)
 

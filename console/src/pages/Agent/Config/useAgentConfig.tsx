@@ -22,8 +22,14 @@ export function useAgentConfig() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [validationError, setValidationError] = useState<{
+    scope: string;
+    field: Array<string | number>;
+  } | null>(null);
+  const clearValidationTarget = useCallback(() => setValidationError(null), []);
 
   const fetchConfig = useCallback(async () => {
+    clearValidationTarget();
     setLoading(true);
     setSaving(false);
     setError(null);
@@ -32,6 +38,7 @@ export function useAgentConfig() {
       if (JSON.stringify(getCurrentCronContext()) !== scopeKey) return;
       const editableConfig = { ...config };
       delete (editableConfig as Record<string, unknown>).max_input_length;
+      delete (editableConfig as Record<string, unknown>).memory_manager_backend;
       form.setFieldsValue(editableConfig);
     } catch (err) {
       if (JSON.stringify(getCurrentCronContext()) !== scopeKey) return;
@@ -42,7 +49,7 @@ export function useAgentConfig() {
       if (JSON.stringify(getCurrentCronContext()) === scopeKey)
         setLoading(false);
     }
-  }, [form, t, scopeKey]);
+  }, [clearValidationTarget, form, t, scopeKey]);
 
   useEffect(() => {
     fetchConfig();
@@ -52,6 +59,8 @@ export function useAgentConfig() {
     try {
       const values = await form.validateFields();
       delete (values as Record<string, unknown>).max_input_length;
+      delete (values as Record<string, unknown>).memory_manager_backend;
+      clearValidationTarget();
       setSaving(true);
       const saved = await api.updateAgentRunningConfig(
         values as AgentsRunningConfig,
@@ -67,7 +76,17 @@ export function useAgentConfig() {
       else message.warning?.("配置已保存，但平台同步未受理，请查看同步状态");
     } catch (err) {
       if (JSON.stringify(getCurrentCronContext()) !== scopeKey) return;
-      if (err instanceof Error && "errorFields" in err) return;
+      if (err !== null && typeof err === "object" && "errorFields" in err) {
+        const errorFields = (
+          err as {
+            errorFields?: Array<{ name?: Array<string | number> }>;
+          }
+        ).errorFields;
+        const firstField = errorFields?.[0]?.name;
+        if (firstField?.length)
+          setValidationError({ scope: scopeKey, field: firstField });
+        return;
+      }
       const errMsg =
         err instanceof Error ? err.message : t("agentConfig.saveFailed");
       message.error(errMsg);
@@ -75,7 +94,7 @@ export function useAgentConfig() {
       if (JSON.stringify(getCurrentCronContext()) === scopeKey)
         setSaving(false);
     }
-  }, [form, t, scopeKey, message]);
+  }, [clearValidationTarget, form, t, scopeKey, message]);
 
   // 分发相关状态
   const [distributeModalOpen, setDistributeModalOpen] = useState(false);
@@ -103,6 +122,9 @@ export function useAgentConfig() {
 
   return {
     syncContext,
+    validationTarget:
+      validationError?.scope === scopeKey ? validationError.field : null,
+    clearValidationTarget,
     syncSubmission:
       syncReceipt?.scope === scopeKey ? syncReceipt.value : undefined,
     form,

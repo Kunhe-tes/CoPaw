@@ -1169,3 +1169,42 @@ export async function removePlan(id: string): Promise<{ plans: Plan[] }> {
   if (!deleted) throw new Error("规划删除未完成");
   return { plans: await fetchPlans() };
 }
+
+interface CustomerNameResponse {
+  code: string;
+  data?: { custId?: string; UID?: string; G_BB1Q?: string }[];
+}
+
+export async function fetchCustomerName(
+  custUid: string,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const { bbk } = getIframeContext();
+  if (!custUid || !bbk) {
+    throw new Error("缺少客户或分行信息");
+  }
+  const token = window.__env__?.wealthLabelsToken;
+  if (typeof token !== "string" || !token.trim()) {
+    throw new Error("未配置客户姓名查询 token");
+  }
+  const response = await fetch("/getLabels", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify({
+      data: [{ custId: custUid, bbknbr: bbk }],
+      token,
+      custType: "uid",
+      fields: [{ id: "G_BB1Q" }],
+    }),
+  });
+  if (!response.ok) throw new Error("客户姓名查询失败");
+  const result: CustomerNameResponse = await response.json();
+  if (String(result.code) !== "0") throw new Error("客户姓名查询失败");
+  const row = result.data?.find(
+    (item) =>
+      (item.custId ?? item.UID) === custUid &&
+      (item.UID == null || item.UID === custUid),
+  );
+  return row?.G_BB1Q?.trim() || null;
+}
