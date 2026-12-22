@@ -12,8 +12,8 @@ from scheduler.app.services.cron.managed.identity import (
 )
 
 
-def member(job, tenant="alice", parent=None):
-    key = (tenant, "bank", "default", job)
+def member(job, tenant="alice", parent=None, agent="default"):
+    key = (tenant, "bank", agent, job)
     spec = {
         "id": job,
         "tenant_id": tenant,
@@ -226,6 +226,109 @@ async def test_channel_migration_lists_own_source_and_keeps_real_actor():
 
 
 @pytest.mark.asyncio
+async def test_channel_migration_merges_selected_roots_into_one_operation():
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from scheduler.app.routers import selected_cron_migration as api
+
+    db, _, _, service = setup()
+    service.source.groups["z-independent"] = [
+        member("z-independent", "bob", agent="ops"),
+    ]
+    preview_scopes = []
+    original_snapshot = service.source.migration_snapshot
+
+    async def record_snapshot(caller, job_id):
+        preview_scopes.append((caller.tenant_id, caller.agent_id, job_id))
+        return await original_snapshot(caller, job_id)
+
+    service.source.migration_snapshot = record_snapshot
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api")
+    app.dependency_overrides[api.management_database] = lambda: db
+    app.dependency_overrides[api.migration_service] = lambda: service
+    db.conn.executemany(
+        "INSERT INTO swe_cron_jobs (id,tenant_id,source_id,name,meta) "
+        "VALUES (?,?,?,?,?)",
+        [
+            ("parent", "alice", "bank", "父任务", '{"agent_id":"default"}'),
+            (
+                "z-independent",
+                "bob",
+                "bank",
+                "独立任务",
+                '{"agent_id":"ops"}',
+            ),
+        ],
+    )
+    path = "/api/scheduler/cron/migrations/channel"
+    headers = {
+        "X-User-Id": "admin-user",
+        "X-Source-Id": "bank",
+        "X-User-Role": "manager",
+    }
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            submitted = await client.post(
+                f"{path}/operations",
+                headers=headers,
+                json={
+                    "request_id": "admin",
+                    "job_ids": ["z-independent", "parent"],
+                },
+            )
+            assert submitted.status_code == 202
+            items = submitted.json()["items"]
+            assert len(items) == 1
+            operation_id = items[0]["operation_id"]
+            preview = (
+                await client.get(
+                    f"{path}/operations/{operation_id}",
+                    headers=headers,
+                )
+            ).json()
+            assert preview["status"] == "awaiting_confirmation"
+            assert {
+                (group["job_id"], group["tenant_id"], group["agent_id"])
+                for group in preview["groups"]
+            } == {
+                ("parent", "alice", "default"),
+                ("z-independent", "bob", "ops"),
+            }
+            assert sorted(preview_scopes) == [
+                ("alice", "default", "parent"),
+                ("bob", "ops", "z-independent"),
+            ]
+            batch_rows = db.conn.execute(
+                "SELECT tenant_id FROM swe_cron_registration_journal "
+                "WHERE action='migration_batch'",
+            ).fetchall()
+            assert [tuple(row) for row in batch_rows] == [("alice",)]
+            confirmed = await client.post(
+                f"{path}/operations/{operation_id}/confirm",
+                headers=headers,
+            )
+            assert confirmed.status_code == 202
+            progress = (
+                await client.get(
+                    f"{path}/operations/{operation_id}",
+                    headers=headers,
+                )
+            ).json()
+            assert progress["status"] == "completed"
+            assert set(service.source.stopped) == {
+                ("alice", "parent"),
+                ("bob", "child"),
+                ("bob", "z-independent"),
+            }
+    finally:
+        db.conn.close()
+
+
+@pytest.mark.asyncio
 async def test_channel_migration_pages_roots_and_counts_their_children():
     from fastapi import FastAPI
     from httpx import ASGITransport, AsyncClient
@@ -321,6 +424,84 @@ async def test_channel_migration_pages_roots_and_counts_their_children():
                 "total": 0,
                 "task_total": 0,
             }
+    finally:
+        db.conn.close()
+
+
+@pytest.mark.asyncio
+async def test_channel_migration_excludes_name_keywords():
+    from fastapi import FastAPI
+    from httpx import ASGITransport, AsyncClient
+    from scheduler.app.routers import selected_cron_migration as api
+
+    db, _, _, service = setup()
+    app = FastAPI()
+    app.include_router(api.router)
+    app.dependency_overrides[api.management_database] = lambda: db
+    app.dependency_overrides[api.migration_service] = lambda: service
+    root = '{"agent_id":"default"}'
+    child = '{"agent_id":"default","broadcast_source_job_id":"drop-test"}'
+    db.conn.executemany(
+        "INSERT INTO swe_cron_jobs "
+        "(id,tenant_id,source_id,name,meta,deleted_at) VALUES (?,?,?,?,?,?)",
+        [
+            ("keep", "alice", "bank", "保留任务", root, None),
+            ("drop-test", "alice", "bank", "测试任务甲", root, None),
+            ("drop-contains", "alice", "bank", "每日巡检", root, None),
+            ("drop-percent", "alice", "bank", "100%完成任务", root, None),
+            ("keep-literal", "alice", "bank", "abcde", root, None),
+            ("child-drop", "bob", "bank", "分发子任务", child, None),
+        ],
+    )
+    path = "/scheduler/cron/migrations/channel/jobs"
+    headers = {
+        "X-User-Id": "admin-user",
+        "X-Source-Id": "bank",
+        "X-User-Role": "manager",
+    }
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers=headers,
+        ) as client:
+            response = await client.get(
+                path,
+                params=[
+                    ("page", "1"),
+                    ("limit", "20"),
+                    ("exclude_name", "测试"),
+                    ("exclude_name", "巡检"),
+                    ("exclude_name", "100%"),
+                    ("exclude_name", "a_c"),
+                    ("exclude_name", " "),
+                ],
+            )
+            assert response.status_code == 200
+            body = response.json()
+            assert [item["job_id"] for item in body["items"]] == [
+                "keep",
+                "keep-literal",
+            ]
+            assert (body["total"], body["task_total"]) == (2, 2)
+            cursor_page = (
+                await client.get(
+                    path,
+                    params=[("limit", "20"), ("exclude_name", "测试")],
+                )
+            ).json()
+            assert "drop-test" not in {
+                item["job_id"] for item in cursor_page["items"]
+            }
+            for invalid in (
+                [("page", "1")]
+                + [("exclude_name", f"k{i}") for i in range(51)],
+                [("page", "1"), ("exclude_name", "x" * 129)],
+                [("page", "1")]
+                + [("exclude_name", "x" * 128) for _ in range(5)],
+            ):
+                response = await client.get(path, params=invalid)
+                assert response.status_code == 422
     finally:
         db.conn.close()
 

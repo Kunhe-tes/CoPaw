@@ -5,6 +5,7 @@ import json
 import copy
 import logging
 import re
+from dataclasses import replace
 import httpx
 
 from .date_policy import platform_window_open
@@ -67,19 +68,35 @@ class SelectedMigrationService:
             await self.store.save(batch, payload, "failed")
 
     async def _preview(self, caller, batch, payload):
+        scopes = payload.get("job_scopes") or {}
         known = {group["job_id"]: group for group in payload["groups"]}
         for job in payload["job_ids"]:
             group = known.get(job)
             if group and group.get("snapshot"):
                 continue
+            scope = scopes.get(job)
+            target = (
+                replace(
+                    caller,
+                    tenant_id=scope["tenant_id"],
+                    agent_id=scope["agent_id"],
+                )
+                if scope
+                else caller
+            )
             group = {
                 "job_id": job,
                 "status": "preview_failed",
                 "error_code": None,
             }
+            if scope:
+                group.update(
+                    tenant_id=scope["tenant_id"],
+                    agent_id=scope["agent_id"],
+                )
             try:
-                snapshot = await self.source.migration_snapshot(caller, job)
-                _validate_snapshot(caller, job, snapshot)
+                snapshot = await self.source.migration_snapshot(target, job)
+                _validate_snapshot(target, job, snapshot)
                 group.update(
                     snapshot=snapshot,
                     status="preview_ready",

@@ -20,6 +20,8 @@ export interface MigrationProgress {
   groups: {
     job_id: string;
     status: string;
+    tenant_id?: string;
+    agent_id?: string;
     member_count?: number;
     error_code?: string | null;
     warnings?: string[];
