@@ -117,6 +117,45 @@ async def test_pause_holds_queued_dispatch_until_resume(
     )["status"] == "accepted"
 
 
+async def _check_paused_pool_idle_reset(feedback, now):
+    from scheduler.app.services.cron.scheduling_service import (
+        CronSchedulingService,
+    )
+    from tests.unit.scheduler.test_cron_scheduling_service import (
+        _DispatchStore,
+    )
+
+    store = _DispatchStore([])
+    store.scopes = []
+    store.latest_capacity = None
+    store.scope_lease_allowed = False
+    controller = CronSchedulingService(dispatch_store=store)
+    controller.bind_managed_feedback(feedback)
+    assert not await controller.adjust_worker_capacity_if_due(now_utc=now)
+    assert len(store.scope_leases) == 1
+    store.scope_leases.clear()
+    store.scope_lease_allowed = True
+    assert not await controller.adjust_worker_capacity_if_due(now_utc=now)
+    assert not await controller.adjust_worker_capacity_if_due(
+        now_utc=now + timedelta(minutes=1),
+    )
+    assert len(store.scope_leases) == 1
+    assert not await controller.adjust_worker_capacity_if_due(
+        now_utc=now + timedelta(minutes=5),
+    )
+    assert store.capacity == []
+    assert len(store.scope_leases) == 2
+    store.latest_capacity = {
+        "created_at": now - timedelta(hours=3),
+        "effective_workers": 2,
+    }
+    assert await controller.adjust_worker_capacity_if_due(
+        now_utc=now + timedelta(minutes=10),
+    )
+    assert store.capacity[-1]["decision_reason"] == "idle_reset"
+    return controller, store
+
+
 @pytest.mark.asyncio
 async def test_paused_batch_counts_only_inflight_runs_in_worker_feedback(
     callback_setup,
@@ -126,12 +165,6 @@ async def test_paused_batch_counts_only_inflight_runs_in_worker_feedback(
     )
     from scheduler.app.services.cron.managed.scheduling import (
         ManagedSchedulingService,
-    )
-    from scheduler.app.services.cron.scheduling_service import (
-        CronSchedulingService,
-    )
-    from tests.unit.scheduler.test_cron_scheduling_service import (
-        _DispatchStore,
     )
 
     db = callback_setup[0]
@@ -161,18 +194,13 @@ async def test_paused_batch_counts_only_inflight_runs_in_worker_feedback(
         "scope": scope,
     }
     feedback = ManagedCapacityFeedback(db)
+    await db.execute("UPDATE swe_cron_jobs_v2 SET task_type='agent'")
     await set_batch_paused(db, caller, batch, True)
-    assert await feedback.scopes(now_utc=now) == []
+    candidate = {**scope, "pending_only": 1}
+    assert await feedback.scopes(now_utc=now) == [candidate]
+    assert not await feedback.has_unpaused_pending(scope=scope, now_utc=now)
     assert (await feedback.summarize(**window))["pending_count"] == 0
-    store = _DispatchStore([])
-    store.scopes = []
-    controller = CronSchedulingService(dispatch_store=store)
-    controller.bind_managed_feedback(feedback)
-    assert not await controller.adjust_worker_capacity_if_due(now_utc=now)
-    assert not await controller.adjust_worker_capacity_if_due(
-        now_utc=now + timedelta(minutes=5),
-    )
-    assert store.capacity == []
+    controller, store = await _check_paused_pool_idle_reset(feedback, now)
 
     created = await create_source(callback_setup, "batch_enabled")
     command = body(db, created, kind="batch", trigger="other-batch")
@@ -183,13 +211,15 @@ async def test_paused_batch_counts_only_inflight_runs_in_worker_feedback(
         "batch",
     )
     assert other.get("batch_id"), other
+    await db.execute("UPDATE swe_cron_jobs_v2 SET task_type='agent'")
     await db.execute(
         "UPDATE swe_cron_execution_runs SET spec_json=JSON_SET(spec_json,'$.task_type','agent') "
         "WHERE execution_id IN (SELECT current_execution_id "
         "FROM swe_cron_managed_batch_members WHERE batch_id=%s)",
         (other["batch_id"],),
     )
-    assert await feedback.scopes(now_utc=now) == [scope]
+    assert await feedback.scopes(now_utc=now) == [candidate]
+    assert await feedback.has_unpaused_pending(scope=scope, now_utc=now)
     assert (await feedback.summarize(**window))["pending_count"] == 1
 
     await set_batch_paused(db, caller, batch, False)
@@ -202,6 +232,12 @@ async def test_paused_batch_counts_only_inflight_runs_in_worker_feedback(
     await set_batch_paused(db, caller, batch, True)
     await set_batch_paused(db, caller, other["batch_id"], True)
     assert await feedback.scopes(now_utc=now) == [scope]
+    # 发现已占用容量的执行后，不等暂停池的下一个复查周期。
+    store.latest_capacity = None
+    assert await controller.adjust_worker_capacity_if_due(
+        now_utc=now + timedelta(minutes=11),
+    )
+    assert store.capacity[-1]["running_count"] == 1
     summary = await feedback.summarize(**window)
     assert summary["pending_count"] == 0
     assert summary["running_count"] == 1

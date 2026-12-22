@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
-async def transaction(db):
+async def transaction(db, *, read_snapshot=False):
     """保证同一事务的语句使用同一连接，并在取消时回滚。"""
     existing = getattr(db, "transaction", None)
     if existing is not None:
@@ -20,7 +20,14 @@ async def transaction(db):
             yield db
         return
     async with db.acquire() as connection:
-        await connection.start_transaction()
+        if read_snapshot:
+            await connection.start_transaction(
+                consistent_snapshot=True,
+                isolation_level="REPEATABLE READ",
+                readonly=True,
+            )
+        else:
+            await connection.start_transaction()
         try:
             yield DatabaseSession(connection)
         except BaseException:
