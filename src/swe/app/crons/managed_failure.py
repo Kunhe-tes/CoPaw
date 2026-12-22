@@ -9,6 +9,10 @@ from ..runner.model_call_error_detail import redact_sensitive_fragments
 
 ERROR_DETAIL_LIMIT = 2048
 LEGACY_ERROR_MESSAGE_LIMIT = 200
+_MISSING_WORKFLOW_AUTH_ERRORS = {
+    "workflow secret value missing: cookie",
+    "workflow secret value missing: auth_token",
+}
 _TOKEN_ASSIGNMENT = re.compile(
     r"""(?i)(["']?\btoken["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;}\]]+)""",
 )
@@ -95,7 +99,10 @@ RULES = (
 def classify_error(error):
     if isinstance(error, (TimeoutError, asyncio.TimeoutError)):
         return "execution_timeout"
-    text = (type(error).__name__ + " " + str(error)).lower()
+    message = str(error).lower()
+    if message in _MISSING_WORKFLOW_AUTH_ERRORS:
+        return "auth_expired"
+    text = type(error).__name__.lower() + " " + message
     return next(
         (
             kind

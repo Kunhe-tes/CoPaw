@@ -26,18 +26,30 @@ LABELS = {
     "other": "其他错误",
 }
 
-AUTH_ERROR_SQL = " OR ".join(
-    f"INSTR(LOWER(COALESCE({field},'')), '{pattern}')>0"
-    for field in (
-        "history_error_message",
-        "JSON_UNQUOTE(JSON_EXTRACT(safe_result,'$.error_detail'))",
-    )
-    for pattern in (
-        "cron auth user_info is expired",
-        "workflow sapid does not match target user",
-        "获取token失败: 系统限流",
-    )
+_AUTH_ERROR_FIELDS = (
+    "history_error_message",
+    "JSON_UNQUOTE(JSON_EXTRACT(safe_result,'$.error_detail'))",
 )
+_AUTH_ERROR_SUBSTRINGS = (
+    "cron auth user_info is expired",
+    "workflow sapid does not match target user",
+    "获取token失败: 系统限流",
+)
+_MISSING_WORKFLOW_AUTH_ERRORS_SQL = (
+    "'workflow secret value missing: cookie',"
+    "'workflow secret value missing: auth_token'"
+)
+_AUTH_SUBSTRING_MATCHES = [
+    f"INSTR(LOWER(COALESCE({field},'')), '{pattern}')>0"
+    for field in _AUTH_ERROR_FIELDS
+    for pattern in _AUTH_ERROR_SUBSTRINGS
+]
+_AUTH_EXACT_MATCHES = [
+    f"LOWER(COALESCE({field},'')) COLLATE utf8mb4_bin "
+    f"IN ({_MISSING_WORKFLOW_AUTH_ERRORS_SQL})"
+    for field in _AUTH_ERROR_FIELDS
+]
+AUTH_ERROR_SQL = " OR ".join((*_AUTH_SUBSTRING_MATCHES, *_AUTH_EXACT_MATCHES))
 
 TYPE_SQL = """CASE
 WHEN settled_error_code COLLATE utf8mb4_bin='cron_async_subtasks_timeout' THEN 'subtask_timeout'

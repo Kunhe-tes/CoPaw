@@ -5,6 +5,7 @@ import json
 
 from .dispatch_events import (
     ACCEPTED_DISPATCH_RETRY_EXHAUSTED,
+    MISSING_WORKFLOW_AUTH_ERRORS,
     TERMINAL_AUTH_ERRORS,
     TOKEN_FETCH_RATE_LIMIT,
     WORKER_CLEARED,
@@ -22,10 +23,17 @@ MAIN_ERROR_EXCLUSIONS = (
 )
 
 
-def is_terminal_auth_error(message, category=None):
-    text = (message or "").casefold()
-    return any(error in text for error in TERMINAL_AUTH_ERRORS) or (
-        category == "auth_expired" and TOKEN_FETCH_RATE_LIMIT not in text
+def is_terminal_auth_error(messages, category=None):
+    texts = [str(message or "").casefold() for message in messages]
+    return (
+        any(text in MISSING_WORKFLOW_AUTH_ERRORS for text in texts)
+        or any(
+            error in text for text in texts for error in TERMINAL_AUTH_ERRORS
+        )
+        or (
+            category == "auth_expired"
+            and not any(TOKEN_FETCH_RATE_LIMIT in text for text in texts)
+        )
     )
 
 
@@ -83,28 +91,44 @@ def is_model_failure(run, history=None):
     ]
     combined = " ".join(str(value or "") for value in details).casefold()
     return not is_terminal_auth_error(
-        combined, metadata.get("failure_type")
+        details,
+        metadata.get("failure_type"),
     ) and (
         not any(error in combined for error in NON_AUTH_MAIN_ERROR_EXCLUSIONS)
     )
 
 
-def _sql_capacity_exclusions(run_alias, history_alias):
+def _main_error_fields(run_alias, history_alias):
     result_json = (
         f"(CASE WHEN JSON_VALID({run_alias}.result_json) "
         f"THEN {run_alias}.result_json ELSE '{{}}' END)"
     )
-    error_texts = (
+    return (
         f"{history_alias}.error_message",
         f"JSON_UNQUOTE(JSON_EXTRACT({result_json},'$.error_detail'))",
         f"{run_alias}.error_code",
         f"{run_alias}.settled_error_code",
     )
+
+
+def worker_missing_workflow_auth_sql(run_alias="r", history_alias="h"):
+    """Missing credentials prevent the workflow from calling the remote service."""
+    missing_credentials = ",".join(
+        f"'{error}'" for error in MISSING_WORKFLOW_AUTH_ERRORS
+    )
+    return " OR ".join(
+        f"LOWER(COALESCE({field},'')) COLLATE utf8mb4_bin "
+        f"IN ({missing_credentials})"
+        for field in _main_error_fields(run_alias, history_alias)
+    )
+
+
+def _sql_capacity_exclusions(run_alias, history_alias):
     # 获取 Token 限流仍可重试，只从调容失败样本中排除。
     exclusions = (*MAIN_ERROR_EXCLUSIONS, TOKEN_FETCH_RATE_LIMIT)
     return " OR ".join(
-        f"INSTR(LOWER(COALESCE({value},'')), '{error}') > 0"
-        for value in error_texts
+        f"INSTR(LOWER(COALESCE({field},'')), '{error}') > 0"
+        for field in _main_error_fields(run_alias, history_alias)
         for error in exclusions
     )
 

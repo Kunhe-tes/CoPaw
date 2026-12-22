@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from random import uniform
 from uuid import uuid4
 
 import httpx
@@ -15,6 +17,8 @@ from .external_client import (
 )
 from .pause import ALL_SKILLS, paused_skills
 
+logger = logging.getLogger(__name__)
+RUNNING_WRITE_ATTEMPTS = 3
 OUTCOME_UNKNOWN = "report_dispatch_outcome_unknown"
 UNKNOWN_REASON = "外部报告受理结果未知，确认原任务状态后可人工重试"
 HANDOFF_TIMEOUT = 60
@@ -214,29 +218,57 @@ class ReportPoolDispatcher:
                 UNKNOWN_REASON if unknown else str(exc),
             )
             return {"id": row["id"], "status": "failed"}
-        await self._mark_running(identity, result)
+        changed = await self._mark_running(identity, result)
+        if not changed:
+            logger.warning(
+                "报告池领取已失效，未回写运行状态 task_row_id=%s task_id=%s",
+                row["id"],
+                result.task_id,
+            )
+            return None
         return {
             "id": row["id"],
             "status": "running",
             "task_id": result.task_id,
         }
 
-    async def _mark_running(self, identity, result: ReportPoolDispatchResult):
-        async with transaction(self.db) as tx:
-            await tx.execute(
-                "UPDATE swe_cron_report_pool_tasks SET status='running', "
-                "task_id=%s, template_id=%s, template_result_id=%s, result_id=%s, "
-                "updated_at=%s, error_type=NULL, dispatch_token=NULL "
-                "WHERE id=%s AND dispatch_token=%s AND status='dispatching'",
-                (
-                    result.task_id,
-                    result.template_id,
-                    result.template_result_id,
-                    result.result_id,
-                    datetime.now(),
-                    *identity,
-                ),
-            )
+    async def _mark_running(
+        self,
+        identity,
+        result: ReportPoolDispatchResult,
+    ) -> int:
+        # The external service has accepted the request. Retry only its DB write.
+        attempt = 1
+        while True:
+            try:
+                async with transaction(self.db) as tx:
+                    return await tx.execute(
+                        "UPDATE swe_cron_report_pool_tasks SET status='running', "
+                        "task_id=%s, template_id=%s, template_result_id=%s, result_id=%s, "
+                        "updated_at=%s, error_type=NULL, dispatch_token=NULL "
+                        "WHERE id=%s AND dispatch_token=%s AND status='dispatching'",
+                        (
+                            result.task_id,
+                            result.template_id,
+                            result.template_result_id,
+                            result.result_id,
+                            datetime.now(),
+                            *identity,
+                        ),
+                    )
+            except Exception as exc:
+                if (
+                    getattr(exc, "errno", None) != 1213
+                    or attempt == RUNNING_WRITE_ATTEMPTS
+                ):
+                    logger.error(
+                        "外部报告已受理，回写运行状态失败 task_row_id=%s task_id=%s",
+                        identity[0],
+                        result.task_id,
+                    )
+                    raise
+                await asyncio.sleep(uniform(0.025, 0.05) * attempt)
+                attempt += 1
 
     async def _mark_failed(self, identity, error_type: str, reason: str):
         async with transaction(self.db) as tx:

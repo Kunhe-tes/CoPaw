@@ -1307,7 +1307,8 @@ async def test_retry_failed_batch_handles_unknown_and_in_flight(conn):
 
 
 @pytest.mark.asyncio
-async def test_retry_failed_batch_skill_scope_filters_time_and_latest(conn):
+@pytest.mark.parametrize("scope_name", ["skill", "source"])
+async def test_retry_failed_batch_filters_time_and_latest(conn, scope_name):
     # 范围内最新失败 -> 重试。
     add_report(
         conn,
@@ -1368,17 +1369,30 @@ async def test_retry_failed_batch_skill_scope_filters_time_and_latest(conn):
         error_type="HTTP",
     )
     db = SqliteDb(conn)
+    add_report(
+        conn,
+        id=7,
+        source_id="OTHER",
+        custuid="C6",
+        enqueue_time="2026-12-15 09:00:00",
+        status="failed",
+        error_type="HTTP",
+    )
     scope = ReportPoolScope(
         source_id="SRC",
-        scope="skill",
-        skill_id="SK1",
+        scope=scope_name,
+        skill_id="SK1" if scope_name == "skill" else None,
         start_time=datetime(2026, 12, 15, 0, 0),
         end_time=datetime(2026, 12, 15, 23, 59, 59),
     )
 
     result = await retry_failed_batch(db, scope)
 
-    assert result == {"queued": 2, "skipped": 0, "reasons": {}}
+    assert result == {
+        "queued": 2 if scope_name == "skill" else 3,
+        "skipped": 0,
+        "reasons": {},
+    }
     assert len(report_rows(conn, custuid="C1")) == 2
     assert len(report_rows(conn, custuid="C2")) == 1
     c3 = report_rows(conn, custuid="C3")
@@ -1386,7 +1400,9 @@ async def test_retry_failed_batch_skill_scope_filters_time_and_latest(conn):
     assert c3[-1]["attempt"] == 3
     assert c3[-1]["retry_kind"] == "manual"
     assert len(report_rows(conn, custuid="C4")) == 1
-    assert len(report_rows(conn, custuid="C5")) == 1
+    expected_skill2_attempts = 1 if scope_name == "skill" else 2
+    assert len(report_rows(conn, custuid="C5")) == expected_skill2_attempts
+    assert len(report_rows(conn, custuid="C6")) == 1
 
 
 @pytest.mark.asyncio

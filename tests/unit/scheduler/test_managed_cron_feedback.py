@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """只根据已确认的共库收敛事实提供新队列容量反馈。"""
 
+import json
 from datetime import datetime, timedelta
 
 import pytest
@@ -87,6 +88,7 @@ async def test_direct_result_does_not_enter_worker_feedback(
     db, _, _ = execution_setup
     await settle_fixture(execution_setup, "success", kind=kind)
     if kind == "batch":
+        db.conn.execute("UPDATE swe_cron_jobs_v2 SET task_type='text'")
         db.conn.execute(
             "UPDATE swe_cron_execution_runs SET spec_json=JSON_SET(spec_json,'$.task_type','text')",
         )
@@ -104,10 +106,20 @@ async def test_direct_result_does_not_enter_worker_feedback(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["success", "error"])
-async def test_workflow_without_subtasks_does_not_contribute_main_feedback(
+@pytest.mark.parametrize(
+    ("status", "task_type", "error_detail"),
+    [
+        ("success", "workflow", ""),
+        ("error", "workflow", ""),
+        ("error", "", "workflow secret value missing: cookie"),
+        ("error", "", "workflow secret value missing: auth_token"),
+    ],
+)
+async def test_workflow_without_subtasks_or_credentials_skips_main_feedback(
     execution_setup,
     status,
+    task_type,
+    error_detail,
 ):
     from scheduler.app.services.cron.managed.feedback import (
         ManagedCapacityFeedback,
@@ -123,9 +135,15 @@ async def test_workflow_without_subtasks_does_not_contribute_main_feedback(
     )
     await db.execute(
         "UPDATE swe_cron_execution_runs "
-        "SET spec_json=JSON_SET(spec_json,'$.task_type','workflow') "
+        "SET spec_json=JSON_SET(spec_json,'$.task_type',%s), result_json=%s "
         "WHERE execution_id=%s",
-        (run["execution_id"],),
+        (
+            task_type,
+            json.dumps(
+                {"failure_type": "other", "error_detail": error_detail},
+            ),
+            run["execution_id"],
+        ),
     )
     feedback = ManagedCapacityFeedback(db)
     assert await ExecutionSettlement(db).tick() == 1
@@ -308,6 +326,22 @@ async def test_worker_scopes_require_scheduler_job_without_protocol_marker(
     assert await feedback.scopes(now_utc=now) == scopes
     assert await feedback.scopes(now_utc=now, source_ids=["bank"]) == scopes
     assert await feedback.scopes(now_utc=now, source_ids=["another"]) == []
+    await db.execute(
+        "INSERT INTO swe_cron_execution_runs "
+        "(execution_id,tenant_id,source_id,agent_id,job_id,provider_id,model_id,"
+        "kind,status,spec_json) "
+        "SELECT 'due',tenant_id,source_id,agent_id,job_id,provider_id,model_id,"
+        "'batch','queued',spec_json FROM swe_cron_execution_runs WHERE execution_id=%s",
+        (row["execution_id"],),
+    )
+    # 未结算成功优先于同池等待任务，不能被暂停检查挡住。
+    assert (
+        await feedback.scopes(now_utc=now, source_ids=["bank", "other"])
+        == scopes
+    )
+    await db.execute("UPDATE swe_cron_jobs_v2 SET task_type='text'")
+    assert await feedback.scopes(now_utc=now) == []
+    await db.execute("UPDATE swe_cron_jobs_v2 SET task_type='agent'")
     await db.execute("UPDATE swe_cron_jobs_v2 SET management_owner='legacy'")
     assert await feedback.scopes(now_utc=now) == []
     await db.execute(

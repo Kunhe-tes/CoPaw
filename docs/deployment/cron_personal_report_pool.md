@@ -2,7 +2,7 @@
 
 Scheduler 按渠道共享并发额度。同一渠道先派发等级高的任务，同等级按入队时间和任务记录 ID 升序领取。在同一数据库事务内按可用额度批量领取并预占容量，提交后并发调用外部报告生成接口。派发中和执行中的任务都占用额度，派发失败或 Monitor 回填终态后释放额度。
 
-领取到任务后继续下一轮扫描。整轮未领取到任务时等待 1 秒再扫描。每 2 秒检查一次过期领取。领取扫描日志 `report_pool_dispatch_scan` 区分 `result=lease_unavailable|capacity_full|no_due|claimed`。`capacity_full` 表示有到期排队但剩余额度为 0，`no_due` 表示无到期排队，`claimed` 附带 `available/claimed` 数量。
+领取到任务后继续下一轮扫描。整轮未领取到任务时等待 1 秒再扫描。每 60 秒检查一次过期领取。领取扫描日志 `report_pool_dispatch_scan` 区分 `result=lease_unavailable|capacity_full|no_due|claimed`。`capacity_full` 表示有到期排队但剩余额度为 0，`no_due` 表示无到期排队，`claimed` 附带 `available/claimed` 数量。
 
 自动重试只处理符合条件的 Prompt 类子任务失败，且受理结果未知的记录不参与自动重试。每个运行轮次最多自动重试 2 次（轮次内 `retry_kind IN ('auto','rerun')` 的行最多 3 行，含首行）；轮次起点取「谱系内最后一个 `rerun` 行 ID」与「最新 enqueue 的首行 ID」的较大值。手动重试不占自动重试额度，重跑（`rerun`）或外部再次入队开启新一轮。所有重试/重跑行的 `attempt` 取谱系最大 `attempt + 1`；自动/手动重试沿用最新行的 `enqueue_id` 与身份字段，重跑行沿用最新行的 `enqueue_id`、`enqueue_time`、`job_level`、`factory_trace_id`、`bbk`、`cust_name` 等字段。
 
@@ -47,6 +47,8 @@ ADD INDEX idx_report_pool_source_queue (source_id, status, job_level DESC, enque
 ```
 
 按渠道查询未使用的反馈样本时，已有库可执行 [渠道反馈索引升级 SQL](cron_report_pool_feedback_source_manual_upgrade.sql) 补齐 `idx_report_pool_feedback_source`。
+
+报告管理按渠道、技能和入队时间筛选时，存量库可执行[技能查询索引升级 SQL](cron_report_pool_source_skill_time_manual_upgrade.sql) 补齐 `idx_report_pool_source_skill_time`。新库由完整建表脚本创建。
 
 报告执行结算和终态补偿扫描使用 `idx_report_pool_running_task`。已有库通过 [运行任务索引升级 SQL](cron_report_pool_running_task_manual_upgrade.sql) 补齐，新库由首次建表 SQL 创建。
 
