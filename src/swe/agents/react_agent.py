@@ -749,6 +749,14 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
                 f"Failed to load agent tools config: {exc}, "
                 "canonical tool defaults will be used",
             )
+        from ..app.source_system_config.runtime import (
+            get_current_source_system_config,
+        )
+        from ..app.source_system_config import is_chat_task_progress_enabled
+
+        task_progress_enabled = is_chat_task_progress_enabled(
+            get_current_source_system_config(),
+        )
         if request_context.get("agent_role") == "completion_judge":
             return (
                 {
@@ -757,9 +765,14 @@ class SWEAgent(ToolGuardMixin, ToolOutputBudgetMixin, ReActAgent):
                 },
                 async_execution_tools,
             )
+        if not task_progress_enabled:
+            enabled_tools["update_task_progress"] = False
         if request_context.get("agent_role") == "subagent":
+            subagent_tools = self._subagent_tool_settings(request_context)
+            if not task_progress_enabled:
+                subagent_tools["update_task_progress"] = False
             return (
-                self._subagent_tool_settings(request_context),
+                subagent_tools,
                 async_execution_tools,
             )
         if plan_mode_enabled:
