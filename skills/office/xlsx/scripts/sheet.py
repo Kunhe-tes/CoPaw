@@ -2464,7 +2464,7 @@ def _extend_sum_formula(formula, new_end_row, coordinate=None):
 def _sheet_table_width(sheet):
     width = None
     for cell in sheet._cells.values():
-        if cell.value is not None or cell.has_style:
+        if not _is_blank_cell_value(cell.value) or cell.has_style:
             column = cell.column
             if width is None or column > width:
                 width = column
@@ -3209,20 +3209,89 @@ def _normalize_total_label(value):
     return text.casefold()
 
 
+_TOTAL_LABEL_ANNOTATIONS = frozenset(
+    {
+        "含税价",
+        "含稅價",
+        "不含税价",
+        "不含稅價",
+        "含税金额",
+        "含稅金額",
+        "不含税金额",
+        "不含稅金額",
+        "税前",
+        "稅前",
+        "税后",
+        "稅後",
+        "未税",
+        "未稅",
+        "净额",
+        "淨額",
+        "毛额",
+        "毛額",
+        "价税合计",
+        "價稅合計",
+    },
+)
+
+_TOTAL_LABEL_UNIT_PREFIXES = (
+    "单位",
+    "單位",
+    "币种",
+    "幣種",
+    "货币",
+    "貨幣",
+    "币别",
+    "幣別",
+    "unit",
+    "currency",
+    "amountunit",
+)
+
+
+def _is_total_label_annotation_segment(segment):
+    segment = segment.strip(":：").strip()
+    if not segment:
+        return False
+    if (
+        segment in _TOTAL_LABEL_UNITS
+        or segment in _TOTAL_LABEL_QUALIFIERS
+        or segment in _TOTAL_LABEL_ANNOTATIONS
+        or re.fullmatch(r"[a-z]{1,4}", segment)
+    ):
+        return True
+    for prefix in _TOTAL_LABEL_UNIT_PREFIXES:
+        if segment.startswith(prefix):
+            rest = segment[len(prefix) :].lstrip(":：=-_ ")
+            return bool(rest) and _is_total_label_annotation_segment(rest)
+    if segment.endswith("整") and len(segment) > 1:
+        return _is_total_label_annotation_segment(segment[:-1])
+    return False
+
+
+def _is_total_label_parenthetical(inner):
+    text = "".join(inner.replace("（", "(").replace("）", ")").split())
+    text = text.casefold()
+    if not text:
+        return False
+    segments = [
+        segment for segment in re.split(r"[,，、;；]+", text) if segment
+    ]
+    return bool(segments) and all(
+        _is_total_label_annotation_segment(segment) for segment in segments
+    )
+
+
 def _strip_total_label_unit(text):
     text = text.replace("（", "(").replace("）", ")")
-    match = re.fullmatch(r"(.+?)\(([^()]+)\)", text)
-    if match is None:
-        return text
-    unit = "".join(match.group(2).split())
-    unit_key = unit.casefold()
-    if (
-        unit in _TOTAL_LABEL_UNITS
-        or unit_key in _TOTAL_LABEL_UNITS
-        or re.fullmatch(r"[a-z]{1,4}", unit_key)
-    ):
-        return match.group(1).strip()
-    return text
+    while True:
+        match = re.fullmatch(r"(.+?)\(([^()]+)\)", text)
+        if match is None:
+            return text
+        base = match.group(1).strip()
+        if not base or not _is_total_label_parenthetical(match.group(2)):
+            return text
+        text = base
 
 
 _TOTAL_LABEL_SUFFIX_MARKERS = (
@@ -3358,7 +3427,7 @@ def _row_values(sheet, row_number, max_column):
 
 def _row_has_nonstring_evidence(values):
     for value in values:
-        if value is None or value == "":
+        if _is_blank_cell_value(value):
             continue
         if not isinstance(value, str):
             return True
@@ -3366,7 +3435,7 @@ def _row_has_nonstring_evidence(values):
 
 
 def _row_is_string_values(values):
-    nonempty = [value for value in values if value is not None and value != ""]
+    nonempty = [value for value in values if not _is_blank_cell_value(value)]
     return bool(nonempty) and all(isinstance(value, str) for value in nonempty)
 
 
@@ -3428,11 +3497,11 @@ def _row_has_header_style(sheet, row_number, max_column):
 
 
 def _row_has_content(values):
-    return any(value is not None and value != "" for value in values)
+    return any(not _is_blank_cell_value(value) for value in values)
 
 
 def _row_is_sparse_string_title(values):
-    nonempty = [value for value in values if value is not None and value != ""]
+    nonempty = [value for value in values if not _is_blank_cell_value(value)]
     return len(nonempty) == 1 and isinstance(nonempty[0], str)
 
 
@@ -3470,7 +3539,9 @@ def _is_header_like_row(
     # or directly below a genuine (horizontally merged) title row. Styled
     # numeric detail rows below a header stay details even when bold.
     has_text_label = any(
-        isinstance(value, str) and value != "" and not value.startswith("=")
+        isinstance(value, str)
+        and not _is_blank_cell_value(value)
+        and not value.startswith("=")
         for value in values
     )
     if not has_text_label:
@@ -3615,7 +3686,7 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
             {
                 cell.row
                 for cell in sheet._cells.values()
-                if cell.value is not None
+                if not _is_blank_cell_value(cell.value)
             },
         )
         last_content_row = max(content_rows, default=0)
@@ -3632,7 +3703,7 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
             has_trailing_objects = False
             if sheet.max_row > last_content_row:
                 has_trailing_objects = any(
-                    cell.value is not None or cell.has_style
+                    not _is_blank_cell_value(cell.value) or cell.has_style
                     for (row_number, _column), cell in sheet._cells.items()
                     if row_number > last_content_row
                 )

@@ -88,9 +88,7 @@ def _row_tc_at_grid_offset(tr, tcs, grid_offset):
 
 
 def _anchor_tc(rows, row_index, tc, tcs):
-    visited = set()
-    while tc.vMerge == "continue" and id(tc) not in visited:
-        visited.add(id(tc))
+    while tc.vMerge == "continue":
         grid_offset = rows[row_index].grid_before + _tc_grid_offset(tcs, tc)
         row_index -= 1
         if row_index < 0:
@@ -107,7 +105,7 @@ def _anchor_tc(rows, row_index, tc, tcs):
 def _row_cells(table, rows, row_index):
     tr = rows[row_index]
     tcs = _row_tcs(tr)
-    cells = []
+    cells = [None] * tr.grid_before
     for tc in tcs:
         anchor = _anchor_tc(rows, row_index, tc, tcs)
         cell = _Cell(anchor, table)
@@ -125,6 +123,8 @@ def paragraphs(container):
             seen = set()
             for row_index in range(len(rows)):
                 for cell in _row_cells(block, rows, row_index):
+                    if cell is None:
+                        continue
                     if cell._tc not in seen:
                         seen.add(cell._tc)
                         yield from paragraphs(cell)
@@ -144,7 +144,7 @@ def located_paragraphs(container, path=()):
             for row_number, row_index in enumerate(range(len(rows)), 1):
                 cells = _row_cells(block, rows, row_index)
                 for column_number, cell in enumerate(cells, 1):
-                    if cell._tc in seen:
+                    if cell is None or cell._tc in seen:
                         continue
                     seen.add(cell._tc)
                     location = (
@@ -223,8 +223,12 @@ def _ppr_page_break_before(p_pr):
 
 
 def _style_page_break_before(style_elm, seen):
-    while style_elm is not None and id(style_elm) not in seen:
-        seen.add(id(style_elm))
+    while style_elm is not None:
+        style_id = style_elm.styleId
+        marker = style_id if style_id is not None else style_elm
+        if marker in seen:
+            break
+        seen.add(marker)
         value = _ppr_page_break_before(style_elm.pPr)
         if value is not None:
             return value
@@ -573,6 +577,8 @@ def target_paragraphs(
             if not 0 <= column_number < len(cells):
                 raise ValueError(f"列号越界: {column_number + 1}")
             cell = cells[column_number]
+            if cell is None:
+                continue
             if cell._tc in seen:
                 continue
             seen.add(cell._tc)

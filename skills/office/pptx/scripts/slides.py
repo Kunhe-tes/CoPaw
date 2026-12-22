@@ -1036,6 +1036,15 @@ def contents(deck):
                     entry_type = "connector"
                 else:
                     entry_type = "shape"
+                if entry_type == "picture":
+                    shape_type_value = "PICTURE"
+                else:
+                    shape_type_value = (
+                        auto_shape_type_name(shape)
+                        or type_name
+                        or local_name
+                        or "UNKNOWN"
+                    )
                 entry = {
                     "page": page,
                     "id": shape.shape_id,
@@ -1045,12 +1054,7 @@ def contents(deck):
                     "top": top,
                     "width": width,
                     "height": height,
-                    "shape_type": (
-                        auto_shape_type_name(shape)
-                        or type_name
-                        or local_name
-                        or "UNKNOWN"
-                    ),
+                    "shape_type": shape_type_value,
                 }
                 yield entry
 
