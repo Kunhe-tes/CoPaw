@@ -58,6 +58,9 @@ _CHANNEL_SECRET_FIELDS = frozenset(
         "credential",
         "credentials",
         "auth",
+        "api_key",
+        "private_key",
+        "encrypt_key",
         "ak",
         "sk",
     },
@@ -82,7 +85,8 @@ def _is_channel_secret_field(value: Any) -> bool:
             "_api_key",
             "_private_key",
             "_encrypt_key",
-            "_open_id",
+            "_access_key",
+            "_secret_key",
         ),
     )
 
@@ -127,26 +131,40 @@ def _redact_channel_secret_value(value: Any) -> Any:
 def _restore_channel_secret_masks(
     submitted: Any,
     stored: Any,
+    *,
+    masked_field: bool = False,
 ) -> Any:
     submitted_mapping = _channel_mapping(submitted)
     stored_mapping = _channel_mapping(stored)
     if submitted_mapping is not None:
         stored_mapping = stored_mapping or {}
         return {
-            key: _restore_channel_secret_masks(value, stored_mapping.get(key))
+            key: _restore_channel_secret_masks(
+                value,
+                stored_mapping.get(key),
+                # Accept placeholders from consoles loaded before open IDs were visible.
+                masked_field=_is_channel_secret_field(key)
+                or _normalize_channel_field_name(key).endswith("_open_id"),
+            )
             for key, value in submitted_mapping.items()
         }
     if isinstance(submitted, list):
-        stored_items = stored if isinstance(stored, list) else []
+        stored_items = stored if isinstance(stored, (list, tuple)) else []
         return [
             _restore_channel_secret_masks(
                 value,
                 stored_items[index] if index < len(stored_items) else None,
+                masked_field=masked_field,
             )
             for index, value in enumerate(submitted)
         ]
-    if submitted == _CHANNEL_SECRET_MASK:
-        return stored if stored is not None else submitted
+    if masked_field and submitted == _CHANNEL_SECRET_MASK:
+        if stored in (None, "", _CHANNEL_SECRET_MASK):
+            raise HTTPException(
+                status_code=422,
+                detail="Masked channel field has no stored value",
+            )
+        return stored
     return submitted
 
 
