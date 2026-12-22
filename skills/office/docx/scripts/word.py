@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import os
+import sys
 import tempfile
 import zipfile
 from copy import deepcopy
@@ -12,21 +13,118 @@ from io import BytesIO
 from pathlib import Path
 
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
 from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
+from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
+from docx.text.run import Run
 
 PAGE_BREAK_MARKER = "[分页]"
+PLACEHOLDER_TOKEN = re.compile(r"\{\{.*?\}\}", re.DOTALL)
+
+
+def _iter_sdt_blocks(element, parent):
+    for child in element:
+        if child.tag == qn("w:sdt"):
+            content = child.find(qn("w:sdtContent"))
+            if content is not None:
+                yield from _iter_sdt_blocks(content, parent)
+        elif child.tag == qn("w:p"):
+            yield Paragraph(child, parent)
+        elif child.tag == qn("w:tbl"):
+            yield Table(child, parent)
+
+
+def _iter_blocks(container):
+    element = container._element
+    parent = container
+    if element.tag == qn("w:document"):
+        body = getattr(container, "_body", None)
+        if body is not None:
+            element = body._element
+            parent = body
+        else:
+            element = element.body
+    yield from _iter_sdt_blocks(element, parent)
+
+
+def _iter_wrapped_children(element, tag):
+    for child in element:
+        if child.tag == qn("w:sdt"):
+            content = child.find(qn("w:sdtContent"))
+            if content is not None:
+                yield from _iter_wrapped_children(content, tag)
+        elif child.tag == tag:
+            yield child
+
+
+def _table_rows(table):
+    return list(_iter_wrapped_children(table._tbl, qn("w:tr")))
+
+
+def _row_tcs(tr):
+    return list(_iter_wrapped_children(tr, qn("w:tc")))
+
+
+def _tc_grid_offset(tcs, tc):
+    offset = 0
+    for item in tcs:
+        if item is tc:
+            return offset
+        offset += item.grid_span
+    return offset
+
+
+def _row_tc_at_grid_offset(tr, tcs, grid_offset):
+    remaining = grid_offset - tr.grid_before
+    for tc in tcs:
+        if remaining < 0:
+            break
+        if remaining == 0:
+            return tc
+        remaining -= tc.grid_span
+    return None
+
+
+def _anchor_tc(rows, row_index, tc, tcs):
+    while tc.vMerge == "continue":
+        grid_offset = rows[row_index].grid_before + _tc_grid_offset(tcs, tc)
+        row_index -= 1
+        if row_index < 0:
+            break
+        tr = rows[row_index]
+        tcs = _row_tcs(tr)
+        above = _row_tc_at_grid_offset(tr, tcs, grid_offset)
+        if above is None:
+            break
+        tc = above
+    return tc
+
+
+def _row_cells(table, rows, row_index):
+    tr = rows[row_index]
+    tcs = _row_tcs(tr)
+    cells = [None] * tr.grid_before
+    for tc in tcs:
+        anchor = _anchor_tc(rows, row_index, tc, tcs)
+        cell = _Cell(anchor, table)
+        for _ in range(anchor.grid_span):
+            cells.append(cell)
+    return cells
 
 
 def paragraphs(container):
-    for block in container.iter_inner_content():
+    for block in _iter_blocks(container):
         if isinstance(block, Paragraph):
             yield block
         else:
+            rows = _table_rows(block)
             seen = set()
-            for row in block.rows:
-                for cell in row.cells:
+            for row_index in range(len(rows)):
+                for cell in _row_cells(block, rows, row_index):
+                    if cell is None:
+                        continue
                     if cell._tc not in seen:
                         seen.add(cell._tc)
                         yield from paragraphs(cell)
@@ -35,16 +133,18 @@ def paragraphs(container):
 def located_paragraphs(container, path=()):
     """Yield (paragraph, location) with 1-based table coordinates."""
     table_number = 0
-    for block in container.iter_inner_content():
+    for block in _iter_blocks(container):
         if isinstance(block, Paragraph):
             yield block, path
         else:
             table_number += 1
             label = "嵌套表" if path else "表"
+            rows = _table_rows(block)
             seen = set()
-            for row_number, row in enumerate(block.rows, 1):
-                for column_number, cell in enumerate(row.cells, 1):
-                    if cell._tc in seen:
+            for row_number, row_index in enumerate(range(len(rows)), 1):
+                cells = _row_cells(block, rows, row_index)
+                for column_number, cell in enumerate(cells, 1):
+                    if cell is None or cell._tc in seen:
                         continue
                     seen.add(cell._tc)
                     location = (
@@ -56,6 +156,12 @@ def located_paragraphs(container, path=()):
                         cell,
                         path + (location,),
                     )
+
+
+def _top_level_tables(document):
+    return [
+        block for block in _iter_blocks(document) if isinstance(block, Table)
+    ]
 
 
 def content_text(child):
@@ -86,25 +192,106 @@ def _run_display_text(r):
     return "".join(parts)
 
 
-def display_text(paragraph):
-    """Paragraph text with visible markers for page breaks."""
-    parts = []
-    p_pr = paragraph._p.pPr
-    if p_pr is not None:
-        before = p_pr.find(qn("w:pageBreakBefore"))
-        if before is not None and before.get(qn("w:val")) not in (
-            "0",
-            "false",
-            "off",
-        ):
-            parts.append(PAGE_BREAK_MARKER)
-    for child in paragraph._p:
+def _paragraph_display_parts(parent):
+    for child in parent:
         if child.tag == qn("w:r"):
-            parts.append(_run_display_text(child))
+            yield _run_display_text(child)
         elif child.tag == qn("w:hyperlink"):
             for run in child:
                 if run.tag == qn("w:r"):
-                    parts.append(_run_display_text(run))
+                    yield _run_display_text(run)
+        elif child.tag == qn("w:sdt"):
+            content = child.find(qn("w:sdtContent"))
+            if content is not None:
+                yield from _paragraph_display_parts(content)
+
+
+def _on_off_enabled(element):
+    value = element.get(qn("w:val"))
+    if value is None:
+        return True
+    return value.strip().lower() not in ("0", "false", "off")
+
+
+def _ppr_page_break_before(p_pr):
+    if p_pr is None:
+        return None
+    before = p_pr.find(qn("w:pageBreakBefore"))
+    if before is None:
+        return None
+    return _on_off_enabled(before)
+
+
+def _style_page_break_before(style_elm, seen):
+    while style_elm is not None:
+        style_id = style_elm.styleId
+        marker = style_id if style_id is not None else style_elm
+        if marker in seen:
+            break
+        seen.add(marker)
+        value = _ppr_page_break_before(style_elm.pPr)
+        if value is not None:
+            return value
+        style_elm = style_elm.base_style
+    return None
+
+
+def _style_by_id(styles_elm, style_id):
+    if styles_elm is None or style_id is None:
+        return None
+    for style_elm in styles_elm:
+        if style_elm.tag != qn("w:style"):
+            continue
+        if style_elm.get(qn("w:styleId")) == style_id:
+            return style_elm
+    return None
+
+
+def _doc_defaults_page_break_before(styles_elm):
+    if styles_elm is None:
+        return None
+    doc_defaults = styles_elm.find(qn("w:docDefaults"))
+    if doc_defaults is None:
+        return None
+    p_pr_default = doc_defaults.find(qn("w:pPrDefault"))
+    if p_pr_default is None:
+        return None
+    return _ppr_page_break_before(p_pr_default.find(qn("w:pPr")))
+
+
+def _effective_page_break_before(paragraph):
+    p_pr = paragraph._p.pPr
+    value = _ppr_page_break_before(p_pr)
+    if value is not None:
+        return value
+    styles = getattr(paragraph.part, "styles", None)
+    styles_elm = styles.element if styles is not None else None
+    p_style = p_pr.find(qn("w:pStyle")) if p_pr is not None else None
+    style_elm = None
+    if p_style is not None:
+        style_elm = _style_by_id(
+            styles_elm,
+            p_style.get(qn("w:val")),
+        )
+    elif styles is not None:
+        default_style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
+        if default_style is not None:
+            style_elm = getattr(default_style, "_element", None)
+    value = _style_page_break_before(style_elm, set())
+    if value is not None:
+        return value
+    value = _doc_defaults_page_break_before(styles_elm)
+    if value is not None:
+        return value
+    return False
+
+
+def display_text(paragraph):
+    """Paragraph text with visible markers for page breaks."""
+    parts = []
+    if _effective_page_break_before(paragraph):
+        parts.append(PAGE_BREAK_MARKER)
+    parts.extend(_paragraph_display_parts(paragraph._p))
     text = "".join(parts)
     while PAGE_BREAK_MARKER * 2 in text:
         text = text.replace(
@@ -112,6 +299,40 @@ def display_text(paragraph):
             PAGE_BREAK_MARKER,
         )
     return text
+
+
+def _paragraph_runs(paragraph):
+    runs = []
+
+    def collect(parent):
+        for child in parent:
+            if child.tag == qn("w:r"):
+                runs.append(Run(child, paragraph))
+            elif child.tag == qn("w:sdt"):
+                content = child.find(qn("w:sdtContent"))
+                if content is not None:
+                    collect(content)
+
+    collect(paragraph._p)
+    return runs
+
+
+def _paragraph_content_text(paragraph):
+    parts = []
+
+    def collect(parent):
+        for child in parent:
+            if child.tag == qn("w:r"):
+                parts.append(child.text)
+            elif child.tag == qn("w:hyperlink"):
+                parts.append(child.text)
+            elif child.tag == qn("w:sdt"):
+                content = child.find(qn("w:sdtContent"))
+                if content is not None:
+                    collect(content)
+
+    collect(paragraph._p)
+    return "".join(parts)
 
 
 def set_text_content(node, text):
@@ -183,15 +404,55 @@ def set_run_text(run, text, replaced_start, replaced_end):
         insert_marker(r, marker, max(0, min(new_offset, len(text))))
 
 
+def _placeholder_tokens(text):
+    """Return {{...}} tokens without letting an outer opener absorb a nested one."""
+    opener_positions = [
+        opener.start() for opener in re.finditer(r"(?=\{\{)", text)
+    ]
+    tokens = []
+    for index, start in enumerate(opener_positions):
+        token = PLACEHOLDER_TOKEN.match(text, start)
+        if token is None:
+            continue
+        next_start = (
+            opener_positions[index + 1]
+            if index + 1 < len(opener_positions)
+            else None
+        )
+        if next_start is not None and next_start < token.end():
+            continue
+        tokens.append(token)
+    return tokens
+
+
+def validate_match_boundaries(text, matches):
+    """Reject keys that match inside or across a {{...}} token partially."""
+    tokens = _placeholder_tokens(text)
+    for match in matches:
+        if match.group().startswith("{{") and match.group().endswith("}}"):
+            continue
+        for token in tokens:
+            if match.end() <= token.start() or match.start() >= token.end():
+                continue
+            if match.start() <= token.start() and match.end() >= token.end():
+                continue
+            raise ValueError(
+                "字段键必须包含完整的 {{...}} 占位符标记: "
+                f"键 {match.group()!r} 匹配到占位符 "
+                f"{token.group()!r} 内部，请使用 {token.group()!r} 作为键",
+            )
+
+
 def fill(paragraph, pattern, values, counts):
-    runs = paragraph.runs
+    runs = _paragraph_runs(paragraph)
     source = "".join(run.text for run in runs)
-    paragraph_text = paragraph.text
+    paragraph_text = _paragraph_content_text(paragraph)
     if not pattern.search(source) and not pattern.search(paragraph_text):
         return
     if source != paragraph_text:
         raise ValueError("含超链接的段落需要单独处理")
     matches = list(pattern.finditer(source))
+    validate_match_boundaries(source, matches)
     run_ranges = []
     offset = 0
     for run in runs:
@@ -249,8 +510,8 @@ def fill(paragraph, pattern, values, counts):
 def save(document, output):
     data = BytesIO()
     document.save(data)
-    if [p.text for p in paragraphs(Document(data))] != [
-        p.text for p in paragraphs(document)
+    if [_paragraph_content_text(p) for p in paragraphs(Document(data))] != [
+        _paragraph_content_text(p) for p in paragraphs(document)
     ]:
         raise ValueError("正文回读不一致")
     publish_new_file(output, data.getvalue())
@@ -298,24 +559,26 @@ def target_paragraphs(
     if table_index is None:
         yield from paragraphs(document)
         return
-    if not 1 <= table_index <= len(document.tables):
+    tables = _top_level_tables(document)
+    if not 1 <= table_index <= len(tables):
         raise ValueError(f"表格编号越界: {table_index}")
-    table = document.tables[table_index - 1]
-    rows = range(len(table.rows)) if row_index is None else [row_index - 1]
+    table = tables[table_index - 1]
+    rows = _table_rows(table)
+    row_numbers = range(len(rows)) if row_index is None else [row_index - 1]
     seen = set()
-    for row_number in rows:
-        if not 0 <= row_number < len(table.rows):
+    for row_number in row_numbers:
+        if not 0 <= row_number < len(rows):
             raise ValueError(f"行号越界: {row_number + 1}")
-        row = table.rows[row_number]
+        cells = _row_cells(table, rows, row_number)
         columns = (
-            range(len(row.cells))
-            if column_index is None
-            else [column_index - 1]
+            range(len(cells)) if column_index is None else [column_index - 1]
         )
         for column_number in columns:
-            if not 0 <= column_number < len(row.cells):
+            if not 0 <= column_number < len(cells):
                 raise ValueError(f"列号越界: {column_number + 1}")
-            cell = row.cells[column_number]
+            cell = cells[column_number]
+            if cell is None:
+                continue
             if cell._tc in seen:
                 continue
             seen.add(cell._tc)
@@ -335,11 +598,14 @@ def show_paragraphs(document, args):
                 args.column,
             )
         }
-    located = (
+    located = [
         (p, path)
         for p, path in located_paragraphs(document)
         if allowed is None or p._p in allowed
-    )
+    ]
+    if args.start > len(located):
+        print(f"已到末尾（共 {len(located)} 段）", file=sys.stderr)
+        return
     for index, (p, path) in enumerate(located, 1):
         if index >= args.start + args.limit:
             print("下一段", index)
@@ -356,6 +622,10 @@ def show_paragraphs(document, args):
 
 def load_document(input_name):
     input_path = Path(input_name)
+    if input_path.is_dir():
+        raise ValueError(
+            f"输入路径是目录，仅支持 .docx 文件: {input_name}",
+        )
     if not input_path.is_file():
         raise ValueError(f"输入文件不存在: {input_name}")
     if input_path.suffix.lower() != ".docx":
@@ -399,7 +669,7 @@ def load_fields(fields_path):
     return values
 
 
-def main():
+def main():  # pylint: disable=too-many-statements
     parser = argparse.ArgumentParser()
     parser.add_argument("input")
     parser.add_argument("--fields", type=Path)
@@ -427,6 +697,10 @@ def main():
         help="要求标记命中次数与此值一致",
     )
     args = parser.parse_args()
+    if args.start < 1:
+        parser.error("--start 必须大于等于 1")
+    if args.limit < 1:
+        parser.error("--limit 必须大于等于 1")
     if (
         args.row is not None or args.column is not None
     ) and args.table is None:
@@ -465,8 +739,15 @@ def main():
         if expected_count is not None and any(
             count != expected_count for count in counts.values()
         ):
+            hint = ""
+            if args.table is not None and args.expected_count is None:
+                hint = (
+                    "（按 --table 范围填表时默认 --expected-count=1，"
+                    "可用 --expected-count 调整）"
+                )
             raise ValueError(
-                f"命中次数不符合要求，期望 {expected_count}，实际 {counts}",
+                f"命中次数不符合要求，期望 {expected_count}，"
+                f"实际 {counts}{hint}",
             )
         missing = [key for key, count in counts.items() if not count]
         if missing:

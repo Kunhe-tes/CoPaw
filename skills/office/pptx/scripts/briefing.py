@@ -2,9 +2,17 @@
 """Editable 16:9 briefing layouts with native PowerPoint objects."""
 
 import math
+import numbers
+import os
+import shutil
 import sys
+import tempfile
 import unicodedata
+from collections.abc import Mapping, Sequence, Set
+from datetime import date, datetime
+from decimal import Decimal
 from io import BytesIO
+from pathlib import Path
 
 from lxml import etree
 from pptx import Presentation
@@ -134,10 +142,218 @@ def _has_orphan_line(text, width_inches, font_size):
     return lines[-1] < 0.22 * usable
 
 
+def _orphan_severity(text, width_inches, font_size):
+    """Return a positive score when the last wrapped line is too short."""
+    lines = _wrap_line_units(text, width_inches, font_size)
+    if len(lines) <= 1:
+        return 0.0
+    em = max(font_size, 1) / 72.0
+    usable = max(0.2, width_inches * 0.96) / em
+    ratio = lines[-1] / usable
+    return max(0.0, 0.22 - ratio)
+
+
+def _valid_xml_text(value):
+    return all(
+        character in "\t\n\r"
+        or 0x20 <= ord(character) <= 0xD7FF
+        or 0xE000 <= ord(character) <= 0xFFFD
+        or 0x10000 <= ord(character) <= 0x10FFFF
+        for character in value
+    )
+
+
+def _require_text(value, field_name):
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name}必须是字符串")
+    if not _valid_xml_text(value):
+        raise ValueError(f"{field_name}包含无法写入演示文稿的控制字符")
+    return value
+
+
+def _require_path(value, field_name):
+    if not isinstance(value, (str, os.PathLike)):
+        raise ValueError(f"{field_name}必须是字符串或路径对象")
+    return value
+
+
 def _title_bottom(title, width=11.7, size=32, top=0.45, min_height=0.85):
     lines = len(_wrap_line_units(str(title), width, size))
     height = max(min_height, lines * size * 1.35 / 72.0 + 0.05)
     return top + height
+
+
+TITLE_TOP = 0.45
+TITLE_WIDTH = 11.7
+TITLE_MIN_HEIGHT = 0.85
+TITLE_MIN_SIZE = 12
+
+
+def _fit_title(
+    title,
+    max_bottom,
+    top=TITLE_TOP,
+    width=TITLE_WIDTH,
+    max_size=32,
+    min_size=TITLE_MIN_SIZE,
+    min_height=TITLE_MIN_HEIGHT,
+):
+    """Fit a title above content, preferring non-orphan wrapped lines."""
+    _require_text(title, "标题")
+    available_height = max_bottom - top
+    best = None
+    best_severity = None
+    for candidate_size in range(max_size, min_size - 1, -1):
+        text_height = _text_height(title, width, candidate_size)
+        height = max(min_height, round(text_height + 0.05, 6))
+        bottom = top + height
+        if bottom > max_bottom + 1e-9:
+            continue
+        severity = _orphan_severity(title, width, candidate_size)
+        if severity <= 0:
+            return candidate_size, height, bottom
+        if best is None or severity < best_severity - 1e-9:
+            best = (candidate_size, height, bottom)
+            best_severity = severity
+    if best is not None:
+        return best
+    required_height = max(
+        min_height,
+        _text_height(title, width, min_size) + 0.05,
+    )
+    raise ValueError(
+        "结论标题过长，无法在保留内容区域的情况下完整显示"
+        f"（需要标题高度 {required_height:.2f} 英寸，"
+        f"上限 {max(0.0, available_height):.2f} 英寸），"
+        "请缩短标题或拆分为多页",
+    )
+
+
+_CHART_CONTAINERS = (Mapping, Set, Sequence, bytes, bytearray, memoryview)
+
+
+def _is_bool_like(value):
+    """Return True for Python and numpy-like boolean scalars."""
+    if isinstance(value, bool):
+        return True
+    return getattr(getattr(value, "dtype", None), "kind", None) == "b"
+
+
+def _is_chart_container(value):
+    """Reject mappings, collections and array-like containers (not strings)."""
+    if isinstance(value, str):
+        return False
+    return isinstance(value, _CHART_CONTAINERS) or hasattr(value, "__len__")
+
+
+def _is_complex_number(value):
+    """Return True for built-in, numpy-like and custom complex numbers."""
+    if isinstance(value, complex):
+        return True
+    return isinstance(value, numbers.Complex) and not isinstance(
+        value,
+        numbers.Real,
+    )
+
+
+def _finite_number(value):
+    """Return a finite float for numeric values, excluding booleans."""
+    if (
+        _is_bool_like(value)
+        or _is_chart_container(value)
+        or _is_complex_number(value)
+    ):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def _is_chart_number(value):
+    """Whether value is a real numeric scalar, including non-finite gaps."""
+    if (
+        _is_bool_like(value)
+        or _is_chart_container(value)
+        or _is_complex_number(value)
+    ):
+        return False
+    if isinstance(value, (int, float, Decimal, numbers.Real)):
+        return True
+    try:
+        float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return True
+
+
+def _raw_sequence(value, message):
+    """Materialize a top-level sequence, rejecting mappings/sets/strings."""
+    if isinstance(value, (Mapping, Set, str, bytes, bytearray)):
+        raise ValueError(message)
+    try:
+        return list(value)
+    except TypeError as exc:
+        raise ValueError(message) from exc
+
+
+def _require_item_fields(item, item_name, count, field_description):
+    if not isinstance(item, (tuple, list)):
+        raise ValueError(
+            f"{item_name}必须是包含{field_description}的元组或列表",
+        )
+    if len(item) != count:
+        raise ValueError(f"{item_name}必须包含{field_description}")
+    return item
+
+
+def _valid_chart_category(value):
+    if _is_bool_like(value):
+        return False
+    if isinstance(value, str):
+        return _valid_xml_text(value)
+    if isinstance(value, datetime):
+        return value.tzinfo is None
+    if isinstance(value, date):
+        return True
+    return _finite_number(value) is not None
+
+
+def _validate_chart_pairs(pairs):
+    raw_pairs = _raw_sequence(
+        pairs,
+        "图表数据必须是 (分类, 数值) 序列",
+    )
+    if not raw_pairs:
+        raise ValueError("图表数据不能为空")
+    items = []
+    numeric_count = 0
+    for index, pair in enumerate(raw_pairs, 1):
+        item_name = f"第 {index} 项图表数据"
+        _require_item_fields(pair, item_name, 2, "分类和数值")
+        name, value = pair
+        if _is_bool_like(name):
+            raise ValueError(f"{item_name}的分类不能是布尔值")
+        if not _valid_chart_category(name):
+            raise ValueError(
+                f"{item_name}的分类必须是字符串、有限数值或日期",
+            )
+        if value is not None:
+            if _is_bool_like(value):
+                raise ValueError(f"{item_name}的数值不能是布尔值")
+            if not isinstance(value, str) and not _is_chart_number(value):
+                raise ValueError(
+                    f"{item_name}的数值必须是有限数字或空值",
+                )
+        if _finite_number(value) is not None:
+            numeric_count += 1
+        items.append((name, value))
+    if not numeric_count:
+        raise ValueError("图表数据至少需要一个有效数值")
+    return items
 
 
 def _clean_number(value):
@@ -159,19 +375,6 @@ def _nice_step(raw_step):
     else:
         nice = 10
     return nice * (10**exponent)
-
-
-def _finite_number(value):
-    """Return a finite float for numeric values, excluding booleans."""
-    if isinstance(value, bool):
-        return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if not math.isfinite(number):
-        return None
-    return number
 
 
 def _chart_values(pairs):
@@ -240,6 +443,9 @@ def _configure_axis(chart, minimum, maximum, unit):
 
 
 def cover(deck, title, subtitle, period):
+    _require_text(title, "主标题")
+    _require_text(subtitle, "副标题")
+    _require_text(period, "报告周期")
     palette = THEMES[deck.office_theme]
     slide = deck.slides.add_slide(deck.slide_layouts[6])
     fill = slide.background.fill
@@ -278,13 +484,15 @@ def _chart_layout(
     max_bottom=6.35,
 ):
     """Fit a conclusion title and the chart below it above the note label."""
+    _require_text(title, "结论标题")
     top = 0.45
     label_gap = 0.12
     chart_gap = 0.75
     min_height = 0.8
     max_title_bottom = max_bottom - min_height - chart_gap - label_gap
-    title_size = min_size
-    title_bottom = _title_bottom(title, width=width, size=title_size)
+    fallback = None
+    fallback_severity = None
+    chosen = None
     for candidate_size in range(max_size, min_size - 1, -1):
         candidate_bottom = _title_bottom(
             title,
@@ -293,10 +501,22 @@ def _chart_layout(
         )
         label_top = max(1.5, candidate_bottom + label_gap)
         available = preferred_bottom - (label_top + chart_gap)
-        title_size = candidate_size
-        title_bottom = candidate_bottom
-        if available >= min_chart_height:
+        if available < min_chart_height:
+            continue
+        severity = _orphan_severity(title, width, candidate_size)
+        if severity <= 0:
+            chosen = (candidate_size, candidate_bottom)
             break
+        if fallback is None or severity < fallback_severity - 1e-9:
+            fallback = (candidate_size, candidate_bottom)
+            fallback_severity = severity
+    if chosen is None:
+        chosen = fallback
+    if chosen is None:
+        title_size = min_size
+        title_bottom = _title_bottom(title, width=width, size=title_size)
+    else:
+        title_size, title_bottom = chosen
     required_title_height = _text_height(title, width, title_size) + 0.05
     required_title_bottom = top + max(0.85, required_title_height)
     if required_title_bottom > max_title_bottom + 1e-9:
@@ -315,11 +535,22 @@ def _chart_layout(
     if chart_height < min_height:
         chart_height = max_bottom - chart_top
     chart_height = max(min_height, min(chart_height, max_bottom - chart_top))
+    if chart_height + 1e-9 < min_chart_height:
+        raise ValueError(
+            "结论标题过长，无法在保留最小图表区域的情况下完整显示"
+            f"（图表高度 {max(0.0, chart_height):.2f} 英寸，"
+            f"至少需要 {min_chart_height:.2f} 英寸），"
+            "请缩短标题或拆分为多页",
+        )
     return title_size, title_height, label_top, chart_top, chart_height
 
 
 def comparison(deck, title, series, pairs, note):
+    _require_text(title, "结论标题")
+    _require_text(series, "图表系列名称")
+    _require_text(note, "口径说明")
     accent = THEMES[deck.office_theme]["accent"]
+    items = _validate_chart_pairs(pairs)
     title_size, title_height, label_top, chart_top, chart_height = (
         _chart_layout(title)
     )
@@ -334,8 +565,9 @@ def comparison(deck, title, series, pairs, note):
     )
     label(slide, "指标", series, (0.8, label_top, 11.7, 0.5), 17, accent)
     data = CategoryChartData()
-    data.categories = [name for name, value in pairs]
-    data.add_series(series, _chart_values(pairs))
+    data.categories = [name for name, value in items]
+    values = _chart_values(items)
+    data.add_series(series, values)
     chart = slide.shapes.add_chart(
         XL_CHART_TYPE.COLUMN_CLUSTERED,
         Inches(0.8),
@@ -349,9 +581,9 @@ def comparison(deck, title, series, pairs, note):
     _apply_font(chart.font, 15)
     chart.value_axis.visible = False
     chart.value_axis.has_major_gridlines = False
-    values = _numeric_values(pairs)
-    if values:
-        minimum, maximum, unit = _column_axis_scale(values)
+    numeric_values = [number for number in values if number is not None]
+    if numeric_values:
+        minimum, maximum, unit = _column_axis_scale(numeric_values)
         _configure_axis(chart, minimum, maximum, unit)
     plot = chart.plots[0]
     plot.gap_width = 80
@@ -364,7 +596,11 @@ def comparison(deck, title, series, pairs, note):
 
 
 def trend(deck, title, series, pairs, note):
+    _require_text(title, "结论标题")
+    _require_text(series, "图表系列名称")
+    _require_text(note, "口径说明")
     accent = THEMES[deck.office_theme]["accent"]
+    items = _validate_chart_pairs(pairs)
     title_size, title_height, label_top, chart_top, chart_height = (
         _chart_layout(title)
     )
@@ -379,8 +615,9 @@ def trend(deck, title, series, pairs, note):
     )
     label(slide, "指标", series, (0.8, label_top, 11.7, 0.5), 17, accent)
     data = CategoryChartData()
-    data.categories = [name for name, value in pairs]
-    data.add_series(series, _chart_values(pairs))
+    data.categories = [name for name, value in items]
+    values = _chart_values(items)
+    data.add_series(series, values)
     chart = slide.shapes.add_chart(
         XL_CHART_TYPE.LINE,
         Inches(0.8),
@@ -393,9 +630,9 @@ def trend(deck, title, series, pairs, note):
     chart.has_title = False
     _apply_font(chart.font, 15)
     chart.value_axis.has_major_gridlines = True
-    values = _numeric_values(pairs)
-    if values:
-        minimum, maximum, unit = _line_axis_scale(values)
+    numeric_values = [number for number in values if number is not None]
+    if numeric_values:
+        minimum, maximum, unit = _line_axis_scale(numeric_values)
         _configure_axis(chart, minimum, maximum, unit)
     plot = chart.plots[0]
     plot.has_data_labels = True
@@ -414,12 +651,31 @@ def trend(deck, title, series, pairs, note):
     return slide
 
 
-def key_metrics(deck, title, metrics, note):
-    if not 1 <= len(metrics) <= 4:
+def key_metrics(  # pylint: disable=too-many-statements
+    deck,
+    title,
+    metrics,
+    note,
+):
+    _require_text(title, "结论标题")
+    _require_text(note, "口径说明")
+    raw_metrics = _raw_sequence(
+        metrics,
+        "关键指标必须是 (数值, 名称, 单位) 序列",
+    )
+    if not 1 <= len(raw_metrics) <= 4:
         raise ValueError("关键指标页支持 1 至 4 项指标")
-    slide = deck.slides.add_slide(deck.slide_layouts[6])
-    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    count = len(metrics)
+    items = []
+    for index, item in enumerate(raw_metrics, 1):
+        _require_item_fields(
+            item,
+            f"第 {index} 项指标",
+            3,
+            "数值、名称和单位",
+        )
+        value, name, unit = item
+        items.append((value, name, unit))
+    count = len(items)
     gap = 0.5 if count <= 2 else 0.3
     if count <= 2:
         width = min(4.8, (11.6 - gap * (count - 1)) / count)
@@ -427,9 +683,8 @@ def key_metrics(deck, title, metrics, note):
         width = (11.6 - gap * (count - 1)) / count
     total_width = count * width + gap * (count - 1)
     start_left = (13.333 - total_width) / 2
-    value_top = max(2.2, _title_bottom(title) + 0.25)
-    for index, (value, name, unit) in enumerate(metrics):
-        left = start_left + index * (width + gap)
+    columns = []
+    for value, name, unit in items:
         unit_text = "" if unit is None else str(unit).strip()
         value_text = f"{value} {unit_text}" if unit_text else str(value)
         value_size = 30
@@ -440,6 +695,68 @@ def key_metrics(deck, title, metrics, note):
             value_size -= 1
         value_height = _text_height(value_text, width, value_size) + 0.05
         value_box_height = max(1.0, value_height)
+        name_text = str(name)
+        name_size = 19
+        while (
+            name_size > 13 and _text_height(name_text, width, name_size) > 2.4
+        ):
+            name_size -= 1
+        name_height = max(
+            0.8,
+            _text_height(name_text, width, name_size) + 0.05,
+        )
+        columns.append(
+            (
+                value_text,
+                value_size,
+                value_box_height,
+                name_text,
+                name_size,
+                name_height,
+            ),
+        )
+    max_column_height = max(
+        value_box_height + 0.15 + name_height
+        for _, _, value_box_height, _, _, name_height in columns
+    )
+    max_title_bottom = 6.4 - 0.25 - max_column_height
+    if max_title_bottom < TITLE_TOP + TITLE_MIN_HEIGHT - 1e-9:
+        raise ValueError(
+            "关键指标内容过长，无法在保留标题区域的情况下完整显示，"
+            "请精简内容或拆分为多页",
+        )
+    title_size, title_height, title_bottom = _fit_title(
+        title,
+        max_bottom=max_title_bottom,
+    )
+    value_top = max(2.2, title_bottom + 0.25)
+    content_bottom = max(
+        max(3.35, value_top + value_box_height + 0.15) + name_height
+        for _, _, value_box_height, _, _, name_height in columns
+    )
+    if content_bottom > 6.4 + 1e-9:
+        raise ValueError(
+            "关键指标内容过长，无法在保留标题区域的情况下完整显示，"
+            "请精简内容或拆分为多页",
+        )
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(
+        slide,
+        "结论",
+        title,
+        (0.8, 0.45, 11.7, title_height),
+        title_size,
+        bold=True,
+    )
+    for index, (
+        value_text,
+        value_size,
+        value_box_height,
+        name_text,
+        name_size,
+        name_height,
+    ) in enumerate(columns):
+        left = start_left + index * (width + gap)
         label(
             slide,
             f"指标数值{index + 1}",
@@ -449,18 +766,12 @@ def key_metrics(deck, title, metrics, note):
             TEAL,
             True,
         )
-        name_size = 19
-        while (
-            name_size > 13 and _text_height(str(name), width, name_size) > 2.4
-        ):
-            name_size -= 1
-        name_height = _text_height(str(name), width, name_size) + 0.05
         name_top = max(3.35, value_top + value_box_height + 0.15)
         label(
             slide,
             f"指标名称{index + 1}",
-            str(name),
-            (left, name_top, width, max(0.8, name_height)),
+            name_text,
+            (left, name_top, width, name_height),
             name_size,
         )
     label(slide, "来源口径", note, (0.8, 6.55, 11.7, 0.6), 15, "466176")
@@ -479,6 +790,7 @@ def _option_metrics(
     name_lines = 1
     cost_lines = benefit_lines = condition_lines = 1
     orphan = False
+    orphan_severity = 0.0
     for name, cost, benefit, condition in alternatives:
         name_lines = max(
             name_lines,
@@ -497,8 +809,10 @@ def _option_metrics(
                 benefit_lines = max(benefit_lines, lines)
             else:
                 condition_lines = max(condition_lines, lines)
-            if _has_orphan_line(text, inner_width, size):
+            severity = _orphan_severity(text, inner_width, size)
+            if severity > 0:
                 orphan = True
+                orphan_severity = max(orphan_severity, severity)
     name_height = name_lines * name_size * 1.35 / 72.0 + 0.05
     cost_height = cost_lines * body_size * 1.35 / 72.0 + 0.05
     benefit_height = benefit_lines * body_size * 1.35 / 72.0 + 0.05
@@ -524,15 +838,35 @@ def _option_metrics(
         "condition_height": condition_height,
         "content_height": content_height,
         "orphan": orphan,
+        "orphan_severity": orphan_severity,
     }
 
 
-def options(deck, title, alternatives, note):
-    if not 1 <= len(alternatives) <= 3:
+def options(  # pylint: disable=too-many-statements
+    deck,
+    title,
+    alternatives,
+    note,
+):
+    _require_text(title, "结论标题")
+    _require_text(note, "口径说明")
+    raw_alternatives = _raw_sequence(
+        alternatives,
+        "方案对照必须是 (名称, 成本, 收益, 条件) 序列",
+    )
+    if not 1 <= len(raw_alternatives) <= 3:
         raise ValueError("方案对照页支持 1 至 3 个方案")
-    slide = deck.slides.add_slide(deck.slide_layouts[6])
-    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    count = len(alternatives)
+    items = []
+    for index, item in enumerate(raw_alternatives, 1):
+        _require_item_fields(
+            item,
+            f"第 {index} 个方案",
+            4,
+            "名称、成本、收益和条件",
+        )
+        name, cost, benefit, condition = item
+        items.append((name, cost, benefit, condition))
+    count = len(items)
     if count == 1:
         card_width, gap = 5.2, 0.0
     elif count == 2:
@@ -542,47 +876,86 @@ def options(deck, title, alternatives, note):
         card_width = (11.6 - gap * 2) / 3
     total_width = count * card_width + gap * (count - 1)
     start_left = (13.333 - total_width) / 2
-    card_top = max(1.55, _title_bottom(title) + 0.2)
-    card_height = 6.2 - card_top
     inner_pad = 0.22
     inner_width = card_width - inner_pad * 2
     name_size = 22 if count <= 2 else 20
     section_gap = 0.14
     header_gap = 0.18
     padding = 0.24
+    card_bottom = 6.2
+    min_metrics = _option_metrics(
+        items,
+        12,
+        inner_width,
+        name_size,
+        header_gap,
+        section_gap,
+    )
+    min_card_height = min_metrics["content_height"] + padding * 2
+    max_title_bottom = card_bottom - min_card_height - 0.2
+    if max_title_bottom < TITLE_TOP + TITLE_MIN_HEIGHT - 1e-9:
+        raise ValueError(
+            "方案内容过长，无法在保留标题区域的情况下完整显示，"
+            "请精简文案或拆分为多页",
+        )
+    title_size, title_height, title_bottom = _fit_title(
+        title,
+        max_bottom=max_title_bottom,
+    )
+    card_top = max(1.55, title_bottom + 0.2)
+    card_height = card_bottom - card_top
+    if card_height + 1e-9 < min_card_height:
+        raise ValueError(
+            "方案内容过长，无法在卡片中完整显示，请精简文案或拆分为多页",
+        )
 
     chosen = None
     fallback = None
+    fallback_severity = None
     for body_size in range(18, 11, -1):
         candidate = _option_metrics(
-            alternatives,
+            items,
             body_size,
             inner_width,
             name_size,
             header_gap,
             section_gap,
         )
-        if candidate["content_height"] + padding * 2 <= card_height:
-            if fallback is None:
-                fallback = candidate
+        if candidate["content_height"] + padding * 2 <= card_height + 1e-9:
             if not candidate["orphan"]:
                 chosen = candidate
                 break
+            severity = candidate["orphan_severity"]
+            if fallback is None:
+                fallback = candidate
+                fallback_severity = severity
+            elif severity < fallback_severity - 1e-9 or (
+                abs(severity - fallback_severity) <= 1e-9
+                and candidate["body_size"] > fallback["body_size"]
+            ):
+                fallback = candidate
+                fallback_severity = severity
     if chosen is None:
-        chosen = fallback or _option_metrics(
-            alternatives,
-            12,
-            inner_width,
-            name_size,
-            header_gap,
-            section_gap,
+        chosen = fallback
+    if chosen is None:
+        raise ValueError(
+            "方案内容过长，无法在卡片中完整显示，请精简文案或拆分为多页",
         )
     metrics = chosen
     top_offset = max(
         padding,
         (card_height - metrics["content_height"]) / 2.0,
     )
-    for index, (name, cost, benefit, condition) in enumerate(alternatives):
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(
+        slide,
+        "结论",
+        title,
+        (0.8, 0.45, 11.7, title_height),
+        title_size,
+        bold=True,
+    )
+    for index, (name, cost, benefit, condition) in enumerate(items):
         left = start_left + index * (card_width + gap)
         box = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
@@ -666,8 +1039,8 @@ def _milestone_text_layout(steps, inner_width):
     meta_size = 14
     for candidate_size in (16, 15, 14):
         fits = True
-        for _, date, owner in steps:
-            for line_text in (str(date), str(owner)):
+        for _, due_date, owner in steps:
+            for line_text in (str(due_date), str(owner)):
                 if (
                     len(
                         _wrap_line_units(
@@ -701,12 +1074,31 @@ def _milestone_text_layout(steps, inner_width):
     return title_size, meta_size, title_height, meta_height
 
 
-def milestones(deck, title, steps, note):
-    if not 1 <= len(steps) <= 5:
+def milestones(  # pylint: disable=too-many-statements
+    deck,
+    title,
+    steps,
+    note,
+):
+    _require_text(title, "结论标题")
+    _require_text(note, "口径说明")
+    raw_steps = _raw_sequence(
+        steps,
+        "里程碑必须是 (步骤, 时间, 负责人) 序列",
+    )
+    if not 1 <= len(raw_steps) <= 5:
         raise ValueError("里程碑页支持 1 至 5 个步骤")
-    slide = deck.slides.add_slide(deck.slide_layouts[6])
-    label(slide, "结论", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
-    count = len(steps)
+    items = []
+    for index, item in enumerate(raw_steps, 1):
+        _require_item_fields(
+            item,
+            f"第 {index} 个步骤",
+            3,
+            "步骤、时间和负责人",
+        )
+        name, date, owner = item
+        items.append((name, date, owner))
+    count = len(items)
     gap = 0.32
     if count <= 3:
         width = 2.8
@@ -717,21 +1109,47 @@ def milestones(deck, title, steps, note):
         start_left = 0.8
     inner_pad = 0.16
     inner_width = width - inner_pad * 2
-    title_size, meta_size, title_height, meta_height = _milestone_text_layout(
-        steps,
-        inner_width,
+    step_title_size, meta_size, step_title_height, meta_height = (
+        _milestone_text_layout(
+            items,
+            inner_width,
+        )
     )
     content_gap = 0.45
     vertical_pad = 0.3
     card_height = max(
         2.2,
-        vertical_pad * 2 + title_height + content_gap + meta_height,
+        vertical_pad * 2 + step_title_height + content_gap + meta_height,
     )
-    content_top = max(1.35, _title_bottom(title) + 0.15)
     content_bottom = 6.45
+    max_title_bottom = content_bottom - card_height - 0.15
+    if max_title_bottom < TITLE_TOP + TITLE_MIN_HEIGHT - 1e-9:
+        raise ValueError(
+            "里程碑内容过长，无法在保留标题区域的情况下完整显示，"
+            "请精简步骤文字或拆分为多页",
+        )
+    title_size, title_height, title_bottom = _fit_title(
+        title,
+        max_bottom=max_title_bottom,
+    )
+    content_top = max(1.35, title_bottom + 0.15)
+    if content_top + card_height > content_bottom + 1e-9:
+        raise ValueError(
+            "里程碑内容过长，无法在保留标题区域的情况下完整显示，"
+            "请精简步骤文字或拆分为多页",
+        )
     card_top = content_top + (content_bottom - content_top - card_height) / 2
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(
+        slide,
+        "结论",
+        title,
+        (0.8, 0.45, 11.7, title_height),
+        title_size,
+        bold=True,
+    )
     positions = []
-    for index, (name, date, owner) in enumerate(steps):
+    for index, (name, date, owner) in enumerate(items):
         left = start_left + index * (width + gap)
         shape = slide.shapes.add_shape(
             MSO_SHAPE.ROUNDED_RECTANGLE,
@@ -751,9 +1169,9 @@ def milestones(deck, title, steps, note):
                 left + inner_pad,
                 card_top + vertical_pad,
                 inner_width,
-                title_height,
+                step_title_height,
             ),
-            title_size,
+            step_title_size,
             NAVY,
             True,
         )
@@ -804,11 +1222,11 @@ def _action_font_sizes(items, column_widths, row_height):
         if task_size < 10 or body_size < 9 or accept_size < 9:
             break
         fits = True
-        for task, owner, date, acceptance in items:
+        for task, owner, due_date, acceptance in items:
             cells = (
                 (str(task), column_widths[0], task_size),
                 (str(owner), column_widths[1], body_size),
-                (str(date), column_widths[2], body_size),
+                (str(due_date), column_widths[2], body_size),
                 (str(acceptance), column_widths[3], accept_size),
             )
             for text, width, size in cells:
@@ -822,11 +1240,30 @@ def _action_font_sizes(items, column_widths, row_height):
     return 10, 9, 9
 
 
-def action(deck, title, items, note):
-    if not 1 <= len(items) <= 5:
+def action(  # pylint: disable=too-many-statements
+    deck,
+    title,
+    items,
+    note,
+):
+    _require_text(title, "结论标题")
+    _require_text(note, "口径说明")
+    raw_items = _raw_sequence(
+        items,
+        "行动必须是 (行动, 负责人, 时间, 验收条件) 序列",
+    )
+    if not 1 <= len(raw_items) <= 5:
         raise ValueError("行动页支持 1 至 5 项行动")
-    slide = deck.slides.add_slide(deck.slide_layouts[6])
-    label(slide, "行动标题", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    entries = []
+    for index, item in enumerate(raw_items, 1):
+        _require_item_fields(
+            item,
+            f"第 {index} 项行动",
+            4,
+            "行动、负责人、时间和验收条件",
+        )
+        task, owner, date, acceptance = item
+        entries.append((task, owner, date, acceptance))
     column_widths = (4.1, 2.55, 1.55, 2.65)
     column_gap = 0.25
     column_lefts = []
@@ -834,9 +1271,66 @@ def action(deck, title, items, note):
     for column_width in column_widths:
         column_lefts.append(x)
         x += column_width + column_gap
-    header_top = max(1.42, _title_bottom(title) + 0.12)
+    rows_area_bottom = 6.25
+    required_row_height = 0.35
+    for task, owner, date, acceptance in entries:
+        cells = (
+            (str(task), column_widths[0], 10),
+            (str(owner), column_widths[1], 9),
+            (str(date), column_widths[2], 9),
+            (str(acceptance), column_widths[3], 9),
+        )
+        for text, width, size in cells:
+            required_row_height = max(
+                required_row_height,
+                _text_height(text, width, size) + 0.1,
+            )
+    if required_row_height > 1.15 + 1e-9:
+        raise ValueError(
+            "行动内容过长，无法在行动页中完整显示，请精简内容或拆分为多页",
+        )
+    count = len(entries)
+    max_header_top = rows_area_bottom - required_row_height * count - 0.54
+    if max_header_top < 1.42 - 1e-9:
+        raise ValueError(
+            "行动内容过长，无法在保留表头区域的情况下完整显示，"
+            "请精简内容或拆分为多页",
+        )
+    max_title_bottom = max_header_top - 0.12
+    if max_title_bottom < TITLE_TOP + TITLE_MIN_HEIGHT - 1e-9:
+        raise ValueError(
+            "行动内容过长，无法在保留表头区域的情况下完整显示，"
+            "请精简内容或拆分为多页",
+        )
+    title_size, title_height, title_bottom = _fit_title(
+        title,
+        max_bottom=max_title_bottom,
+    )
+    header_top = max(1.42, title_bottom + 0.12)
     header_height = 0.34
     header_line_y = header_top + 0.44
+    rows_area_top = header_line_y + 0.1
+    area_height = rows_area_bottom - rows_area_top
+    row_height = min(1.15, area_height / count)
+    if row_height + 1e-9 < required_row_height:
+        raise ValueError(
+            "行动内容过长，无法在行动页中完整显示，请精简内容或拆分为多页",
+        )
+    block_top = rows_area_top + (area_height - row_height * count) / 2
+    task_size, body_size, accept_size = _action_font_sizes(
+        entries,
+        column_widths,
+        row_height,
+    )
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    label(
+        slide,
+        "行动标题",
+        title,
+        (0.8, 0.45, 11.7, title_height),
+        title_size,
+        bold=True,
+    )
     headers = ("行动", "负责人", "时间", "验收条件")
     for index, header_text in enumerate(headers):
         label(
@@ -863,18 +1357,7 @@ def action(deck, title, items, note):
     header_line.name = "表头分隔线"
     header_line.line.color.rgb = RGBColor.from_string("B8CCD4")
     header_line.line.width = Pt(1)
-    rows_area_top = header_line_y + 0.1
-    rows_area_bottom = 6.25
-    area_height = rows_area_bottom - rows_area_top
-    count = len(items)
-    row_height = min(1.15, area_height / count)
-    block_top = rows_area_top + (area_height - row_height * count) / 2
-    task_size, body_size, accept_size = _action_font_sizes(
-        items,
-        column_widths,
-        row_height,
-    )
-    for index, (task, owner, date, acceptance) in enumerate(items):
+    for index, (task, owner, date, acceptance) in enumerate(entries):
         row_top = block_top + index * row_height
         if index % 2 == 1:
             background = slide.shapes.add_shape(
@@ -956,13 +1439,50 @@ def action(deck, title, items, note):
 
 
 def chapter(deck, title, subtitle):
+    _require_text(title, "章节标题")
+    _require_text(subtitle, "章节说明")
+    title_size, title_height, title_bottom = _fit_title(
+        title,
+        max_bottom=6.9 - 0.8 - 0.15,
+        top=2.5,
+        width=11.5,
+        max_size=38,
+        min_size=14,
+        min_height=1.1,
+    )
+    subtitle_top = max(3.8, title_bottom + 0.15)
+    subtitle_height = max(0.8, _text_height(subtitle, 11.5, 22) + 0.05)
+    if subtitle_top + subtitle_height > 7.2 + 1e-9:
+        raise ValueError(
+            "章节说明过长，无法在保留标题区域的情况下完整显示，"
+            "请缩短说明或拆分为多页",
+        )
     slide = deck.slides.add_slide(deck.slide_layouts[6])
-    label(slide, "章节标题", title, (0.9, 2.5, 11.5, 1.1), 38, TEAL, True)
-    label(slide, "章节说明", subtitle, (0.9, 3.8, 11.5, 0.8), 22, "466176")
+    label(
+        slide,
+        "章节标题",
+        title,
+        (0.9, 2.5, 11.5, title_height),
+        title_size,
+        TEAL,
+        True,
+    )
+    label(
+        slide,
+        "章节说明",
+        subtitle,
+        (0.9, subtitle_top, 11.5, subtitle_height),
+        22,
+        "466176",
+    )
     return slide
 
 
 def image_evidence(deck, title, image_path, observation, source):
+    _require_text(title, "证据标题")
+    _require_text(observation, "观察要点")
+    _require_text(source, "图片来源")
+    _require_path(image_path, "图片路径")
     try:
         with open(image_path, "rb") as stream:
             image_data = stream.read()
@@ -976,10 +1496,20 @@ def image_evidence(deck, title, image_path, observation, source):
             raise ValueError("empty image")
     except Exception as exc:
         raise ValueError(f"无法识别图片文件: {image_path}") from exc
+    title_size, title_height, title_bottom = _fit_title(
+        title,
+        max_bottom=6.35 - 2.5 - 0.12,
+    )
     slide = deck.slides.add_slide(deck.slide_layouts[6])
-    label(slide, "证据标题", title, (0.8, 0.45, 11.7, 0.85), 32, bold=True)
+    label(
+        slide,
+        "证据标题",
+        title,
+        (0.8, 0.45, 11.7, title_height),
+        title_size,
+        bold=True,
+    )
     left, top, box_width, box_height = IMAGE_BOX
-    title_bottom = _title_bottom(title)
     top = max(top, title_bottom + 0.12)
     box_height = max(2.5, 6.35 - top)
     box_left, box_top = Inches(left), Inches(top)
@@ -1013,6 +1543,84 @@ def image_evidence(deck, title, image_path, observation, source):
     )
     label(slide, "图片来源", source, (0.8, 6.55, 11.7, 0.6), 15, "466176")
     return slide
+
+
+def _check_outputs_available(outputs):
+    for output in outputs:
+        path = Path(output)
+        parent = path.parent if str(path.parent) else Path(".")
+        if not parent.exists() or not parent.is_dir():
+            raise FileNotFoundError(f"输出目录不存在: {parent}")
+        if path.exists() or path.is_symlink():
+            raise FileExistsError(f"输出文件已存在: {path}")
+
+
+def _write_error(output):
+    return OSError(
+        f"无法写入输出文件: {output}（目录不可写或权限不足）",
+    )
+
+
+def _publish_outputs(deck_outputs):
+    """Stage every deck, then publish all outputs with rollback on failure."""
+    outputs = [(deck, Path(output)) for deck, output in deck_outputs]
+    seen = {}
+    for _, output in outputs:
+        key = os.path.normcase(
+            os.path.realpath(os.path.abspath(os.fspath(output))),
+        )
+        if key in seen:
+            raise ValueError(f"输出文件路径重复: {output}")
+        seen[key] = output
+    _check_outputs_available([output for _, output in outputs])
+    stage_dirs = {}
+    staged = []
+    published = []
+    try:
+        for deck, output in outputs:
+            parent = output.parent if str(output.parent) else Path(".")
+            key = os.fspath(parent)
+            stage_dir = stage_dirs.get(key)
+            if stage_dir is None:
+                try:
+                    stage_dir = Path(
+                        tempfile.mkdtemp(
+                            dir=parent,
+                            prefix=f".{output.name}.",
+                            suffix=".stage",
+                        ),
+                    )
+                except OSError:
+                    raise _write_error(output) from None
+                stage_dirs[key] = stage_dir
+            stage_path = stage_dir / output.name
+            try:
+                save(deck, stage_path)
+            except OSError:
+                raise _write_error(output) from None
+            staged.append((stage_path, output))
+        for stage_path, output in staged:
+            try:
+                os.link(stage_path, output)
+            except FileExistsError as exc:
+                raise FileExistsError(f"输出文件已存在: {output}") from exc
+            except FileNotFoundError as exc:
+                raise FileNotFoundError(
+                    f"输出目录不存在: {output.parent or Path('.')}",
+                ) from exc
+            except OSError:
+                raise _write_error(output) from None
+            published.append(output)
+    except BaseException:
+        for output in reversed(published):
+            try:
+                os.unlink(output)
+            except OSError:
+                pass
+        raise
+    finally:
+        for stage_dir in stage_dirs.values():
+            shutil.rmtree(stage_dir, ignore_errors=True)
 
 
 def build_demo():
@@ -1069,7 +1677,6 @@ def build_demo():
         [("核对办结口径", "王明", "12月20日", "三网点数据一致")],
         "试点安排",
     )
-    save(deck, "汇报.pptx")
     analysis = presentation("analysis")
     cover(analysis, "月度服务分析", "单笔办理时长持续下降", "第二季度")
     trend(
@@ -1079,7 +1686,9 @@ def build_demo():
         [("四月", 12), ("五月", 10), ("六月", 8)],
         "示例数据，按月统计已办结业务。",
     )
-    save(analysis, "数据分析示例.pptx")
+    _publish_outputs(
+        ((deck, "汇报.pptx"), (analysis, "数据分析示例.pptx")),
+    )
 
 
 if __name__ == "__main__":
