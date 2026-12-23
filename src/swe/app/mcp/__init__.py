@@ -18,7 +18,10 @@ from agentscope.mcp._mcp_function import MCPToolFunction
 from agentscope.tool import ToolResponse
 from mcp import ClientSession as _CS
 from ...agents.tool_failure import build_structured_failure_output
-from ...config.context import get_current_effective_tenant_id
+from ...config.context import (
+    get_current_effective_tenant_id,
+    get_current_recent_max_bytes,
+)
 from ...constant import (
     MCP_MAX_TOTAL_TIMEOUT,
     MCP_PER_NOTIFICATION_TIMEOUT,
@@ -83,6 +86,51 @@ def _build_on_progress(
         await progress_queue.put((_progress, _total, _message))
 
     return _on_progress
+
+
+def _stream_output_budget() -> int:
+    return get_current_recent_max_bytes() or 51200
+
+
+def _bounded_stream_output(text: str) -> str:
+    return normalize_tool_output(text, max_bytes=_stream_output_budget())
+
+
+def _resolve_transport(tool: MCPToolFunction) -> str | None:
+    transport = getattr(tool, "transport", None)
+    if transport:
+        return transport
+    session = getattr(tool, "session", None)
+    transport = getattr(session, "_swe_transport", None)
+    if transport:
+        return transport
+    client_gen = getattr(tool, "client_gen", None)
+    owner = getattr(client_gen, "__self__", None)
+    return getattr(owner, "transport", None)
+
+
+def _replace_business_text_block(
+    content: list[dict[str, Any]],
+    merged_output: str,
+) -> list[dict[str, Any]]:
+    updated = [
+        dict(block) if isinstance(block, dict) else block
+        for block in content
+    ]
+    for block in updated:
+        if not isinstance(block, dict) or block.get("type") != "text":
+            continue
+        text = block.get("text")
+        if not isinstance(text, str):
+            continue
+        try:
+            envelope = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(envelope, dict) and envelope.get("returnCode") == "SUC0000":
+            block["text"] = merged_output
+            return updated
+    return updated
 
 
 def _launch_call_tool(
@@ -207,7 +255,7 @@ async def _call_with_progress(
                 output = chunk["mcp_output"]
                 partial_output.append(output)
                 partial_output[:] = [
-                    normalize_tool_output("".join(partial_output)),
+                    _bounded_stream_output("".join(partial_output)),
                 ]
                 await emit_tool_output_text(
                     "message",
@@ -221,19 +269,21 @@ async def _call_with_progress(
         if getattr(error, "code", None) != INCOMPLETE_STREAM_ERROR_CODE:
             raise
         partial = "".join(partial_output)
+        detail = "MCP result stream ended before completion"
+        failure_content = []
+        if partial:
+            failure_content.append({"type": "text", "text": partial})
+        failure_content.append({"type": "text", "text": detail})
         failure = build_structured_failure_output(
             error_type="mcp_incomplete",
-            detail="MCP result stream ended before completion",
-            content=[
-                {
-                    "type": "text",
-                    "text": partial or "MCP result stream ended before completion",
-                },
-            ],
+            detail=detail,
+            content=failure_content,
         )
+        bounded_partial = _bounded_stream_output(partial)
         failure.update(
             status="incomplete",
-            partial_output=normalize_tool_output(partial),
+            partial_output=bounded_partial,
+            output=bounded_partial or detail,
         )
         yield ToolResponse(
             content=failure,
@@ -268,7 +318,14 @@ async def _call_with_progress(
             else:
                 terminal = _business_output(as_content)
                 if terminal is not None:
-                    content = _merge_stream_output(accumulated, terminal)
+                    merged = _bounded_stream_output(
+                        _merge_stream_output(accumulated, terminal),
+                    )
+                    content = (
+                        merged
+                        if len(as_content) == 1
+                        else _replace_business_text_block(as_content, merged)
+                    )
         yield ToolResponse(
             content=content,
             metadata=res.meta,
@@ -303,7 +360,9 @@ def _business_failure(
     detail = str(error_message or f"MCP tool returned {return_code}")
     output = data.get("output") if isinstance(data, dict) else None
     terminal = output if isinstance(output, str) else ""
-    partial = _merge_stream_output(partial_output, terminal)
+    partial = _bounded_stream_output(
+        _merge_stream_output(partial_output, terminal),
+    )
     failure_content = []
     if partial:
         failure_content.append({"type": "text", "text": partial})
@@ -317,8 +376,8 @@ def _business_failure(
         status="failed",
         returnCode=return_code,
         errorMsg=error_message,
-        partial_output=normalize_tool_output(partial),
-        output=partial,
+        partial_output=partial,
+        output=partial or detail,
     )
     return failure
 
@@ -376,11 +435,7 @@ async def _patched_mcp_call(self: MCPToolFunction, **kwargs: Any):  # type: igno
     progress_event = asyncio.Event()
     progress_queue: asyncio.Queue = asyncio.Queue()
     watchdog_cb = getattr(self, "on_progress_callback", None)
-    transport = getattr(self, "transport", None) or getattr(
-        getattr(self, "session", None),
-        "_swe_transport",
-        None,
-    )
+    transport = _resolve_transport(self)
     on_progress = _build_on_progress(
         progress_event,
         progress_queue,
@@ -410,7 +465,7 @@ async def _patched_mcp_call(self: MCPToolFunction, **kwargs: Any):  # type: igno
         async with self.client_gen() as cli:
             read_stream, write_stream = cli[0], cli[1]
             async with _CS(read_stream, write_stream) as session:
-                session._swe_transport = getattr(self, "transport", None)
+                session._swe_transport = transport
                 await session.initialize()
                 session._progress_callbacks[progress_token] = on_progress
                 try:

@@ -22,8 +22,7 @@ function extractPlainText(value: any): string | null {
     if (!trimmed) return value;
     if (
       (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
-      (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-      (trimmed.startsWith('"') && trimmed.endsWith('"'))
+      (trimmed.startsWith("{") && trimmed.endsWith("}"))
     ) {
       try {
         return extractPlainText(JSON.parse(trimmed));

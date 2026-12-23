@@ -183,11 +183,14 @@ async def _enrich_tool_message(event: Message) -> None:
                     parsed = None
                 if isinstance(parsed, dict) and (
                     parsed.get("isError") is True
-                    or parsed.get("error_type")
-                    in {
-                        "mcp_business_error",
-                        "mcp_incomplete",
-                    }
+                    or (
+                        isinstance(parsed.get("error_type"), str)
+                        and parsed.get("error_type")
+                        in {
+                            "mcp_business_error",
+                            "mcp_incomplete",
+                        }
+                    )
                 ):
                     candidate = parsed
             if candidate is not None:
