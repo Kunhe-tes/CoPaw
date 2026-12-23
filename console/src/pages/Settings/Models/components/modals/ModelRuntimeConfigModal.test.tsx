@@ -1,5 +1,11 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ProviderInfo } from "../../../../../api/types";
 import { ModelRuntimeConfigModal } from "./ModelRuntimeConfigModal";
@@ -10,6 +16,7 @@ const mocks = vi.hoisted(() => ({
     setFieldValue: vi.fn(),
     validateFields: vi.fn(),
   },
+  formValues: {} as Record<string, unknown>,
   getModelRuntimeConfig: vi.fn().mockResolvedValue({
     supports_enable_thinking: false,
     supported_reasoning_efforts: [],
@@ -27,7 +34,7 @@ vi.mock("@agentscope-ai/design", () => {
     <form>{children}</form>
   );
   Form.useForm = () => [mocks.form];
-  Form.useWatch = () => [];
+  Form.useWatch = (name: string) => mocks.formValues[name];
   Form.Item = ({
     children,
     label,
@@ -56,12 +63,27 @@ vi.mock("@agentscope-ai/design", () => {
     Checkbox,
     Form,
     InputNumber: () => <input type="number" />,
-    Select: () => <select />,
+    Select: ({
+      options,
+    }: {
+      options?: Array<{ value: string; label: string }>;
+    }) => {
+      return (
+        <select aria-label="default reasoning effort">
+          {options?.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      );
+    },
     Modal: ({
       children,
       title,
       open,
       onCancel,
+      onOk,
       cancelText,
       okText,
     }: {
@@ -69,6 +91,7 @@ vi.mock("@agentscope-ai/design", () => {
       title: React.ReactNode;
       open?: boolean;
       onCancel?: () => void;
+      onOk?: () => void;
       cancelText?: string;
       okText?: string;
     }) =>
@@ -76,7 +99,7 @@ vi.mock("@agentscope-ai/design", () => {
         <div>
           <div data-testid="modal-title">{title}</div>
           <button onClick={onCancel}>{cancelText}</button>
-          <button>{okText}</button>
+          <button onClick={onOk}>{okText}</button>
           {children}
         </div>
       ) : null,
@@ -128,6 +151,7 @@ describe("ModelRuntimeConfigModal", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    mocks.formValues = {};
     mocks.getModelRuntimeConfig.mockResolvedValue({
       supports_enable_thinking: false,
       supported_reasoning_efforts: [],
@@ -153,5 +177,63 @@ describe("ModelRuntimeConfigModal", () => {
     expect(screen.getByTestId("modal-title")).toHaveTextContent("gpt-5");
     fireEvent.click(screen.getByRole("button", { name: "返回模型列表" }));
     expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("filters default effort options and submits null when the selection is cleared", async () => {
+    mocks.formValues.supported_reasoning_efforts = ["low", "high"];
+    mocks.form.validateFields.mockResolvedValue({
+      supported_reasoning_efforts: ["low", "high"],
+      default_reasoning_effort: undefined,
+    });
+    mocks.updateModelRuntimeConfig.mockResolvedValue({});
+
+    render(
+      <ModelRuntimeConfigModal
+        provider={provider}
+        modelId="gpt-5"
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    const effortSelect = screen.getByRole("combobox", {
+      name: "default reasoning effort",
+    });
+    expect(effortSelect.querySelectorAll("option")).toHaveLength(2);
+    expect(effortSelect).toHaveTextContent("低");
+    expect(effortSelect).toHaveTextContent("高");
+    expect(effortSelect).not.toHaveTextContent("极高");
+
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+
+    await waitFor(() =>
+      expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
+        "openai",
+        "gpt-5",
+        {
+          supported_reasoning_efforts: ["low", "high"],
+          default_reasoning_effort: null,
+        },
+      ),
+    );
+  });
+
+  it("clears a default effort when it is removed from supported efforts", () => {
+    mocks.formValues.supported_reasoning_efforts = ["low"];
+    mocks.formValues.default_reasoning_effort = "high";
+
+    render(
+      <ModelRuntimeConfigModal
+        provider={provider}
+        modelId="gpt-5"
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(mocks.form.setFieldValue).toHaveBeenCalledWith(
+      "default_reasoning_effort",
+      null,
+    );
   });
 });

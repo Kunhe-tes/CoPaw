@@ -41,12 +41,25 @@ export function ModelRuntimeConfigModal({
   const [form] = Form.useForm<ModelRuntimeConfig>();
   const supportedReasoningEfforts =
     Form.useWatch("supported_reasoning_efforts", form) ?? [];
+  const defaultReasoningEffort = Form.useWatch(
+    "default_reasoning_effort",
+    form,
+  );
   const maxInputLength = Form.useWatch("max_input_length", form);
   const maxOutputLength = Form.useWatch("max_output_length", form);
   const modelName = [
     ...(provider.models ?? []),
     ...(provider.extra_models ?? []),
   ].find((model) => model.id === modelId)?.name;
+
+  useEffect(() => {
+    if (
+      defaultReasoningEffort &&
+      !supportedReasoningEfforts.includes(defaultReasoningEffort)
+    ) {
+      form.setFieldValue("default_reasoning_effort", null);
+    }
+  }, [defaultReasoningEffort, form, supportedReasoningEfforts]);
 
   useEffect(() => {
     if (!open) return;
@@ -74,7 +87,15 @@ export function ModelRuntimeConfigModal({
     try {
       const values = await form.validateFields();
       setSaving(true);
-      await api.updateModelRuntimeConfig(provider.id, modelId, values);
+      const supportedEfforts = values.supported_reasoning_efforts ?? [];
+      const defaultEffort = values.default_reasoning_effort ?? null;
+      await api.updateModelRuntimeConfig(provider.id, modelId, {
+        ...values,
+        default_reasoning_effort:
+          defaultEffort && !supportedEfforts.includes(defaultEffort)
+            ? null
+            : defaultEffort,
+      });
       message.success(t("models.configurationSaved", { name: modelId }));
       onClose();
       try {

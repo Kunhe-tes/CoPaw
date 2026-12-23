@@ -345,6 +345,14 @@ export default function ModelSelector() {
                   </Button>
                 ))}
               </div>
+              <Button
+                type="default"
+                disabled={saving || runtimeConfig.reasoning_effort == null}
+                className={styles.reasoningOption}
+                onClick={() => updateRuntimeConfig({ reasoning_effort: null })}
+              >
+                {t("modelSelector.followDefault", "使用默认")}
+              </Button>
               <span className={styles.reasoningHint}>{reasoningHint}</span>
             </div>
           )}
