@@ -1731,8 +1731,12 @@ The user-visible region inside a tool card where **Tool Output Frames** for that
 _Avoid_: log chat message, separate output bubble, global tool log
 
 **Terminal Tool Result Precedence**:
-The rule that a successful or failed final tool result replaces the **Live Tool Output Area** as the authoritative tool-card output. If a tool is cancelled without a final result, the card may keep the last live output as cancellation context.
+The rule that a complete successful or failed final tool result replaces the **Live Tool Output Area** as the authoritative tool-card output. An **Incomplete Tool Result** preserves the live output and marks it incomplete while exposing the partial output and incomplete status to the Main Agent.
 _Avoid_: live output as final result, partial result precedence
+
+**Incomplete Tool Result**:
+A structured failed tool result created when a tool emitted live textual output but did not deliver a complete final result. It carries the available partial output and an explicit incomplete status to the Main Agent; the corresponding tool card retains its live output and marks it incomplete.
+_Avoid_: successful partial result, silently truncated success, discarded live output
 
 **Live Tool Output Guard**:
 The narrow runtime protection applied before **Tool Output Frames** are sent for live presentation. A **Live Tool Output Guard** controls live output eligibility, live display limits, live replay limits, source preservation, and required redaction for real-time frames without replacing the existing final tool-result rules.
@@ -2386,7 +2390,7 @@ Resolved as **Structured Tool Failure Result**, using the MCP-style `isError=tru
 Resolved as **Tool Output Frame** support for long-running tools with naturally incremental textual output. Ordinary one-shot tools should not split their final result into artificial frames.
 
 **"Initial Live Tool Output Scope"**:
-Resolved as shell-style terminal tools only. MCP, file-reading, search, browser, and structured business tools do not emit **Tool Output Frames** in the first version.
+Resolved as shell-style terminal tools and `streamable_http` MCP tools that return naturally incremental textual output. Existing MCP progress and keepalive handling remains active until the final result, including its timeout refresh behavior. Legacy `sse` MCP, file-reading, search, browser, and structured business tools do not emit **Tool Output Frames** in the first version.
 
 **"Live Tool Output Limit"**:
 Resolved as a presentation and live-replay protection for the **Live Tool Output Area** only. When the final tool result arrives, the tool card's authoritative output follows the normal final-result rules rather than the live-output limit.
