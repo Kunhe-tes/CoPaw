@@ -27,6 +27,13 @@ export interface MarketSkill {
   include_in_statistics?: boolean;
 }
 
+export interface MarketSkillSelectOption {
+  item_id: string;
+  skill_id: string;
+  name: string;
+  chinese_name: string;
+}
+
 export interface MarketSkillDetail extends MarketSkill {
   user_stats: Array<{
     user_id: string;
@@ -395,7 +402,7 @@ export const marketApi = {
     sourceId: string,
     categoryId?: number,
     bbkIds?: string,
-  ): Promise<MarketSkill[]> => {
+  ): Promise<MarketSkillSelectOption[]> => {
     let url = "/market/skills";
     const params = new URLSearchParams();
     if (categoryId !== undefined) {
@@ -408,7 +415,7 @@ export const marketApi = {
       url += `?${params.toString()}`;
     }
     const opts = mergeHeaders({ "X-Source-Id": sourceId });
-    return request<MarketSkill[]>(url, opts);
+    return request<MarketSkillSelectOption[]>(url, opts);
   },
 
   browseMarket: async (

@@ -136,6 +136,7 @@ class TestTenantWorkspaceIdentityLookup:
             scope_id=None,
             tenant_name="alice",
             bbk_id="bbk-1",
+            bbk_id_lookup_attempted=False,
         )
 
     @pytest.mark.asyncio
@@ -190,6 +191,7 @@ class TestTenantWorkspaceIdentityLookup:
             scope_id=None,
             tenant_name="resolved-name",
             bbk_id="resolved-bbk",
+            bbk_id_lookup_attempted=True,
         )
 
     @pytest.mark.skip(reason="Requires full app dependencies")
@@ -336,6 +338,7 @@ class TestTenantWorkspaceHelpers:
         mock_req.state.source_id = "RMASSIST"
         mock_req.url = MagicMock()
         mock_req.url.path = "/api/test"
+        mock_req.headers = {}
         mock_req.app = MagicMock()
         mock_req.app.state = MagicMock()
 
@@ -358,6 +361,7 @@ class TestTenantWorkspaceHelpers:
             scope_id=scope_id,
             tenant_name=mock_req.state.user_name,
             bbk_id=mock_req.state.bbk_id,
+            bbk_id_lookup_attempted=False,
         )
         pool.get_tenant_workspace_dir.assert_called_once_with(
             storage_tenant_id,

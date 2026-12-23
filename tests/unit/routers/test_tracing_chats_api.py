@@ -102,6 +102,7 @@ class _FakePool:
         tenant_name: str | None = None,
         bbk_id: str | None = None,
         scope_id: str | None = None,
+        bbk_id_lookup_attempted: bool = False,
     ) -> None:
         self.calls.append(
             {

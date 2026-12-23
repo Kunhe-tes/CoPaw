@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 import json
 import shutil
+from contextlib import asynccontextmanager
+
 import pytest
 from unittest.mock import AsyncMock, Mock
 
@@ -16,6 +18,12 @@ def _make_service(tmp_path, mock_db=None):
         mock_db.is_connected = True
         mock_db.fetch_one = AsyncMock(return_value=None)
         mock_db.fetch_all = AsyncMock(return_value=[])
+
+    @asynccontextmanager
+    async def named_lock(_name, timeout=10):
+        yield
+
+    mock_db.named_lock = named_lock
     svc = MarketplaceService(
         db=mock_db,
         marketplace_root=tmp_path / "market",
@@ -2022,6 +2030,60 @@ async def test_publish_mcp_appends_for_different_user(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_publish_mcp_allows_same_client_key_for_different_names(
+    tmp_path,
+):
+    from market.marketplace.schemas import PublishMCPRequest
+
+    svc = _make_service(tmp_path)
+    first, _ = await svc.publish_mcp(
+        "src_a",
+        PublishMCPRequest(
+            client_key="重复键",
+            name="已有连接器",
+            creator_id="admin",
+            config={"url": "http://first.example.test", "transport": "sse"},
+        ),
+    )
+    second, _ = await svc.publish_mcp(
+        "src_a",
+        PublishMCPRequest(
+            client_key="重复键",
+            name="另一个连接器",
+            creator_id="admin",
+            config={"url": "http://second.example.test", "transport": "sse"},
+        ),
+    )
+
+    assert first.item_id != second.item_id
+
+
+@pytest.mark.asyncio
+async def test_publish_mcp_aligns_saved_config_name_with_market_name(tmp_path):
+    from market.marketplace.fs import load_mcp_config
+    from market.marketplace.schemas import PublishMCPRequest
+
+    svc = _make_service(tmp_path)
+    item, _ = await svc.publish_mcp(
+        "src_a",
+        PublishMCPRequest(
+            client_key="client-key",
+            name="市场名称",
+            creator_id="admin",
+            overwrite=True,
+            config={
+                "name": "配置原名称",
+                "url": "http://example.test",
+                "transport": "sse",
+            },
+        ),
+    )
+
+    saved = load_mcp_config(svc.marketplace_root, "src_a", item.item_id)
+    assert saved["config"]["name"] == "市场名称"
+
+
+@pytest.mark.asyncio
 async def test_distribute_mcp_overwrite_skips_same_name_custom_mcp(
     tmp_path,
 ):
@@ -2338,3 +2400,59 @@ async def test_detail_user_and_summary_queries_share_month_branch_and_id(
         assert "COALESCE(skill_id, '') = %s" in sql
     assert summary_params == users_params
     assert summary_params[-2:] == ("search", "new")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_mcp_publish_with_same_client_key_creates_distinct_items(
+    tmp_path,
+):
+    import asyncio
+    from market.marketplace.models import MarketItem
+    from market.marketplace.schemas import PublishMCPRequest
+
+    svc = _make_service(tmp_path)
+    lock = asyncio.Lock()
+    saved_items = []
+
+    @asynccontextmanager
+    async def named_lock(_name, timeout=10):
+        async with lock:
+            yield
+
+    svc.db.named_lock = named_lock
+
+    async def save_item(*, item, **_kwargs):
+        saved_items.append(item.model_copy(deep=True))
+        return True
+
+    svc.mcp_market_registry.upsert_market_mcp = save_item
+
+    async def publish(name):
+        item, _ = await svc.publish_mcp(
+            "src_a",
+            PublishMCPRequest(
+                client_key="共享键",
+                name=name,
+                creator_id="admin",
+                config={"url": f"http://{name}.test", "transport": "sse"},
+            ),
+        )
+        return item
+
+    results = await asyncio.gather(publish("连接器 A"), publish("连接器 B"))
+
+    assert all(isinstance(result, MarketItem) for result in results)
+    assert results[0].item_id != results[1].item_id
+    assert {item.name for item in saved_items} == {"连接器 A", "连接器 B"}
+
+
+@pytest.mark.asyncio
+async def test_mcp_stats_match_name_and_completed_tool_calls(tmp_path):
+    svc = _make_service(tmp_path)
+
+    await svc._get_mcp_stats("睿策小助", "src_a")
+
+    sql, params = svc.db.fetch_one.await_args.args
+    assert "mcp_server = %s" in sql
+    assert "event_type = 'tool_call_end'" in sql
+    assert params == ("睿策小助", "src_a")

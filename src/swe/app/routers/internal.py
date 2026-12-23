@@ -944,6 +944,7 @@ async def _run_internal_batch_initialize_task(
                 tenant_name=resolved_identity.user_name,
                 bbk_id=resolved_identity.bbk_id,
                 enable_bootstrap_chat=payload.enable_bootstrap_chat,
+                bbk_id_lookup_attempted=True,
             )
             item_status = (
                 "skipped" if outcome.status == "already_ready" else "created"

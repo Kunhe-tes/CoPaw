@@ -4,7 +4,6 @@
 import { request } from "../request";
 import { mergeHeaders } from "../mergeHeaders";
 import type {
-  MarketMCPItem,
   MarketMCPDetail,
   MCPUploadRequest,
   MCPDistributeRequest,
@@ -16,6 +15,12 @@ import type {
 } from "../types";
 import type { UploadMCPResponse } from "../types/marketMcp";
 
+export interface MarketMCPSelectOption {
+  item_id: string;
+  name: string;
+  chinese_name: string;
+}
+
 export const marketMcpApi = {
   /**
    * 获取市场 MCP 列表
@@ -24,7 +29,7 @@ export const marketMcpApi = {
     categoryId?: number,
     bbkIds?: string,
     sourceId?: string,
-  ): Promise<MarketMCPItem[]> => {
+  ): Promise<MarketMCPSelectOption[]> => {
     let url = "/market/mcp";
     const params = new URLSearchParams();
     if (categoryId !== undefined) {
@@ -37,7 +42,7 @@ export const marketMcpApi = {
       url += `?${params.toString()}`;
     }
     const opts = mergeHeaders(sourceId ? { "X-Source-Id": sourceId } : {});
-    return request<MarketMCPItem[]>(url, opts);
+    return request<MarketMCPSelectOption[]>(url, opts);
   },
 
   /**
@@ -79,6 +84,7 @@ export const marketMcpApi = {
     if (data.bbk_ids && data.bbk_ids.length > 0) {
       formData.append("bbk_ids", JSON.stringify(data.bbk_ids));
     }
+    formData.append("overwrite", String(data.overwrite ?? false));
     const opts: RequestInit = {
       method: "POST",
       ...mergeHeaders({

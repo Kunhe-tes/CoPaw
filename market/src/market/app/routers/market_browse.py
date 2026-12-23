@@ -48,6 +48,7 @@ _BROWSE_MCP_STATS_SQL = """
     FROM swe_tracing_spans
     WHERE source_id = %s
       AND mcp_server IN ({placeholders})
+      AND event_type = 'tool_call_end'
     GROUP BY mcp_server
 """
 
@@ -264,7 +265,7 @@ async def _fetch_batch_stats_chunk(
 
 
 def _stats_keys(resource_type: str, items: list) -> list[str]:
-    key_attr = "name" if resource_type == "skill" else "client_key"
+    key_attr = "name"
     return list(
         dict.fromkeys(
             value
@@ -302,7 +303,7 @@ def _browse_item_dict(
             user_count=user_count,
             include_in_statistics=item.include_in_statistics,
         ).model_dump()
-    call_count, user_count = stats.get(item.client_key, (0, 0))
+    call_count, user_count = stats.get(item.name, (0, 0))
     return MarketMCPItem(
         item_id=item.item_id,
         client_key=item.client_key,
