@@ -27,6 +27,7 @@ vi.mock("@agentscope-ai/design", () => {
     <form>{children}</form>
   );
   Form.useForm = () => [mocks.form];
+  Form.useWatch = () => [];
   Form.Item = ({
     children,
     label,

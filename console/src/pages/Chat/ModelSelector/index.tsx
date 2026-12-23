@@ -239,10 +239,12 @@ export default function ModelSelector() {
     !!(
       runtimeConfig?.supports_enable_thinking && !runtimeConfig.enable_thinking
     );
-  const reasoningHint = runtimeConfig?.reasoning_effort
+  const selectedReasoningEffort =
+    runtimeConfig?.reasoning_effort ?? runtimeConfig?.default_reasoning_effort;
+  const reasoningHint = selectedReasoningEffort
     ? t(
-        REASONING_EFFORT_HINT_KEYS[runtimeConfig.reasoning_effort],
-        REASONING_EFFORT_HINTS[runtimeConfig.reasoning_effort],
+        REASONING_EFFORT_HINT_KEYS[selectedReasoningEffort],
+        REASONING_EFFORT_HINTS[selectedReasoningEffort],
       )
     : t("modelSelector.selectThinkingEffort", "请选择思考强度");
 
@@ -325,11 +327,11 @@ export default function ModelSelector() {
                   <Button
                     key={effort}
                     type={
-                      runtimeConfig.reasoning_effort === effort
+                      selectedReasoningEffort === effort
                         ? "primary"
                         : "default"
                     }
-                    aria-pressed={runtimeConfig.reasoning_effort === effort}
+                    aria-pressed={selectedReasoningEffort === effort}
                     disabled={reasoningEffortDisabled}
                     className={styles.reasoningOption}
                     onClick={() =>

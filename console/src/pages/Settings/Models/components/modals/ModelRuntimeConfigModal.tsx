@@ -10,6 +10,7 @@ import {
 import type {
   ModelRuntimeConfig,
   ProviderInfo,
+  ReasoningEffort,
 } from "../../../../../api/types";
 import api from "../../../../../api";
 import { useTranslation } from "react-i18next";
@@ -38,6 +39,8 @@ export function ModelRuntimeConfigModal({
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(false);
   const [form] = Form.useForm<ModelRuntimeConfig>();
+  const supportedReasoningEfforts =
+    Form.useWatch("supported_reasoning_efforts", form) ?? [];
   const modelName = [
     ...(provider.models ?? []),
     ...(provider.extra_models ?? []),
@@ -282,19 +285,25 @@ export function ModelRuntimeConfigModal({
             </Checkbox.Group>
           </Form.Item>
           <Form.Item
-            name="reasoning_effort"
+            name="default_reasoning_effort"
             label={t("models.defaultReasoningEffort", "默认思考强度")}
             extra={t(
               "models.defaultReasoningEffortHint",
               "聊天端未单独选择时使用，已有聊天选择优先",
             )}
           >
-            <Select allowClear placeholder={t("models.noDefault", "未设置")} options={[
-              { value: "low", label: "低" },
-              { value: "medium", label: "中" },
-              { value: "high", label: "高" },
-              { value: "max", label: "极高" },
-            ]} />
+            <Select
+              allowClear
+              placeholder={t("models.noDefault", "未设置")}
+              options={([
+                { value: "low", label: "低" },
+                { value: "medium", label: "中" },
+                { value: "high", label: "高" },
+                { value: "max", label: "极高" },
+              ] as { value: ReasoningEffort; label: string }[]).filter(
+                (option) => supportedReasoningEfforts.includes(option.value),
+              )}
+            />
           </Form.Item>
         </section>
       </Form>

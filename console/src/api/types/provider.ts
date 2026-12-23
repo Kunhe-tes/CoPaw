@@ -17,6 +17,7 @@ export interface ModelRuntimeConfig {
   supports_enable_thinking: boolean;
   supported_reasoning_efforts: ReasoningEffort[];
   enable_thinking: boolean;
+  default_reasoning_effort?: ReasoningEffort | null;
   reasoning_effort?: ReasoningEffort | null;
 }
 
