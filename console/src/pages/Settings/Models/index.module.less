@@ -535,15 +535,16 @@
 
 .defaultLlmControls {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 16px;
 }
 
 .defaultLlmSelection {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
   min-width: 0;
 }
 
@@ -556,6 +557,7 @@
 .defaultLlmCurrentValue {
   color: #6b7280;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .defaultLlmActions {
@@ -568,6 +570,14 @@
   .defaultLlmControls {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .defaultLlmSelection {
+    grid-template-columns: 1fr;
+  }
+
+  .defaultLlmCurrentValue {
+    white-space: normal;
   }
 
   .defaultLlmActions {
@@ -929,6 +939,18 @@
   border-top: 1px solid #edf0f5;
 }
 
+.providerSubsectionLabel,
+.providerActionsLabel {
+  color: var(--console-management-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.providerSubsectionLabel {
+  margin-bottom: 2px;
+}
+
 .providerModelRow {
   display: flex;
   align-items: center;
@@ -982,6 +1004,10 @@
 
 .providerModelConfigure {
   color: var(--console-management-text-secondary);
+}
+
+.providerActionsLabel {
+  margin-right: auto;
 }
 
 .providerMoreModels {

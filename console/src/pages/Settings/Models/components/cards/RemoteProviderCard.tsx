@@ -195,6 +195,9 @@ export function RemoteProviderCard({
       </div>
 
       <div className={styles.providerModelPreview}>
+        <div className={styles.providerSubsectionLabel}>
+          {t("models.models", "模型")}
+        </div>
         {visibleModels.map((model) => (
           <div className={styles.providerModelRow} key={model.id}>
             <div className={styles.providerModelIdentity}>
@@ -219,7 +222,7 @@ export function RemoteProviderCard({
                 }}
                 className={styles.providerModelConfigure}
               >
-                {t("models.configure", "配置")}
+                {t("models.runtimeConfiguration", "运行配置")}
               </Button>
             </div>
           </div>
@@ -236,6 +239,9 @@ export function RemoteProviderCard({
       </div>
 
       <div className={styles.cardActions}>
+        <span className={styles.providerActionsLabel}>
+          {t("models.providerActions", "Provider 操作")}
+        </span>
         <Button
           type="text"
           size="small"

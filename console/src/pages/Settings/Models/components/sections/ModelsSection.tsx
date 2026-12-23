@@ -201,7 +201,7 @@ export function ModelsSection({
             }
             onClick={() => setConfigOpen(true)}
           >
-            {t("models.configure", "配置")}
+            {t("models.runtimeConfiguration", "运行配置")}
           </Button>
           <Button
             disabled={!canDistribute}
