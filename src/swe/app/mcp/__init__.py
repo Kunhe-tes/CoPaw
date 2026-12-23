@@ -9,6 +9,7 @@ that solve the CPU leak issue caused by cross-task context manager exits.
 """
 
 import asyncio
+import json
 import uuid
 from typing import Any
 
@@ -22,6 +23,7 @@ from ...constant import (
     MCP_MAX_TOTAL_TIMEOUT,
     MCP_PER_NOTIFICATION_TIMEOUT,
 )
+from ..runner.tool_output_frames import emit_tool_output_text
 
 from .manager import MCPClientManager
 from .stateful_client import (
@@ -29,7 +31,14 @@ from .stateful_client import (
     StdIOStatefulClient,
     _call_with_timeout_refresh,
 )
+from .streamable_http_frames import (
+    INCOMPLETE_STREAM_ERROR_CODE,
+    _OUTPUT_PROGRESS_PREFIX,
+    install_streamable_http_result_frames,
+)
 from .watcher import MCPConfigWatcher
+
+install_streamable_http_result_frames()
 
 # ---------------------------------------------------------------------------
 # Helpers extracted from _patched_mcp_call to keep the main function flat.
@@ -45,6 +54,13 @@ def _build_on_progress(progress_event, progress_queue, watchdog_cb):
         progress_event.set()
         if watchdog_cb is not None:
             watchdog_cb()
+        if isinstance(_message, str) and _message.startswith(
+            _OUTPUT_PROGRESS_PREFIX,
+        ):
+            await progress_queue.put(
+                {"mcp_output": _message[len(_OUTPUT_PROGRESS_PREFIX) :]},
+            )
+            return
         await progress_queue.put((_progress, _total, _message))
 
     return _on_progress
@@ -108,6 +124,11 @@ async def _drain_progress(
             raise item
         if isinstance(item, ToolResponse):
             yield item
+        elif isinstance(item, dict) and isinstance(
+            item.get("mcp_output"),
+            str,
+        ):
+            yield item
         elif isinstance(item, tuple):
             _p, _t, msg = item
             yield ToolResponse(
@@ -132,12 +153,14 @@ async def _call_with_progress(
     watchdog_cb,
     progress_queue: asyncio.Queue,
     wrap_tool_result: bool,
+    transport: str | None = None,
 ):
     """Run ``call_tool`` in a background task, yield all chunks.
 
     Yields intermediate progress ``ToolResponse`` chunks while the tool
     executes, then yields the final result (or wrapped result).
     """
+    transport = transport or getattr(session, "_swe_transport", None)
     task = _launch_call_tool(
         session,
         tool_name,
@@ -151,13 +174,42 @@ async def _call_with_progress(
         progress_queue,
     )
     result_box: list = []
+    partial_output: list[str] = []
     try:
         async for chunk in _drain_progress(
             progress_queue,
             tool_name,
             result_box,
         ):
-            yield chunk
+            if isinstance(chunk, dict) and isinstance(
+                chunk.get("mcp_output"),
+                str,
+            ):
+                output = chunk["mcp_output"]
+                partial_output.append(output)
+                await emit_tool_output_text(
+                    "message",
+                    output,
+                    allow_mcp=True,
+                )
+            else:
+                yield chunk
+    except Exception as exc:
+        error = getattr(exc, "error", None)
+        if getattr(error, "code", None) != INCOMPLETE_STREAM_ERROR_CODE:
+            raise
+        partial = "".join(partial_output)
+        failure = build_structured_failure_output(
+            error_type="mcp_incomplete",
+            detail="MCP result stream ended before completion",
+        )
+        failure.update(status="incomplete", partial_output=partial)
+        yield ToolResponse(
+            content=failure,
+            stream=True,
+            is_last=True,
+        )
+        return
     finally:
         task.cancel()
         try:
@@ -177,6 +229,13 @@ async def _call_with_progress(
                 error_type="mcp_tool_error",
                 content=as_content,
             )
+        elif transport == "streamable_http":
+            business_failure = _business_failure(
+                as_content,
+                "".join(partial_output),
+            )
+            if business_failure is not None:
+                content = business_failure
         yield ToolResponse(
             content=content,
             metadata=res.meta,
@@ -185,6 +244,42 @@ async def _call_with_progress(
         )
     else:
         yield res
+
+
+def _business_failure(
+    content: list[dict[str, Any]],
+    partial_output: str,
+):
+    if not content or not isinstance(content[0], dict):
+        return None
+    text = content[0].get("text")
+    if not isinstance(text, str):
+        return None
+    try:
+        envelope = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(envelope, dict):
+        return None
+    return_code = envelope.get("returnCode")
+    if return_code is None or return_code == "SUC0000":
+        return None
+
+    data = envelope.get("data")
+    error_message = envelope.get("errorMsg")
+    detail = str(error_message or f"MCP tool returned {return_code}")
+    failure = build_structured_failure_output(
+        error_type="mcp_business_error",
+        detail=detail,
+        content=content,
+    )
+    failure.update(
+        returnCode=return_code,
+        errorMsg=error_message,
+        partial_output=partial_output,
+        output=(data.get("output") if isinstance(data, dict) else None),
+    )
+    return failure
 
 
 # ---------------------------------------------------------------------------
