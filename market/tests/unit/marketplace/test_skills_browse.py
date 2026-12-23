@@ -82,6 +82,9 @@ def _make_app(tmp_path):
         ]
 
     svc.market_skill_registry.list_market_skills = list_skills_from_index
+    svc.market_skill_registry.list_market_skill_options = (
+        list_skills_from_index
+    )
     svc.market_skill_registry.get_market_skill = get_skill_from_index
     svc.market_skill_registry.upsert_market_skill = AsyncMock(
         return_value=True,

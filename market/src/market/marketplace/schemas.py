@@ -41,6 +41,20 @@ class DistributeRequest(BaseModel):
     target_values: list[str] = Field(default_factory=list)
 
 
+class MarketSelectOption(BaseModel):
+    """市场资源 Select 选项。"""
+
+    item_id: str
+    name: str
+    chinese_name: str = ""
+
+
+class MarketSkillSelectOption(MarketSelectOption):
+    """市场技能 Select 选项。"""
+
+    skill_id: str = ""
+
+
 class MarketSkillResponse(BaseModel):
     """市场技能列表/详情响应."""
 
@@ -440,6 +454,10 @@ class UploadMCPResponse(BaseModel):
     success: bool
     error: Optional[str] = None
     version_unchanged: bool = False
+    conflict: bool = False
+    existing_item_id: Optional[str] = None
+    existing_name: Optional[str] = None
+    existing_version: Optional[str] = None
 
 
 class UpdateMarketMCPMetadataRequest(BaseModel):

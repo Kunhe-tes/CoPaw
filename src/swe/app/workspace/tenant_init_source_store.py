@@ -16,6 +16,37 @@ logger = logging.getLogger(__name__)
 _store: Optional["TenantInitSourceStore"] = None
 
 
+async def _resolve_bbk_id_for_write(
+    tenant_id: str,
+    bbk_id: str | None,
+    *,
+    lookup_attempted: bool = False,
+) -> str | None:
+    """Replace the temporary V00 value with the user's mapped primary BBK ID."""
+    if bbk_id != "V00":
+        return normalize_bbk_id_to_primary(bbk_id)
+    if lookup_attempted:
+        return bbk_id
+
+    try:
+        # Import lazily to avoid coupling the store module to the user-info router.
+        from ..routers.user_info import _fetch_user_info_for_tenant
+
+        _, resolved_bbk_id = await _fetch_user_info_for_tenant(
+            tenant_id,
+            {"Content-Type": "application/json"},
+        )
+    except Exception as exc:  # pylint: disable=broad-except
+        logger.warning(
+            "Failed to resolve V00 BBK ID for tenant=%s: %s",
+            tenant_id,
+            exc,
+        )
+        resolved_bbk_id = None
+
+    return normalize_bbk_id_to_primary(resolved_bbk_id or bbk_id)
+
+
 class TenantInitSourceStore:
     """Store for tenant initialization source mapping.
 
@@ -50,6 +81,7 @@ class TenantInitSourceStore:
         tenant_name: Optional[str] = None,
         bbk_id: Optional[str] = None,
         tenant_type: str = "tenant",
+        bbk_id_lookup_attempted: bool = False,
     ) -> str:
         """Get existing or create a new mapping record.
 
@@ -70,12 +102,24 @@ class TenantInitSourceStore:
         """
         if self._use_db:
             query = (
-                "SELECT init_source FROM swe_tenant_init_source "
+                "SELECT init_source, bbk_id FROM swe_tenant_init_source "
                 "WHERE tenant_id = %s AND source_id = %s"
             )
             try:
                 row = await self.db.fetch_one(query, (tenant_id, source_id))
                 if row:
+                    if row.get("bbk_id") == "V00":
+                        normalized_bbk_id = await _resolve_bbk_id_for_write(
+                            tenant_id,
+                            bbk_id or "V00",
+                            lookup_attempted=bbk_id_lookup_attempted,
+                        )
+                        if normalized_bbk_id != "V00":
+                            await self.db.execute(
+                                "UPDATE swe_tenant_init_source SET bbk_id = %s "
+                                "WHERE tenant_id = %s AND source_id = %s",
+                                (normalized_bbk_id, tenant_id, source_id),
+                            )
                     return row["init_source"]
             except Exception as e:
                 logger.warning(
@@ -84,7 +128,11 @@ class TenantInitSourceStore:
                 )
                 return init_source
 
-            normalized_bbk_id = normalize_bbk_id_to_primary(bbk_id)
+            normalized_bbk_id = await _resolve_bbk_id_for_write(
+                tenant_id,
+                bbk_id,
+                lookup_attempted=bbk_id_lookup_attempted,
+            )
             insert_query = (
                 "INSERT INTO swe_tenant_init_source "
                 "(tenant_id, source_id, tenant_name, bbk_id, init_source, tenant_type) "
@@ -298,6 +346,9 @@ class TenantInitSourceStore:
         prefixes: list[str],
         *,
         include_templates: bool = False,
+        bbk_ids: list[str] | None = None,
+        tenant_ids: list[str] | None = None,
+        source_id: str | None = None,
     ) -> list[dict]:
         """Query tenants whose tenant_id starts with given prefixes.
 
@@ -309,17 +360,33 @@ class TenantInitSourceStore:
         """
         if not self._use_db or not prefixes:
             return []
+        if bbk_ids is not None and not bbk_ids:
+            return []
+        if tenant_ids is not None and not tenant_ids:
+            return []
 
-        # 构建 OR 条件
-        conditions = " OR ".join([f"tenant_id LIKE '{p}%'" for p in prefixes])
+        # Prefix alternatives are ORed; optional filters are ANDed with them.
+        conditions = " OR ".join(["tenant_id LIKE %s" for _ in prefixes])
         query = (
             "SELECT tenant_id, source_id, tenant_name, bbk_id, init_source, tenant_type "
-            "FROM swe_tenant_init_source WHERE " + conditions
+            "FROM swe_tenant_init_source WHERE (" + conditions + ")"
         )
+        params: list[str] = [f"{prefix}%" for prefix in prefixes]
+        if bbk_ids is not None:
+            placeholders = ", ".join(["%s"] * len(bbk_ids))
+            query += f" AND bbk_id IN ({placeholders})"
+            params.extend(bbk_ids)
+        if tenant_ids is not None:
+            placeholders = ", ".join(["%s"] * len(tenant_ids))
+            query += f" AND tenant_id IN ({placeholders})"
+            params.extend(tenant_ids)
+        if source_id is not None:
+            query += " AND source_id = %s"
+            params.append(source_id)
         if not include_templates:
             query += " AND (tenant_type IS NULL OR tenant_type != 'template')"
         try:
-            rows = await self.db.fetch_all(query)
+            rows = await self.db.fetch_all(query, tuple(params))
             return list(rows)
         except Exception as e:
             logger.warning(
@@ -333,6 +400,8 @@ class TenantInitSourceStore:
         source_id: str,
         tenant_name: str | None = None,
         bbk_id: str | None = None,
+        *,
+        bbk_id_lookup_attempted: bool = False,
     ) -> bool:
         """Update tenant_name and bbk_id for a tenant-source combination.
 
@@ -349,7 +418,11 @@ class TenantInitSourceStore:
             return False
 
         try:
-            normalized_bbk_id = normalize_bbk_id_to_primary(bbk_id)
+            normalized_bbk_id = await _resolve_bbk_id_for_write(
+                tenant_id,
+                bbk_id,
+                lookup_attempted=bbk_id_lookup_attempted,
+            )
             query = (
                 "UPDATE swe_tenant_init_source "
                 "SET tenant_name = %s, bbk_id = %s "

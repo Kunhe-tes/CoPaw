@@ -5,13 +5,16 @@ from typing import Optional
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 
-from ...marketplace.schemas import MarketMCPDetail, MarketMCPItem
+from ...marketplace.schemas import (
+    MarketMCPDetail,
+    MarketSelectOption,
+)
 from ..deps import require_source_id
 
 router = APIRouter()
 
 
-@router.get("/market/mcp", response_model=list[MarketMCPItem])
+@router.get("/market/mcp", response_model=list[MarketSelectOption])
 async def list_market_mcp(
     request: Request,
     category_id: Optional[int] = None,
@@ -41,7 +44,7 @@ async def list_market_mcp(
             (source_id,),
         )
         visible_category_ids = {int(row["id"]) for row in category_rows}
-    return await svc.list_mcp_items(
+    return await svc.list_mcp_options(
         source_id,
         user_bbk_id,
         category_id=category_id,
