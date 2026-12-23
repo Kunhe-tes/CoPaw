@@ -838,7 +838,7 @@
     "authorizationRevoked": "{{name}} 授权已撤销，LLM 模型已清除",
     "authorizationRevokedSimple": "{{name}} 授权已撤销",
     "failedToRevoke": "撤销授权失败",
-    "active": "活动：{{provider}} / {{model}}",
+    "active": "当前模型",
     "runtimeConfiguration": "运行配置",
     "providerActions": "Provider 操作",
     "provider": "提供商",

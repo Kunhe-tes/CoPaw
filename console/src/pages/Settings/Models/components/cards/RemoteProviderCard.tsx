@@ -143,25 +143,71 @@ export function RemoteProviderCard({
             </div>
           </div>
         </div>
-        <div className={styles.cardStatusHeader}>
-          <span
-            className={styles.statusDot}
-            style={{
-              backgroundColor: statusDotColor,
-              boxShadow: statusDotShadow,
-            }}
-          />
-          <span
-            className={`${styles.statusText} ${
-              statusType === "enabled"
-                ? styles.enabled
-                : statusType === "partial"
-                ? styles.partial
-                : styles.disabled
-            }`}
-          >
-            {statusLabel}
-          </span>
+        <div className={styles.cardHeaderRight}>
+          <div className={styles.cardStatusHeader}>
+            <span
+              className={styles.statusDot}
+              style={{
+                backgroundColor: statusDotColor,
+                boxShadow: statusDotShadow,
+              }}
+            />
+            <span
+              className={`${styles.statusText} ${
+                statusType === "enabled"
+                  ? styles.enabled
+                  : statusType === "partial"
+                  ? styles.partial
+                  : styles.disabled
+              }`}
+            >
+              {statusLabel}
+            </span>
+          </div>
+          <div className={styles.providerHeaderActions}>
+            <Button
+              type="text"
+              size="small"
+              icon={<AppstoreOutlined />}
+              onClick={() => setModelManageOpen(true)}
+              className={styles.actionBtn}
+            >
+              {t("models.models")}
+            </Button>
+            <Button
+              type="text"
+              size="small"
+              icon={<SettingOutlined />}
+              onClick={() => setModalOpen(true)}
+              className={styles.actionBtn}
+            >
+              {t("models.settings")}
+            </Button>
+            {provider.is_custom && (
+              <Dropdown
+                trigger={["click"]}
+                menu={{
+                  items: [
+                    {
+                      key: "delete",
+                      danger: true,
+                      icon: <DeleteOutlined />,
+                      label: t("common.delete"),
+                      onClick: handleDeleteProvider,
+                    },
+                  ],
+                }}
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<MoreOutlined />}
+                  aria-label={t("models.moreActions", "更多操作")}
+                  className={styles.moreActionBtn}
+                />
+              </Dropdown>
+            )}
+          </div>
         </div>
       </div>
 
@@ -235,54 +281,6 @@ export function RemoteProviderCard({
           >
             {t("models.viewAllModels", "查看全部模型")} · {allModels.length}
           </button>
-        )}
-      </div>
-
-      <div className={styles.cardActions}>
-        <span className={styles.providerActionsLabel}>
-          {t("models.providerActions", "Provider 操作")}
-        </span>
-        <Button
-          type="text"
-          size="small"
-          icon={<AppstoreOutlined />}
-          onClick={() => setModelManageOpen(true)}
-          className={styles.actionBtn}
-        >
-          {t("models.models")}
-        </Button>
-        <Button
-          type="text"
-          size="small"
-          icon={<SettingOutlined />}
-          onClick={() => setModalOpen(true)}
-          className={styles.actionBtn}
-        >
-          {t("models.settings")}
-        </Button>
-        {provider.is_custom && (
-          <Dropdown
-            trigger={["click"]}
-            menu={{
-              items: [
-                {
-                  key: "delete",
-                  danger: true,
-                  icon: <DeleteOutlined />,
-                  label: t("common.delete"),
-                  onClick: handleDeleteProvider,
-                },
-              ],
-            }}
-          >
-            <Button
-              type="text"
-              size="small"
-              icon={<MoreOutlined />}
-              aria-label={t("models.moreActions", "更多操作")}
-              className={styles.moreActionBtn}
-            />
-          </Dropdown>
         )}
       </div>
 

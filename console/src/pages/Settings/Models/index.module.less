@@ -939,8 +939,7 @@
   border-top: 1px solid #edf0f5;
 }
 
-.providerSubsectionLabel,
-.providerActionsLabel {
+.providerSubsectionLabel {
   color: var(--console-management-text-muted);
   font-size: 11px;
   font-weight: 600;
@@ -1006,10 +1005,6 @@
   color: var(--console-management-text-secondary);
 }
 
-.providerActionsLabel {
-  margin-right: auto;
-}
-
 .providerMoreModels {
   padding: 6px 0;
   color: var(--console-management-primary);
@@ -1032,6 +1027,20 @@
   justify-content: space-between;
   gap: 12px;
   padding: 13px 14px 11px;
+}
+
+.cardHeaderRight {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.providerHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .providerBrand {
