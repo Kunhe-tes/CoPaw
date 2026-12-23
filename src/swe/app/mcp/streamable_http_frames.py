@@ -7,14 +7,22 @@ import json
 import logging
 from typing import Any
 
+import anyio
 from httpx_sse import EventSource
-from mcp.client.streamable_http import StreamableHTTPTransport
+from httpx_sse import aconnect_sse
+from mcp.client.streamable_http import (
+    DEFAULT_RECONNECTION_DELAY_MS,
+    LAST_EVENT_ID,
+    MAX_RECONNECTION_ATTEMPTS,
+    StreamableHTTPTransport,
+)
 from mcp.shared.message import SessionMessage
 from mcp.types import JSONRPCError, JSONRPCMessage
 
 logger = logging.getLogger(__name__)
 
 _OUTPUT_PROGRESS_PREFIX = "__swe_mcp_output__:"
+_RESULT_KEEPALIVE_PREFIX = "__swe_mcp_result_keepalive__"
 INCOMPLETE_STREAM_ERROR_CODE = -32098
 
 
@@ -53,7 +61,9 @@ def _result_output(message: JSONRPCMessage) -> str | None:
     return output if isinstance(output, str) else None
 
 
-def _output_notification(progress_token: str, output: str) -> SessionMessage:
+def _progress_notification(
+    progress_token: str, message: str
+) -> SessionMessage:
     notification = JSONRPCMessage.model_validate(
         {
             "jsonrpc": "2.0",
@@ -61,11 +71,22 @@ def _output_notification(progress_token: str, output: str) -> SessionMessage:
             "params": {
                 "progressToken": progress_token,
                 "progress": 0,
-                "message": _OUTPUT_PROGRESS_PREFIX + output,
+                "message": message,
             },
         },
     )
     return SessionMessage(notification)
+
+
+def _output_notification(progress_token: str, output: str) -> SessionMessage:
+    return _progress_notification(
+        progress_token,
+        _OUTPUT_PROGRESS_PREFIX + output,
+    )
+
+
+def _result_keepalive_notification(progress_token: str) -> SessionMessage:
+    return _progress_notification(progress_token, _RESULT_KEEPALIVE_PREFIX)
 
 
 def _incomplete_response(request_id: Any) -> SessionMessage:
@@ -95,6 +116,18 @@ async def _send_nonterminal_result(
         )
 
 
+async def _send_result_keepalive(
+    result: JSONRPCMessage,
+    progress_token: str | None,
+    read_stream_writer: Any,
+) -> None:
+    if result is not None and progress_token:
+        await read_stream_writer.send(
+            _result_keepalive_notification(progress_token),
+        )
+
+
+# pylint: disable=too-many-statements
 async def _handle_tool_call_sse_response(
     transport: StreamableHTTPTransport,
     response: Any,
@@ -103,8 +136,19 @@ async def _handle_tool_call_sse_response(
     progress_token: str | None,
 ) -> None:
     pending_result: JSONRPCMessage | None = None
-    try:
-        async for event in EventSource(response).aiter_sse():
+    last_event_id: str | None = None
+    retry_interval_ms: int | None = None
+    attempts = 0
+    interrupted = False
+
+    async def consume(current_response: Any) -> bool:
+        nonlocal last_event_id, retry_interval_ms, pending_result
+        async for event in EventSource(current_response).aiter_sse():
+            if event.id:
+                last_event_id = event.id
+            event_retry = getattr(event, "retry", None)
+            if event_retry is not None:
+                retry_interval_ms = event_retry
             if pending_result is not None:
                 await _send_nonterminal_result(
                     pending_result,
@@ -129,6 +173,11 @@ async def _handle_tool_call_sse_response(
                 root,
                 JSONRPCError,
             ):
+                await _send_result_keepalive(
+                    message,
+                    progress_token,
+                    ctx.read_stream_writer,
+                )
                 root.id = request_id
                 callback = getattr(
                     ctx.metadata,
@@ -149,25 +198,64 @@ async def _handle_tool_call_sse_response(
                 ),
             )
             if complete:
-                await response.aclose()
+                await current_response.aclose()
+                return True
+        return False
+
+    while True:
+        interrupted = False
+        try:
+            complete = await consume(response)
+            if complete:
                 return
-
-    except Exception:
-        logger.exception(
-            "MCP streamable HTTP tool result stream was interrupted",
-        )
-        if pending_result is not None:
-            await _send_nonterminal_result(
-                pending_result,
-                progress_token,
-                ctx.read_stream_writer,
+        except Exception:
+            interrupted = True
+            logger.exception(
+                "MCP streamable HTTP tool result stream was interrupted",
             )
-        await response.aclose()
-        await ctx.read_stream_writer.send(_incomplete_response(request_id))
-        return
 
+        if not interrupted and pending_result is not None:
+            break
+
+        if last_event_id is None or attempts >= MAX_RECONNECTION_ATTEMPTS:
+            break
+        attempts += 1
+        delay_ms = (
+            retry_interval_ms
+            if retry_interval_ms is not None
+            else DEFAULT_RECONNECTION_DELAY_MS
+        )
+        await anyio.sleep(delay_ms / 1000.0)
+        headers = transport._prepare_headers()
+        headers[LAST_EVENT_ID] = last_event_id
+        try:
+            async with aconnect_sse(
+                ctx.client,
+                "GET",
+                transport.url,
+                headers=headers,
+            ) as resumed:
+                resumed.response.raise_for_status()
+                interrupted = False
+                if await consume(resumed.response):
+                    return
+                if pending_result is not None:
+                    break
+        except Exception:
+            logger.exception("MCP streamable HTTP result resumption failed")
+            break
+
+    if interrupted and pending_result is not None:
+        await _send_nonterminal_result(
+            pending_result,
+            progress_token,
+            ctx.read_stream_writer,
+        )
+        pending_result = None
     if pending_result is not None:
         await ctx.read_stream_writer.send(SessionMessage(pending_result))
+    else:
+        await ctx.read_stream_writer.send(_incomplete_response(request_id))
     await response.aclose()
 
 

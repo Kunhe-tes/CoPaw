@@ -167,7 +167,7 @@ async def test_streamable_http_business_failure_keeps_error_and_partial_output(
     assert chunks[0].content["isError"] is True
     assert chunks[0].content["error_type"] == "mcp_business_error"
     assert chunks[0].content["errorMsg"] == "upstream rejected the request"
-    assert chunks[0].content["partial_output"] == "partial "
+    assert chunks[0].content["partial_output"] == "partial server detail"
 
 
 @pytest.mark.asyncio
@@ -235,3 +235,57 @@ async def test_mcp_output_deltas_use_tool_output_frames(
     assert all(frame["tool_call_id"] == "call-42" for frame in frames)
     assert len(chunks) == 1
     assert chunks[0].content[0]["text"] == "complete terminal result"
+
+
+@pytest.mark.asyncio
+async def test_streamable_http_final_model_output_is_delta_concatenation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp.types import TextContent
+
+    result = SimpleNamespace(
+        content=[
+            TextContent(
+                type="text",
+                text=json.dumps(
+                    {
+                        "returnCode": "SUC0000",
+                        "data": {"output": "最后一段"},
+                    },
+                ),
+            ),
+        ],
+        meta=None,
+        isError=False,
+    )
+
+    async def _fake_drain(_queue, _tool_name, result_box):
+        yield {"mcp_output": "前一段"}
+        result_box.append(result)
+
+    monkeypatch.setattr(app_mcp, "_drain_progress", _fake_drain)
+    monkeypatch.setattr(
+        app_mcp,
+        "_launch_call_tool",
+        lambda *_args, **_kwargs: asyncio.create_task(asyncio.sleep(0)),
+    )
+
+    chunks = [
+        chunk
+        async for chunk in app_mcp._call_with_progress(
+            session=SimpleNamespace(),
+            tool_name="demo-tool",
+            kwargs={},
+            timeout=5.0,
+            meta={},
+            per_timeout=1.0,
+            max_total=None,
+            progress_event=asyncio.Event(),
+            watchdog_cb=None,
+            progress_queue=asyncio.Queue(),
+            wrap_tool_result=True,
+            transport="streamable_http",
+        )
+    ]
+
+    assert chunks[0].content == "前一段最后一段"

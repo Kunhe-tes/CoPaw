@@ -72,9 +72,9 @@ const Tool = React.memo(function ({
     inputData.live_output ??
     inputData.output;
   const outputSummary =
+    (incompleteOutput !== undefined ? "结果不完整" : undefined) ??
     outputData.output_summary ??
     inputData.output_summary ??
-    (incompleteOutput !== undefined ? "结果不完整" : undefined) ??
     (inputData.live_output_truncated ? "早期实时输出已省略" : undefined);
   const title = buildToolTitle({
     loading,

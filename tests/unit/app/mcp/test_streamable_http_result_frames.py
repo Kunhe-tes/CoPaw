@@ -97,11 +97,11 @@ async def test_interleaved_keepalive_releases_prior_result_as_output_delta():
     )
 
     messages = context.read_stream_writer.messages
-    assert len(messages) == 3
-    synthetic = messages[0].message.root
+    assert len(messages) == 5
+    synthetic = messages[1].message.root
     assert synthetic.params["message"] == _OUTPUT_PROGRESS_PREFIX + "first"
-    assert messages[1].message.root.params["message"] == "still working"
-    assert messages[2].message.root.result["content"][0]["text"] == json.dumps(
+    assert messages[2].message.root.params["message"] == "still working"
+    assert messages[4].message.root.result["content"][0]["text"] == json.dumps(
         {"returnCode": "SUC0000", "data": {"output": "complete"}},
     )
 
@@ -123,9 +123,33 @@ async def test_single_result_is_returned_without_live_delta():
         "scope@request",
     )
 
+    assert len(context.read_stream_writer.messages) == 2
+    assert (
+        context.read_stream_writer.messages[1].message.root.result is not None
+    )
+
+
+@pytest.mark.asyncio
+async def test_empty_stream_returns_incomplete_error():
+    context = _request_context()
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=b"",
+    )
+
+    await _handle_tool_call_sse_response(
+        _Transport(),
+        response,
+        context,
+        9,
+        "scope@request",
+    )
+
     assert len(context.read_stream_writer.messages) == 1
     assert (
-        context.read_stream_writer.messages[0].message.root.result is not None
+        context.read_stream_writer.messages[0].message.root.error.code
+        == INCOMPLETE_STREAM_ERROR_CODE
     )
 
 
@@ -152,11 +176,11 @@ async def test_empty_data_keepalive_flushes_buffered_output_delta():
     )
 
     messages = context.read_stream_writer.messages
-    assert len(messages) == 2
-    assert messages[0].message.root.params["message"] == (
+    assert len(messages) == 4
+    assert messages[1].message.root.params["message"] == (
         _OUTPUT_PROGRESS_PREFIX + "visible before keepalive"
     )
-    assert messages[1].message.root.result is not None
+    assert messages[3].message.root.result is not None
 
 
 class _InterruptedResponse:
@@ -196,11 +220,17 @@ async def test_interrupted_result_stream_emits_partial_output_and_error(
     )
 
     messages = context.read_stream_writer.messages
-    assert len(messages) == 3
+    assert len(messages) == 5
     assert [
-        message.message.root.params["message"] for message in messages[:2]
+        message.message.root.params["message"]
+        for message in messages
+        if getattr(message.message.root, "params", {})
+        .get("message", "")
+        .startswith(
+            _OUTPUT_PROGRESS_PREFIX,
+        )
     ] == [
         _OUTPUT_PROGRESS_PREFIX + "already visible",
         _OUTPUT_PROGRESS_PREFIX + "last partial",
     ]
-    assert messages[2].message.root.error.code == INCOMPLETE_STREAM_ERROR_CODE
+    assert messages[4].message.root.error.code == INCOMPLETE_STREAM_ERROR_CODE
