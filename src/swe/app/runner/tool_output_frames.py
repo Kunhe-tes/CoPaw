@@ -204,6 +204,8 @@ def _bounded_text(
 async def emit_tool_output_text(
     source: ToolOutputSource,
     text: str,
+    *,
+    allow_mcp: bool = False,
 ) -> None:
     """Emit a guarded live output frame when the current context supports it."""
     if not text:
@@ -213,7 +215,7 @@ async def emit_tool_output_text(
     state = _invocation_var.get()
     if emitter is None or state is None:
         return
-    if state.tool_name not in _LIVE_OUTPUT_TOOL_ALLOWLIST:
+    if state.tool_name not in _LIVE_OUTPUT_TOOL_ALLOWLIST and not allow_mcp:
         return
 
     frame_text, truncated, budget_bytes = _bounded_text(state, text)

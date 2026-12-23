@@ -587,6 +587,23 @@ def agentscope_msg_to_message(
                     output=output,
                 ).model_dump(exclude_none=True)
 
+                if isinstance(block.get("output"), dict):
+                    structured = block["output"]
+                    if structured.get("isError") is True or structured.get(
+                        "error_type"
+                    ) in {"mcp_business_error", "mcp_incomplete"}:
+                        for field in (
+                            "status",
+                            "partial_output",
+                            "error_type",
+                            "returnCode",
+                            "errorMsg",
+                            "isError",
+                            "content",
+                        ):
+                            if field in structured:
+                                output_data[field] = structured[field]
+
                 tool_name = str(block.get("name") or "")
 
                 # Generate user-friendly summary for tool output

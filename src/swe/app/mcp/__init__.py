@@ -9,6 +9,7 @@ that solve the CPU leak issue caused by cross-task context manager exits.
 """
 
 import asyncio
+import json
 import uuid
 from typing import Any
 
@@ -22,6 +23,10 @@ from ...constant import (
     MCP_MAX_TOTAL_TIMEOUT,
     MCP_PER_NOTIFICATION_TIMEOUT,
 )
+from ..runner.tool_output_frames import (
+    emit_tool_output_text,
+    normalize_tool_output,
+)
 
 from .manager import MCPClientManager
 from .stateful_client import (
@@ -29,14 +34,27 @@ from .stateful_client import (
     StdIOStatefulClient,
     _call_with_timeout_refresh,
 )
+from .streamable_http_frames import (
+    INCOMPLETE_STREAM_ERROR_CODE,
+    _RESULT_KEEPALIVE_PREFIX,
+    _OUTPUT_PROGRESS_PREFIX,
+    install_streamable_http_result_frames,
+)
 from .watcher import MCPConfigWatcher
+
+install_streamable_http_result_frames()
 
 # ---------------------------------------------------------------------------
 # Helpers extracted from _patched_mcp_call to keep the main function flat.
 # ---------------------------------------------------------------------------
 
 
-def _build_on_progress(progress_event, progress_queue, watchdog_cb):
+def _build_on_progress(
+    progress_event,
+    progress_queue,
+    watchdog_cb,
+    transport: str | None = None,
+):
     """Return an ``_on_progress`` callback that resets the watchdog,
     sets *progress_event*, and enqueues the notification for the
     frontend-facing generator."""
@@ -45,6 +63,23 @@ def _build_on_progress(progress_event, progress_queue, watchdog_cb):
         progress_event.set()
         if watchdog_cb is not None:
             watchdog_cb()
+        if (
+            transport == "streamable_http"
+            and isinstance(_message, str)
+            and _message == _RESULT_KEEPALIVE_PREFIX
+        ):
+            return
+        if (
+            transport == "streamable_http"
+            and isinstance(_message, str)
+            and _message.startswith(
+                _OUTPUT_PROGRESS_PREFIX,
+            )
+        ):
+            await progress_queue.put(
+                {"mcp_output": _message[len(_OUTPUT_PROGRESS_PREFIX) :]},
+            )
+            return
         await progress_queue.put((_progress, _total, _message))
 
     return _on_progress
@@ -108,6 +143,11 @@ async def _drain_progress(
             raise item
         if isinstance(item, ToolResponse):
             yield item
+        elif isinstance(item, dict) and isinstance(
+            item.get("mcp_output"),
+            str,
+        ):
+            yield item
         elif isinstance(item, tuple):
             _p, _t, msg = item
             yield ToolResponse(
@@ -132,12 +172,14 @@ async def _call_with_progress(
     watchdog_cb,
     progress_queue: asyncio.Queue,
     wrap_tool_result: bool,
+    transport: str | None = None,
 ):
     """Run ``call_tool`` in a background task, yield all chunks.
 
     Yields intermediate progress ``ToolResponse`` chunks while the tool
     executes, then yields the final result (or wrapped result).
     """
+    transport = transport or getattr(session, "_swe_transport", None)
     task = _launch_call_tool(
         session,
         tool_name,
@@ -151,13 +193,54 @@ async def _call_with_progress(
         progress_queue,
     )
     result_box: list = []
+    partial_output: list[str] = []
     try:
         async for chunk in _drain_progress(
             progress_queue,
             tool_name,
             result_box,
         ):
-            yield chunk
+            if isinstance(chunk, dict) and isinstance(
+                chunk.get("mcp_output"),
+                str,
+            ):
+                output = chunk["mcp_output"]
+                partial_output.append(output)
+                partial_output[:] = [
+                    normalize_tool_output("".join(partial_output)),
+                ]
+                await emit_tool_output_text(
+                    "message",
+                    output,
+                    allow_mcp=transport == "streamable_http",
+                )
+            else:
+                yield chunk
+    except Exception as exc:
+        error = getattr(exc, "error", None)
+        if getattr(error, "code", None) != INCOMPLETE_STREAM_ERROR_CODE:
+            raise
+        partial = "".join(partial_output)
+        failure = build_structured_failure_output(
+            error_type="mcp_incomplete",
+            detail="MCP result stream ended before completion",
+            content=[
+                {
+                    "type": "text",
+                    "text": partial or "MCP result stream ended before completion",
+                },
+            ],
+        )
+        failure.update(
+            status="incomplete",
+            partial_output=normalize_tool_output(partial),
+        )
+        yield ToolResponse(
+            content=failure,
+            stream=True,
+            is_last=True,
+        )
+        return
     finally:
         task.cancel()
         try:
@@ -177,6 +260,15 @@ async def _call_with_progress(
                 error_type="mcp_tool_error",
                 content=as_content,
             )
+        elif transport == "streamable_http":
+            accumulated = "".join(partial_output)
+            business_failure = _business_failure(as_content, accumulated)
+            if business_failure is not None:
+                content = business_failure
+            else:
+                terminal = _business_output(as_content)
+                if terminal is not None:
+                    content = _merge_stream_output(accumulated, terminal)
         yield ToolResponse(
             content=content,
             metadata=res.meta,
@@ -185,6 +277,73 @@ async def _call_with_progress(
         )
     else:
         yield res
+
+
+def _business_failure(
+    content: list[dict[str, Any]],
+    partial_output: str,
+):
+    if not content or not isinstance(content[0], dict):
+        return None
+    text = content[0].get("text")
+    if not isinstance(text, str):
+        return None
+    try:
+        envelope = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(envelope, dict):
+        return None
+    return_code = envelope.get("returnCode")
+    if return_code is None or return_code == "SUC0000":
+        return None
+
+    data = envelope.get("data")
+    error_message = envelope.get("errorMsg")
+    detail = str(error_message or f"MCP tool returned {return_code}")
+    output = data.get("output") if isinstance(data, dict) else None
+    terminal = output if isinstance(output, str) else ""
+    partial = _merge_stream_output(partial_output, terminal)
+    failure_content = []
+    if partial:
+        failure_content.append({"type": "text", "text": partial})
+    failure_content.append({"type": "text", "text": detail})
+    failure = build_structured_failure_output(
+        error_type="mcp_business_error",
+        detail=detail,
+        content=failure_content,
+    )
+    failure.update(
+        status="failed",
+        returnCode=return_code,
+        errorMsg=error_message,
+        partial_output=normalize_tool_output(partial),
+        output=partial,
+    )
+    return failure
+
+
+def _business_output(content: list[dict[str, Any]]) -> str | None:
+    if not content or not isinstance(content[0], dict):
+        return None
+    text = content[0].get("text")
+    if not isinstance(text, str):
+        return None
+    try:
+        envelope = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(envelope, dict) or envelope.get("returnCode") != "SUC0000":
+        return None
+    data = envelope.get("data")
+    output = data.get("output") if isinstance(data, dict) else None
+    return output if isinstance(output, str) else None
+
+
+def _merge_stream_output(partial: str, terminal: str | None) -> str:
+    if not terminal:
+        return partial
+    return partial + terminal
 
 
 # ---------------------------------------------------------------------------
@@ -217,10 +376,16 @@ async def _patched_mcp_call(self: MCPToolFunction, **kwargs: Any):  # type: igno
     progress_event = asyncio.Event()
     progress_queue: asyncio.Queue = asyncio.Queue()
     watchdog_cb = getattr(self, "on_progress_callback", None)
+    transport = getattr(self, "transport", None) or getattr(
+        getattr(self, "session", None),
+        "_swe_transport",
+        None,
+    )
     on_progress = _build_on_progress(
         progress_event,
         progress_queue,
         watchdog_cb,
+        transport,
     )
 
     per_timeout = MCP_PER_NOTIFICATION_TIMEOUT
@@ -238,12 +403,14 @@ async def _patched_mcp_call(self: MCPToolFunction, **kwargs: Any):  # type: igno
         "watchdog_cb": watchdog_cb,
         "progress_queue": progress_queue,
         "wrap_tool_result": self.wrap_tool_result,
+        "transport": transport,
     }
 
     if self.client_gen:
         async with self.client_gen() as cli:
             read_stream, write_stream = cli[0], cli[1]
             async with _CS(read_stream, write_stream) as session:
+                session._swe_transport = getattr(self, "transport", None)
                 await session.initialize()
                 session._progress_callbacks[progress_token] = on_progress
                 try:

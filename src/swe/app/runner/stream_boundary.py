@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any, AsyncGenerator, AsyncIterator, Iterable
 
 from agentscope_runtime.engine.schemas.agent_schemas import (
@@ -129,6 +130,7 @@ def _normalize_reasoning_boundary_events(
         yield event
 
 
+# pylint: disable=too-many-nested-blocks
 async def _enrich_tool_message(event: Message) -> None:
     """Attach summaries to tool events."""
     contents = event.content or []
@@ -173,12 +175,52 @@ async def _enrich_tool_message(event: Message) -> None:
                 content.data = data
             tool_name = data.get("name", "")
             output = data.get("output", "")
+            candidate = None
+            if isinstance(output, str) and output.lstrip().startswith("{"):
+                try:
+                    parsed = json.loads(output)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict) and (
+                    parsed.get("isError") is True
+                    or parsed.get("error_type")
+                    in {
+                        "mcp_business_error",
+                        "mcp_incomplete",
+                    }
+                ):
+                    candidate = parsed
+            if candidate is not None:
+                for field in (
+                    "status",
+                    "partial_output",
+                    "error_type",
+                    "returnCode",
+                    "errorMsg",
+                    "isError",
+                    "content",
+                ):
+                    if field in candidate:
+                        data[field] = candidate[field]
+                if isinstance(candidate.get("output"), str):
+                    data["output"] = candidate["output"]
+                output = data.get("output", "")
             arguments = data.get("arguments")
             governance_status = _consume_tool_governance_metadata(event, data)
-            fallback = generate_tool_output_summary(
-                tool_name=tool_name,
-                output=output,
-                governance_status=governance_status,
+            if data.get("status") == "incomplete":
+                data["tool_status"] = "failed"
+            fallback = (
+                "结果不完整"
+                if data.get("status") == "incomplete"
+                else (
+                    "工具执行失败"
+                    if data.get("error_type") == "mcp_business_error"
+                    else generate_tool_output_summary(
+                        tool_name=tool_name,
+                        output=output,
+                        governance_status=governance_status,
+                    )
+                )
             )
             data["output_summary"] = fallback
             apply_terminal_tool_status(data)

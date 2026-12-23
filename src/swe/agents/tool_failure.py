@@ -31,6 +31,8 @@ _FALLBACK_ERROR_DETAILS = {
     "hook_denied": "Hook denied tool execution.",
     "invalid_arguments": "Tool arguments are invalid.",
     "mcp_tool_error": "MCP tool error.",
+    "mcp_business_error": "MCP tool returned a business error.",
+    "mcp_incomplete": "MCP result stream ended before completion.",
     "mcp_transport_error": "MCP transport error.",
     "not_found": "Requested resource was not found.",
     "permission_denied": "Permission denied.",
@@ -139,9 +141,7 @@ def attach_tool_governance_message_metadata(
     metadata = dict(current) if isinstance(current, MutableMapping) else {}
     current_by_call = metadata.get(TOOL_GOVERNANCE_MESSAGE_METADATA_FIELD)
     by_call = (
-        dict(current_by_call)
-        if isinstance(current_by_call, MutableMapping)
-        else {}
+        dict(current_by_call) if isinstance(current_by_call, MutableMapping) else {}
     )
     by_call[tool_call_id] = governance_status
     metadata[TOOL_GOVERNANCE_MESSAGE_METADATA_FIELD] = by_call

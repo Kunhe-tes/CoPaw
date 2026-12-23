@@ -61,8 +61,20 @@ const Tool = React.memo(function ({
   const defaultTitle = getToolDisplayName(toolName, serverLabel);
   const input = inputData.arguments ?? outputData.arguments;
   const summary = inputData.summary ?? outputData.summary;
-  const output = outputData.output ?? inputData.live_output ?? inputData.output;
+  const incompleteOutput =
+    outputData.status === "incomplete"
+      ? typeof outputData.partial_output === "string" &&
+        outputData.partial_output.length > 0
+        ? outputData.partial_output
+        : outputData.output || "MCP result stream ended before completion"
+      : undefined;
+  const output =
+    incompleteOutput ??
+    outputData.output ??
+    inputData.live_output ??
+    inputData.output;
   const outputSummary =
+    (incompleteOutput !== undefined ? "结果不完整" : undefined) ??
     outputData.output_summary ??
     inputData.output_summary ??
     (inputData.live_output_truncated ? "早期实时输出已省略" : undefined);

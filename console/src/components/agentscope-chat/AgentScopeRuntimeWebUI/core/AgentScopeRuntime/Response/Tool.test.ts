@@ -24,16 +24,19 @@ vi.mock("@/components/agentscope-chat", () => ({
     loading,
     msgStatus,
     output,
+    outputSummary,
   }: {
     loading: boolean;
     msgStatus: string;
     output: unknown;
+    outputSummary?: string;
   }) =>
     React.createElement("div", {
       "data-loading": String(loading),
       "data-msg-status": msgStatus,
       "data-output":
         typeof output === "string" ? output : JSON.stringify(output),
+      "data-output-summary": outputSummary,
       "data-testid": "tool-call",
     }),
 }));
@@ -54,11 +57,13 @@ function toolMessage({
   toolStatus,
   governance,
   liveOutput,
+  partialOutput,
 }: {
   toolName?: string;
   toolStatus?: "running" | "success" | "failed";
   governance?: "pending" | "rejected" | "blocked";
   liveOutput?: string;
+  partialOutput?: string;
 }): IAgentScopeRuntimeMessage {
   return {
     id: "tool-message",
@@ -88,6 +93,8 @@ function toolMessage({
           tool_error: toolStatus === "failed" ? "Tool error" : null,
           tool_status: toolStatus,
           tool_governance: governance,
+          status: partialOutput === undefined ? undefined : "incomplete",
+          partial_output: partialOutput,
         },
       },
     ],
@@ -242,6 +249,45 @@ describe("tool call title", () => {
       "data-loading",
       "false",
     );
+  });
+
+  it("shows incomplete MCP partial output and its incomplete label", () => {
+    render(
+      React.createElement(Tool, {
+        data: {
+          ...toolMessage({
+            toolName: "remote_mcp_tool",
+            toolStatus: "failed",
+            liveOutput: "partial response",
+          }),
+          content: [
+            toolMessage({
+              toolName: "remote_mcp_tool",
+              toolStatus: "failed",
+              liveOutput: "partial response",
+            }).content[0],
+            {
+              type: AgentScopeRuntimeContentType.DATA,
+              status: AgentScopeRuntimeRunStatus.Failed,
+              data: {
+                name: "remote_mcp_tool",
+                status: "incomplete",
+                tool_status: "failed",
+                partial_output: "partial response",
+              },
+            },
+          ],
+        },
+      }),
+    );
+
+    const toolCall = screen.getByTestId("tool-call");
+    expect(toolCall).toHaveAttribute(
+      "data-msg-status",
+      AgentScopeRuntimeRunStatus.Failed,
+    );
+    expect(toolCall).toHaveAttribute("data-output", "partial response");
+    expect(toolCall).toHaveAttribute("data-output-summary", "结果不完整");
   });
 
   it("renders pending governance without keeping the tool loading", () => {
