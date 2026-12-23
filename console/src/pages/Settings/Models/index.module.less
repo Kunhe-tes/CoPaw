@@ -893,15 +893,15 @@
 }
 
 .providerCards {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  align-items: stretch;
+  gap: 16px;
   margin-bottom: 12px;
 }
 
 .providerCard {
-  flex: 1 1 360px;
-  min-width: min(100%, 340px);
+  min-width: 0;
   padding: 0;
   overflow: hidden;
   cursor: default;
@@ -921,6 +921,83 @@
 
 .enabledCard {
   border-color: #dfe8e3;
+}
+
+.providerModelPreview {
+  margin: 0 18px 8px;
+  padding: 8px 0 0;
+  border-top: 1px solid #edf0f5;
+}
+
+.providerModelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 5px 0;
+}
+
+.providerModelIdentity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.providerModelName,
+.providerModelId {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.providerModelName {
+  color: var(--console-management-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.providerModelId {
+  color: var(--console-management-text-muted);
+  font-family: var(--console-font-mono);
+  font-size: 11px;
+}
+
+.providerModelActions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.activeModelLabel {
+  padding: 3px 7px;
+  color: #16805b;
+  background: #eaf8f1;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.providerModelConfigure {
+  color: var(--console-management-text-secondary);
+}
+
+.providerMoreModels {
+  padding: 6px 0;
+  color: var(--console-management-primary);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.providerMoreModels:focus-visible,
+.providerModelConfigure:focus-visible {
+  outline: 3px solid rgba(55, 105, 252, 0.22);
+  outline-offset: 2px;
 }
 
 .cardIdentity {

@@ -38,10 +38,12 @@ export function RemoteProviderCard({
   const [configuringModelId, setConfiguringModelId] = useState<string | null>(
     null,
   );
+  const [returnToModelManage, setReturnToModelManage] = useState(false);
 
   const returnToModelList = () => {
     setConfiguringModelId(null);
-    setModelManageOpen(true);
+    if (returnToModelManage) setModelManageOpen(true);
+    setReturnToModelManage(false);
   };
 
   const handleDeleteProvider = () => {
@@ -81,6 +83,12 @@ export function RemoteProviderCard({
 
   const hasModels = totalCount > 0;
   const isAvailable = isConfigured && hasModels;
+  const allModels = [...(provider.models ?? []), ...(provider.extra_models ?? [])];
+  const activeModelId =
+    activeModels?.active_llm?.provider_id === provider.id
+      ? activeModels.active_llm.model
+      : undefined;
+  const visibleModels = allModels.slice(0, 3);
 
   const providerTag = provider.is_custom ? (
     <span className={styles.customTag}>{t("models.custom")}</span>
@@ -186,6 +194,47 @@ export function RemoteProviderCard({
         </div>
       </div>
 
+      <div className={styles.providerModelPreview}>
+        {visibleModels.map((model) => (
+          <div className={styles.providerModelRow} key={model.id}>
+            <div className={styles.providerModelIdentity}>
+              <span className={styles.providerModelName}>{model.name}</span>
+              <span className={styles.providerModelId} title={model.id}>
+                {model.id}
+              </span>
+            </div>
+            <div className={styles.providerModelActions}>
+              {activeModelId === model.id && (
+                <span className={styles.activeModelLabel}>
+                  {t("models.active", "当前")}
+                </span>
+              )}
+              <Button
+                type="text"
+                size="small"
+                icon={<SettingOutlined />}
+                onClick={() => {
+                  setReturnToModelManage(false);
+                  setConfiguringModelId(model.id);
+                }}
+                className={styles.providerModelConfigure}
+              >
+                {t("models.configure", "配置")}
+              </Button>
+            </div>
+          </div>
+        ))}
+        {allModels.length > visibleModels.length && (
+          <button
+            type="button"
+            className={styles.providerMoreModels}
+            onClick={() => setModelManageOpen(true)}
+          >
+            {t("models.viewAllModels", "查看全部模型")} · {allModels.length}
+          </button>
+        )}
+      </div>
+
       <div className={styles.cardActions}>
         <Button
           type="text"
@@ -245,6 +294,7 @@ export function RemoteProviderCard({
         onSaved={onSaved}
         onConfigureModel={(modelId) => {
           setModelManageOpen(false);
+          setReturnToModelManage(true);
           setConfiguringModelId(modelId);
         }}
       />
