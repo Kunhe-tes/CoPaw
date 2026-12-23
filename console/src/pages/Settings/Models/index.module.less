@@ -1484,28 +1484,18 @@
 .runtimeConfigReasoningGroup {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 8px 28px;
 }
 
 .runtimeConfigReasoningOption {
   display: flex !important;
   align-items: center;
-  min-height: 38px;
+  min-height: 32px;
   margin-inline-end: 0 !important;
-  padding: 0 12px;
+  padding: 0;
   color: var(--console-management-text);
   font-size: 14px;
-  background: var(--console-management-surface);
-  border: 1px solid var(--console-management-border-strong);
-  border-radius: 7px;
-  transition:
-    border-color 160ms ease,
-    background 160ms ease;
-
-  &:hover {
-    border-color: var(--console-management-primary);
-    background: var(--console-management-primary-soft);
-  }
+  background: transparent;
 
   :global(.ant-checkbox),
   :global(.swe-checkbox) {

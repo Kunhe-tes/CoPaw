@@ -162,7 +162,9 @@ export function ModelRuntimeConfigModal({
                       className={`${styles.runtimeConfigPreset} ${
                         maxInputLength === value ? styles.runtimeConfigPresetActive : ""
                       }`}
-                      onClick={() => form.setFieldValue("max_input_length", value)}
+                      onClick={() =>
+                        form.setFieldsValue({ max_input_length: value })
+                      }
                     >
                       {value / 1024}K
                     </button>
@@ -193,7 +195,9 @@ export function ModelRuntimeConfigModal({
                       className={`${styles.runtimeConfigPreset} ${
                         maxOutputLength === value ? styles.runtimeConfigPresetActive : ""
                       }`}
-                      onClick={() => form.setFieldValue("max_output_length", value)}
+                      onClick={() =>
+                        form.setFieldsValue({ max_output_length: value })
+                      }
                     >
                       {value / 1024}K
                     </button>
