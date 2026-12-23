@@ -26,9 +26,26 @@ const states: Record<string, string> = {
   completed: "已完成", failed: "失败",
 };
 
+function parseExcludeNames(value: string) {
+  return Array.from(
+    new Set(
+      value
+        .split(/[\n,，、;；]+/)
+        .map((name) => name.trim())
+        .filter(Boolean),
+    ),
+  );
+}
+
+const MAX_EXCLUDE_NAMES = 50;
+const MAX_EXCLUDE_NAME_LENGTH = 128;
+const MAX_EXCLUDE_INPUT_LENGTH = 512;
+
 function MigrationPage() {
   const [selected, setSelected] = useState<string[]>([]);
   const [filters, setFilters] = useState({ tenant: "", query: "", status: "" });
+  const [excludeInput, setExcludeInput] = useState("");
+  const [excludeNames, setExcludeNames] = useState<string[]>([]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [lastTotals, setLastTotals] = useState<{
@@ -48,6 +65,7 @@ function MigrationPage() {
       limit: String(pageSize),
     });
     for (const [key, value] of Object.entries(filters)) if (value) params.set(key, value);
+    for (const name of excludeNames) params.append("exclude_name", name);
     const result = await cronMigrationApi.channelJobs(
       currentCronContext(),
       params,
@@ -57,7 +75,7 @@ function MigrationPage() {
       throw new Error("invalid_cron_migration_page");
     }
     return result;
-  }, [refresh, page, pageSize, filters]);
+  }, [refresh, page, pageSize, filters, excludeNames]);
   const loadProgress = useCallback((signal: AbortSignal) => {
     void refresh;
     return cronMigrationApi.channelRecent(currentCronContext(), signal);
@@ -77,6 +95,26 @@ function MigrationPage() {
   }, [jobs.value, page, pageSize]);
   const changeFilter = (key: keyof typeof filters, value: string) => {
     setFilters((previous) => ({ ...previous, [key]: value }));
+    setPage(1);
+    setLastTotals(undefined);
+    setSelected([]);
+  };
+  const applyExclude = () => {
+    const names = parseExcludeNames(excludeInput);
+    if (
+      names.length > MAX_EXCLUDE_NAMES ||
+      names.some((name) => name.length > MAX_EXCLUDE_NAME_LENGTH) ||
+      names.reduce((total, name) => total + name.length, 0) >
+        MAX_EXCLUDE_INPUT_LENGTH
+    ) {
+      setError(
+        "排除关键词过多或过长：最多 50 个，单个不超过 128 字，合计不超过 512 字",
+      );
+      return;
+    }
+    setError(undefined);
+    setExcludeNames(names);
+    setFilters((previous) => ({ ...previous }));
     setPage(1);
     setLastTotals(undefined);
     setSelected([]);
@@ -119,12 +157,25 @@ function MigrationPage() {
         <Select value={filters.status} aria-label="迁移状态" style={{ width: 170 }} onChange={(value) => changeFilter("status", value)}
           options={["", "not_migrated", "in_progress", "migrated", "migrated_deleted", "unknown_agent"]
             .map((value) => ({ value, label: states[value] || "全部状态" }))} />
+        <Space.Compact>
+          <Input.TextArea
+            aria-label="排除任务名"
+            placeholder="排除任务名（多个用换行或逗号分隔）"
+            autoSize={{ minRows: 1, maxRows: 3 }}
+            maxLength={MAX_EXCLUDE_INPUT_LENGTH}
+            value={excludeInput}
+            onChange={(event) => setExcludeInput(event.target.value)}
+            style={{ width: 260 }}
+          />
+          <Button onClick={applyExclude}>应用排除</Button>
+        </Space.Compact>
         <Button type="primary" disabled={!selected.length || jobs.loading} loading={busy} onClick={submit}>
           预览迁移（{selected.length}）
         </Button>
       </Space>
       <div role="status" style={{ marginBottom: 8 }}>
         {totals && `共 ${totals.task_total} 个任务`}
+        {excludeNames.length > 0 && `（按 ${excludeNames.length} 个名字关键词排除）`}
       </div>
       <Table<ChannelMigrationJob> rowKey="job_id" dataSource={jobs.value?.items ?? []} loading={jobs.loading}
         scroll={{ x: 1000 }}
@@ -180,10 +231,24 @@ function MigrationPage() {
         dataSource={operations.value?.items ?? []} loading={operations.loading}
         columns={[
           { title: "操作 ID", dataIndex: "operation_id" },
-          { title: "租户", dataIndex: "tenant_id" },
+          {
+            title: "租户",
+            render: (_, row) => {
+              const tenants = Array.from(
+                new Set(
+                  row.groups
+                    .map((group) => group.tenant_id)
+                    .filter((value): value is string => Boolean(value)),
+                ),
+              );
+              return tenants.length ? tenants.join("、") : row.tenant_id;
+            },
+          },
           { title: "状态", render: (_, row) => states[row.status] || row.status },
           { title: "任务组", render: (_, row) => row.groups.map((group) => (
-            <div key={group.job_id}>
+            <div key={group.job_id} style={{ overflowWrap: "anywhere" }}>
+              {group.tenant_id && `${group.tenant_id} / `}
+              {group.agent_id && `${group.agent_id} / `}
               {group.job_id} · {states[group.status] || group.status}
               {group.member_count !== undefined && ` · ${group.member_count} 个任务`}
               {group.error_code && <div>{group.error_code}</div>}

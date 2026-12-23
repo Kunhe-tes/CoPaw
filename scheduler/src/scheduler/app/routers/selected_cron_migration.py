@@ -56,6 +56,15 @@ def channel_manager(caller=Depends(caller_identity)):
     return caller
 
 
+def _validate_exclude_names(names):
+    if (
+        len(names) > 50
+        or any(len(name) > 128 for name in names)
+        or sum(len(name) for name in names) > 512
+    ):
+        raise HTTPException(422, "cron_migration_exclude_name_invalid")
+
+
 @router.get("/channel/jobs", summary="分页查询当前授权渠道的旧任务")
 async def channel_jobs(
     caller=Depends(channel_manager),
@@ -66,7 +75,12 @@ async def channel_jobs(
     query: str | None = Query(None, max_length=128),
     status: str | None = Query(None, max_length=32),
     page: int | None = Query(None, ge=1, description="按父任务和独立任务分页"),
+    exclude_name: list[str] = Query(
+        default=[],
+        description="排除任务名包含任一关键词的父任务或独立任务；最多 50 个、单个 128 字、合计 512 字",
+    ),
 ):
+    _validate_exclude_names(exclude_name)
     try:
         if page is not None:
             return await channel_migration.job_groups(
@@ -77,6 +91,7 @@ async def channel_jobs(
                 tenant=tenant,
                 query=query,
                 status=status,
+                exclude_names=exclude_name,
             )
         return await channel_migration.jobs(
             db,
@@ -86,6 +101,7 @@ async def channel_jobs(
             tenant=tenant,
             query=query,
             status=status,
+            exclude_names=exclude_name,
         )
     except Exception as exc:
         raise failure(exc) from exc
@@ -103,16 +119,14 @@ async def channel_submit(
     service=Depends(migration_service),
 ):
     try:
-        items = []
-        for target, payload in await channel_migration.selections(
+        target, payload = await channel_migration.selections(
             service.store.db,
             caller,
             body,
-        ):
-            item = await service.submit(target, payload)
-            tasks.add_task(service.run, target, item["operation_id"])
-            items.append(item)
-        return {"items": items}
+        )
+        item = await service.submit(target, payload)
+        tasks.add_task(service.run, target, item["operation_id"])
+        return {"items": [item]}
     except Exception as exc:
         raise failure(exc) from exc
 

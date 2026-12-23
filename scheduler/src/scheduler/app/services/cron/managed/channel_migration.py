@@ -41,7 +41,15 @@ JOB_QUERY = (
 )
 
 
-def _job_filters(tenant, query, status):
+def _like_pattern(value):
+    return (
+        "%"
+        + value.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+        + "%"
+    )
+
+
+def _job_filters(tenant, query, status, exclude_names=()):
     conditions, params = [], []
     if tenant:
         conditions.append("listed.tenant_id COLLATE utf8mb4_bin=%s")
@@ -50,12 +58,14 @@ def _job_filters(tenant, query, status):
         conditions.append(
             "(listed.job_id LIKE %s ESCAPE '!' OR listed.name LIKE %s ESCAPE '!')",
         )
-        query = (
-            "%"
-            + query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
-            + "%"
-        )
+        query = _like_pattern(query)
         params.extend((query, query))
+    for name in dict.fromkeys(name.strip() for name in exclude_names or ()):
+        if name:
+            conditions.append(
+                "COALESCE(listed.name, '') NOT LIKE %s ESCAPE '!'",
+            )
+            params.append(_like_pattern(name))
     if status:
         conditions.append("listed.migration_status=%s")
         params.append(status)
@@ -71,8 +81,14 @@ async def jobs(
     tenant=None,
     query=None,
     status=None,
+    exclude_names=(),
 ):
-    conditions, params = _job_filters(tenant, query, status)
+    conditions, params = _job_filters(
+        tenant,
+        query,
+        status,
+        exclude_names,
+    )
     rows = await db.fetch_all(
         f"SELECT * FROM ({JOB_QUERY}) listed WHERE "
         f"{' AND '.join(['listed.job_id>%s', *conditions])} "
@@ -96,8 +112,14 @@ async def job_groups(
     tenant=None,
     query=None,
     status=None,
+    exclude_names=(),
 ):
-    conditions, params = _job_filters(tenant, query, status)
+    conditions, params = _job_filters(
+        tenant,
+        query,
+        status,
+        exclude_names,
+    )
     where = " AND ".join(["listed.parent_job_id IS NULL", *conditions])
     # Match the preview's child scope: all undeleted legacy children in the
     # source, including children owned by another tenant.
@@ -153,7 +175,8 @@ async def selections(db, caller, body):
     )
     if {row["job_id"] for row in rows} != set(ids):
         raise ManagedCronNotFound("cron_migration_job_not_found")
-    groups = {}
+    rows = sorted(rows, key=lambda row: row["job_id"])
+    scopes = {}
     for row in rows:
         if (
             not row["agent_id"]
@@ -161,21 +184,29 @@ async def selections(db, caller, body):
             or row["migration_status"] != "not_migrated"
         ):
             raise ValueError("cron_migration_channel_selection_invalid")
-        key = (
-            identity_value(row["tenant_id"]),
-            identity_value(row["agent_id"]),
+        scopes[row["job_id"]] = {
+            "tenant_id": identity_value(row["tenant_id"]),
+            "agent_id": identity_value(row["agent_id"]),
+        }
+    first = scopes[rows[0]["job_id"]]
+    request = request_hash([body.request_id])
+    if len(scopes) == 1:
+        # 单组沿用原提交键，避免升级前后同一重试生成重复操作。
+        request = request_hash(
+            [body.request_id, first["tenant_id"], first["agent_id"]],
         )
-        groups.setdefault(key, []).append(row["job_id"])
-    return [
-        (
-            replace(caller, tenant_id=tenant, agent_id=agent),
-            {
-                "request_id": request_hash([body.request_id, tenant, agent]),
-                "job_ids": group,
-            },
-        )
-        for (tenant, agent), group in groups.items()
-    ]
+    return (
+        replace(
+            caller,
+            tenant_id=first["tenant_id"],
+            agent_id=first["agent_id"],
+        ),
+        {
+            "request_id": request,
+            "job_ids": [row["job_id"] for row in rows],
+            "job_scopes": scopes,
+        },
+    )
 
 
 async def operation_context(db, caller, operation_id, *, write=False):

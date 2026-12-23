@@ -9,6 +9,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from .contracts import ManagedCronNotFound
 from .date_policy import reason
 from .definition import canonical, request_hash, stable_id
+from .identity import identity_value
 from .migration_policy import KEYS, migration_fact
 from .operations import (
     JOURNAL,
@@ -78,6 +79,27 @@ class SelectedMigrationStore:
             caller.job_key(job)
         operation_id = stable_id(caller, body["request_id"], "migration_batch")
         payload = {"job_ids": jobs, "groups": []}
+        scopes = body.get("job_scopes")
+        if scopes is not None:
+            if not isinstance(scopes, dict) or set(scopes) != set(jobs):
+                raise ValueError("cron_migration_channel_selection_invalid")
+            payload["job_scopes"] = {}
+            for job in jobs:
+                scope = scopes[job]
+                if not isinstance(scope, dict):
+                    raise ValueError(
+                        "cron_migration_channel_selection_invalid",
+                    )
+                tenant = scope.get("tenant_id")
+                agent = scope.get("agent_id")
+                if not isinstance(tenant, str) or not isinstance(agent, str):
+                    raise ValueError(
+                        "cron_migration_channel_selection_invalid",
+                    )
+                payload["job_scopes"][job] = {
+                    "tenant_id": identity_value(tenant),
+                    "agent_id": identity_value(agent),
+                }
         async with transaction(self.db) as tx:
             existing = await tx.fetch_one(
                 f"SELECT * FROM {JOURNAL} WHERE operation_id=%s FOR UPDATE",
