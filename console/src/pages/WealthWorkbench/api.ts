@@ -12,6 +12,7 @@ import { getUserId } from "../../utils/identity";
 import { useAgentStore } from "../../stores/agentStore";
 import { resolveRole, type WealthRole } from "./permissions";
 import { getWorkbenchContext, isOperationsMode } from "./operations";
+import { temporaryPlanBbk } from "./temporaryPlanBbk";
 import { throwIfRequestAborted } from "./abortSignal";
 // import { Base64 } from "js-base64";
 import { sceneCategoryByCode } from "./mock/data";
@@ -996,7 +997,20 @@ async function fetchPlans(
   signal?: AbortSignal,
   role?: WealthRole,
 ): Promise<Plan[]> {
-  const query = new URLSearchParams(planViewer(role));
+  const viewer = planViewer(role);
+  // TODO: 后端修正分行归属后删除此块及 temporaryPlanBbk 模块。
+  if (window.__env__?.wealthPlanBbkLookupEnabled === true) {
+    throwIfRequestAborted(signal);
+    const bbkId = await temporaryPlanBbk(viewer.sapId, viewer.bbkId);
+    if (
+      viewer.sapId !== getUserId() ||
+      viewer.bbkId !== planViewer(role).bbkId
+    ) {
+      throw new DOMException("用户或机构已切换", "AbortError");
+    }
+    if (bbkId) viewer.bbkId = bbkId;
+  }
+  const query = new URLSearchParams(viewer);
   const resp = await requestPlan<PlanListResponse>(
     `${PLAN_PATH}?${query}`,
     signal ? { signal } : undefined,
