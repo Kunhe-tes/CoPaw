@@ -960,6 +960,14 @@ async def test_failure_summary_dedup_filters_and_ignores_pagination():
     assert success["failure_summary"] == {"total": 0, "types": []}
 
     # 分页与排序不影响失败汇总。
+    db.queries.clear()
+    empty_page = await query(page=5, page_size=1)
+    assert empty_page["items"] == []
+    assert empty_page["total"] == all_rows["total"]
+    assert empty_page["failure_summary"] == all_rows["failure_summary"]
+    assert len(db.queries) == 1
+    assert db.queries[0][0].count("MAX(t.id)") == 1
+
     for page, order in ((1, "desc"), (2, "asc")):
         paged = await query(
             page=page,
@@ -1368,6 +1376,7 @@ async def test_job_reports_scope_time_range_and_filters():
     assert paged["total"] == scoped["total"]
     assert paged["items"] == scoped["items"][1:2]
     assert paged["failure_summary"] == scoped["failure_summary"]
+    assert sum(sql.count("MAX(t.id)") for sql, _ in db.queries) == 1
     page_sql, params = next(
         (sql, params)
         for sql, params in db.queries

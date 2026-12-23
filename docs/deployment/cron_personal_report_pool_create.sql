@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_report_pool_tasks (
     UNIQUE KEY uk_report_pool_attempt (enqueue_id, custuid, attempt),
     KEY idx_report_pool_dispatch (sap_id, source_id, status, job_level, enqueue_time),
     KEY idx_report_pool_feedback_source (source_id, status, worker_feedback_used, finished_at),
+    KEY idx_report_pool_source_skill_time (source_id, skill_id, enqueue_time),
     KEY idx_report_pool_source_queue (source_id, status, job_level DESC, enqueue_time, id, skill_id),
     KEY idx_report_pool_feedback_scope (status, worker_feedback_used, finished_at, source_id),
     KEY idx_report_pool_running_task (status, trace_id, task_id),

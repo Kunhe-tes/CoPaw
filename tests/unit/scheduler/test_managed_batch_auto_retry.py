@@ -265,6 +265,8 @@ async def test_incomplete_batch_relation_is_quiet_and_can_retry_after_repair(
     [
         "cron auth user_info is expired; please refresh cron auth configuration",
         "ValueError: workflow sapId does not match target user",
+        "workflow secret value missing: cookie",
+        "workflow secret value missing: auth_token",
         "WorkflowCallError: 技能任务结果不可用",
     ],
 )

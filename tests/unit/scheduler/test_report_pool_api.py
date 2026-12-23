@@ -442,6 +442,48 @@ async def test_scope_endpoints_enforce_manager_source_and_normalize_time(
     assert scope.end_time == datetime(2026, 12, 15, 23, 59, 59)
 
 
+def test_source_scope_only_retries_with_manager_channel_and_time_range(
+    monkeypatch,
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from scheduler.app.routers import report_pool
+
+    service = AsyncMock(
+        return_value={"queued": 2, "skipped": 0, "reasons": {}},
+    )
+    monkeypatch.setattr(report_pool, "retry_failed_batch", service)
+    app = FastAPI()
+    app.include_router(report_pool.router)
+    caller, db = _caller(), object()
+    app.dependency_overrides[report_pool.caller_identity] = lambda: caller
+    app.dependency_overrides[report_pool.get_db_connection] = lambda: db
+    path = "/scheduler/cron/report-pool/retry-failed-batch"
+    body = {
+        "sourceId": "SRC",
+        "scope": "source",
+        "startTime": "2026-12-15T00:00:00+08:00",
+        "endTime": "2026-12-15T23:59:59+08:00",
+    }
+    with TestClient(app) as client:
+        assert (
+            client.post(path, json={**body, "endTime": None}).status_code
+            == 422
+        )
+        assert (
+            client.post(path, json={**body, "sourceId": "OTHER"}).status_code
+            == 403
+        )
+        assert service.await_count == 0
+        response = client.post(path, json=body)
+    assert response.status_code == 200, response.text
+    assert response.json()["queued"] == 2
+    scope = service.await_args.args[1]
+    assert (scope.source_id, scope.scope) == ("SRC", "source")
+    assert scope.start_time == datetime(2026, 12, 15)
+    assert scope.end_time == datetime(2026, 12, 15, 23, 59, 59)
+
+
 @pytest.mark.asyncio
 async def test_scope_endpoints_reject_invalid_time_range(monkeypatch):
     from scheduler.app.models.report_pool import ReportPoolScopeRequest

@@ -1206,7 +1206,17 @@ export const managedBatchBoard = {
         body: JSON.stringify(body),
       },
     ),
-  retryFailedReportPoolBatch: (source: string, body: ReportPoolBatchScope) =>
+  retryFailedReportPoolBatch: (
+    source: string,
+    body:
+      | ReportPoolBatchScope
+      | {
+          sourceId: string;
+          scope: "source";
+          startTime: string;
+          endTime: string;
+        },
+  ) =>
     request<ReportPoolRetryResponse>(
       `${REPORT_POOL_SCHEDULER}/retry-failed-batch`,
       {

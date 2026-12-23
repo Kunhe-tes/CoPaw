@@ -13,15 +13,21 @@ from tests.unit.scheduler.test_managed_batch_retry import (
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("secret_key", ["cookie", "auth_token"])
 async def test_business_retry_uses_current_workflow_version_while_batch_entry_paused(
     callback_setup,
+    secret_key,
 ):
     from scheduler.app.services.cron.managed.batch_retry import (
         BatchRetryService,
     )
 
     db = callback_setup[0]
-    caller, batch = await failed_batch(callback_setup)
+    caller, batch = await failed_batch(callback_setup, category="other")
+    db.conn.execute(
+        "UPDATE swe_cron_executions SET error_message=?",
+        (f"workflow secret value missing: {secret_key}",),
+    )
     old = await db.fetch_one("SELECT * FROM swe_cron_execution_runs")
     definition = await db.fetch_one("SELECT * FROM swe_cron_jobs_v2")
     spec = json.loads(definition["spec_json"])
@@ -41,6 +47,9 @@ async def test_business_retry_uses_current_workflow_version_while_batch_entry_pa
     """)
     service = BatchRetryService(db)
     preview = await service.preview(caller, batch)
+    assert preview["items"][0]["failure_type"] == "auth_expired"
+    assert preview["items"][0]["retryable"] is True
+    assert preview["items"][0]["requires_stopped_confirmation"] is False
     assert preview["items"][0]["execution_definition_version"] == 1
     assert preview["items"][0]["definition_version"] == 2
     result = await service.retry(caller, batch, retry_body(preview))

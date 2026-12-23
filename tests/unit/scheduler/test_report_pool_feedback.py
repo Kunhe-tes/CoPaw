@@ -1,4 +1,6 @@
 # -*- coding: utf-8 -*-
+from contextlib import asynccontextmanager
+
 import pytest
 
 
@@ -7,6 +9,10 @@ class FakeDb:
         self.one = None
         self.all = []
         self.calls = []
+
+    @asynccontextmanager
+    async def transaction(self):
+        yield self
 
     async def fetch_one(self, query, params):
         self.calls.append((query, params))
@@ -28,6 +34,8 @@ async def test_report_pool_scope_is_discovered_for_capacity_adjustment():
     db = FakeDb()
     db.all = [
         [],
+        [],
+        [],
         [
             {
                 "source_id": "SRC",
@@ -41,7 +49,8 @@ async def test_report_pool_scope_is_discovered_for_capacity_adjustment():
         report_pool_enabled=True,
     ).scopes(now_utc=datetime(2026, 12, 14, 13, 10, tzinfo=timezone.utc))
     assert db.calls[0][1][0] == "2026-12-14 13:10:00"
-    assert db.calls[1][1][0] == "2026-12-14 21:10:00"
+    assert db.calls[1][1] == db.calls[2][1] == ()
+    assert db.calls[3][1][0] == "2026-12-14 21:10:00"
     assert scopes == [
         {
             "source_id": "SRC",

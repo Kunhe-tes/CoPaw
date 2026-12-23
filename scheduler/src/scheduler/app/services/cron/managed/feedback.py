@@ -6,8 +6,17 @@ from datetime import timedelta, timezone
 from .executions import RUN_TABLE
 from .operations import IDENTITY_FIELDS
 from .settlement import WORKER_RUN
-from .run_accounting import occupied_run_sql, text_run_sql
-from .failure_policy import worker_history_join_sql, worker_model_failure_sql
+from .storage import transaction
+from .run_accounting import (
+    RUN_NOT_IN_PAUSED_BATCH_SQL,
+    occupied_run_sql,
+    text_run_sql,
+)
+from .failure_policy import (
+    worker_history_join_sql,
+    worker_missing_workflow_auth_sql,
+    worker_model_failure_sql,
+)
 
 METRICS = (
     "pending_count",
@@ -24,6 +33,12 @@ DUE_RUN_SQL = (
 )
 POOL_RUN_SQL = (
     f"r.kind NOT IN ('ordinary','manual') AND NOT ({text_run_sql('r')})"
+)
+JOB_JOIN = " AND ".join(f"r.{name}=d.{name}" for name in IDENTITY_FIELDS)
+MODEL_RUNS = (
+    f"FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {JOB_JOIN} "
+    "WHERE d.management_owner='scheduler' AND d.task_type <> 'text' "
+    "AND r.kind='batch' "
 )
 
 
@@ -63,33 +78,55 @@ def _scope_filter(scope):
     )
 
 
+def _pool_key(row):
+    # 与执行表 utf8mb4_bin 的分组规则一致，忽略尾部空格。
+    return tuple(
+        row[name].rstrip(" ")
+        for name in ("source_id", "provider_id", "model_id")
+    )
+
+
 class ManagedCapacityFeedback:
     def __init__(self, db, *, report_pool_enabled=False):
         self.db = db
         self.report_pool_enabled = report_pool_enabled
 
     async def scopes(self, *, now_utc, source_ids=None):
-        joins = " AND ".join(f"r.{name}=d.{name}" for name in IDENTITY_FIELDS)
+        """仅待派发的候选池在取得调容租约后再核实暂停状态。"""
         source_params = tuple(source_ids or ())
         placeholders = ",".join("%s" for _ in source_params)
         source_filter = f"source_id IN ({placeholders})"
-        paused_source = f" AND p.{source_filter}" if source_params else ""
+        pool_source = f" WHERE {source_filter}" if source_params else ""
         run_source = f" AND r.{source_filter}" if source_params else ""
-        model_scopes = await self.db.fetch_all(
-            _paused_executions_cte(paused_source)
-            + "SELECT DISTINCT r.source_id,r.provider_id,r.model_id "
-            f"FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {joins} "
-            "LEFT JOIN paused_executions paused "
-            "ON paused.execution_id=r.execution_id AND paused.source_id=r.source_id "
-            f"WHERE d.management_owner='scheduler' AND {POOL_RUN_SQL} "
-            f"AND (({DUE_RUN_SQL} AND paused.execution_id IS NULL) "
-            f"OR {occupied_run_sql('r')})"
-            + run_source
-            + " ORDER BY r.source_id,r.provider_id,r.model_id",
-            (*source_params, _utc_text(now_utc), *source_params),
+        pool_match = (
+            "SELECT pool.* FROM (SELECT DISTINCT source_id,provider_id,model_id "
+            f"FROM {RUN_TABLE}{pool_source}) pool WHERE EXISTS ("
+            f"SELECT 1 {MODEL_RUNS}"
+            "AND r.source_id=pool.source_id AND r.provider_id=pool.provider_id "
+            "AND r.model_id=pool.model_id "
         )
+        # 同一快照内读取，避免执行在查询之间切换状态导致漏池。
+        async with transaction(self.db, read_snapshot=True) as tx:
+            due = await tx.fetch_all(
+                f"{pool_match}AND {DUE_RUN_SQL})",
+                (*source_params, _utc_text(now_utc)),
+            )
+            running = await tx.fetch_all(
+                f"{pool_match}AND r.status IN ('dispatching','accepted','running'))",
+                source_params,
+            )
+            unsettled = await tx.fetch_all(
+                "SELECT DISTINCT r.source_id,r.provider_id,r.model_id "
+                f"{MODEL_RUNS}AND r.status='success' AND r.settled_status IS NULL"
+                + run_source,
+                source_params,
+            )
+        # 已占用容量的模型池优先，即使同池还有等待任务也无需检查暂停。
+        unique = {_pool_key(row): {**row, "pending_only": 1} for row in due}
+        for row in (*running, *unsettled):
+            unique[_pool_key(row)] = row
         if not self.report_pool_enabled:
-            return model_scopes
+            return [unique[key] for key in sorted(unique)]
         source_clause = f" AND {source_filter}" if source_params else ""
         report_scopes = await self.db.fetch_all(
             "SELECT DISTINCT source_id,'report_pool' AS provider_id,"
@@ -102,11 +139,18 @@ class ManagedCapacityFeedback:
             "AND worker_feedback_used=0))" + source_clause,
             (_report_pool_time_text(now_utc), *source_params),
         )
-        unique = {
-            (row["source_id"], row["provider_id"], row["model_id"]): row
-            for row in (*model_scopes, *report_scopes)
-        }
+        for row in report_scopes:
+            unique[_pool_key(row)] = row
         return [unique[key] for key in sorted(unique)]
+
+    async def has_unpaused_pending(self, *, scope, now_utc):
+        clause, params = _scope_filter(scope)
+        row = await self.db.fetch_one(
+            f"SELECT 1 AS active {MODEL_RUNS}{clause} "
+            f"AND {DUE_RUN_SQL} AND {RUN_NOT_IN_PAUSED_BATCH_SQL} LIMIT 1",
+            (*params, _utc_text(now_utc)),
+        )
+        return row is not None
 
     async def summarize(
         self,
@@ -135,8 +179,9 @@ class ManagedCapacityFeedback:
             "(r.status='success' AND r.settled_status IS NULL) THEN 1 ELSE 0 END) AS running_count "
             f"FROM {RUN_TABLE} r LEFT JOIN paused_executions paused "
             "ON paused.execution_id=r.execution_id AND paused.source_id=r.source_id "
-            f"AND {DUE_RUN_SQL} "
+            "AND r.status IN ('queued','dispatch_failed') "
             f"WHERE {POOL_RUN_SQL} "
+            f"AND ({DUE_RUN_SQL} OR {occupied_run_sql('r')}) "
             f"AND (r.settled_status IS NULL OR r.settled_at>=%s){clause}",
             (*params[:1], now, now, start, *params),
         )
@@ -174,7 +219,8 @@ class ManagedCapacityFeedback:
         rows = await self.db.fetch_all(
             f"SELECT {', '.join(fields)} FROM {RUN_TABLE} r "
             f"LEFT JOIN swe_cron_executions h ON {worker_history_join_sql()} "
-            f"WHERE {WORKER_RUN} AND r.settled_at BETWEEN %s AND %s{unused}{clause}",
+            f"WHERE {WORKER_RUN} AND r.settled_at BETWEEN %s AND %s{unused}{clause} "
+            f"AND NOT ({worker_missing_workflow_auth_sql()})",
             (start, now, *params),
         )
         # 跳过的未开始工作、未知 HTTP 回执不伪装成模型执行失败。

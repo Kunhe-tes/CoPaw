@@ -22,6 +22,7 @@ from ..models.report_pool import (
     ReportPoolRetryResponse,
     ReportPoolScopeRequest,
     ReportPoolSkipResponse,
+    ReportPoolSourceRetryRequest,
     ReportPoolTaskSkipRequest,
 )
 from ..services.cron.managed.storage import transaction
@@ -224,11 +225,20 @@ def _require_source(caller, source_id: str) -> None:
         raise HTTPException(403, "report_pool_source_forbidden")
 
 
-def _scope_from_body(body: ReportPoolScopeRequest) -> ReportPoolScope:
+def _scope_from_body(
+    body: ReportPoolScopeRequest | ReportPoolSourceRetryRequest,
+) -> ReportPoolScope:
     start = beijing_naive(body.start_time)
     end = beijing_naive(body.end_time)
     if start is not None and end is not None and start > end:
         raise HTTPException(400, "invalid_cron_time_range")
+    if isinstance(body, ReportPoolSourceRetryRequest):
+        return ReportPoolScope(
+            source_id=body.source_id,
+            scope=body.scope,
+            start_time=start,
+            end_time=end,
+        )
     return ReportPoolScope(
         source_id=body.source_id,
         scope=body.scope,
@@ -331,7 +341,7 @@ async def cancel_unfinished_report_pool(
 
 @router.post("/retry-failed-batch", response_model=ReportPoolRetryResponse)
 async def retry_failed_report_pool_batch(
-    body: ReportPoolScopeRequest,
+    body: ReportPoolScopeRequest | ReportPoolSourceRetryRequest,
     caller=Depends(caller_identity),
     db=Depends(get_db_connection),
 ) -> ReportPoolRetryResponse:

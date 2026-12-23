@@ -28,7 +28,7 @@ export default function ReportPoolStatsTable({
   onRefresh,
 }: {
   title: string;
-  groupTitle: string;
+  groupTitle: ReactNode;
   items: ReportPoolSummaryRow[];
   loading: boolean;
   error?: string;
@@ -42,7 +42,7 @@ export default function ReportPoolStatsTable({
     <article className={`${styles.panel} ${workerStyles.reportSkillSummary}`}>
       <div className={`${styles.panelHeader} ${workerStyles.statsHeader}`}>
         <h2>{title}</h2>
-        <Space size={8}>
+        <Space size={8} wrap>
           {headerActions}
           <Button
             size="small"

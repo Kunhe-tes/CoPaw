@@ -109,15 +109,29 @@ async def test_existing_auth_failures_share_board_category(callback_setup):
         "workflow sapId does not match target user",
         "获取token失败: 系统限流",
         "cron auth user_info is expired; please refresh cron auth configuration",
+        "workflow secret value missing: cookie",
+        "workflow secret value missing: auth_token",
     )
     for number, message in enumerate(messages, start=2):
-        duplicate_batch(db, number, message=message, category="other")
+        if message == "workflow secret value missing: auth_token":
+            duplicate_batch(db, number, message="", category="other")
+            db.conn.execute(
+                "UPDATE swe_cron_execution_runs SET result_json=? WHERE execution_id=?",
+                (
+                    json.dumps(
+                        {"failure_type": "other", "error_detail": message},
+                    ),
+                    f"exec-{number}",
+                ),
+            )
+        else:
+            duplicate_batch(db, number, message=message, category="other")
     summary = await ManagedBoardQuery(db).failure_summary("bank")
     group = next(
         g for g in summary["groups"] if g["failure_type"] == "auth_expired"
     )
     assert group["label"] == "认证失效"
-    assert group["count"] == 3
+    assert group["count"] == len(messages)
     assert {item["message"] for item in group["details"]} == set(messages)
 
 

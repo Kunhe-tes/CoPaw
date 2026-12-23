@@ -102,6 +102,7 @@ class CronSchedulingService:
         )
         self._managed_feedback: ManagedCapacityFeedback | None = None
         self._worker_id = worker_id or _default_worker_id()
+        self._paused_pool_checks: dict[tuple[str, str, str], datetime] = {}
         self._fallback_strategy = WorkerStrategy(
             strategy_id="default",
             min_workers=1,
@@ -152,9 +153,22 @@ class CronSchedulingService:
             )
             raise RuntimeError("cron_managed_feedback_unavailable") from None
 
-    async def _capacity_scopes(self, now: datetime) -> list[WorkerScope]:
+    async def _capacity_scopes(
+        self,
+        now: datetime,
+        *,
+        pending_only: set[tuple[str, str, str]] | None = None,
+    ) -> list[WorkerScope]:
         raw = await self._managed_capacity_call("scopes", now_utc=now)
-        return [WorkerScope.model_validate(item) for item in raw]
+        scopes = []
+        for item in raw:
+            scope = WorkerScope.model_validate(item)
+            scopes.append(scope)
+            if pending_only is not None and item.get("pending_only"):
+                pending_only.add(
+                    (scope.source_id, scope.provider_id, scope.model_id),
+                )
+        return scopes
 
     async def _capacity_feedback(
         self,
@@ -212,26 +226,69 @@ class CronSchedulingService:
             return False
         now = _ensure_aware_utc(now_utc or datetime.now(timezone.utc))
         # 结算及自动重试由恢复巡检统一处理，调容只读取已提交的结果。
-        scopes = await self._capacity_scopes(now)
+        pending_only = set()
+        scopes = await self._capacity_scopes(now, pending_only=pending_only)
+        self._paused_pool_checks = {
+            key: until
+            for key, until in self._paused_pool_checks.items()
+            if key in pending_only and until > now
+        }
         adjusted = await self._reset_idle_worker_scopes(scopes, now)
         for scope in scopes:
-            adjusted = await self._adjust_worker_scope(scope, now) or adjusted
+            key = (scope.source_id, scope.provider_id, scope.model_id)
+            if key in self._paused_pool_checks:
+                continue
+            if await self._adjust_worker_scope(
+                scope,
+                now,
+                pending_only=key in pending_only,
+            ):
+                adjusted = True
         return adjusted
 
-    async def _adjust_worker_scope(self, scope, now):
+    async def _adjust_worker_scope(self, scope, now, *, pending_only=False):
         strategy = await self._resolve_worker_strategy(scope, now)
         latest = await self._worker_capacity(scope, strategy)
         if (latest or {}).get("decision_reason") == "idle_reset":
             return False
-        if not _capacity_adjustment_is_due(latest, strategy, now):
+        idle_since = now - IDLE_WORKER_RESET
+        if not _capacity_adjustment_is_due(latest, strategy, now) and not (
+            pending_only and _idle_reset_candidate(latest, idle_since)
+        ):
             return False
         if not await self._acquire_scope_lease(scope, strategy, now):
             return False
         latest = await self._worker_capacity(scope, strategy)
         if (latest or {}).get("decision_reason") == "idle_reset":
             return False
-        if not _capacity_adjustment_is_due(latest, strategy, now):
+        due = _capacity_adjustment_is_due(latest, strategy, now)
+        if not due and not (
+            pending_only and _idle_reset_candidate(latest, idle_since)
+        ):
             return False
+        if pending_only and not await self._managed_capacity_call(
+            "has_unpaused_pending",
+            scope=scope.model_dump(),
+            now_utc=now,
+        ):
+            # 暂停池不会写入调容记录。同一租约持有者按策略周期再检查。
+            key = (scope.source_id, scope.provider_id, scope.model_id)
+            reset = await self._reset_idle_if_quiet(
+                scope,
+                strategy,
+                idle_since,
+                now,
+            )
+            self._paused_pool_checks[key] = now + timedelta(
+                seconds=strategy.adjust_interval_seconds,
+            )
+            return reset
+        if not due:
+            return False
+        return await self._adjust_active_pool(scope, strategy, latest, now)
+
+    async def _adjust_active_pool(self, scope, strategy, latest, now):
+        """持有租约并确认调容到期后，按反馈计算并记录容量。"""
         previous = _capacity_effective_workers(latest, strategy)
         since = now - timedelta(seconds=strategy.feedback_window_seconds)
         feedback = await self._capacity_feedback(
@@ -331,7 +388,13 @@ class CronSchedulingService:
         strategy = await self._resolve_worker_strategy(scope, now)
         if not await self._acquire_scope_lease(scope, strategy, now):
             return False
-        latest = await read(scope=scope.model_dump())
+        return await self._reset_idle_if_quiet(scope, strategy, since, now)
+
+    async def _reset_idle_if_quiet(self, scope, strategy, since, now):
+        """调用者已持有模型池租约，写入前复核最近容量和完整空闲窗口。"""
+        latest = await self._dispatch_store.get_latest_worker_capacity(
+            scope=scope.model_dump(),
+        )
         if not _idle_reset_candidate(latest, since):
             return False
         feedback = await self._capacity_feedback(since, now, scope)

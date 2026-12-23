@@ -77,6 +77,10 @@ DETAIL_FIELDS = frozenset(
 
 
 TOKEN_FETCH_RATE_LIMIT = "获取token失败: 系统限流"
+MISSING_WORKFLOW_AUTH_ERRORS = (
+    "workflow secret value missing: cookie",
+    "workflow secret value missing: auth_token",
+)
 TERMINAL_AUTH_ERRORS = (
     "cron auth user_info is expired",
     "workflow sapid does not match target user",
@@ -102,8 +106,11 @@ def failure_type(run):
         meta = {}
     detail = meta.get("error_detail") if isinstance(meta, dict) else None
     for message in (detail, run.get("display_error_message")):
-        if isinstance(message, str) and any(
-            error in message.casefold() for error in AUTH_ERRORS
+        if not isinstance(message, str):
+            continue
+        text = message.casefold()
+        if text in MISSING_WORKFLOW_AUTH_ERRORS or any(
+            error in text for error in AUTH_ERRORS
         ):
             return "auth_expired"
     selected = meta.get("failure_type") if isinstance(meta, dict) else None
