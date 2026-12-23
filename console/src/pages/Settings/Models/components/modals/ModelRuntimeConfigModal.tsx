@@ -140,7 +140,6 @@ export function ModelRuntimeConfigModal({
           </div>
           <div className={styles.runtimeConfigLimitGrid}>
             <Form.Item
-              name="max_input_length"
               label={t("models.maxInputLength", "最大输入长度")}
               extra={t(
                 "models.inputLengthDefaultHint",
@@ -148,12 +147,14 @@ export function ModelRuntimeConfigModal({
               )}
             >
               <div>
-                <InputNumber
-                  className={styles.runtimeConfigInput}
-                  min={1}
-                  precision={0}
-                  placeholder={t("models.systemDefault", "系统默认")}
-                />
+                <Form.Item name="max_input_length" noStyle>
+                  <InputNumber
+                    className={styles.runtimeConfigInput}
+                    min={1}
+                    precision={0}
+                    placeholder={t("models.systemDefault", "系统默认")}
+                  />
+                </Form.Item>
                 <div className={styles.runtimeConfigPresets}>
                   {[65536, 131072, 262144, 409600].map((value) => (
                     <button
@@ -173,7 +174,6 @@ export function ModelRuntimeConfigModal({
               </div>
             </Form.Item>
             <Form.Item
-              name="max_output_length"
               label={t("models.maxOutputLength", "最大输出长度")}
               extra={t(
                 "models.outputLengthDefaultHint",
@@ -181,12 +181,14 @@ export function ModelRuntimeConfigModal({
               )}
             >
               <div>
-                <InputNumber
-                  className={styles.runtimeConfigInput}
-                  min={1}
-                  precision={0}
-                  placeholder={t("models.noLimitConfigured", "未设置")}
-                />
+                <Form.Item name="max_output_length" noStyle>
+                  <InputNumber
+                    className={styles.runtimeConfigInput}
+                    min={1}
+                    precision={0}
+                    placeholder={t("models.noLimitConfigured", "未设置")}
+                  />
+                </Form.Item>
                 <div className={styles.runtimeConfigPresets}>
                   {[8192, 16384, 32768, 65536].map((value) => (
                     <button
