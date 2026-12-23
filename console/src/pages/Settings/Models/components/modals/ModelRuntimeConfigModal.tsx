@@ -4,6 +4,7 @@ import {
   Form,
   InputNumber,
   Modal,
+  Select,
   Switch,
 } from "@agentscope-ai/design";
 import type {
@@ -141,12 +142,25 @@ export function ModelRuntimeConfigModal({
                 "未设置时使用默认预算 131,072 Token",
               )}
             >
-              <InputNumber
-                className={styles.runtimeConfigInput}
-                min={1}
-                precision={0}
-                placeholder={t("models.systemDefault", "系统默认")}
-              />
+              <div>
+                <InputNumber
+                  className={styles.runtimeConfigInput}
+                  min={1}
+                  precision={0}
+                  placeholder={t("models.systemDefault", "系统默认")}
+                />
+                <div className={styles.runtimeConfigPresets}>
+                  {[65536, 131072, 262144, 409600].map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => form.setFieldValue("max_input_length", value)}
+                    >
+                      {value / 1024}K
+                    </button>
+                  ))}
+                </div>
+              </div>
             </Form.Item>
             <Form.Item
               name="max_output_length"
@@ -156,12 +170,25 @@ export function ModelRuntimeConfigModal({
                 "未设置时不向模型请求设置输出上限",
               )}
             >
-              <InputNumber
-                className={styles.runtimeConfigInput}
-                min={1}
-                precision={0}
-                placeholder={t("models.noLimitConfigured", "未设置")}
-              />
+              <div>
+                <InputNumber
+                  className={styles.runtimeConfigInput}
+                  min={1}
+                  precision={0}
+                  placeholder={t("models.noLimitConfigured", "未设置")}
+                />
+                <div className={styles.runtimeConfigPresets}>
+                  {[8192, 16384, 32768, 65536].map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => form.setFieldValue("max_output_length", value)}
+                    >
+                      {value / 1024}K
+                    </button>
+                  ))}
+                </div>
+              </div>
             </Form.Item>
           </div>
         </section>
@@ -209,7 +236,7 @@ export function ModelRuntimeConfigModal({
             <div className={styles.runtimeConfigSectionHint}>
               {t(
                 "models.reasoningCapabilitiesHint",
-                "此处声明模型能力，默认开关与强度在聊天界面按模型设置",
+              "声明模型能力，并设置聊天端未单独选择时的默认思考强度",
               )}
             </div>
           </div>
@@ -233,20 +260,41 @@ export function ModelRuntimeConfigModal({
             label={t("models.reasoningEfforts", "支持的思考强度")}
             extra={t(
               "models.reasoningEffortsHint",
-              "选择模型可接受的等级，默认强度由聊天界面设置",
+              "选择模型可接受的等级，默认强度必须属于已选等级",
             )}
           >
             <Checkbox.Group className={styles.runtimeConfigReasoningGroup}>
-              {(["low", "high", "max"] as const).map((effort) => (
+              {(["low", "medium", "high", "max"] as const).map((effort) => (
                 <Checkbox
                   key={effort}
                   className={styles.runtimeConfigReasoningOption}
                   value={effort}
                 >
-                  {effort === "low" ? "低" : effort === "high" ? "高" : "极高"}
+                  {effort === "low"
+                    ? "低"
+                    : effort === "medium"
+                      ? "中"
+                      : effort === "high"
+                        ? "高"
+                        : "极高"}
                 </Checkbox>
               ))}
             </Checkbox.Group>
+          </Form.Item>
+          <Form.Item
+            name="reasoning_effort"
+            label={t("models.defaultReasoningEffort", "默认思考强度")}
+            extra={t(
+              "models.defaultReasoningEffortHint",
+              "聊天端未单独选择时使用，已有聊天选择优先",
+            )}
+          >
+            <Select allowClear placeholder={t("models.noDefault", "未设置")} options={[
+              { value: "low", label: "低" },
+              { value: "medium", label: "中" },
+              { value: "high", label: "高" },
+              { value: "max", label: "极高" },
+            ]} />
           </Form.Item>
         </section>
       </Form>

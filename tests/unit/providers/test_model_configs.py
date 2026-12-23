@@ -45,7 +45,7 @@ def test_model_runtime_config_validates_and_deduplicates_efforts() -> None:
         {"top_k": -1},
         {"max_input_length": 0},
         {"max_output_length": 0},
-        {"supported_reasoning_efforts": ["medium"]},
+        {"supported_reasoning_efforts": ["unsupported"]},
         {
             "supported_reasoning_efforts": ["low"],
             "reasoning_effort": "high",

@@ -26,24 +26,28 @@ interface EligibleModel {
 
 const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
   low: "低",
+  medium: "中",
   high: "高",
   max: "极高",
 };
 
 const REASONING_EFFORT_HINTS: Record<ReasoningEffort, string> = {
   low: "更快响应",
+  medium: "平衡速度与推理",
   high: "平衡推理效果与速度",
   max: "优先推理质量",
 };
 
 const REASONING_EFFORT_LABEL_KEYS: Record<ReasoningEffort, string> = {
   low: "modelSelector.reasoningLow",
+  medium: "modelSelector.reasoningMedium",
   high: "modelSelector.reasoningHigh",
   max: "modelSelector.reasoningMax",
 };
 
 const REASONING_EFFORT_HINT_KEYS: Record<ReasoningEffort, string> = {
   low: "modelSelector.reasoningLowHint",
+  medium: "modelSelector.reasoningMediumHint",
   high: "modelSelector.reasoningHighHint",
   max: "modelSelector.reasoningMaxHint",
 };

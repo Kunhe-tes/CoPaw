@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from .multimodal_prober import ProbeResult
 
 
-ReasoningEffort = Literal["low", "high", "max"]
+ReasoningEffort = Literal["low", "medium", "high", "max"]
 
 
 class ModelRuntimeConfig(BaseModel):

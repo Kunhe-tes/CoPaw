@@ -7,6 +7,7 @@ import { ModelRuntimeConfigModal } from "./ModelRuntimeConfigModal";
 const mocks = vi.hoisted(() => ({
   form: {
     setFieldsValue: vi.fn(),
+    setFieldValue: vi.fn(),
     validateFields: vi.fn(),
   },
   getModelRuntimeConfig: vi.fn().mockResolvedValue({
@@ -54,6 +55,7 @@ vi.mock("@agentscope-ai/design", () => {
     Checkbox,
     Form,
     InputNumber: () => <input type="number" />,
+    Select: () => <select />,
     Modal: ({
       children,
       title,

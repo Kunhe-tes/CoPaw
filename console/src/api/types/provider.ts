@@ -6,7 +6,7 @@ export interface ModelInfo {
   supports_video: boolean | null;
 }
 
-export type ReasoningEffort = "low" | "high" | "max";
+export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 export interface ModelRuntimeConfig {
   temperature?: number | null;
