@@ -9,6 +9,7 @@ import {
 import type { ProviderInfo, ActiveModelsInfo } from "../../../../../api/types";
 import { ProviderConfigModal } from "../modals/ProviderConfigModal";
 import { RemoteModelManageModal } from "../modals/RemoteModelManageModal";
+import { ModelRuntimeConfigModal } from "../modals/ModelRuntimeConfigModal";
 import api from "../../../../../api";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "../../../../../hooks/useAppMessage";
@@ -34,6 +35,14 @@ export function RemoteProviderCard({
   const { message } = useAppMessage();
   const [modalOpen, setModalOpen] = useState(false);
   const [modelManageOpen, setModelManageOpen] = useState(false);
+  const [configuringModelId, setConfiguringModelId] = useState<string | null>(
+    null,
+  );
+
+  const returnToModelList = () => {
+    setConfiguringModelId(null);
+    setModelManageOpen(true);
+  };
 
   const handleDeleteProvider = () => {
     Modal.confirm({
@@ -234,7 +243,21 @@ export function RemoteProviderCard({
         open={modelManageOpen}
         onClose={() => setModelManageOpen(false)}
         onSaved={onSaved}
+        onConfigureModel={(modelId) => {
+          setModelManageOpen(false);
+          setConfiguringModelId(modelId);
+        }}
       />
+      {configuringModelId && (
+        <ModelRuntimeConfigModal
+          provider={provider}
+          modelId={configuringModelId}
+          open
+          onClose={returnToModelList}
+          onBack={returnToModelList}
+          onSaved={onSaved}
+        />
+      )}
     </Card>
   );
 }

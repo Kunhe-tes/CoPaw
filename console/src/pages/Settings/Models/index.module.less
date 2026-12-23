@@ -1266,11 +1266,42 @@
 
 .runtimeConfigTitle {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   min-width: 0;
+}
+
+.runtimeConfigHeading {
+  color: var(--console-management-text);
   font-size: 20px;
+  font-weight: 600;
   line-height: 28px;
+}
+
+.runtimeConfigIdentity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.runtimeConfigProviderName {
+  color: var(--console-management-text-muted);
+  font-weight: 500;
+}
+
+.runtimeConfigIdentityDivider {
+  color: var(--console-management-text-muted);
+}
+
+.runtimeConfigModelName {
+  min-width: 0;
+  color: var(--console-management-text);
+  font-weight: 600;
 }
 
 .runtimeConfigModelId {
@@ -1289,14 +1320,44 @@
   color: var(--console-management-text);
 }
 
-.runtimeConfigGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 24px 56px;
+.runtimeConfigSection + .runtimeConfigSection {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--console-management-border);
 }
 
-.runtimeConfigColumn {
-  min-width: 0;
+.runtimeConfigSectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 12px;
+}
+
+.runtimeConfigSectionTitle {
+  color: var(--console-management-text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.runtimeConfigSectionHint {
+  color: var(--console-management-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.runtimeConfigLimitGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px 24px;
+  align-items: start;
+}
+
+.runtimeConfigGenerationGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
 }
 
 .runtimeConfigInput {
@@ -1340,6 +1401,14 @@
   box-shadow: 0 0 0 3px rgba(55, 105, 252, 0.12);
 }
 
+.runtimeConfigForm :global(.ant-form-item-extra),
+.runtimeConfigForm :global(.swe-form-item-extra) {
+  margin-top: 4px;
+  color: var(--console-management-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .runtimeConfigPresets {
   display: flex;
   gap: 8px;
@@ -1375,45 +1444,22 @@
   }
 }
 
-.runtimeConfigAdvanced {
-  margin-top: 2px;
-  padding-top: 18px;
-  border-top: 1px solid var(--console-management-border);
-}
-
-.runtimeConfigAdvancedGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-  gap: 28px;
-  align-items: start;
-}
-
 .runtimeConfigThinkingRow {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
+  padding: 12px 14px;
+  background: var(--console-management-surface-subtle);
+  border: 1px solid var(--console-management-border);
+  border-radius: 8px;
 }
 
-.runtimeConfigSectionLabel {
+.runtimeConfigControlLabel {
   color: var(--console-management-text);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
-  line-height: 24px;
-}
-
-.runtimeConfigHint {
-  margin-top: 4px;
-  color: var(--console-management-text-muted);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.runtimeConfigGenerationHint {
-  margin-top: -4px;
-  color: var(--console-management-text-muted);
-  font-size: 12px;
-  line-height: 18px;
+  line-height: 20px;
 }
 
 .runtimeConfigReasoning {
@@ -1453,9 +1499,10 @@
 }
 
 @media (max-width: 680px) {
-  .runtimeConfigGrid {
+  .runtimeConfigLimitGrid,
+  .runtimeConfigGenerationGrid {
     grid-template-columns: 1fr;
-    gap: 0;
+    gap: 4px;
   }
 
   .runtimeConfigModal {
@@ -1474,19 +1521,8 @@
     }
   }
 
-  .runtimeConfigTitle {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 2px;
-  }
-
   .runtimeConfigReasoningGroup {
     grid-template-columns: 1fr;
-  }
-
-  .runtimeConfigAdvancedGrid {
-    grid-template-columns: 1fr;
-    gap: 24px;
   }
 }
 
