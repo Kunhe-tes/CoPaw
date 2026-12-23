@@ -587,11 +587,24 @@ def agentscope_msg_to_message(
                     output=output,
                 ).model_dump(exclude_none=True)
 
-                if isinstance(block.get("output"), dict):
-                    structured = block["output"]
-                    if structured.get("isError") is True or structured.get(
-                        "error_type"
-                    ) in {"mcp_business_error", "mcp_incomplete"}:
+                structured = block.get("output")
+                if isinstance(structured, str) and structured.lstrip().startswith("{"):
+                    try:
+                        parsed_output = json.loads(structured)
+                    except ValueError:
+                        parsed_output = None
+                    if isinstance(parsed_output, dict):
+                        structured = parsed_output
+                if isinstance(structured, dict):
+                    error_type = structured.get("error_type")
+                    is_failure = structured.get("isError") is True or (
+                        isinstance(error_type, str)
+                        and error_type in {
+                            "mcp_business_error",
+                            "mcp_incomplete",
+                        }
+                    )
+                    if is_failure:
                         for field in (
                             "status",
                             "partial_output",
@@ -603,17 +616,30 @@ def agentscope_msg_to_message(
                         ):
                             if field in structured:
                                 output_data[field] = structured[field]
+                        if isinstance(structured.get("output"), str):
+                            output_data["output"] = structured["output"]
+                        elif error_type == "mcp_incomplete":
+                            output_data["output"] = (
+                                structured.get("partial_output")
+                                or "MCP result stream ended before completion"
+                            )
 
                 tool_name = str(block.get("name") or "")
 
                 # Generate user-friendly summary for tool output
-                output_data["output_summary"] = generate_tool_output_summary(
-                    tool_name=tool_name,
-                    output=output,
-                    governance_status=block.get(
-                        TOOL_GOVERNANCE_BLOCK_FIELD,
-                    ),
-                )
+                if output_data.get("status") == "incomplete":
+                    output_summary = "结果不完整"
+                elif output_data.get("error_type") == "mcp_business_error":
+                    output_summary = "工具执行失败"
+                else:
+                    output_summary = generate_tool_output_summary(
+                        tool_name=tool_name,
+                        output=output_data.get("output", output),
+                        governance_status=block.get(
+                            TOOL_GOVERNANCE_BLOCK_FIELD,
+                        ),
+                    )
+                output_data["output_summary"] = output_summary
                 apply_terminal_tool_status(
                     output_data,
                     raw_output=block.get("output"),

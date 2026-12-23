@@ -38,7 +38,9 @@ def _tool_request_details(ctx: Any) -> tuple[Any, str | None] | None:
         params = raw_params
     else:
         params = {}
-    meta = params.get("_meta") or {}
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        return request.id, None
     return request.id, meta.get("progressToken")
 
 
@@ -214,9 +216,10 @@ async def _handle_tool_call_sse_response(
                 complete = await consume(response)
                 if complete:
                     return
-                # A cleanly closed stream is terminal for this request. A pending
-                # result is the final frame, while an empty stream is incomplete.
-                break
+                # A clean EOF with an event ID must follow the SDK resumption
+                # path before declaring the result incomplete.
+                if last_event_id is None:
+                    break
             except Exception:
                 interrupted = True
                 logger.exception(
