@@ -41,6 +41,8 @@ export function ModelRuntimeConfigModal({
   const [form] = Form.useForm<ModelRuntimeConfig>();
   const supportedReasoningEfforts =
     Form.useWatch("supported_reasoning_efforts", form) ?? [];
+  const maxInputLength = Form.useWatch("max_input_length", form);
+  const maxOutputLength = Form.useWatch("max_output_length", form);
   const modelName = [
     ...(provider.models ?? []),
     ...(provider.extra_models ?? []),
@@ -157,6 +159,9 @@ export function ModelRuntimeConfigModal({
                     <button
                       key={value}
                       type="button"
+                      className={`${styles.runtimeConfigPreset} ${
+                        maxInputLength === value ? styles.runtimeConfigPresetActive : ""
+                      }`}
                       onClick={() => form.setFieldValue("max_input_length", value)}
                     >
                       {value / 1024}K
@@ -185,6 +190,9 @@ export function ModelRuntimeConfigModal({
                     <button
                       key={value}
                       type="button"
+                      className={`${styles.runtimeConfigPreset} ${
+                        maxOutputLength === value ? styles.runtimeConfigPresetActive : ""
+                      }`}
                       onClick={() => form.setFieldValue("max_output_length", value)}
                     >
                       {value / 1024}K
