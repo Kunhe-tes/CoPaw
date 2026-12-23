@@ -227,8 +227,7 @@ async def _call_with_progress(
             content=[
                 {
                     "type": "text",
-                    "text": partial
-                    or "MCP result stream ended before completion",
+                    "text": partial or "MCP result stream ended before completion",
                 },
             ],
         )
@@ -262,19 +261,14 @@ async def _call_with_progress(
                 content=as_content,
             )
         elif transport == "streamable_http":
-            business_failure = _business_failure(
-                as_content,
-                "".join(partial_output),
-            )
+            accumulated = "".join(partial_output)
+            business_failure = _business_failure(as_content, accumulated)
             if business_failure is not None:
                 content = business_failure
             else:
                 terminal = _business_output(as_content)
                 if terminal is not None:
-                    content = _merge_stream_output(
-                        "".join(partial_output),
-                        terminal,
-                    )
+                    content = _merge_stream_output(accumulated, terminal)
         yield ToolResponse(
             content=content,
             metadata=res.meta,
@@ -308,16 +302,16 @@ def _business_failure(
     error_message = envelope.get("errorMsg")
     detail = str(error_message or f"MCP tool returned {return_code}")
     output = data.get("output") if isinstance(data, dict) else None
-    partial = _merge_stream_output(partial_output, output)
+    terminal = output if isinstance(output, str) else ""
+    partial = _merge_stream_output(partial_output, terminal)
+    failure_content = []
+    if partial:
+        failure_content.append({"type": "text", "text": partial})
+    failure_content.append({"type": "text", "text": detail})
     failure = build_structured_failure_output(
         error_type="mcp_business_error",
         detail=detail,
-        content=[
-            {
-                "type": "text",
-                "text": partial or detail,
-            },
-        ],
+        content=failure_content,
     )
     failure.update(
         status="failed",
@@ -339,7 +333,9 @@ def _business_output(content: list[dict[str, Any]]) -> str | None:
         envelope = json.loads(text)
     except ValueError:
         return None
-    data = envelope.get("data") if isinstance(envelope, dict) else None
+    if not isinstance(envelope, dict) or envelope.get("returnCode") != "SUC0000":
+        return None
+    data = envelope.get("data")
     output = data.get("output") if isinstance(data, dict) else None
     return output if isinstance(output, str) else None
 

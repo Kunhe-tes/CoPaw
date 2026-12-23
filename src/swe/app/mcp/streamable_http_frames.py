@@ -31,7 +31,13 @@ def _tool_request_details(ctx: Any) -> tuple[Any, str | None] | None:
     if getattr(request, "method", None) != "tools/call":
         return None
 
-    params = request.params.model_dump(by_alias=True, exclude_none=True)
+    raw_params = getattr(request, "params", {})
+    if hasattr(raw_params, "model_dump"):
+        params = raw_params.model_dump(by_alias=True, exclude_none=True)
+    elif isinstance(raw_params, dict):
+        params = raw_params
+    else:
+        params = {}
     meta = params.get("_meta") or {}
     return request.id, meta.get("progressToken")
 
@@ -61,9 +67,7 @@ def _result_output(message: JSONRPCMessage) -> str | None:
     return output if isinstance(output, str) else None
 
 
-def _progress_notification(
-    progress_token: str, message: str
-) -> SessionMessage:
+def _progress_notification(progress_token: str, message: str) -> SessionMessage:
     notification = JSONRPCMessage.model_validate(
         {
             "jsonrpc": "2.0",
@@ -140,6 +144,7 @@ async def _handle_tool_call_sse_response(
     retry_interval_ms: int | None = None
     attempts = 0
     interrupted = False
+    first_attempt = True
 
     async def consume(current_response: Any) -> bool:
         nonlocal last_event_id, retry_interval_ms, pending_result
@@ -203,19 +208,20 @@ async def _handle_tool_call_sse_response(
         return False
 
     while True:
-        interrupted = False
-        try:
-            complete = await consume(response)
-            if complete:
-                return
-        except Exception:
-            interrupted = True
-            logger.exception(
-                "MCP streamable HTTP tool result stream was interrupted",
-            )
-
-        if not interrupted and pending_result is not None:
-            break
+        if first_attempt:
+            first_attempt = False
+            try:
+                complete = await consume(response)
+                if complete:
+                    return
+                # A cleanly closed stream is terminal for this request. A pending
+                # result is the final frame, while an empty stream is incomplete.
+                break
+            except Exception:
+                interrupted = True
+                logger.exception(
+                    "MCP streamable HTTP tool result stream was interrupted",
+                )
 
         if last_event_id is None or attempts >= MAX_RECONNECTION_ATTEMPTS:
             break
@@ -236,14 +242,22 @@ async def _handle_tool_call_sse_response(
                 headers=headers,
             ) as resumed:
                 resumed.response.raise_for_status()
-                interrupted = False
-                if await consume(resumed.response):
+                previous_pending = pending_result
+                complete = await consume(resumed.response)
+                if complete:
                     return
-                if pending_result is not None:
-                    break
+                # A resumed stream is complete only if it supplied a new
+                # result frame. Otherwise preserve the interrupted state so
+                # buffered output is returned as an incomplete result.
+                if pending_result is not previous_pending:
+                    interrupted = False
+                break
         except Exception:
+            interrupted = True
             logger.exception("MCP streamable HTTP result resumption failed")
-            break
+            if attempts >= MAX_RECONNECTION_ATTEMPTS:
+                break
+            continue
 
     if interrupted and pending_result is not None:
         await _send_nonterminal_result(

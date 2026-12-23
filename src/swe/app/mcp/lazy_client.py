@@ -143,6 +143,11 @@ class LazyMCPClient:
                     wrap_tool_result=True,
                 )
                 callable_tool.on_progress_callback = self.on_progress_callback
+                # Preserve the transport marker for the MCP call wrapper.
+                # Lazy clients expose a plain generator function, so the
+                # marker must be copied onto the bound callable explicitly.
+                if hasattr(client, "transport"):
+                    callable_tool.transport = client.transport
                 async for response in callable_tool(**kwargs):
                     yield response
             except Exception as exc:

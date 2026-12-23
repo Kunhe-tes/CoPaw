@@ -62,9 +62,11 @@ const Tool = React.memo(function ({
   const input = inputData.arguments ?? outputData.arguments;
   const summary = inputData.summary ?? outputData.summary;
   const incompleteOutput =
-    outputData.status === "incomplete" &&
-    typeof outputData.partial_output === "string"
-      ? outputData.partial_output
+    outputData.status === "incomplete"
+      ? typeof outputData.partial_output === "string" &&
+        outputData.partial_output.length > 0
+        ? outputData.partial_output
+        : outputData.output || "MCP result stream ended before completion"
       : undefined;
   const output =
     incompleteOutput ??
