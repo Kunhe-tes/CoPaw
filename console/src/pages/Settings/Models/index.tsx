@@ -196,19 +196,10 @@ function ModelsPage() {
                           placeholder={t("models.searchPlaceholder")}
                           value={searchQuery}
                           onChange={(e) => setSearchQuery(e.target.value)}
-                          onPressEnter={() => {}}
                           className={styles.searchInput}
                           prefix={<SearchOutlined />}
                           allowClear
                         />
-                        <Button
-                          type="primary"
-                          icon={<SearchOutlined />}
-                          onClick={() => fetchAll()}
-                          className={styles.searchBtn}
-                        >
-                          {t("models.search")}
-                        </Button>
                       </div>
                       <Button
                         type="primary"

@@ -45,7 +45,7 @@ def test_model_runtime_config_validates_and_deduplicates_efforts() -> None:
         {"top_k": -1},
         {"max_input_length": 0},
         {"max_output_length": 0},
-        {"supported_reasoning_efforts": ["medium"]},
+        {"supported_reasoning_efforts": ["unsupported"]},
         {
             "supported_reasoning_efforts": ["low"],
             "reasoning_effort": "high",
@@ -92,6 +92,40 @@ def test_provider_disabling_thinking_preserves_reasoning_effort() -> None:
 
     assert updated.enable_thinking is False
     assert updated.reasoning_effort == "high"
+
+
+def test_default_reasoning_effort_is_used_when_chat_has_no_override() -> None:
+    config = ModelRuntimeConfig(
+        supported_reasoning_efforts=["low", "medium", "high", "max"],
+        default_reasoning_effort="medium",
+    )
+
+    assert (
+        config.generation_kwargs("max_tokens")["reasoning_effort"] == "medium"
+    )
+
+    config.reasoning_effort = "high"
+    assert config.generation_kwargs("max_tokens")["reasoning_effort"] == "high"
+
+
+def test_supported_effort_changes_clear_default_and_chat_overrides() -> None:
+    provider = _provider()
+    provider.update_model_config(
+        "gpt-5",
+        {
+            "supported_reasoning_efforts": ["low", "high"],
+            "default_reasoning_effort": "high",
+            "reasoning_effort": "high",
+        },
+    )
+
+    updated = provider.update_model_config(
+        "gpt-5",
+        {"supported_reasoning_efforts": ["low"]},
+    )
+
+    assert updated.default_reasoning_effort is None
+    assert updated.reasoning_effort is None
 
 
 def test_provider_deleting_model_config_removes_only_target() -> None:

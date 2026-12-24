@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import copy
+import json
 from typing import Any, AsyncGenerator, AsyncIterator, Iterable
 
 from agentscope_runtime.engine.schemas.agent_schemas import (
@@ -129,6 +130,17 @@ def _normalize_reasoning_boundary_events(
         yield event
 
 
+def _tool_failure_content_text(content: Any) -> str:
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        block["text"]
+        for block in content
+        if isinstance(block, dict) and isinstance(block.get("text"), str)
+    )
+
+
+# pylint: disable=too-many-nested-blocks
 async def _enrich_tool_message(event: Message) -> None:
     """Attach summaries to tool events."""
     contents = event.content or []
@@ -173,12 +185,82 @@ async def _enrich_tool_message(event: Message) -> None:
                 content.data = data
             tool_name = data.get("name", "")
             output = data.get("output", "")
+            candidate = None
+            if isinstance(output, str) and output.lstrip().startswith("{"):
+                try:
+                    parsed = json.loads(output)
+                except ValueError:
+                    parsed = None
+                if isinstance(parsed, dict) and (
+                    parsed.get("isError") is True
+                    or (
+                        isinstance(parsed.get("error_type"), str)
+                        and parsed.get("error_type")
+                        in {
+                            "mcp_business_error",
+                            "mcp_incomplete",
+                        }
+                    )
+                ):
+                    candidate = parsed
+            if candidate is not None:
+                for field in (
+                    "status",
+                    "partial_output",
+                    "error_type",
+                    "returnCode",
+                    "errorMsg",
+                    "isError",
+                    "content",
+                ):
+                    if field in candidate:
+                        data[field] = candidate[field]
+                candidate_output = candidate.get("output")
+                if isinstance(candidate_output, str) and candidate_output:
+                    data["output"] = candidate_output
+                elif candidate.get("status") == "incomplete":
+                    data["output"] = (
+                        candidate.get("partial_output")
+                        or candidate.get("errorMsg")
+                        or "MCP result stream ended before completion"
+                    )
+                elif candidate.get("isError") is True or (
+                    isinstance(candidate.get("error_type"), str)
+                    and candidate.get("error_type")
+                    in {"mcp_business_error", "mcp_tool_error"}
+                ):
+                    content_text = _tool_failure_content_text(
+                        candidate.get("content"),
+                    )
+                    data["output"] = (
+                        content_text or candidate.get("errorMsg") or "Tool error"
+                    )
+                output = data.get("output", "")
             arguments = data.get("arguments")
             governance_status = _consume_tool_governance_metadata(event, data)
-            fallback = generate_tool_output_summary(
-                tool_name=tool_name,
-                output=output,
-                governance_status=governance_status,
+            if data.get("status") == "incomplete":
+                data["tool_status"] = "failed"
+            is_structured_failure = data.get("isError") is True or (
+                isinstance(data.get("error_type"), str)
+                and data.get("error_type")
+                in {
+                    "mcp_business_error",
+                    "mcp_incomplete",
+                    "mcp_tool_error",
+                }
+            )
+            fallback = (
+                "结果不完整"
+                if data.get("status") == "incomplete"
+                else (
+                    "工具执行失败"
+                    if governance_status is None and is_structured_failure
+                    else generate_tool_output_summary(
+                        tool_name=tool_name,
+                        output=output,
+                        governance_status=governance_status,
+                    )
+                )
             )
             data["output_summary"] = fallback
             apply_terminal_tool_status(data)

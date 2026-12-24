@@ -36,6 +36,10 @@ const Tool = React.memo(function ({
     summary?: string;
     output_summary?: string;
     tool_status?: "running" | "success" | "failed";
+    status?: "incomplete" | "failed";
+    partial_output?: string;
+    error_type?: string;
+    errorMsg?: string | null;
     tool_error?: string | null;
     live_output?: string;
     live_output_truncated?: boolean;
@@ -61,8 +65,42 @@ const Tool = React.memo(function ({
   const defaultTitle = getToolDisplayName(toolName, serverLabel);
   const input = inputData.arguments ?? outputData.arguments;
   const summary = inputData.summary ?? outputData.summary;
-  const output = outputData.output ?? inputData.live_output ?? inputData.output;
+  const incompleteOutput =
+    outputData.status === "incomplete"
+      ? typeof outputData.partial_output === "string" &&
+        outputData.partial_output.trim().length > 0
+        ? outputData.partial_output
+        : typeof outputData.errorMsg === "string" &&
+          outputData.errorMsg.trim().length > 0
+        ? outputData.errorMsg
+        : "MCP result stream ended before completion"
+      : undefined;
+  const businessFailureDetail =
+    outputData.error_type === "mcp_business_error" &&
+    typeof outputData.errorMsg === "string" &&
+    outputData.errorMsg.trim().length > 0
+      ? outputData.errorMsg
+      : undefined;
+  const baseOutput =
+    incompleteOutput ??
+    outputData.output ??
+    inputData.live_output ??
+    inputData.output;
+  const baseOutputText =
+    typeof baseOutput === "string"
+      ? baseOutput
+      : baseOutput === undefined || baseOutput === null
+        ? ""
+        : JSON.stringify(baseOutput) ?? String(baseOutput);
+  const output =
+    businessFailureDetail !== undefined &&
+    !baseOutputText.includes(businessFailureDetail)
+      ? [baseOutputText, businessFailureDetail]
+          .filter((value) => value.length > 0)
+          .join("\n\n")
+      : baseOutput;
   const outputSummary =
+    (incompleteOutput !== undefined ? "结果不完整" : undefined) ??
     outputData.output_summary ??
     inputData.output_summary ??
     (inputData.live_output_truncated ? "早期实时输出已省略" : undefined);
