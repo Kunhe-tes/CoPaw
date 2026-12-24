@@ -8,7 +8,7 @@ import io
 import zipfile
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from swe.app.scenario_preset.models import (
     CatalogNode,
@@ -403,6 +403,7 @@ async def test_snapshot_marks_failed_lazy_mcp_discovery_unavailable(
     monkeypatch,
     tmp_path: Path,
 ):
+    from swe.app.scenario_preset import runtime as runtime_module
     from swe.app.runner import runner as runner_module
     from swe.app.mcp.lazy_client import (
         LazyMCPClient,
@@ -443,6 +444,8 @@ async def test_snapshot_marks_failed_lazy_mcp_discovery_unavailable(
     service = _Service()
     service.get_submittable_scenario = _mcp_scenario
     market_client = SimpleNamespace(get_mcp_detail=AsyncMock())
+    warning = Mock()
+    monkeypatch.setattr(runtime_module.logger, "warning", warning)
     config = type(
         "AgentConfig",
         (),
@@ -473,6 +476,8 @@ async def test_snapshot_marks_failed_lazy_mcp_discovery_unavailable(
     assert snapshot["resources"][0]["status"] == "unavailable"
     assert snapshot["resources"][0]["unavailable_reason"] == "RuntimeError"
     market_client.get_mcp_detail.assert_not_awaited()
+    assert "error_type=%s" in warning.call_args.args[0]
+    assert warning.call_args.args[-1] == "RuntimeError"
 
 
 @pytest.mark.asyncio

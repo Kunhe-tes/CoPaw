@@ -17,6 +17,7 @@ from ...config.context import (
     get_current_effective_tenant_id,
     get_current_user_id,
 )
+from ..mcp.lazy_client import mcp_tool_discovery_error_type
 from .service import ScenarioPresetCatalogService
 
 logger = logging.getLogger(__name__)
@@ -191,18 +192,14 @@ async def _freeze_persistent_mcp_tools(
             resource.update(
                 {
                     "status": "unavailable",
-                    "unavailable_reason": getattr(
-                        exc,
-                        "original_error_type",
-                        type(exc).__name__,
-                    ),
+                    "unavailable_reason": mcp_tool_discovery_error_type(exc),
                 },
             )
             logger.warning(
                 "scenario_persistent_mcp_discovery_failed resource_id=%s "
                 "error_type=%s",
                 resource.get("id"),
-                type(exc).__name__,
+                mcp_tool_discovery_error_type(exc),
             )
 
 
@@ -277,17 +274,13 @@ async def _resolve_temporary_mcp_resources(
             resource.update(
                 {
                     "status": "unavailable",
-                    "unavailable_reason": getattr(
-                        exc,
-                        "original_error_type",
-                        type(exc).__name__,
-                    ),
+                    "unavailable_reason": mcp_tool_discovery_error_type(exc),
                 },
             )
             logger.warning(
                 "scenario_mcp_resolution_failed resource_id=%s error_type=%s",
                 resource.get("id"),
-                type(exc).__name__,
+                mcp_tool_discovery_error_type(exc),
             )
 
 
