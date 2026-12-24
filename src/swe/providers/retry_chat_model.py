@@ -721,14 +721,14 @@ class RetryChatModel(ChatModelBase):
                 record_model_response_observation(chunk)
                 yield chunk, _has_visible_model_output(chunk)
 
-    async def _iter_visible_stream_chunks(self, chunks):
-        """Hide cumulative snapshots until a user-visible output appears."""
-        visible_output_started = False
-        async for chunk, chunk_has_visible_output in chunks:
-            visible_output_started = (
-                visible_output_started or chunk_has_visible_output
-            )
-            if visible_output_started:
+    async def _consume_stream(
+        self,
+        stream: AsyncGenerator[ChatResponse, None],
+        limiter: LLMRateLimiter,
+    ) -> AsyncGenerator[tuple[ChatResponse, bool], None]:
+        chunks = self._consume_stream_with_usage(stream, limiter)
+        async with aclosing(chunks):
+            async for chunk in chunks:
                 yield chunk
 
     async def _consume_empty_output_retry(
@@ -781,17 +781,17 @@ class RetryChatModel(ChatModelBase):
         try:
             try:
                 has_usable_output = False
-                async with aclosing(
-                    self._consume_stream_with_usage(
-                        stream,
-                        limiter,
-                    ),
-                ) as chunks:
-                    async for chunk in self._iter_visible_stream_chunks(
-                        chunks,
-                    ):
-                        has_usable_output = True
-                        yield chunk
+                async for (
+                    chunk,
+                    chunk_has_visible_output,
+                ) in self._consume_stream(
+                    stream,
+                    limiter,
+                ):
+                    has_usable_output = (
+                        has_usable_output or chunk_has_visible_output
+                    )
+                    yield chunk
                 if has_usable_output:
                     return  # stream completed without error
                 empty_output_retries_remaining = (
@@ -838,19 +838,17 @@ class RetryChatModel(ChatModelBase):
                     if isinstance(result, AsyncGenerator):
                         owns_semaphore = False
                         has_usable_output = False
-                        async with aclosing(
-                            self._consume_stream_with_usage(
-                                result,
-                                limiter,
-                            ),
-                        ) as chunks:
-                            async for (
-                                chunk
-                            ) in self._iter_visible_stream_chunks(
-                                chunks,
-                            ):
-                                has_usable_output = True
-                                yield chunk
+                        async for (
+                            chunk,
+                            chunk_has_visible_output,
+                        ) in self._consume_stream(
+                            result,
+                            limiter,
+                        ):
+                            has_usable_output = (
+                                has_usable_output or chunk_has_visible_output
+                            )
+                            yield chunk
                         if has_usable_output:
                             return  # stream completed without error
                         empty_output_retries_remaining = await self._consume_empty_output_retry(

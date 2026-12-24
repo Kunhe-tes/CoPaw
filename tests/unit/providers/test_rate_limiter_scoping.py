@@ -730,37 +730,16 @@ async def test_streaming_reasoning_only_output_retries_as_empty():
                     ],
                 ),
             ],
-            [ChatResponse(content=[{"type": "text", "text": "retry ok"}])],
-        ],
-    )
-    model = RetryChatModel(
-        bottom,
-        retry_config=RetryConfig(enabled=False, max_retries=1),
-        rate_limit_config=RateLimitConfig(max_qpm=0),
-    )
-
-    stream = await model()
-    chunks = [chunk async for chunk in stream]
-
-    assert len(chunks) == 1
-    assert chunks[0].content[0]["text"] == "retry ok"
-    assert bottom.calls == 2
-
-
-@pytest.mark.asyncio
-async def test_streaming_withholds_reasoning_until_visible_text_arrives():
-    bottom = _SequenceStreamChatModel(
-        [
             [
                 ChatResponse(
                     content=[
-                        {"type": "thinking", "thinking": "planning"},
+                        {"type": "thinking", "thinking": "retry plan"},
                     ],
                 ),
                 ChatResponse(
                     content=[
-                        {"type": "thinking", "thinking": "planning"},
-                        {"type": "text", "text": "answer"},
+                        {"type": "thinking", "thinking": "retry plan"},
+                        {"type": "text", "text": "retry ok"},
                     ],
                 ),
             ],
@@ -775,9 +754,69 @@ async def test_streaming_withholds_reasoning_until_visible_text_arrives():
     stream = await model()
     chunks = [chunk async for chunk in stream]
 
-    assert len(chunks) == 1
-    assert chunks[0].content[-1]["text"] == "answer"
-    assert bottom.calls == 1
+    assert len(chunks) == 3
+    assert chunks[0].content[0]["thinking"] == "planned a tool call"
+    assert chunks[1].content[0]["thinking"] == "retry plan"
+    assert chunks[2].content[-1]["text"] == "retry ok"
+    assert bottom.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_streaming_yields_reasoning_before_visible_text_arrives():
+    second_chunk_started = asyncio.Event()
+    release_second_chunk = asyncio.Event()
+
+    class _ReasoningThenTextModel(ChatModelBase):
+        def __init__(self):
+            super().__init__(model_name="test-model", stream=True)
+
+        async def __call__(self, *args, **kwargs):
+            async def _stream():
+                yield ChatResponse(
+                    content=[
+                        {"type": "thinking", "thinking": "planning"},
+                    ],
+                )
+                second_chunk_started.set()
+                await release_second_chunk.wait()
+                yield ChatResponse(
+                    content=[
+                        {"type": "thinking", "thinking": "planning"},
+                        {"type": "text", "text": "answer"},
+                    ],
+                )
+
+            return _stream()
+
+    model = RetryChatModel(
+        _ReasoningThenTextModel(),
+        retry_config=RetryConfig(enabled=False, max_retries=1),
+        rate_limit_config=RateLimitConfig(max_qpm=0),
+    )
+
+    stream = await model()
+    first_chunk = asyncio.create_task(anext(stream))
+    second_chunk = None
+    try:
+        first = await asyncio.wait_for(first_chunk, timeout=1)
+        assert first.content[0]["thinking"] == "planning"
+        second_chunk = asyncio.create_task(anext(stream))
+        await asyncio.wait_for(second_chunk_started.wait(), timeout=1)
+        assert not second_chunk.done()
+        release_second_chunk.set()
+        second = await asyncio.wait_for(second_chunk, timeout=1)
+    finally:
+        release_second_chunk.set()
+        if not first_chunk.done():
+            first_chunk.cancel()
+            await asyncio.gather(first_chunk, return_exceptions=True)
+        if second_chunk is not None and not second_chunk.done():
+            second_chunk.cancel()
+            await asyncio.gather(second_chunk, return_exceptions=True)
+        await stream.aclose()
+
+    assert second.content[-1]["text"] == "answer"
+    assert second_chunk_started.is_set()
 
 
 @pytest.mark.asyncio
@@ -853,9 +892,11 @@ async def test_cleanup_keeps_limiter_with_active_stream_after_slot_release():
         assert limiter.stats()["current_in_flight"] == 0
         assert removed == 0
         assert same_limiter is limiter
+        first_chunk = await asyncio.wait_for(first_visible_chunk, timeout=1)
+        assert first_chunk.content == []
         release_second_chunk.set()
-        chunk = await asyncio.wait_for(first_visible_chunk, timeout=1)
-        assert chunk.content[0]["text"] == "done"
+        second_chunk = await asyncio.wait_for(anext(stream), timeout=1)
+        assert second_chunk.content[0]["text"] == "done"
     finally:
         release_second_chunk.set()
         if not first_visible_chunk.done():
