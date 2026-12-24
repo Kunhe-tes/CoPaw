@@ -50,6 +50,55 @@ async def test_lazy_client_reuses_discovery_without_connecting_again():
 
 
 @pytest.mark.asyncio
+async def test_lazy_client_caches_failed_discovery_as_empty():
+    cache = MCPToolDiscoveryCache(ttl_seconds=60)
+    discovery_client = SimpleNamespace(
+        connect=AsyncMock(),
+        list_tools=AsyncMock(side_effect=RuntimeError("discovery failed")),
+        close=AsyncMock(),
+    )
+    create_client = AsyncMock(return_value=discovery_client)
+    client = LazyMCPClient(
+        name="weather-mcp",
+        discovery_key="tenant:user:weather:v1",
+        create_client=create_client,
+        discovery_cache=cache,
+    )
+
+    assert await client.list_tools() == []
+    assert await client.list_tools() == []
+
+    create_client.assert_awaited_once()
+    discovery_client.list_tools.assert_awaited_once()
+    discovery_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_lazy_client_times_out_and_caches_empty_discovery():
+    cache = MCPToolDiscoveryCache(ttl_seconds=60)
+    discovery_client = SimpleNamespace(
+        connect=AsyncMock(),
+        list_tools=AsyncMock(side_effect=asyncio.Event().wait),
+        close=AsyncMock(),
+    )
+    create_client = AsyncMock(return_value=discovery_client)
+    client = LazyMCPClient(
+        name="weather-mcp",
+        discovery_key="tenant:user:weather:v1",
+        create_client=create_client,
+        discovery_cache=cache,
+        discovery_timeout=0.01,
+    )
+
+    assert await asyncio.wait_for(client.list_tools(), timeout=0.5) == []
+    assert await client.list_tools() == []
+
+    create_client.assert_awaited_once()
+    discovery_client.list_tools.assert_awaited_once()
+    discovery_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_lazy_client_uses_frozen_tool_snapshot_without_discovery():
     create_client = AsyncMock()
     client = LazyMCPClient(

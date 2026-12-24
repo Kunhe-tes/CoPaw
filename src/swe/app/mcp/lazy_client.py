@@ -14,6 +14,8 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+_MCP_TOOL_DISCOVERY_TIMEOUT_SECONDS = 10.0
+
 
 @dataclass(frozen=True)
 class _DiscoveryEntry:
@@ -87,6 +89,7 @@ class LazyMCPClient:
         create_client: Callable[[], Awaitable[Any]],
         discovery_cache: MCPToolDiscoveryCache,
         connect_timeout: float = 30.0,
+        discovery_timeout: float = _MCP_TOOL_DISCOVERY_TIMEOUT_SECONDS,
         frozen_tools: list[dict[str, Any]] | None = None,
     ) -> None:
         self.name = name
@@ -94,15 +97,34 @@ class LazyMCPClient:
         self._create_client = create_client
         self._discovery_cache = discovery_cache
         self._connect_timeout = connect_timeout
+        self._discovery_timeout = discovery_timeout
         self._frozen_tools = _deserialize_frozen_tools(frozen_tools)
         self.on_progress_callback = None
 
     async def list_tools(self) -> list[Any]:
         if self._frozen_tools is not None:
             return list(self._frozen_tools)
+
+        async def discover_tools_or_empty() -> list[Any]:
+            try:
+                return await asyncio.wait_for(
+                    self._discover_tools(),
+                    timeout=self._discovery_timeout,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                logger.warning(
+                    "MCP tool discovery failed, caching an empty tool list: "
+                    "client=%s error_type=%s",
+                    self.name,
+                    type(error).__name__,
+                )
+                return []
+
         return await self._discovery_cache.get_or_discover(
             self._discovery_key,
-            self._discover_tools,
+            discover_tools_or_empty,
         )
 
     async def call_tool(
@@ -198,13 +220,14 @@ def _deserialize_frozen_tools(
         name = str(item.get("name") or "").strip()
         if not name:
             continue
+        input_schema = item.get("inputSchema")
         result.append(
             SimpleNamespace(
                 name=name,
                 description=str(item.get("description") or ""),
                 inputSchema=(
-                    dict(item.get("inputSchema"))
-                    if isinstance(item.get("inputSchema"), dict)
+                    dict(input_schema)
+                    if isinstance(input_schema, dict)
                     else {}
                 ),
             ),
