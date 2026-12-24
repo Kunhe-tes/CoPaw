@@ -28,11 +28,19 @@ Java 实现及实际网关部署不在本仓库，当前验证为前端契约测
 
 - sapId：现有 `getUserId()` 身份优先级；保留前导零。
 - role：每次请求使用 iframeStore.positionId 经现有 resolveRole 映射。
-- bbkId、creatorName、sourceId：当前 iframe 上下文；source 缺省沿用 DEFAULT_SOURCE_ID。
+- bbkId 取工作台初始化后的业务分行号。creatorName、sourceId 来自 iframe 上下文，source 缺省沿用 DEFAULT_SOURCE_ID。
 - agentId：当前 useAgentStore.selectedAgent，缺省 default。
 - sourceLabel：当前账户角色对应的“我的关注 / 行长关注 / 分行关注”。Java 按新契约接收此字段。
 
 Java 必须将这些身份字段与可信登录态校验一致；前端传入 role、sapId、sourceLabel 不构成后端授权。方案中 sourceId 虽为可选，涉及隔离和后台任务时仍应保留。
+
+### 一级分行号与原始分行号
+
+在 `env-grey-control.js` 中，只有将 `wealthFirstBbkEnabled` 设为布尔值 `true` 才启用换算。默认关闭。关闭或未配置时跳过查询和缓存读取，沿用原始分行号。修改配置后重新加载页面生效。
+
+启用后，工作台和独立今日任务入口在身份确认后调用 `POST /api/agent/workspace/get-first-bbk?bbkOrgId=<原始分行号>`，请求体为空。原始值来自 `iframeStore.bbk`。当 `code` 为 200 且 `data` 为非空字符串时，将其作为 `firstBbkId` 保存在当前登录范围的内存中，保留前导零。缺少原值时跳过查询。失败、空值或超过两秒时沿用原分行号。切换用户或机构会重新初始化。
+
+规划、场景、机构分发、客户姓名查询、保险跟踪和名单移除使用工作台业务分行号。刷新规划不会再次调用换算接口，旧的规划灰度开关已移除。`POST /api/agent/workspace/name-list` 的 `bbkId` 始终使用原始分行号。鉴权头、登录权限、网点机构号及客户和分发对象自身的机构字段保留各自来源。
 
 ### 运维模式的前端请求差异（2026-10-30）
 

@@ -58,12 +58,14 @@ export default function WealthWorkbench() {
       );
     }
   }, [entryHideLogo, hideHeader, searchParams, setSearchParams]);
-  const initialized = useWealthStore((s) => s.initialized);
+  const identity = useIframeStore(operationsIdentity);
+  const initialized = useWealthStore(
+    (s) => s.initialized && !s.standaloneTasks && s.loginIdentity === identity,
+  );
   const accountId = useWealthStore((s) => s.accountId);
   const contextVersion = useWealthStore((s) => s.contextVersion);
   const operationsEnabled = useWealthOperations((s) => s.enabled);
   const operationsBranch = useWealthOperations((s) => s.branchId);
-  const identity = useIframeStore(operationsIdentity);
   const setOperationsMode = useWealthStore((s) => s.setOperationsMode);
   const init = useWealthStore((s) => s.init);
   // 任务三页仅客户经理可访问（权限矩阵见 permissions.ts），直接输 URL 也重定向回看板
@@ -71,8 +73,8 @@ export default function WealthWorkbench() {
   const [collapsed, setCollapsed] = useState(false);
 
   useEffect(() => {
-    void init();
-  }, [init]);
+    if (!useWealthOperations.getState().enabled) void init();
+  }, [init, identity]);
 
   useEffect(() => {
     const operations = useWealthOperations.getState();

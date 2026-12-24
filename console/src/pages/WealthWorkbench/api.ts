@@ -12,7 +12,6 @@ import { getUserId } from "../../utils/identity";
 import { useAgentStore } from "../../stores/agentStore";
 import { resolveRole, type WealthRole } from "./permissions";
 import { getWorkbenchContext, isOperationsMode } from "./operations";
-import { temporaryPlanBbk } from "./temporaryPlanBbk";
 import { throwIfRequestAborted } from "./abortSignal";
 // import { Base64 } from "js-base64";
 import { sceneCategoryByCode } from "./mock/data";
@@ -492,6 +491,7 @@ export async function fetchNameList(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60000);
   try {
+    // 名单查询必须使用宿主原始分行号，不能用一级分行号。
     const context = getIframeContext();
     const urlParams = new URLSearchParams(window.location.search);
     const pageSource = options.standalone
@@ -997,20 +997,7 @@ async function fetchPlans(
   signal?: AbortSignal,
   role?: WealthRole,
 ): Promise<Plan[]> {
-  const viewer = planViewer(role);
-  // TODO: 后端修正分行归属后删除此块及 temporaryPlanBbk 模块。
-  if (window.__env__?.wealthPlanBbkLookupEnabled === true) {
-    throwIfRequestAborted(signal);
-    const bbkId = await temporaryPlanBbk(viewer.sapId, viewer.bbkId);
-    if (
-      viewer.sapId !== getUserId() ||
-      viewer.bbkId !== planViewer(role).bbkId
-    ) {
-      throw new DOMException("用户或机构已切换", "AbortError");
-    }
-    if (bbkId) viewer.bbkId = bbkId;
-  }
-  const query = new URLSearchParams(viewer);
+  const query = new URLSearchParams(planViewer(role));
   const resp = await requestPlan<PlanListResponse>(
     `${PLAN_PATH}?${query}`,
     signal ? { signal } : undefined,
@@ -1193,7 +1180,7 @@ export async function fetchCustomerName(
   custUid: string,
   signal: AbortSignal,
 ): Promise<string | null> {
-  const { bbk } = getIframeContext();
+  const { bbk } = getWorkbenchContext();
   if (!custUid || !bbk) {
     throw new Error("缺少客户或分行信息");
   }

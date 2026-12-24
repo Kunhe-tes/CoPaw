@@ -1,3 +1,4 @@
+import { getFirstBbkId } from "./firstBbk";
 import { create } from "zustand";
 import { BBK_ID_MAP } from "../../constants/bbk";
 import { useIframeStore } from "../../stores/iframeStore";
@@ -56,7 +57,12 @@ export function isOperationsMode(): boolean {
 /** 只供财富业务入参使用，统一鉴权继续读取真实 iframe 身份。 */
 export function getWorkbenchContext() {
   const context = useIframeStore.getState();
-  if (!isOperationsMode()) return context;
+  if (!isOperationsMode()) {
+    const firstBbkId = getFirstBbkId(operationsIdentity());
+    return firstBbkId && firstBbkId !== context.bbk
+      ? { ...context, bbk: firstBbkId }
+      : context;
+  }
   const { branchId } = useWealthOperations.getState();
   if (!branchId) throw new Error("请选择运维分行");
   return {
