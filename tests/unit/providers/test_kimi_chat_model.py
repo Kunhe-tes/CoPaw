@@ -129,7 +129,11 @@ async def test_kimi_chat_model_wraps_plain_text_when_thinking_is_enabled(
         "dummy",
         api_key="sk-test",
         stream=True,
-        generate_kwargs={"extra_body": {"enable_thinking": True}},
+        generate_kwargs={
+            "extra_body": {
+                "chat_template_kwargs": {"enable_thinking": True},
+            },
+        },
     )
 
     responses = await model.parse_stream_for_test(

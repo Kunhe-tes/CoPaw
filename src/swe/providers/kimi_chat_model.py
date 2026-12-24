@@ -28,9 +28,12 @@ class KimiChatModel(OpenAIChatModelCompat):
         if generation_kwargs.get("enable_thinking") is True:
             return True
         extra_body = generation_kwargs.get("extra_body")
-        return (
-            isinstance(extra_body, dict)
-            and extra_body.get("enable_thinking") is True
+        if not isinstance(extra_body, dict):
+            return False
+        chat_template_kwargs = extra_body.get("chat_template_kwargs")
+        return extra_body.get("enable_thinking") is True or (
+            isinstance(chat_template_kwargs, dict)
+            and chat_template_kwargs.get("enable_thinking") is True
         )
 
     def _prepend_open_think_tag_to_first_frame(
