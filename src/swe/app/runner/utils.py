@@ -48,6 +48,16 @@ _INTERNAL_EVIDENCE_FIELDS = frozenset(
 )
 
 
+def _tool_failure_content_text(content: object) -> str:
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        block["text"]
+        for block in content
+        if isinstance(block, dict) and isinstance(block.get("text"), str)
+    )
+
+
 def _public_metadata(value):
     """Copy metadata without internal evidence references at any depth."""
     if isinstance(value, dict):
@@ -599,10 +609,8 @@ def agentscope_msg_to_message(
                     error_type = structured.get("error_type")
                     is_failure = structured.get("isError") is True or (
                         isinstance(error_type, str)
-                        and error_type in {
-                            "mcp_business_error",
-                            "mcp_incomplete",
-                        }
+                        and error_type
+                        in {"mcp_business_error", "mcp_incomplete", "mcp_tool_error"}
                     )
                     if is_failure:
                         for field in (
@@ -616,28 +624,43 @@ def agentscope_msg_to_message(
                         ):
                             if field in structured:
                                 output_data[field] = structured[field]
-                        if isinstance(structured.get("output"), str):
-                            output_data["output"] = structured["output"]
+                        structured_output = structured.get("output")
+                        if isinstance(structured_output, str) and structured_output:
+                            output_data["output"] = structured_output
                         elif error_type == "mcp_incomplete":
                             output_data["output"] = (
                                 structured.get("partial_output")
+                                or structured.get("errorMsg")
                                 or "MCP result stream ended before completion"
+                            )
+                        else:
+                            content_text = _tool_failure_content_text(
+                                structured.get("content"),
+                            )
+                            output_data["output"] = (
+                                content_text
+                                or structured.get("errorMsg")
+                                or "Tool error"
                             )
 
                 tool_name = str(block.get("name") or "")
 
                 # Generate user-friendly summary for tool output
+                governance_status = block.get(TOOL_GOVERNANCE_BLOCK_FIELD)
+                is_structured_failure = output_data.get("isError") is True or (
+                    isinstance(output_data.get("error_type"), str)
+                    and output_data.get("error_type")
+                    in {"mcp_business_error", "mcp_tool_error"}
+                )
                 if output_data.get("status") == "incomplete":
                     output_summary = "结果不完整"
-                elif output_data.get("error_type") == "mcp_business_error":
+                elif governance_status is None and is_structured_failure:
                     output_summary = "工具执行失败"
                 else:
                     output_summary = generate_tool_output_summary(
                         tool_name=tool_name,
                         output=output_data.get("output", output),
-                        governance_status=block.get(
-                            TOOL_GOVERNANCE_BLOCK_FIELD,
-                        ),
+                        governance_status=governance_status,
                     )
                 output_data["output_summary"] = output_summary
                 apply_terminal_tool_status(

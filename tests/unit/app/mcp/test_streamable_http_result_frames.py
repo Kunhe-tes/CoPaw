@@ -17,7 +17,12 @@ from swe.app.mcp.streamable_http_frames import (
 )
 
 
-def _result_event(request_id: int, output: str) -> str:
+def _result_event(
+    request_id: int,
+    output: str,
+    *,
+    event_id: str | None = None,
+) -> str:
     envelope = json.dumps(
         {"returnCode": "SUC0000", "data": {"output": output}},
     )
@@ -26,7 +31,8 @@ def _result_event(request_id: int, output: str) -> str:
         "id": request_id,
         "result": {"content": [{"type": "text", "text": envelope}]},
     }
-    return f"event: message\ndata: {json.dumps(message)}\n\n"
+    id_line = f"id: {event_id}\n" if event_id else ""
+    return f"{id_line}event: message\ndata: {json.dumps(message)}\n\n"
 
 
 def _request_context():
@@ -184,6 +190,9 @@ async def test_empty_data_keepalive_flushes_buffered_output_delta():
 
 
 class _InterruptedResponse:
+    def raise_for_status(self):
+        return None
+
     async def aclose(self):
         return None
 
@@ -234,3 +243,103 @@ async def test_interrupted_result_stream_emits_partial_output_and_error(
         _OUTPUT_PROGRESS_PREFIX + "last partial",
     ]
     assert messages[4].message.root.error.code == INCOMPLETE_STREAM_ERROR_CODE
+
+
+@pytest.mark.asyncio
+async def test_final_result_with_event_id_does_not_reconnect(monkeypatch):
+    context = _request_context()
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        content=_result_event(9, "complete", event_id="final-1").encode(),
+    )
+    reconnect_calls = []
+
+    async def unexpected_reconnect(*_args, **_kwargs):
+        reconnect_calls.append(True)
+        raise AssertionError("completed result must not reconnect")
+
+    monkeypatch.setattr(streamable_http_frames, "aconnect_sse", unexpected_reconnect)
+
+    await _handle_tool_call_sse_response(
+        _Transport(),
+        response,
+        context,
+        9,
+        "scope@request",
+    )
+
+    assert reconnect_calls == []
+    assert context.read_stream_writer.messages[-1].message.root.result is not None
+
+
+@pytest.mark.asyncio
+async def test_clean_eof_without_result_resumes_from_last_event_id(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    context = _request_context()
+    initial_response = _InterruptedResponse()
+    resumed_response = _InterruptedResponse()
+    progress = {
+        "jsonrpc": "2.0",
+        "method": "notifications/progress",
+        "params": {
+            "progressToken": "scope@request",
+            "progress": 1,
+            "message": "working",
+        },
+    }
+    resume_headers = []
+
+    class _InitialEventSource:
+        async def aiter_sse(self):
+            yield SimpleNamespace(
+                event="message",
+                data=json.dumps(progress),
+                id="cursor-1",
+                retry=0,
+            )
+
+    class _ResumedEventSource:
+        async def aiter_sse(self):
+            event_data = _result_event(9, "complete").split("data: ", 1)[1]
+            yield SimpleNamespace(
+                event="message",
+                data=event_data.strip(),
+                id="cursor-2",
+                retry=None,
+            )
+
+    monkeypatch.setattr(
+        streamable_http_frames,
+        "EventSource",
+        lambda response: (
+            _InitialEventSource()
+            if response is initial_response
+            else _ResumedEventSource()
+        ),
+    )
+
+    @asynccontextmanager
+    async def fake_aconnect_sse(_client, _method, _url, *, headers):
+        resume_headers.append(headers)
+        yield SimpleNamespace(response=resumed_response)
+
+    monkeypatch.setattr(streamable_http_frames, "aconnect_sse", fake_aconnect_sse)
+    context.client = object()
+    transport = SimpleNamespace(
+        url="https://mcp.example.test/mcp",
+        _prepare_headers=lambda: {},
+        _handle_sse_event=_Transport()._handle_sse_event,
+    )
+
+    await _handle_tool_call_sse_response(
+        transport,
+        initial_response,
+        context,
+        9,
+        "scope@request",
+    )
+
+    assert resume_headers[0][streamable_http_frames.LAST_EVENT_ID] == "cursor-1"
+    assert context.read_stream_writer.messages[-1].message.root.result is not None

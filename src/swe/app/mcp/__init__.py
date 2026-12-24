@@ -105,6 +105,9 @@ def _resolve_transport(tool: MCPToolFunction) -> str | None:
     if transport:
         return transport
     client_gen = getattr(tool, "client_gen", None)
+    transport = getattr(client_gen, "transport", None)
+    if transport:
+        return transport
     owner = getattr(client_gen, "__self__", None)
     return getattr(owner, "transport", None)
 
@@ -113,10 +116,7 @@ def _replace_business_text_block(
     content: list[dict[str, Any]],
     merged_output: str,
 ) -> list[dict[str, Any]]:
-    updated = [
-        dict(block) if isinstance(block, dict) else block
-        for block in content
-    ]
+    updated = [dict(block) if isinstance(block, dict) else block for block in content]
     for block in updated:
         if not isinstance(block, dict) or block.get("type") != "text":
             continue
@@ -321,11 +321,7 @@ async def _call_with_progress(
                     merged = _bounded_stream_output(
                         _merge_stream_output(accumulated, terminal),
                     )
-                    content = (
-                        merged
-                        if len(as_content) == 1
-                        else _replace_business_text_block(as_content, merged)
-                    )
+                    content = _replace_business_text_block(as_content, merged)
         yield ToolResponse(
             content=content,
             metadata=res.meta,
@@ -357,7 +353,9 @@ def _business_failure(
 
     data = envelope.get("data")
     error_message = envelope.get("errorMsg")
-    detail = str(error_message or f"MCP tool returned {return_code}")
+    detail = _bounded_stream_output(
+        str(error_message or f"MCP tool returned {return_code}"),
+    )
     output = data.get("output") if isinstance(data, dict) else None
     terminal = output if isinstance(output, str) else ""
     partial = _bounded_stream_output(
@@ -375,7 +373,7 @@ def _business_failure(
     failure.update(
         status="failed",
         returnCode=return_code,
-        errorMsg=error_message,
+        errorMsg=detail,
         partial_output=partial,
         output=partial or detail,
     )

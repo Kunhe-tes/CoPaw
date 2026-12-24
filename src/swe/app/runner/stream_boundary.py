@@ -130,6 +130,16 @@ def _normalize_reasoning_boundary_events(
         yield event
 
 
+def _tool_failure_content_text(content: Any) -> str:
+    if not isinstance(content, list):
+        return ""
+    return "\n".join(
+        block["text"]
+        for block in content
+        if isinstance(block, dict) and isinstance(block.get("text"), str)
+    )
+
+
 # pylint: disable=too-many-nested-blocks
 async def _enrich_tool_message(event: Message) -> None:
     """Attach summaries to tool events."""
@@ -205,19 +215,46 @@ async def _enrich_tool_message(event: Message) -> None:
                 ):
                     if field in candidate:
                         data[field] = candidate[field]
-                if isinstance(candidate.get("output"), str):
-                    data["output"] = candidate["output"]
+                candidate_output = candidate.get("output")
+                if isinstance(candidate_output, str) and candidate_output:
+                    data["output"] = candidate_output
+                elif candidate.get("status") == "incomplete":
+                    data["output"] = (
+                        candidate.get("partial_output")
+                        or candidate.get("errorMsg")
+                        or "MCP result stream ended before completion"
+                    )
+                elif candidate.get("isError") is True or (
+                    isinstance(candidate.get("error_type"), str)
+                    and candidate.get("error_type")
+                    in {"mcp_business_error", "mcp_tool_error"}
+                ):
+                    content_text = _tool_failure_content_text(
+                        candidate.get("content"),
+                    )
+                    data["output"] = (
+                        content_text or candidate.get("errorMsg") or "Tool error"
+                    )
                 output = data.get("output", "")
             arguments = data.get("arguments")
             governance_status = _consume_tool_governance_metadata(event, data)
             if data.get("status") == "incomplete":
                 data["tool_status"] = "failed"
+            is_structured_failure = data.get("isError") is True or (
+                isinstance(data.get("error_type"), str)
+                and data.get("error_type")
+                in {
+                    "mcp_business_error",
+                    "mcp_incomplete",
+                    "mcp_tool_error",
+                }
+            )
             fallback = (
                 "结果不完整"
                 if data.get("status") == "incomplete"
                 else (
                     "工具执行失败"
-                    if data.get("error_type") == "mcp_business_error"
+                    if governance_status is None and is_structured_failure
                     else generate_tool_output_summary(
                         tool_name=tool_name,
                         output=output,
