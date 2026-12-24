@@ -98,7 +98,7 @@ async def test_kimi_chat_model_extracts_closing_only_think_blocks(
     ]
 
 
-async def test_kimi_chat_model_wraps_plain_text_as_thinking(
+async def test_kimi_chat_model_preserves_plain_text_without_thinking_enabled(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _clear_proxy_env(monkeypatch)
@@ -117,5 +117,29 @@ async def test_kimi_chat_model_wraps_plain_text_as_thinking(
     )
 
     assert responses[0].content == [
-        {"type": "thinking", "thinking": "plain text"},
+        {"type": "text", "text": "plain text"},
+    ]
+
+
+async def test_kimi_chat_model_wraps_plain_text_when_thinking_is_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    model = KimiHarnessChatModel(
+        "dummy",
+        api_key="sk-test",
+        stream=True,
+        generate_kwargs={"extra_body": {"enable_thinking": True}},
+    )
+
+    responses = await model.parse_stream_for_test(
+        [
+            _response(
+                [{"type": "text", "text": "reasoning"}],
+            ),
+        ],
+    )
+
+    assert responses[0].content == [
+        {"type": "thinking", "thinking": "reasoning"},
     ]

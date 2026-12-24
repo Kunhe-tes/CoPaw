@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Callable, Awaitable
@@ -272,42 +273,62 @@ def _compute_backoff(attempt: int, retry_config: RetryConfig) -> float:
     )
 
 
-def _content_block_has_usable_model_output(block: Any) -> bool:
+def _content_block_has_visible_output(block: Any) -> bool:
     if block is None:
         return False
     if isinstance(block, str):
         return bool(block.strip())
-    if isinstance(block, dict):
+
+    if isinstance(block, Mapping):
         block_type = block.get("type")
         if block_type == "tool_use":
-            return True
+            name = block.get("name")
+            return isinstance(name, str) and bool(name.strip())
         if block_type in {"thinking", "reasoning"}:
             return False
-        if "text" in block:
-            return bool(str(block.get("text") or "").strip())
-        return bool(block)
+        if block_type in {"text", "output_text", "refusal"}:
+            text = block.get(
+                "refusal" if block_type == "refusal" else "text",
+            )
+            return isinstance(text, str) and bool(text.strip())
+        if block_type == "audio":
+            source = block.get("source")
+            data = source.get("data") if isinstance(source, Mapping) else None
+            data = data or block.get("data")
+            return bool(data.strip()) if isinstance(data, str) else bool(data)
+        return False
+
     block_type = getattr(block, "type", None)
     if block_type == "tool_use":
-        return True
+        name = getattr(block, "name", None)
+        return isinstance(name, str) and bool(name.strip())
     if block_type in {"thinking", "reasoning"}:
         return False
-    text = getattr(block, "text", None)
-    if text is not None:
-        return bool(str(text).strip())
-    return True
+    if block_type in {"text", "output_text", "refusal"}:
+        text = getattr(
+            block,
+            "refusal" if block_type == "refusal" else "text",
+            None,
+        )
+        return isinstance(text, str) and bool(text.strip())
+    if block_type == "audio":
+        source = getattr(block, "source", None)
+        data = getattr(source, "data", None) or getattr(block, "data", None)
+        return bool(data.strip()) if isinstance(data, str) else bool(data)
+    return False
 
 
-def _has_usable_model_output(response: ChatResponse) -> bool:
+def _has_visible_model_output(response: ChatResponse) -> bool:
     content = getattr(response, "content", None)
     if content is None:
         return False
     if isinstance(content, str):
         return bool(content.strip())
-    if isinstance(content, list):
+    if isinstance(content, Sequence):
         return any(
-            _content_block_has_usable_model_output(block) for block in content
+            _content_block_has_visible_output(block) for block in content
         )
-    return True
+    return False
 
 
 async def _invoke_model_in_capture_task(model, *args, **kwargs):
@@ -542,7 +563,7 @@ class RetryChatModel(ChatModelBase):
                     )
 
                 record_model_response_observation(result)
-                if not _has_usable_model_output(result):
+                if not _has_visible_model_output(result):
                     if empty_output_retries_remaining <= 0:
                         raise EmptyModelOutputError(
                             "LLM call returned empty model output after "
@@ -698,7 +719,17 @@ class RetryChatModel(ChatModelBase):
         ) as chunks:
             async for chunk in chunks:
                 record_model_response_observation(chunk)
-                yield chunk, _has_usable_model_output(chunk)
+                yield chunk, _has_visible_model_output(chunk)
+
+    async def _iter_visible_stream_chunks(self, chunks):
+        """Hide cumulative snapshots until a user-visible output appears."""
+        visible_output_started = False
+        async for chunk, chunk_has_visible_output in chunks:
+            visible_output_started = (
+                visible_output_started or chunk_has_visible_output
+            )
+            if visible_output_started:
+                yield chunk
 
     async def _consume_empty_output_retry(
         self,
@@ -756,8 +787,10 @@ class RetryChatModel(ChatModelBase):
                         limiter,
                     ),
                 ) as chunks:
-                    async for chunk, chunk_usable in chunks:
-                        has_usable_output = has_usable_output or chunk_usable
+                    async for chunk in self._iter_visible_stream_chunks(
+                        chunks,
+                    ):
+                        has_usable_output = True
                         yield chunk
                 if has_usable_output:
                     return  # stream completed without error
@@ -811,10 +844,12 @@ class RetryChatModel(ChatModelBase):
                                 limiter,
                             ),
                         ) as chunks:
-                            async for chunk, chunk_usable in chunks:
-                                has_usable_output = (
-                                    has_usable_output or chunk_usable
-                                )
+                            async for (
+                                chunk
+                            ) in self._iter_visible_stream_chunks(
+                                chunks,
+                            ):
+                                has_usable_output = True
                                 yield chunk
                         if has_usable_output:
                             return  # stream completed without error
@@ -827,7 +862,7 @@ class RetryChatModel(ChatModelBase):
                         continue
 
                     record_model_response_observation(result)
-                    if _has_usable_model_output(result):
+                    if _has_visible_model_output(result):
                         yield result
                         return
 

@@ -55,15 +55,21 @@ class _TransientServerError(RuntimeError):
 
 
 class _BlockingStreamChatModel(ChatModelBase):
-    def __init__(self, release_second_chunk: asyncio.Event):
+    def __init__(
+        self,
+        first_chunk_started: asyncio.Event,
+        release_second_chunk: asyncio.Event,
+    ):
         super().__init__(model_name="test-model", stream=True)
+        self._first_chunk_started = first_chunk_started
         self._release_second_chunk = release_second_chunk
 
     async def __call__(self, *args, **kwargs):
         async def _stream():
+            self._first_chunk_started.set()
             yield ChatResponse(content=[])
             await self._release_second_chunk.wait()
-            yield ChatResponse(content=[])
+            yield ChatResponse(content=[{"type": "text", "text": "done"}])
 
         return _stream()
 
@@ -568,7 +574,9 @@ async def test_empty_model_output_raises_after_single_retry_is_exhausted():
 async def test_reasoning_only_model_output_retries_as_empty():
     bottom = _SequenceChatModel(
         [
-            ChatResponse(content=[{"type": "thinking", "text": "plan"}]),
+            ChatResponse(
+                content=[{"type": "thinking", "thinking": "plan"}],
+            ),
             ChatResponse(content=[{"type": "text", "text": "retry ok"}]),
         ],
     )
@@ -714,7 +722,10 @@ async def test_streaming_reasoning_only_output_retries_as_empty():
             [
                 ChatResponse(
                     content=[
-                        {"type": "reasoning", "text": "planned a tool call"},
+                        {
+                            "type": "thinking",
+                            "thinking": "planned a tool call",
+                        },
                         {"type": "text", "text": "\n\n"},
                     ],
                 ),
@@ -731,8 +742,42 @@ async def test_streaming_reasoning_only_output_retries_as_empty():
     stream = await model()
     chunks = [chunk async for chunk in stream]
 
-    assert chunks[-1].content[0]["text"] == "retry ok"
+    assert len(chunks) == 1
+    assert chunks[0].content[0]["text"] == "retry ok"
     assert bottom.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_streaming_withholds_reasoning_until_visible_text_arrives():
+    bottom = _SequenceStreamChatModel(
+        [
+            [
+                ChatResponse(
+                    content=[
+                        {"type": "thinking", "thinking": "planning"},
+                    ],
+                ),
+                ChatResponse(
+                    content=[
+                        {"type": "thinking", "thinking": "planning"},
+                        {"type": "text", "text": "answer"},
+                    ],
+                ),
+            ],
+        ],
+    )
+    model = RetryChatModel(
+        bottom,
+        retry_config=RetryConfig(enabled=False, max_retries=1),
+        rate_limit_config=RateLimitConfig(max_qpm=0),
+    )
+
+    stream = await model()
+    chunks = [chunk async for chunk in stream]
+
+    assert len(chunks) == 1
+    assert chunks[0].content[-1]["text"] == "answer"
+    assert bottom.calls == 1
 
 
 @pytest.mark.asyncio
@@ -768,10 +813,11 @@ async def test_retry_chat_model_timeout_error_identifies_workload(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_cleanup_keeps_limiter_with_active_stream_after_slot_release():
+    first_chunk_started = asyncio.Event()
     release_second_chunk = asyncio.Event()
     scope = RateLimiterScopeKey("tenant-a", "stream-agent")
     model = RetryChatModel(
-        _BlockingStreamChatModel(release_second_chunk),
+        _BlockingStreamChatModel(first_chunk_started, release_second_chunk),
         tenant_id=scope.tenant_id,
         agent_id=scope.agent_id,
         rate_limit_config=RateLimitConfig(
@@ -783,9 +829,10 @@ async def test_cleanup_keeps_limiter_with_active_stream_after_slot_release():
         ),
     )
     stream = await model()
+    first_visible_chunk = asyncio.create_task(stream.__anext__())
 
     try:
-        await stream.__anext__()
+        await asyncio.wait_for(first_chunk_started.wait(), timeout=1)
         limiter = await get_rate_limiter(
             scope_key=scope,
             max_concurrent=1,
@@ -806,6 +853,12 @@ async def test_cleanup_keeps_limiter_with_active_stream_after_slot_release():
         assert limiter.stats()["current_in_flight"] == 0
         assert removed == 0
         assert same_limiter is limiter
+        release_second_chunk.set()
+        chunk = await asyncio.wait_for(first_visible_chunk, timeout=1)
+        assert chunk.content[0]["text"] == "done"
     finally:
         release_second_chunk.set()
+        if not first_visible_chunk.done():
+            first_visible_chunk.cancel()
+            await asyncio.gather(first_visible_chunk, return_exceptions=True)
         await stream.aclose()
