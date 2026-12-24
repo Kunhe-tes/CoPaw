@@ -10,6 +10,7 @@ import { create } from "zustand";
 import type { ReactNode } from "react";
 import { useIframeStore } from "../../stores/iframeStore";
 import * as api from "./api";
+import { initializeFirstBbk } from "./firstBbk";
 import {
   canUseOperations,
   getOperationsBranches,
@@ -82,6 +83,7 @@ export interface DialogState {
 
 interface WealthState {
   initialized: boolean;
+  loginIdentity: string | null;
   /** 独立今日任务入口：经营和客户视角均使用独立名单参数。 */
   standaloneTasks: boolean;
   /** 模式/分行切换代次，隔离页面、缓存和迟到请求。 */
@@ -322,6 +324,7 @@ let customerListsRequestSeq = 0;
 
 export const useWealthStore = create<WealthState>()((set, get) => ({
   initialized: false,
+  loginIdentity: null,
   standaloneTasks: false,
   contextVersion: 0,
   setOperationsMode: async (enabled, branchId = null, resetOnExit = false) => {
@@ -354,6 +357,7 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
     set({
       ...useWealthStore.getInitialState(),
       initialized: true,
+      loginIdentity: operationsIdentity(),
       contextVersion,
       accountId,
     });
@@ -409,17 +413,20 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
 
   init: async (options) => {
     const standaloneTasks = options?.standaloneTasks ?? false;
-    if (get().initialized && get().standaloneTasks === standaloneTasks) return;
-    const contextVersion = get().initialized
-      ? get().contextVersion + 1
-      : get().contextVersion;
-    if (get().initialized) {
-      set({
-        ...useWealthStore.getInitialState(),
-        contextVersion,
-        standaloneTasks,
-      });
-    }
+    const loginIdentity = operationsIdentity();
+    if (
+      get().initialized &&
+      get().standaloneTasks === standaloneTasks &&
+      get().loginIdentity === loginIdentity
+    )
+      return;
+    const contextVersion = get().contextVersion + 1;
+    set({
+      ...useWealthStore.getInitialState(),
+      loginIdentity,
+      contextVersion,
+      standaloneTasks,
+    });
     // 独立入口显式指定客户经理；原入口仍由 positionId 解析角色。
     const accountId =
       options?.role ?? resolveRole(useIframeStore.getState().positionId);
@@ -427,7 +434,18 @@ export const useWealthStore = create<WealthState>()((set, get) => ({
       set({ initialized: true, accountId, standaloneTasks, plansLoaded: true });
       return;
     }
-    // 身份已经解析完成即可渲染工作台框架；规划数据在后台加载并随后填充。
+    // 先确定业务分行，防止首屏场景、机构预加载与规划请求使用不同的分行号。
+    const pending = initializeFirstBbk(
+      loginIdentity,
+      useIframeStore.getState().bbk,
+    );
+    if (pending) await pending;
+    if (
+      get().contextVersion !== contextVersion ||
+      operationsIdentity() !== loginIdentity
+    )
+      return;
+    // 规划数据仍在后台加载。
     set({ initialized: true, accountId, standaloneTasks, plansLoaded: false });
     const data = await api.fetchBootstrap(accountId);
     if (get().contextVersion !== contextVersion) return;
@@ -1011,7 +1029,7 @@ function buildPublishTargets(
   account: Account,
 ): DistributeTarget[] {
   if (!needsDistributeTargets(account.id)) {
-    const { userId, bbk, orgCode } = useIframeStore.getState();
+    const { userId, bbk, orgCode } = getWorkbenchContext();
     return [
       {
         sapId: userId ?? account.id,

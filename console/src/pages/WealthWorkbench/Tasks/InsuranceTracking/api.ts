@@ -149,7 +149,7 @@ interface TraceGroup {
 function traceKey(custUid?: string) {
   return {
     sapId: getUserId(),
-    // bbkId 始终使用请求侧二级分行，不使用查询返回的一级分行。
+    // 与其他工作台业务请求共用初始化后的分行号。
     bbkId: getWorkbenchContext().bbk || DEFAULT_BBK_ID,
     ...(custUid ? { custUid } : {}),
   };

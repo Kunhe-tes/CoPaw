@@ -1,3 +1,8 @@
+/**
+ * 文件不一致！！！！！
+ * ！！！！！！！！！！
+ * ！！！！！！！！！！
+ */
 import { request } from "../request";
 
 const SKILL_CONFIG_BASE_PATH = "/monitor/busiconfig/skill-config";

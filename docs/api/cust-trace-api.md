@@ -18,8 +18,8 @@
 - 统一返回 `Result<T>`，成功 `code="200"`；业务异常 `code="400/404/409"` 并附 `message`；参数校验失败返回 `code="400"`（`MethodArgumentNotValidException` 已统一映射）
 
 ### 2. 一级分行换算规则
-- 入参 `bbkId` 为 **二级分行** 机构号，落库/查询前经 `WorkspaceSkillConfigService#getFirstBbk` 换算为 **一级分行** 后使用。
-- 换算结果仅用于内部落库/查询条件，不写回请求对象；`skippedKeys` 中的 bbkId 为请求原文（二级）。
+- 智拓工作台优先传初始化时换算出的一级分行号，换算失败时传宿主原始分行号。原服务契约按二级分行号接收，落库或查询前调用 `WorkspaceSkillConfigService#getFirstBbk`。联调需验证传入一级分行号时仍返回同一分行。
+- 换算结果仅用于内部落库/查询条件，不写回请求对象；`skippedKeys` 中的 bbkId 为请求原文。
 - 无法换算时按现有兜底逻辑返回原值。
 
 ### 3. 唯一性规则
@@ -346,7 +346,7 @@
 
 1. 入参全驼峰；`bbkId` 传二级分行（接口内部换算一级）；
 2. `custBbkOrgId` 客户归属一级分行**前端直传、不做换算**，仅新增时传、查询返回、编辑不可改；
-3. `skippedKeys` 中的 bbkId 为请求原文（二级）；
+3. `skippedKeys` 中的 bbkId 为请求原文；
 4. `query`/`query-by-bbk` 返回按 sapId 分组，每组内每条主记录带独立的 `touchList`（接触计划，按 touchDate 降序）与 `traceList`（跟进记录，按 traceTime 降序）；
 5. `touched` 与 `custIntention`：主表新增默认 0；type=1 跟进记录新增/编辑会回写主表 `touched`，但 `custIntention` 永远手动维护（仅主表编辑可改）；
 6. 建议批量新增/删除单次元素数 ≤ 200（避免 SQL 参数过多），当前无硬性限制。

@@ -14,6 +14,7 @@ import {
 } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WealthWorkbench from "./index";
+import { operationsIdentity } from "./operations";
 import { useIframeStore } from "@/stores/iframeStore";
 
 beforeEach(() => useIframeStore.getState().clearContext());
@@ -28,6 +29,7 @@ vi.mock("./store", () => ({
   useWealthStore: (selector: (state: object) => unknown) =>
     selector({
       initialized: true,
+      loginIdentity: operationsIdentity(),
       accountId: "rm",
       init: vi.fn(),
     }),
