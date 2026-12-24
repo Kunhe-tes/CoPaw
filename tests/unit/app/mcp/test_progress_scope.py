@@ -248,8 +248,20 @@ async def test_mcp_output_deltas_use_tool_output_frames(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("partial_output", "terminal_output", "expected_output"),
+    [
+        ("前一段", "最后一段", "前一段最后一段"),
+        ("前一段", None, "前一段"),
+        ("前一段", "", "前一段"),
+        ("", None, ""),
+    ],
+)
 async def test_streamable_http_final_model_output_is_delta_concatenation(
     monkeypatch: pytest.MonkeyPatch,
+    partial_output: str,
+    terminal_output: str | None,
+    expected_output: str,
 ) -> None:
     from mcp.types import TextContent
 
@@ -260,7 +272,7 @@ async def test_streamable_http_final_model_output_is_delta_concatenation(
                 text=json.dumps(
                     {
                         "returnCode": "SUC0000",
-                        "data": {"output": "最后一段"},
+                        "data": {"output": terminal_output},
                     },
                 ),
             ),
@@ -270,7 +282,8 @@ async def test_streamable_http_final_model_output_is_delta_concatenation(
     )
 
     async def _fake_drain(_queue, _tool_name, result_box):
-        yield {"mcp_output": "前一段"}
+        if partial_output:
+            yield {"mcp_output": partial_output}
         result_box.append(result)
 
     monkeypatch.setattr(app_mcp, "_drain_progress", _fake_drain)
@@ -299,7 +312,7 @@ async def test_streamable_http_final_model_output_is_delta_concatenation(
     ]
 
     assert chunks[0].content == [
-        {"type": "text", "text": "前一段最后一段"},
+        {"type": "text", "text": expected_output},
     ]
 
 

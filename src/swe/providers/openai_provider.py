@@ -33,42 +33,30 @@ class OpenAIProvider(Provider):
         model_config: ModelRuntimeConfig,
         model_id: str = "",
     ) -> dict[str, Any]:
-        """Map thinking settings to the selected compatible model API."""
+        """Map thinking settings to OpenAI-compatible chat templates."""
         result = super().build_generation_kwargs(
             model_config,
             model_id=model_id,
         )
-        thinking = result.pop("enable_thinking", None)
+        result.pop("enable_thinking", None)
         effort = result.pop("reasoning_effort", None)
-        normalized_model_id = model_id.casefold()
 
-        if "deepseek" in normalized_model_id:
-            if thinking is not None:
-                result["extra_body"] = {
-                    "thinking": {
-                        "type": "enabled" if thinking else "disabled",
-                    },
-                }
-            if effort is not None:
-                result["reasoning_effort"] = effort
-            return result
+        chat_template_kwargs: dict[str, Any] = {}
+        if model_config.supports_enable_thinking:
+            chat_template_kwargs["enable_thinking"] = (
+                model_config.enable_thinking
+            )
 
-        if "minimax" in normalized_model_id:
-            if thinking is not None:
-                result["extra_body"] = {
-                    "thinking": {
-                        "type": "adaptive" if thinking else "disabled",
-                    },
-                }
-            return result
+        if (
+            effort is not None
+            and effort in model_config.supported_reasoning_efforts
+        ):
+            chat_template_kwargs["reasoning_effort"] = effort
 
-        extra_body: dict[str, Any] = {}
-        if thinking is not None:
-            extra_body["enable_thinking"] = thinking
-        if effort is not None:
-            extra_body["reasoning_effort"] = effort
-        if extra_body:
-            result["extra_body"] = extra_body
+        if chat_template_kwargs:
+            result["extra_body"] = {
+                "chat_template_kwargs": chat_template_kwargs,
+            }
         return result
 
     def update_config(self, config: dict) -> None:

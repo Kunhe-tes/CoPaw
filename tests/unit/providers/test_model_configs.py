@@ -209,8 +209,10 @@ def test_openai_adapter_forwards_resolved_model_configuration(
         "top_k": 20,
         "max_tokens": 4_096,
         "extra_body": {
-            "enable_thinking": True,
-            "reasoning_effort": "high",
+            "chat_template_kwargs": {
+                "enable_thinking": True,
+                "reasoning_effort": "high",
+            },
         },
     }
 
@@ -238,8 +240,10 @@ def test_provider_maps_model_config_to_request_arguments() -> None:
         "top_k": 20,
         "max_tokens": 4_096,
         "extra_body": {
-            "enable_thinking": True,
-            "reasoning_effort": "high",
+            "chat_template_kwargs": {
+                "enable_thinking": True,
+                "reasoning_effort": "high",
+            },
         },
     }
 
@@ -259,7 +263,7 @@ def test_reasoning_effort_is_independent_of_thinking_switch_capability() -> (
             model_id="qwen-test",
         )[
             "extra_body"
-        ]["reasoning_effort"]
+        ]["chat_template_kwargs"]["reasoning_effort"]
         == "low"
     )
 
@@ -271,15 +275,24 @@ def test_reasoning_effort_is_independent_of_thinking_switch_capability() -> (
             "deepseek-flash",
             {
                 "max_tokens": 4_096,
-                "extra_body": {"thinking": {"type": "enabled"}},
-                "reasoning_effort": "high",
+                "extra_body": {
+                    "chat_template_kwargs": {
+                        "enable_thinking": True,
+                        "reasoning_effort": "high",
+                    },
+                },
             },
         ),
         (
             "MiniMax-M3",
             {
                 "max_tokens": 4_096,
-                "extra_body": {"thinking": {"type": "adaptive"}},
+                "extra_body": {
+                    "chat_template_kwargs": {
+                        "enable_thinking": True,
+                        "reasoning_effort": "high",
+                    },
+                },
             },
         ),
         (
@@ -287,8 +300,10 @@ def test_reasoning_effort_is_independent_of_thinking_switch_capability() -> (
             {
                 "max_tokens": 4_096,
                 "extra_body": {
-                    "enable_thinking": True,
-                    "reasoning_effort": "high",
+                    "chat_template_kwargs": {
+                        "enable_thinking": True,
+                        "reasoning_effort": "high",
+                    },
                 },
             },
         ),
@@ -297,17 +312,20 @@ def test_reasoning_effort_is_independent_of_thinking_switch_capability() -> (
             {
                 "max_tokens": 4_096,
                 "extra_body": {
-                    "enable_thinking": True,
-                    "reasoning_effort": "high",
+                    "chat_template_kwargs": {
+                        "enable_thinking": True,
+                        "reasoning_effort": "high",
+                    },
                 },
             },
         ),
     ],
 )
-def test_openai_provider_adapts_thinking_arguments_by_model_id(
+def test_openai_provider_uses_chat_template_kwargs_for_all_model_ids(
     model_id: str,
     expected: dict,
 ) -> None:
+    """All model IDs share the uniform chat-template request shape."""
     provider = _provider()
     config = ModelRuntimeConfig(
         max_output_length=4_096,
@@ -327,15 +345,33 @@ def test_openai_provider_adapts_thinking_arguments_by_model_id(
     [
         (
             "deepseek-flash",
-            {"extra_body": {"thinking": {"type": "disabled"}}},
+            {
+                "extra_body": {
+                    "chat_template_kwargs": {
+                        "enable_thinking": False,
+                    },
+                },
+            },
         ),
         (
             "minimax-m3",
-            {"extra_body": {"thinking": {"type": "disabled"}}},
+            {
+                "extra_body": {
+                    "chat_template_kwargs": {
+                        "enable_thinking": False,
+                    },
+                },
+            },
         ),
         (
             "QWEN3.8-MAX",
-            {"extra_body": {"enable_thinking": False}},
+            {
+                "extra_body": {
+                    "chat_template_kwargs": {
+                        "enable_thinking": False,
+                    },
+                },
+            },
         ),
     ],
 )
@@ -356,7 +392,7 @@ def test_openai_provider_suppresses_effort_when_thinking_is_disabled(
     )
 
 
-def test_deepseek_reasoning_only_model_keeps_top_level_effort() -> None:
+def test_deepseek_reasoning_only_model_uses_chat_template_kwargs() -> None:
     provider = _provider()
     config = ModelRuntimeConfig(
         supported_reasoning_efforts=["low"],
@@ -366,10 +402,10 @@ def test_deepseek_reasoning_only_model_keeps_top_level_effort() -> None:
     assert provider.build_generation_kwargs(
         config,
         model_id="deepseek-reasoning",
-    ) == {"reasoning_effort": "low"}
+    ) == {"extra_body": {"chat_template_kwargs": {"reasoning_effort": "low"}}}
 
 
-def test_qwen_reasoning_only_model_uses_extra_body_effort() -> None:
+def test_qwen_reasoning_only_model_uses_chat_template_kwargs() -> None:
     provider = _provider()
     config = ModelRuntimeConfig(
         supported_reasoning_efforts=["low"],
@@ -379,20 +415,19 @@ def test_qwen_reasoning_only_model_uses_extra_body_effort() -> None:
     assert provider.build_generation_kwargs(
         config,
         model_id="qwen-reasoning",
-    ) == {"extra_body": {"reasoning_effort": "low"}}
+    ) == {"extra_body": {"chat_template_kwargs": {"reasoning_effort": "low"}}}
 
 
-def test_minimax_never_sends_reasoning_effort() -> None:
+def test_minimax_uses_configured_effort_in_chat_template_kwargs() -> None:
     provider = _provider()
     config = ModelRuntimeConfig(
         supported_reasoning_efforts=["high"],
         reasoning_effort="high",
     )
 
-    assert (
-        provider.build_generation_kwargs(
-            config,
-            model_id="minimax-m3",
-        )
-        == {}
-    )
+    assert provider.build_generation_kwargs(
+        config,
+        model_id="minimax-m3",
+    ) == {
+        "extra_body": {"chat_template_kwargs": {"reasoning_effort": "high"}},
+    }

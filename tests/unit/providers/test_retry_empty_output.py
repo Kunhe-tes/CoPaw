@@ -5,11 +5,14 @@
 ``model.retry_scheduled`` 回调，重试耗尽时只抛异常、不发送回调。
 """
 
+from types import SimpleNamespace
+
 import pytest
 
 from swe.providers.retry_chat_model import (
     EmptyModelOutputError,
     RetryChatModel,
+    _has_visible_model_output,
 )
 
 
@@ -93,3 +96,20 @@ async def test_callback_failure_does_not_affect_return():
     )
 
     assert remaining == 0
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ((), False),
+        (({"type": "text"},), False),
+        (({"type": "text", "text": None},), False),
+        ((SimpleNamespace(type="text", text=" \n "),), False),
+        ((SimpleNamespace(type="thinking", thinking="analysis"),), False),
+        ((SimpleNamespace(type="tool_use", name="lookup"),), True),
+    ],
+)
+def test_visible_output_handles_sequence_and_object_blocks(content, expected):
+    response = SimpleNamespace(content=content)
+
+    assert _has_visible_model_output(response) is expected
