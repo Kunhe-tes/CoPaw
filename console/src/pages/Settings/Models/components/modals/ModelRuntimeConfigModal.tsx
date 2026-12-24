@@ -289,9 +289,16 @@ export function ModelRuntimeConfigModal({
               valuePropName="checked"
               noStyle
             >
-              <Switch />
+              <Switch
+                onChange={(checked) =>
+                  form.setFieldValue("enable_thinking", checked)
+                }
+              />
             </Form.Item>
           </div>
+          <Form.Item name="enable_thinking" hidden>
+            <input type="hidden" />
+          </Form.Item>
           <Form.Item
             name="supported_reasoning_efforts"
             className={styles.runtimeConfigReasoning}

@@ -11,10 +11,22 @@ import type { ProviderInfo } from "../../../../../api/types";
 import { ModelRuntimeConfigModal } from "./ModelRuntimeConfigModal";
 
 const mocks = vi.hoisted(() => ({
+  registeredFieldNames: new Set<string>(),
   form: {
-    setFieldsValue: vi.fn(),
-    setFieldValue: vi.fn(),
-    validateFields: vi.fn(),
+    setFieldsValue: vi.fn((values: Record<string, unknown>) => {
+      Object.assign(mocks.formValues, values);
+    }),
+    setFieldValue: vi.fn((name: string, value: unknown) => {
+      mocks.formValues[name] = value;
+    }),
+    validateFields: vi.fn(() =>
+      Object.fromEntries(
+        [...mocks.registeredFieldNames].map((name) => [
+          name,
+          mocks.formValues[name],
+        ]),
+      ),
+    ),
   },
   formValues: {} as Record<string, unknown>,
   getModelRuntimeConfig: vi.fn().mockResolvedValue({
@@ -39,17 +51,22 @@ vi.mock("@agentscope-ai/design", () => {
     children,
     label,
     extra,
+    name,
   }: {
     children: React.ReactNode;
     label?: React.ReactNode;
     extra?: React.ReactNode;
-  }) => (
-    <label>
-      {label}
-      {children}
-      {extra}
-    </label>
-  );
+    name?: string;
+  }) => {
+    if (name) mocks.registeredFieldNames.add(name);
+    return (
+      <label>
+        {label}
+        {children}
+        {extra}
+      </label>
+    );
+  };
   const Checkbox = ({ children }: { children: React.ReactNode }) => (
     <label>
       <input type="checkbox" />
@@ -103,7 +120,13 @@ vi.mock("@agentscope-ai/design", () => {
           {children}
         </div>
       ) : null,
-    Switch: () => <input type="checkbox" />,
+    Switch: ({ onChange }: { onChange?: (checked: boolean) => void }) => (
+      <input
+        aria-label="supports thinking switch"
+        type="checkbox"
+        onChange={(event) => onChange?.(event.target.checked)}
+      />
+    ),
   };
 });
 
@@ -151,7 +174,16 @@ describe("ModelRuntimeConfigModal", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    mocks.registeredFieldNames.clear();
     mocks.formValues = {};
+    mocks.form.validateFields.mockImplementation(() =>
+      Object.fromEntries(
+        [...mocks.registeredFieldNames].map((name) => [
+          name,
+          mocks.formValues[name],
+        ]),
+      ),
+    );
     mocks.getModelRuntimeConfig.mockResolvedValue({
       supports_enable_thinking: false,
       supported_reasoning_efforts: [],
@@ -234,6 +266,68 @@ describe("ModelRuntimeConfigModal", () => {
     expect(mocks.form.setFieldValue).toHaveBeenCalledWith(
       "default_reasoning_effort",
       null,
+    );
+  });
+
+  it("defaults thinking on when thinking support is first enabled", async () => {
+    mocks.formValues.supports_enable_thinking = true;
+    mocks.formValues.supported_reasoning_efforts = [];
+    mocks.updateModelRuntimeConfig.mockResolvedValue({});
+
+    render(
+      <ModelRuntimeConfigModal
+        provider={provider}
+        modelId="gpt-5"
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "supports thinking switch" }),
+    );
+
+    expect(mocks.form.setFieldValue).toHaveBeenCalledWith(
+      "enable_thinking",
+      true,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+
+    await waitFor(() =>
+      expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
+        "openai",
+        "gpt-5",
+        expect.objectContaining({
+          supports_enable_thinking: true,
+          enable_thinking: true,
+        }),
+      ),
+    );
+    expect(mocks.registeredFieldNames).toContain("enable_thinking");
+  });
+
+  it("defaults thinking off when thinking support is disabled", () => {
+    render(
+      <ModelRuntimeConfigModal
+        provider={provider}
+        modelId="gpt-5"
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "supports thinking switch" }),
+    );
+    fireEvent.click(
+      screen.getByRole("checkbox", { name: "supports thinking switch" }),
+    );
+
+    expect(mocks.form.setFieldValue).toHaveBeenNthCalledWith(
+      2,
+      "enable_thinking",
+      false,
     );
   });
 });
