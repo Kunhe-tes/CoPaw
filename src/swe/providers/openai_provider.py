@@ -39,7 +39,7 @@ class OpenAIProvider(Provider):
             model_id=model_id,
         )
         result.pop("enable_thinking", None)
-        result.pop("reasoning_effort", None)
+        effort = result.pop("reasoning_effort", None)
 
         chat_template_kwargs: dict[str, Any] = {}
         if model_config.supports_enable_thinking:
@@ -47,9 +47,6 @@ class OpenAIProvider(Provider):
                 model_config.enable_thinking
             )
 
-        effort = model_config.reasoning_effort or (
-            model_config.default_reasoning_effort
-        )
         if (
             effort is not None
             and effort in model_config.supported_reasoning_efforts

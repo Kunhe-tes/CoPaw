@@ -348,7 +348,6 @@ def test_openai_provider_adapts_thinking_arguments_by_model_id(
                 "extra_body": {
                     "chat_template_kwargs": {
                         "enable_thinking": False,
-                        "reasoning_effort": "high",
                     },
                 },
             },
@@ -359,7 +358,6 @@ def test_openai_provider_adapts_thinking_arguments_by_model_id(
                 "extra_body": {
                     "chat_template_kwargs": {
                         "enable_thinking": False,
-                        "reasoning_effort": "high",
                     },
                 },
             },
@@ -370,14 +368,13 @@ def test_openai_provider_adapts_thinking_arguments_by_model_id(
                 "extra_body": {
                     "chat_template_kwargs": {
                         "enable_thinking": False,
-                        "reasoning_effort": "high",
                     },
                 },
             },
         ),
     ],
 )
-def test_openai_provider_keeps_effort_when_thinking_is_disabled(
+def test_openai_provider_suppresses_effort_when_thinking_is_disabled(
     model_id: str,
     expected: dict,
 ) -> None:
