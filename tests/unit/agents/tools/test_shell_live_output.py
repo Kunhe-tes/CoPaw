@@ -337,3 +337,44 @@ def test_normalize_tool_output_keeps_content_from_long_single_line() -> None:
     assert len(normalized.encode("utf-8")) <= 51200
     assert "x" * 100 in normalized
     assert "工具输出已截断" in normalized
+
+
+@pytest.mark.parametrize(
+    ("text", "expected_character"),
+    [
+        ("A" * 60000 + "\n\n", "A"),
+        ("Result:\n" + "B" * 60000, "B"),
+    ],
+)
+def test_normalize_tool_output_keeps_long_lines_next_to_short_lines(
+    text: str,
+    expected_character: str,
+) -> None:
+    from swe.app.runner.tool_output_frames import normalize_tool_output
+
+    normalized = normalize_tool_output(text, max_bytes=51200)
+
+    assert len(normalized.encode("utf-8")) <= 51200
+    assert expected_character * 100 in normalized
+    assert "工具输出已截断" in normalized
+
+
+def test_normalize_tool_output_respects_small_line_budget() -> None:
+    from swe.app.runner.tool_output_frames import normalize_tool_output
+
+    normalized = normalize_tool_output(
+        "first\n" + "middle\n" * 20 + "last",
+        max_bytes=1000,
+        max_lines=2,
+    )
+
+    assert len(normalized.splitlines()) <= 2
+    assert "省略 -" not in normalized
+
+    single_line = normalize_tool_output(
+        "x" * 60000,
+        max_bytes=1000,
+        max_lines=1,
+    )
+
+    assert "\n" not in single_line

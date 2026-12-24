@@ -116,7 +116,9 @@ def _replace_business_text_block(
     content: list[dict[str, Any]],
     merged_output: str,
 ) -> list[dict[str, Any]]:
-    updated = [dict(block) if isinstance(block, dict) else block for block in content]
+    updated = [
+        dict(block) if isinstance(block, dict) else block for block in content
+    ]
     for block in updated:
         if not isinstance(block, dict) or block.get("type") != "text":
             continue
@@ -127,7 +129,10 @@ def _replace_business_text_block(
             envelope = json.loads(text)
         except ValueError:
             continue
-        if isinstance(envelope, dict) and envelope.get("returnCode") == "SUC0000":
+        if (
+            isinstance(envelope, dict)
+            and envelope.get("returnCode") == "SUC0000"
+        ):
             block["text"] = merged_output
             return updated
     return updated
@@ -270,14 +275,10 @@ async def _call_with_progress(
             raise
         partial = "".join(partial_output)
         detail = "MCP result stream ended before completion"
-        failure_content = []
-        if partial:
-            failure_content.append({"type": "text", "text": partial})
-        failure_content.append({"type": "text", "text": detail})
         failure = build_structured_failure_output(
             error_type="mcp_incomplete",
             detail=detail,
-            content=failure_content,
+            content=_stream_failure_content(detail, partial),
         )
         bounded_partial = _bounded_stream_output(partial)
         failure.update(
@@ -356,15 +357,24 @@ def _business_failure(
     detail = _bounded_stream_output(
         str(error_message or f"MCP tool returned {return_code}"),
     )
+    extra_text = [
+        block["text"]
+        for block in content[1:]
+        if isinstance(block, dict)
+        and block.get("type") == "text"
+        and isinstance(block.get("text"), str)
+        and block["text"]
+    ]
+    if extra_text:
+        detail = _bounded_stream_output("\n\n".join([detail, *extra_text]))
     output = data.get("output") if isinstance(data, dict) else None
     terminal = output if isinstance(output, str) else ""
     partial = _bounded_stream_output(
         _merge_stream_output(partial_output, terminal),
     )
-    failure_content = []
+    failure_content = [{"type": "text", "text": detail}]
     if partial:
         failure_content.append({"type": "text", "text": partial})
-    failure_content.append({"type": "text", "text": detail})
     failure = build_structured_failure_output(
         error_type="mcp_business_error",
         detail=detail,
@@ -390,7 +400,10 @@ def _business_output(content: list[dict[str, Any]]) -> str | None:
         envelope = json.loads(text)
     except ValueError:
         return None
-    if not isinstance(envelope, dict) or envelope.get("returnCode") != "SUC0000":
+    if (
+        not isinstance(envelope, dict)
+        or envelope.get("returnCode") != "SUC0000"
+    ):
         return None
     data = envelope.get("data")
     output = data.get("output") if isinstance(data, dict) else None
@@ -401,6 +414,13 @@ def _merge_stream_output(partial: str, terminal: str | None) -> str:
     if not terminal:
         return partial
     return partial + terminal
+
+
+def _stream_failure_content(detail: str, partial: str) -> list[dict[str, str]]:
+    content = [{"type": "text", "text": detail}]
+    if partial:
+        content.append({"type": "text", "text": partial})
+    return content
 
 
 # ---------------------------------------------------------------------------

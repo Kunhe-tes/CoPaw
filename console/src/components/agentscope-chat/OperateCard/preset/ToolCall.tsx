@@ -16,7 +16,7 @@ import { copy } from "../../Util/copy";
 import { useRef, useState } from "react";
 
 function extractPlainText(value: any): string | null {
-  if (!value) return null;
+  if (value === null || value === undefined) return null;
   if (typeof value === "string") {
     const trimmed = value.trim();
     if (!trimmed) return value;
@@ -35,7 +35,7 @@ function extractPlainText(value: any): string | null {
   if (Array.isArray(value)) {
     const texts = value
       .map((item) => extractPlainText(item))
-      .filter((item): item is string => !!item);
+      .filter((item): item is string => item !== null);
     return texts.length ? texts.join("\n") : null;
   }
   if (value.type === "text" && typeof value.text === "string") {

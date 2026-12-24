@@ -137,6 +137,8 @@ def normalize_tool_output(
     marker_bytes = _text_bytes(marker)
     marker_lines = _line_count(marker)
     if marker_bytes > max_bytes or marker_lines > max_lines:
+        if marker_lines > max_lines:
+            marker = marker.strip("\n")
         return marker.encode("utf-8", errors="replace")[:max_bytes].decode(
             "utf-8",
             errors="ignore",
@@ -158,19 +160,40 @@ def normalize_tool_output(
     prefix_text = "".join(head)
     suffix_text = "".join(tail)
     retained = prefix_text + suffix_text
-    if not retained and text:
-        encoded = text.encode("utf-8", errors="replace")
-        prefix_budget = available_bytes // 2
-        suffix_budget = available_bytes - prefix_budget
-        prefix_text = encoded[:prefix_budget].decode(
-            "utf-8",
-            errors="ignore",
-        )
-        suffix_text = (
-            encoded[-suffix_budget:].decode("utf-8", errors="ignore")
-            if suffix_budget
-            else ""
-        )
+    if text and (not prefix_text or not suffix_text):
+        had_prefix = bool(prefix_text)
+        had_suffix = bool(suffix_text)
+        if not prefix_text and available_lines > _line_count(suffix_text):
+            remaining_bytes = max(
+                0,
+                available_bytes - _text_bytes(suffix_text),
+            )
+            prefix_budget = (
+                remaining_bytes // 2 if not had_suffix else remaining_bytes
+            )
+            prefix_candidates = lines[: len(lines) - len(tail)]
+            prefix_source = prefix_candidates[0] if prefix_candidates else ""
+            prefix_text = prefix_source.encode("utf-8", errors="replace")[
+                :prefix_budget
+            ].decode("utf-8", errors="ignore")
+        if not suffix_text and available_lines > _line_count(prefix_text):
+            remaining_bytes = max(
+                0,
+                available_bytes - _text_bytes(prefix_text),
+            )
+            suffix_budget = remaining_bytes
+            suffix_candidates = lines[len(head) :]
+            suffix_source = suffix_candidates[-1] if suffix_candidates else ""
+            suffix_text = (
+                suffix_source.encode("utf-8", errors="replace")[
+                    -suffix_budget:
+                ].decode(
+                    "utf-8",
+                    errors="ignore",
+                )
+                if suffix_budget
+                else ""
+            )
         retained = prefix_text + suffix_text
     omitted_bytes = original_bytes - _text_bytes(retained)
     marker = (

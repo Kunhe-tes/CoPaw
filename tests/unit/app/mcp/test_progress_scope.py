@@ -129,6 +129,7 @@ async def test_streamable_http_business_failure_keeps_error_and_partial_output(
                     },
                 ),
             ),
+            TextContent(type="text", text="server diagnostic"),
         ],
         meta={"source": "test"},
         isError=False,
@@ -166,11 +167,16 @@ async def test_streamable_http_business_failure_keeps_error_and_partial_output(
     assert len(chunks) == 1
     assert chunks[0].content["isError"] is True
     assert chunks[0].content["error_type"] == "mcp_business_error"
-    assert chunks[0].content["errorMsg"] == "upstream rejected the request"
+    assert chunks[0].content["errorMsg"] == (
+        "upstream rejected the request\n\nserver diagnostic"
+    )
     assert chunks[0].content["partial_output"] == "partial server detail"
     assert chunks[0].content["content"] == [
+        {
+            "type": "text",
+            "text": "upstream rejected the request\n\nserver diagnostic",
+        },
         {"type": "text", "text": "partial server detail"},
-        {"type": "text", "text": "upstream rejected the request"},
     ]
 
 
@@ -359,11 +365,11 @@ async def test_incomplete_stream_sends_partial_and_reason_to_model(
 
     assert len(chunks) == 1
     assert chunks[0].content["content"] == [
-        {"type": "text", "text": "partial response"},
         {
             "type": "text",
             "text": "MCP result stream ended before completion",
         },
+        {"type": "text", "text": "partial response"},
     ]
 
 
@@ -373,7 +379,11 @@ def test_resolve_transport_reads_explicit_client_generator_marker() -> None:
 
     assert (
         app_mcp._resolve_transport(
-            SimpleNamespace(transport=None, session=None, client_gen=client_gen),
+            SimpleNamespace(
+                transport=None,
+                session=None,
+                client_gen=client_gen,
+            ),
         )
         == "streamable_http"
     )

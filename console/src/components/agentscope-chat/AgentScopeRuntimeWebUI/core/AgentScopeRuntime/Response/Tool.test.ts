@@ -398,25 +398,59 @@ describe("tool call title", () => {
       AgentScopeRuntimeRunStatus.Failed,
     );
   });
-});
 
+  it("shows the business failure detail alongside partial output", () => {
+    const base = toolMessage({
+      toolName: "remote_mcp_tool",
+      toolStatus: "failed",
+    });
+    const data = (base.content[1] as { data: Record<string, unknown> }).data;
+    data.output = "partial response";
+    data.partial_output = "partial response";
+    data.error_type = "mcp_business_error";
+    data.errorMsg = "upstream rejected the request";
 
-it("shows the business failure detail alongside partial output", () => {
-  const base = toolMessage({
-    toolName: "remote_mcp_tool",
-    toolStatus: "failed",
+    render(React.createElement(Tool, { data: base }));
+
+    expect(screen.getByTestId("tool-call")).toHaveAttribute(
+      "data-output",
+      "partial response\n\nupstream rejected the request",
+    );
   });
-  const data = base.content[1].data as Record<string, unknown>;
-  data.output = "partial response";
-  data.partial_output = "partial response";
-  data.error_type = "mcp_business_error";
-  data.errorMsg = "upstream rejected the request";
 
-  render(React.createElement(Tool, { data: base }));
+  it("does not repeat business failure detail already present in output", () => {
+    const base = toolMessage({
+      toolName: "remote_mcp_tool",
+      toolStatus: "failed",
+    });
+    const data = (base.content[1] as { data: Record<string, unknown> }).data;
+    data.output = "partial response\n\nupstream rejected the request";
+    data.error_type = "mcp_business_error";
+    data.errorMsg = "upstream rejected the request";
 
-  const toolCall = screen.getByTestId("tool-call");
-  expect(toolCall).toHaveAttribute(
-    "data-output",
-    "partial response\n\nupstream rejected the request",
-  );
+    render(React.createElement(Tool, { data: base }));
+
+    expect(screen.getByTestId("tool-call")).toHaveAttribute(
+      "data-output",
+      "partial response\n\nupstream rejected the request",
+    );
+  });
+
+  it("serializes structured output when adding business failure detail", () => {
+    const base = toolMessage({
+      toolName: "remote_mcp_tool",
+      toolStatus: "failed",
+    });
+    const data = (base.content[1] as { data: Record<string, unknown> }).data;
+    data.output = { response: "partial" };
+    data.error_type = "mcp_business_error";
+    data.errorMsg = "upstream rejected the request";
+
+    render(React.createElement(Tool, { data: base }));
+
+    expect(screen.getByTestId("tool-call")).toHaveAttribute(
+      "data-output",
+      '{"response":"partial"}\n\nupstream rejected the request',
+    );
+  });
 });

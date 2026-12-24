@@ -86,12 +86,18 @@ const Tool = React.memo(function ({
     outputData.output ??
     inputData.live_output ??
     inputData.output;
+  const baseOutputText =
+    typeof baseOutput === "string"
+      ? baseOutput
+      : baseOutput === undefined || baseOutput === null
+        ? ""
+        : JSON.stringify(baseOutput) ?? String(baseOutput);
   const output =
     businessFailureDetail !== undefined &&
-    businessFailureDetail !== baseOutput
-      ? [baseOutput, businessFailureDetail].filter(
-          (value) => value !== undefined && value !== null && value !== "",
-        ).join("\n\n")
+    !baseOutputText.includes(businessFailureDetail)
+      ? [baseOutputText, businessFailureDetail]
+          .filter((value) => value.length > 0)
+          .join("\n\n")
       : baseOutput;
   const outputSummary =
     (incompleteOutput !== undefined ? "结果不完整" : undefined) ??
