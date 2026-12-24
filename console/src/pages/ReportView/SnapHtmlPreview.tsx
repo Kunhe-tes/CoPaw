@@ -1,710 +1,285 @@
 import React, {
-  useCallback,
+  forwardRef,
   useEffect,
   useMemo,
   useRef,
-  useState,
+  type MutableRefObject,
+  type Ref,
 } from "react";
-import { useSearchParams } from "react-router-dom";
-import { Spin, Card, Tabs } from "antd";
-import { SparkDownloadLine } from "@agentscope-ai/icons";
-import { IconButton } from "@agentscope-ai/design";
-import { htmlPreviewEventsApi } from "@/api/modules/htmlPreviewEvents";
-import type { HtmlPreviewTemplateType } from "@/api/types/htmlPreviewEvents";
-import { useHtmlPreviewTracking } from "@/components/agentscope-chat/HtmlPreviewTrackingContext";
-import { useDynamicRender } from "@/components/agentscope-chat/DynamicRenderContext";
-import { useIframeHtmlPreviewTracking } from "@/components/agentscope-chat/FilePreviewModal/useHtmlPreviewTracking";
-import type { NestedHtmlPreviewRequest } from "@/components/agentscope-chat/FilePreviewModal/htmlPreviewClickTracking";
-import FilePreviewModal from "@/components/agentscope-chat/FilePreviewModal";
+import { buildSnapEditorHtml } from "./snap-editor/snapHtmlEditor";
+import {
+  buildSnapAiInput,
+  fetchSnapAiHtml,
+  saveAnswerRecord,
+} from "../../api/modules/snapAi";
 import styles from "./index.module.less";
-import SnapHtmlPreview from "./SnapHtmlPreview";
 
 
-import { useIframeStore } from "@/stores/iframeStore";
-import {
-  sendReportMessageToParent,
-  registerReportRequestHandler,
-  unregisterReportRequestHandler,
-} from "@/utils/iframeMessage";
-import { useReportViewData } from "./hooks/useReportViewData";
-import { cronJobApi } from "@/api/modules/cronjob";
-import {
-  dynamicRenderApi,
-  type ClawFilePlanItem,
-  type RecordDataResponse,
-} from "@/api/modules/dynamicRender";
-import { FilePreviewPresentationProvider } from "@/components/agentscope-chat/FilePreviewPresentationContext";
+/**
+ * 从报告 HTML 中提取所有 <style> 标签，按其在整个文档中的出现顺序拼接为字符串
+ * （形如 "<style>...</style><style>...</style>"），作为 AI 调试的全局样式上下文。
+ */
+function extractGlobalStyles(html: string): string {
+  if (!html) return "";
+  const stylesTags: string[] = [];
+  const re = /<style[^>]*>[\s\S]*?<\/style>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    stylesTags.push(m[0]);
+  }
+  return stylesTags.join("\n");
+}
 
 
-// 仅声明现有调用参数；此组件尚未使用这些参数或转发 ref。
-interface SnapHtmlPreviewProps {
-  ref?: React.Ref<HTMLIFrameElement>;
+export interface SnapHtmlPreviewProps {
+  /** 待编辑的报告 HTML 内容（作为编辑器初始文档载入） */
   docHtml: string;
-  title: string;
-  onLoad: () => void;
-  rawRecordData: RecordDataResponse | null;
-  resultId: string | null;
+  /** 编辑器顶栏展示的标题，默认「报告编辑」 */
+  title?: string;
+  /** iframe onLoad 回调（复用父级 handleIframeLoad） */
+  onLoad?: () => void;
+  /**
+   * AI 调试「确认替换」后需要更新并保存的应答记录数据（result 接口返回的 `a` 对象）。
+   * 其可编辑区（.js-view-edit）对应字段在确认替换时会被更新，序列化后作为
+   * save 接口的 answer 入参。字段名并不固定（如 nav_data / business_html_data），
+   * 由模板占位符决定，并可通过各字段的原始渲染值内容反向匹配到对应可编辑区。
+   */
+  rawRecordData?: Record<string, unknown> | null;
+  /** 应答记录唯一标识（resultId），作为 save 接口的 idKey 入参 */
+  resultId?: string | null;
+  /** 可选：替换成功并保存后回调，便于父级刷新本地状态 */
+  onApplySuccess?: () => void;
 }
 
-function ReportViewPage(_props: SnapHtmlPreviewProps) {
-  const [searchParams] = useSearchParams();
+/** 报告「可编辑区」默认（兜底）对应字段，见 temp.html 中 <div class="js-view-edit">{{{business_html_data}}}</div> */
+const EDITABLE_FIELD = "business_html_data";
 
+/**
+ * 归一化 HTML 文本以进行内容匹配（去除所有空白字符）。
+ *
+ * 渲染后的可编辑区内容与 rawRecordData 中对应字段的值来自同一来源，但可能因
+ * 序列化 / 缩进 / 实体编码差异存在细微空白差异。此处剥离全部空白使匹配更宽松，
+ * 从而可靠地找到「某个容器内容到底对应哪个业务字段」。
+ */
+function normalizeForMatch(input: string): string {
+  return String(input ?? "").replace(/\s+/g, "");
+}
 
-  const urlFileName = searchParams.get("fileName") || "";
-  const templateId = searchParams.get("templateId");
-  const resultId = searchParams.get("resultId");
-  // 客户UID：若存在该参数，表明当前页面展示客户的所有个人报告模板，需调用接口查询报告列表，并默认展示与templateId对应的模板，若templateId不存在则默认展示第一个模板
-  const custUid = searchParams.get("custUid") || "";
-  const custName = searchParams.get("custName") || "";
-  const idKey = searchParams.get("idKey");
-  const sapId = searchParams.get("sapId");
-  const bbkOrgId = searchParams.get("bbkOrgId");
-  const actvId = searchParams.get("actvId") || "";
-  const actvTyp = searchParams.get("actvTyp") || "";
-  const pageSourceUrl = searchParams.get("pageSource");
-  const platformSourceUrl = searchParams.get("platformSource");
-  const headBbk = searchParams.get("headBbk");
+/**
+ * 提取报告模板中所有「可编辑区」(.js-view-edit) 对应的业务字段名列表。
+ *
+ * 背景：模板（temp.html）中可存在多个 <div class="js-view-edit">{{{字段名}}}</div>
+ * 可编辑区，字段名随模板占位符而定且并不固定（例如 nav_data / business_html_data）。
+ * 传给本组件的 docHtml 是 Handlebars 渲染后的输出——占位符已被替换为真实内容，
+ * 因此无法再从 .js-view-edit 容器内直接读到字段名，只能通过「内容反向匹配」确定：
+ * 渲染后的每个 .js-view-edit 容器内容，恰好等于 rawRecordData 中对应字段的值，
+ * 故将容器内容与 rawRecordData 各字段值做归一化比对即可还原字段名。
+ *
+ * 返回顺序与 .js-view-edit 在 docHtml 中出现的 DOM 顺序一致，正好与编辑器上报的
+ * containers（同样按 DOM 顺序序列化）按索引一一对应。
+ *
+ * @param html 渲染后的报告 HTML
+ * @param record 应答记录数据（result 接口返回的 `a` 对象），其字段值即各可编辑区原始内容
+ * @returns 按文档顺序排列的可编辑区字段名数组（可能为空）
+ */
+function extractEditableFields(
+  html: string,
+  record?: Record<string, unknown> | null,
+): string[] {
+  const fields: string[] = [];
+  if (!html) return fields;
+  // 匹配 <div class="js-view-edit"> ... </div>（class 属性顺序 / 多余空白均兼容）
+  const containerRe =
+    /<div[^>]*\bclass="[^"]*\bjs-view-edit\b[^"]*"[^>]*>([\s\S]*?)<\/div>/gi;
 
-
-  const iframeState = useIframeStore((state) => state);
-  const {
-    source,
-    userId,
-    bbk,
-    pageSource = pageSourceUrl,
-    platformSource = platformSourceUrl,
-  } = iframeState;
-
-
-  const [nestedPreview, setNestedPreview] =
-    useState<NestedHtmlPreviewRequest | null>(null);
-
-
-  // 客户多模板状态
-  const [clawFilePlanList, setClawFilePlanList] = useState<ClawFilePlanItem[]>(
-    []
-  );
-  const [activeTemplate, setActiveTemplate] = useState<ClawFilePlanItem | null>(
-    null
-  );
-  const [clawPlanLoading, setClawPlanLoading] = useState(false);
-  const [clawPlanFailed, setClawPlanFailed] = useState(false);
-
-
-  const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const personEventsFlagRef = useRef<boolean>(false);
-  const trackingContext = useHtmlPreviewTracking();
-  const { templateList, isTemplateListLoaded } = useDynamicRender();
-
-
-  // 计算有效的 templateId 和 resultId（当 custUid 存在时使用 activeTemplate 的值）
-  // 若 clawPlanFailed 为 true（接口失败或返回空），则回退到原始 searchParams 中的 templateId/resultId
-  const effectiveTemplateId = custUid
-    ? activeTemplate?.templateId ?? (clawPlanFailed ? templateId : null)
-    : templateId;
-  const effectiveResultId = custUid
-    ? activeTemplate?.resultId ?? (clawPlanFailed ? resultId : null)
-    : resultId;
-
-
-  // 是否展示空状态：custUid 存在且接口失败/返回空，且 searchParams 中没有 templateId 和 resultId
-  const showClawPlanEmpty =
-    custUid && clawPlanFailed && !templateId && !resultId;
-
-
-  const {
-    phase,
-    error,
-    renderedHtmlContent,
-    rawRecordData,
-    resolvedFileName,
-    retry,
-  } = useReportViewData({
-    resultId: effectiveResultId,
-    templateId: String(effectiveTemplateId),
-    templateName: "",
-    idKey,
-    userId,
-    bbk,
-  });
-
-
-  // 当 custUid 存在时，获取客户的所有报告模板列表
-  const fetchClawFilePlan = useCallback(async () => {
-    if (!custUid) {
-      setClawFilePlanList([]);
-      setActiveTemplate(null);
-      setClawPlanFailed(false);
-      setClawPlanLoading(false);
-      return;
-    }
-    setClawPlanLoading(true);
-    try {
-      const res = await dynamicRenderApi.getAllClawFilePlan({
-        sapId: sapId || userId || "",
-        bbkOrgId: bbkOrgId || bbk || "",
-        custUid,
-        pageSource: pageSource || "default",
-        platformSource: platformSource || "default",
-        actvId: actvId || "",
-        actvTyp: actvTyp || "",
-        headBbk: !!headBbk,
-      });
-      if (res.data?.length) {
-        const sorted = [...res.data].sort((a, b) => a.sortOrder - b.sortOrder);
-        const _curTemplateId = parseInt(templateId, 10);
-        sorted.forEach((item, index) => {
-          item.key = item.templateId + item.resultId + index;
-        });
-        setClawFilePlanList(sorted);
-        const initial =
-          sorted.find((item) => item.templateId === _curTemplateId) ||
-          sorted[0];
-        setActiveTemplate(initial);
-        setClawPlanFailed(false);
-      } else {
-        setClawFilePlanList([]);
-        setActiveTemplate(null);
-        setClawPlanFailed(true);
-      }
-    } catch (err) {
-      console.error("获取客户报告模板列表失败:", err);
-      setClawFilePlanList([]);
-      setActiveTemplate(null);
-      setClawPlanFailed(true);
-    } finally {
-      setClawPlanLoading(false);
-    }
-  }, [custUid, templateId, userId, bbk, sapId, bbkOrgId, pageSource, platformSource, actvId, actvTyp, headBbk]);
-
-
-  useEffect(() => {
-    fetchClawFilePlan();
-  }, [fetchClawFilePlan]);
-
-
-  // 获取当前模板配置
-  const templateInfo = useMemo(() => {
-    if (
-      !isTemplateListLoaded ||
-      !effectiveTemplateId ||
-      !templateList.current?.length
-    ) {
-      return null;
-    }
-    const templateIdNum = Number(effectiveTemplateId);
-    return templateList.current.find(
-      (item) => item.templateId === templateIdNum
-    );
-  }, [effectiveTemplateId, isTemplateListLoaded]);
-
-
-  const fileName = useMemo(() => {
-    const effectiveFileName =
-      urlFileName || templateInfo?.templateName || resolvedFileName;
-    if (effectiveFileName && !effectiveFileName.includes(".")) {
-      return effectiveFileName + ".html";
-    }
-    return effectiveFileName;
-  }, [templateInfo]);
-
-
-  const templateType = useMemo<HtmlPreviewTemplateType>(() => {
-    if (templateInfo) {
-      return templateInfo?.templateFlag === "main" ? "main" : "sub";
-    } else {
-      return custUid ? "sub" : "main";
-    }
-  }, [templateInfo, custUid]);
-
-
-  useEffect(() => {
-    if (
-      templateInfo?.templateFlag === "person-event" &&
-      rawRecordData?.custUid &&
-      rawRecordData?.custName &&
-      !personEventsFlagRef.current
-    ) {
-      personEventsFlagRef.current = true;
-      const payload = {
-        file_url: fileName || "",
-        file_name: fileName || "",
-        button_id: "plan",
-        button_name: "查看方案",
-        button_text: "📋 查看方案",
-        button_type: "plan",
-        customer_id: rawRecordData?.custUid ?? null,
-        customer_name: rawRecordData?.custName ?? null,
-        customer_info: {
-          customer_id: rawRecordData?.custUid || "",
-          name: rawRecordData?.custName || "",
-        },
-        clicked_at: new Date().toISOString(),
-        source_id: source,
-        event_type: "button_click" as const,
-        template_id: templateInfo?.templateId ?? null,
-        result_id: effectiveResultId,
-        template_type: "sub" as const,
-        page_source: pageSource || "default",
-        platform_source: platformSource || "default",
-      };
-      htmlPreviewEventsApi.recordClick(payload);
-    }
-  }, [
-    rawRecordData,
-    templateInfo,
-    htmlPreviewEventsApi,
-    effectiveResultId,
-    pageSource,
-    platformSource,
-  ]);
-
-
-  const isLoading =
-    phase === "resolving_id_key" ||
-    phase === "waiting_template_list" ||
-    phase === "loading_data" ||
-    phase === "polling" ||
-    phase === "rendering";
-
-
-  const isPolling = phase === "polling";
-
-
-  // 「随手改」可视化编辑模式下，下载时必须拿到编辑器内最新编辑后的内容（而非页面加载时的
-  // renderedHtmlContent 旧内容）。仅在 RM + SKILL_CONFIG 编辑模式且外层 snap 编辑器 iframe
-  // 就绪时，向其拉取一次最新 HTML；否则（非编辑模式 / 拉取异常）直接回落 renderedHtmlContent。
-  const pullLatestEditorHtml = useCallback(async (): Promise<string | null> => {
-    if (pageSource !== "RM" || platformSource !== "SKILL_CONFIG") return null;
-    const frameWin = iframeRef.current?.contentWindow;
-    if (!frameWin) return null;
-    return new Promise<string | null>((resolve) => {
-      const requestId = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
-      const onResult = (e: MessageEvent) => {
-        const d = e.data || {};
-        if (
-          d.type === "SNAP_EDITOR_GET_HTML_RESULT" &&
-          d.requestId === requestId
-        ) {
-          clearTimeout(timer);
-          window.removeEventListener("message", onResult);
-          resolve(typeof d.html === "string" && d.html ? d.html : null);
-        }
-      };
-      const timer = setTimeout(() => {
-        window.removeEventListener("message", onResult);
-        resolve(null);
-      }, 5000);
-      window.addEventListener("message", onResult);
-      try {
-        frameWin.postMessage(
-          { type: "SNAP_EDITOR_GET_HTML_REQUEST", requestId },
-          window.location.origin,
-        );
-      } catch {
-        clearTimeout(timer);
-        window.removeEventListener("message", onResult);
-        resolve(null);
-      }
-    }).catch(() => null);
-  }, [pageSource, platformSource]);
-
-
-  const handleDownload = useCallback(async (): Promise<void> => {
-    const html = (await pullLatestEditorHtml()) ?? renderedHtmlContent;
-    if (!html) return;
-    try {
-      const blob = new Blob([html], { type: "text/html" });
-      const blobUrlStr = URL.createObjectURL(blob);
-
-
-      const link = document.createElement("a");
-      link.href = blobUrlStr;
-      link.download = fileName.endsWith(".html")
-        ? fileName
-        : `${fileName}.html`;
-      link.target = "_blank";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-
-      setTimeout(() => URL.revokeObjectURL(blobUrlStr), 100);
-    } catch (err) {
-      console.error("动态渲染下载失败:", err);
-    }
-  }, [fileName, renderedHtmlContent, pullLatestEditorHtml]);
-
-
-  // ============================================================
-  // 报告内容向父页面透传/下载（三套兼容方案）
-  //   方案1（needReportHtml=Y）：父页面需要整份渲染后的原始 HTML。该标识通过 URL 查询
-  //      参数下发，renderedHtmlContent 生成后由 ReportView 主动通过 postMessage
-  //      透传 REPORT_HTML 消息给父页面。
-  //   方案2（REPORT_URL_REQUEST）：父页面仅触发下载动作，通过 postMessage 发送
-  //      REPORT_URL_REQUEST，ReportView 生成短时效 blob URL 并以 REPORT_URL 回传父页面。
-  //   方案3（REPORT_DOWNLOAD_REQUEST）：父页面仅触发下载动作，通过 postMessage 发送
-  //      REPORT_DOWNLOAD_REQUEST，由 ReportView 侧复用 handleDownload 自行下载，
-  //      不向父页面外发任何报告内容。
-  //   加载完成通知（REPORT_READY）：renderedHtmlContent 通过 srcDoc 注入的 iframe
-  //      onLoad 触发后，ReportView 主动向父页面发送 REPORT_READY，告知报告内容已
-  //      render 完成。父页面可据此感知就绪态后再触发下载/隐藏加载态。
-  // 安全提示：报告内容属敏感数据，透传时机/对象由父页面配合管控（见
-  //      docs/report-parent-integration-guide.md）；ReportView 侧仅负责执行透传/下载，
-  //      不额外做来源白名单限制。
-  // ============================================================
-  // ---------- 方案1：URL 标识 needReportHtml=Y 触发的原始 HTML 主动透传 ----------
-  const needReportHtml = searchParams.get("needReportHtml");
-  // 透传去重标记：renderedHtmlContent 稳定后仅执行一次，避免重复 postMessage
-  const reportHandledRef = useRef<boolean>(false);
-
-
-  useEffect(() => {
-    // 明确关闭该能力时直接跳过
-    if (needReportHtml !== "Y") return;
-    // 仅在报告内容生成成功才尝试透传
-    if (!renderedHtmlContent || reportHandledRef.current) return;
-
-
-    const fileNameWithName = fileName.endsWith(".html")
-      ? fileName
-      : `${fileName}.html`;
-
-
-    const ok = sendReportMessageToParent({
-      type: "REPORT_HTML",
-      data: {
-        html: renderedHtmlContent,
-        fileName: fileNameWithName,
-        resultId: effectiveResultId,
-        templateId: effectiveTemplateId ? String(effectiveTemplateId) : null,
-        timestamp: Date.now(),
-      },
-    });
-    if (ok) {
-      reportHandledRef.current = true;
-    }
-  }, [
-    renderedHtmlContent,
-    fileName,
-    needReportHtml,
-    effectiveResultId,
-    effectiveTemplateId,
-  ]);
-
-
-  // 用于保存方案2/方案3处理器的最新闭包值，避免注册的 handler 捕获过期状态。
-  // onUrlRequest / onDownloadRequest 由父页面 REQUEST 消息触发，需读取渲染后最新的
-  // renderedHtmlContent / fileName / effectiveResultId。
-  const reportRequestCbRef = useRef<{
-    sendUrl: () => Promise<void>;
-    download: () => Promise<void>;
-  }>({
-    sendUrl: async () => { },
-    download: async () => { },
-  });
-  reportRequestCbRef.current = {
-    sendUrl: async () => {
-      const html = (await pullLatestEditorHtml()) ?? renderedHtmlContent;
-      if (!html) return;
-      try {
-        const blob = new Blob([html], { type: "text/html" });
-        const blobUrlStr = URL.createObjectURL(blob);
-        const fileNameWithName = fileName.endsWith(".html")
-          ? fileName
-          : `${fileName}.html`;
-        const ok = sendReportMessageToParent({
-          type: "REPORT_URL",
-          data: {
-            url: blobUrlStr,
-            fileName: fileNameWithName,
-            resultId: effectiveResultId,
-            timestamp: Date.now(),
-          },
-        });
-        if (!ok) {
-          // 未授权则回收临时 URL，避免泄漏
-          setTimeout(() => URL.revokeObjectURL(blobUrlStr), 0);
-        }
-      } catch (err) {
-        console.error("透传短时效下载 URL 失败:", err);
-      }
-    },
-    download: async () => {
-      await handleDownload();
-    },
-  };
-
-
-  // 挂载时注册父页面下载请求处理器，卸载时注销。
-  // onUrlRequest/onDownloadRequest 仅注册一次，内部经 reportRequestCbRef 读取最新闭包值，
-  // 因此不受本例 effect 空依赖的影响。
-  useEffect(() => {
-    registerReportRequestHandler({
-      onUrlRequest: () => {
-        void reportRequestCbRef.current.sendUrl();
-      },
-      onDownloadRequest: () => {
-        void reportRequestCbRef.current.download();
-      },
-    });
-    return () => unregisterReportRequestHandler();
-  }, []);
-
-
-  const handleIframeLoad = useCallback(() => {
-    reattachTrackersRef.current?.();
-
-
-    if (rawRecordData?.CRON_JOB_ID) {
-      cronJobApi.markTaskRead(rawRecordData.CRON_JOB_ID, true).catch(() => { });
-    }
-
-
-    // 通知父页面：renderedHtmlContent 已在 iframe 中加载完成。
-    // 仅当报告内容就绪且处于 iframe 子环境时发送，规避独立标签页访问。
-    if (renderedHtmlContent) {
-      const ok = sendReportMessageToParent({
-        type: "REPORT_READY",
-        data: {
-          resultId: effectiveResultId,
-          templateId: effectiveTemplateId ? String(effectiveTemplateId) : null,
-          timestamp: Date.now(),
-        },
-      });
-      if (!ok) {
-        console.warn(
-          "[ReportView] 报告加载完成通知发送失败（可能非 iframe 环境）"
-        );
+  // 预计算 rawRecordData 中「字符串字段」的归一化映射：归一化值 -> 字段名
+  // （同一字段名保留第一个命中；字段值相同的多个字段名由后到先覆盖，确保任一匹配都返回既有字段）
+  const normToField = new Map<string, string>();
+  if (record && typeof record === "object") {
+    for (const [key, value] of Object.entries(record)) {
+      if (typeof value === "string" && value.trim()) {
+        normToField.set(normalizeForMatch(value), key);
       }
     }
-  }, [
-    rawRecordData,
-    renderedHtmlContent,
-    effectiveResultId,
-    effectiveTemplateId,
-  ]);
+  }
 
+  let cm: RegExpExecArray | null;
+  while ((cm = containerRe.exec(html)) !== null) {
+    const inner = cm[1] ?? "";
+    // 优先用内容反向匹配还原字段名；未匹配到时回退默认字段
+    const matched = normToField.get(normalizeForMatch(inner));
+    fields.push(matched || EDITABLE_FIELD);
+  }
+  return fields;
+}
 
-  const metaData = useMemo(
-    () => ({
-      cronTaskId:
-        trackingContext.cronTaskId || (rawRecordData?.CRON_JOB_ID as string),
-      cronTaskName: trackingContext.cronTaskName,
-      fileUrl: fileName || "",
-      fileName: fileName || null,
-      listKey: null,
-      listName: templateInfo?.templateName ?? null,
-      defaultCustomerInfo: custUid
-        ? { customer_id: custUid, customer_name: custName }
-        : null,
-      traceId: rawRecordData?.TRACE_ID,
-      templateId: effectiveTemplateId ? String(effectiveTemplateId) : null,
-      resultId: effectiveResultId,
-      templateType,
-      pageSource,
-      platformSource,
-    }),
-    [
-      trackingContext,
+/**
+ * 随手改 HTML 编辑器预览
+ */
+const SnapHtmlPreview = forwardRef<HTMLIFrameElement, SnapHtmlPreviewProps>(
+  function SnapHtmlPreview(
+    {
+      docHtml,
+      title,
+      onLoad,
       rawRecordData,
-      fileName,
-      effectiveTemplateId,
-      custUid,
-      custName,
-      pageSource,
-      platformSource,
-      templateType,
-    ]
-  );
+      resultId,
+      onApplySuccess,
+    }: SnapHtmlPreviewProps,
+    ref: Ref<HTMLIFrameElement>,
+  ) {
+    /** 供 message 回调访问最新 props，避免监听器反复重建 */
+    const propsRef = useRef({ rawRecordData, resultId, onApplySuccess });
+    propsRef.current = { rawRecordData, resultId, onApplySuccess };
 
-
-  const { cleanup: cleanupTrackers, reattach: reattachTrackers } =
-    useIframeHtmlPreviewTracking(
-      iframeRef,
-      {
-        metaData,
-        load: htmlPreviewEventsApi.recordClick,
-        click: {
-          reporter: htmlPreviewEventsApi.recordClick,
-          onOpenNestedPreview: setNestedPreview,
-          getTemplateName: (templateIdNum: number) => {
-            return templateList.current.find(
-              (t) => t.templateId === templateIdNum
-            )?.templateName;
-          },
-        },
-        exposure: { reporter: htmlPreviewEventsApi.recordClick },
-      },
-      []
+    /** 仅当 docHtml 变化时重新打包编辑器页面 */
+    const srcDoc = useMemo(
+      () => buildSnapEditorHtml(docHtml, title),
+      [docHtml, title],
     );
-  const reattachTrackersRef = useRef(reattachTrackers);
-  reattachTrackersRef.current = reattachTrackers;
 
+    /**
+     * 按文档顺序缓存「可编辑区字段名列表」，供确认替换时索引映射使用。
+     * 依赖 docHtml 与 rawRecordData：用渲染后的 docHtml 中各可编辑区原始内容，
+     * 反向匹配 rawRecordData 的字符串字段值以还原字段名。
+     */
+    const editableFields = useMemo(
+      () => extractEditableFields(docHtml, rawRecordData),
+      [docHtml, rawRecordData],
+    );
 
-  const renderPreviewContent = useMemo(() => {
-    if (isLoading) {
-      const tip = isPolling
-        ? "文件正在生成中，内容准备完成后，页面会自动展示最新预览"
-        : phase === "rendering"
-          ? "正在渲染报告..."
-          : "加载中...";
-      return (
-        <div className={styles.loadingWrapper}>
-          <Spin tip={tip} size="large" />
-        </div>
-      );
-    }
-    if (error) {
-      return (
-        <div className={styles.errorWrapper}>
-          <div className={styles.errorText}>{error}</div>
-          <IconButton icon={<SparkDownloadLine />} onClick={handleDownload}>
-            下载文件查看
-          </IconButton>
-        </div>
-      );
-    }
-    if (renderedHtmlContent) {
-      // 「随手改」可视化编辑模式：用内置 HTML 编辑器 iframe 替代只读预览
-      if (pageSource === "RM" && platformSource === "SKILL_CONFIG") {
-        return (
-          <SnapHtmlPreview
-            ref={iframeRef}
-            docHtml={renderedHtmlContent}
-            title={fileName || "报告编辑"}
-            onLoad={handleIframeLoad}
-            rawRecordData={rawRecordData}
-            resultId={effectiveResultId}
-          />
+    /** 记录最新 iframe DOM 节点，供 message 回调发给子帧 */
+    const frameRef = useRef<HTMLIFrameElement | null>(null);
+
+    /**
+     * 处理编辑器 iframe 上报的 AI 调试请求：
+     * 调用后端 AI 改写接口，收集流式结果，再回传给编辑器。
+     */
+    useEffect(() => {
+      const onMessage = (e: MessageEvent) => {
+        // 只处理来自本组件 iframe 的上报，避免外部消息干扰
+        if (
+          e.source !== frameRef.current?.contentWindow ||
+          !e.data
+        ) {
+          return;
+        }
+        const iframe = frameRef.current;
+        // 该 iframe 使用 srcDoc + allow-same-origin，其文档与父页面同源，
+        // 因此将 targetOrigin 限定为父页面自身来源，避免将消息发送给任意来源。
+        const targetOrigin = window.location.origin;
+        const send = (payload: Record<string, unknown>) => {
+          iframe?.contentWindow?.postMessage(payload, targetOrigin);
+        };
+
+        // ---- AI 调试「确认替换」：更新业务字段并调用保存接口 ----
+        if (e.data.type === "SNAP_AI_APPLY") {
+          const { containers } = e.data.payload || {};
+          const containersList = Array.isArray(containers)
+            ? (containers as { html?: unknown }[])
+            : [];
+          const cur = propsRef.current;
+          const record = cur.rawRecordData;
+          const idKey = cur.resultId;
+
+          if (record && typeof record === "object") {
+            // 模板中可存在多个可编辑区（.js-view-edit），字段名由模板占位符决定且并不固定
+            // （例如 nav_data / business_html_data）。编辑器上报的 containers 按文档顺序
+            // 对应各可编辑区，此处按索引将每个容器内容写回 rawRecordData 的对应字段：
+            //   - editableFields[index] 存在则使用该字段名（与 containers 索引一一对应）；
+            //   - 未解析到 / 索引越界则回退到默认字段 business_html_data 兜底。
+            containersList.forEach((container, index) => {
+              const fieldName = editableFields[index] || EDITABLE_FIELD;
+              record[fieldName] = String(container?.html ?? "");
+            });
+          }
+
+          if (!idKey || !record) {
+            send({
+              type: "SNAP_AI_SAVE_ERROR",
+              message: "缺少 resultId 或应答记录数据，无法保存",
+            });
+            return;
+          }
+
+          const answer = JSON.stringify(record);
+          saveAnswerRecord({ idKey, answer })
+            .then((ok) => {
+              console.log("[SnapHtmlPreview] saveAnswerRecord result:", ok);
+              if (ok) {
+                cur.onApplySuccess?.();
+                send({ type: "SNAP_AI_APPLIED", message: "替换已保存" });
+              } else {
+                send({ type: "SNAP_AI_SAVE_ERROR", message: "保存接口调用失败" });
+              }
+            })
+            .catch((err: Error) => {
+              send({
+                type: "SNAP_AI_SAVE_ERROR",
+                message: err?.message || "保存失败",
+              });
+            });
+          return;
+        }
+
+        // ---- AI 调试请求：调用 AI 改写接口生成新块 ----
+        if (e.data.type !== "SNAP_AI_REQUEST") {
+          return;
+        }
+
+        const { blockHtml, prompt } = e.data.payload || {};
+        if (!blockHtml || !prompt) {
+          send({ type: "SNAP_AI_ERROR", message: "请求参数缺失" });
+          return;
+        }
+
+        const aiInput = buildSnapAiInput(
+          String(prompt),
+          String(blockHtml),
+          extractGlobalStyles(docHtml),
         );
-      }
-      return (
-        <div className={styles.htmlPreviewWrapper}>
-          <iframe
-            ref={iframeRef}
-            srcDoc={renderedHtmlContent}
-            className={styles.previewIframe}
-            title="File Preview"
-            onLoad={handleIframeLoad}
-          />
-        </div>
-      );
-    }
-    return null;
-  }, [
-    isLoading,
-    isPolling,
-    phase,
-    error,
-    renderedHtmlContent,
-    fileName,
-    handleDownload,
-    handleIframeLoad,
-    retry,
-    pageSource,
-    platformSource,
-  ]);
 
+        fetchSnapAiHtml(aiInput)
+          .then((html) => {
+            if (html) {
+              send({ type: "SNAP_AI_RESULT", payload: { html } });
+            } else {
+              // AI 返回空内容，视为删除当前选中的报告块
+              send({ type: "SNAP_AI_RESULT", payload: { html: "", deleted: true } });
+            }
+          })
+          .catch((err: Error) => {
+            send({
+              type: "SNAP_AI_ERROR",
+              message: err?.message || "AI 调试失败",
+            });
+          });
+      };
 
-  useEffect(() => {
-    cleanupTrackers();
-  }, []);
+      window.addEventListener("message", onMessage);
 
-
-  return (
-    <FilePreviewPresentationProvider value="modal">
-      <div className={styles.reportContainer}>
-        <Card
-          styles={{
-            body: { padding: 0, height: "100%", overflow: "hidden" },
+      return () => window.removeEventListener("message", onMessage);
+    }, [docHtml, editableFields]);
+    return (
+      <div className={styles.htmlPreviewWrapper}>
+        <iframe
+          ref={(node) => {
+            frameRef.current = node;
+            if (typeof ref === "function") {
+              ref(node);
+            } else if (ref) {
+              (ref as MutableRefObject<HTMLIFrameElement | null>).current = node;
+            }
           }}
-          style={{ height: "100%" }}
-        >
-          {custUid && clawPlanLoading && (
-            <div className={styles.tabsLoadingWrapper}>
-              <Spin size="small" />
-            </div>
-          )}
-          {custUid && !clawPlanLoading && clawFilePlanList.length > 0 && (
-            <div className={styles.tabsWrapper}>
-              <Tabs
-                activeKey={activeTemplate?.key}
-                onChange={(key) => {
-                  const next = clawFilePlanList.find(
-                    (item) => item.key === key
-                  );
-                  if (next) setActiveTemplate(next);
-                }}
-                items={clawFilePlanList.map((item) => ({
-                  key: item.key,
-                  label: item.skillName,
-                }))}
-                size="small"
-              />
-            </div>
-          )}
-          <div
-            style={
-              custUid && clawFilePlanList.length > 0
-                ? { height: "calc(100% - 48px)" }
-                : { height: "100%" }
-            }
-          >
-            {showClawPlanEmpty ? (
-              <div className={styles.emptyWrapper}>
-                <div className={styles.emptyIcon}>
-                  <svg
-                    className={styles.emptyIconSvg}
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                    <polyline points="7 10 12 15 17 10" />
-                    <line x1="12" y1="15" x2="12" y2="3" />
-                  </svg>
-                </div>
-                <div className={styles.emptyTitle}>未查询到个人报告数据</div>
-                <div className={styles.emptyDesc}>
-                  当前客户暂无可用报告模板，请确认客户信息后重试
-                </div>
-              </div>
-            ) : (
-              renderPreviewContent
-            )}
-          </div>
-        </Card>
-
-
-        {nestedPreview && (
-          <FilePreviewModal
-            open
-            onClose={() => setNestedPreview(null)}
-            fileUrl={nestedPreview.fileUrl}
-            fileName={nestedPreview.fileName}
-            enableClickTracking
-            enableListSnapshotTracking={false}
-            trackingListKey={nestedPreview.listKey}
-            trackingListName={nestedPreview.listName}
-            defaultCustomerInfo={nestedPreview.customerInfo}
-            custUid={nestedPreview.custUid}
-            rootResultId={effectiveResultId}
-            rootTemplateId={
-              templateInfo?.templateId
-                ? String(templateInfo.templateId)
-                : undefined
-            }
-            urlParams={{ sapId, bbkOrgId }}
-          />
-        )}
+          srcDoc={srcDoc}
+          className={styles.previewIframe}
+          title="HTML 编辑器"
+          sandbox="allow-scripts allow-same-origin"
+          onLoad={onLoad}
+        />
       </div>
-    </FilePreviewPresentationProvider>
-  );
-}
+    );
+  },
+);
 
-
-export default ReportViewPage;
+export default SnapHtmlPreview;
