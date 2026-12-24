@@ -397,6 +397,78 @@ async def test_snapshot_marks_matching_persistent_mcp_client(
 
 
 @pytest.mark.asyncio
+async def test_snapshot_marks_failed_lazy_mcp_discovery_unavailable(
+    monkeypatch,
+):
+    from swe.app.runner import runner as runner_module
+    from swe.app.mcp.lazy_client import (
+        LazyMCPClient,
+        MCPToolDiscoveryCache,
+    )
+
+    class DiscoveryClient:
+        async def connect(self, **_kwargs):
+            return None
+
+        async def list_tools(self):
+            raise RuntimeError("MCP discovery unavailable")
+
+        async def close(self):
+            return None
+
+    discovery_client = DiscoveryClient()
+
+    async def create_discovery_client():
+        return discovery_client
+
+    lazy_client = LazyMCPClient(
+        name="persistent-mcp",
+        discovery_key="persistent-mcp",
+        create_client=create_discovery_client,
+        discovery_cache=MCPToolDiscoveryCache(ttl_seconds=60),
+    )
+
+    def build_lazy_clients(*_args, **_kwargs):
+        return [lazy_client]
+
+    monkeypatch.setattr(
+        runner_module,
+        "_build_lazy_mcp_clients",
+        build_lazy_clients,
+    )
+
+    service = _Service()
+    service.get_submittable_scenario = _mcp_scenario
+    config = type(
+        "AgentConfig",
+        (),
+        {
+            "mcp": MCPConfig(
+                clients={
+                    "market-mcp": MCPClientConfig(
+                        name="Market MCP",
+                        command="echo",
+                        source="marketplace:mcp-1",
+                        market_client_key="market-key",
+                    ),
+                },
+            ),
+        },
+    )()
+
+    snapshot = await initialize_scenario_snapshot(
+        service=service,
+        source_id="source",
+        scenario_id="scenario",
+        agent_id="agent-a",
+        agent_config=config,
+    )
+
+    assert snapshot["resources"][0]["status"] == "unavailable"
+    assert snapshot["resources"][0]["unavailable_reason"] == "RuntimeError"
+
+
+@pytest.mark.asyncio
 async def test_snapshot_resolves_safe_market_mcp_and_freezes_tools(
     tmp_path: Path,
 ) -> None:

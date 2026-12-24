@@ -13,6 +13,7 @@ from swe.agents.react_agent import SWEAgent
 from swe.app.mcp.lazy_client import (
     LazyMCPClient,
     MCPToolDiscoveryCache,
+    MCPToolDiscoveryError,
     mcp_tool_json_schema,
 )
 
@@ -67,7 +68,10 @@ async def test_lazy_client_caches_failed_discovery_as_empty():
 
     assert await client.list_tools() == []
     assert await client.list_tools() == []
+    with pytest.raises(MCPToolDiscoveryError) as error:
+        await client.list_tools_or_raise()
 
+    assert error.value.original_error_type == "RuntimeError"
     create_client.assert_awaited_once()
     discovery_client.list_tools.assert_awaited_once()
     discovery_client.close.assert_awaited_once()
@@ -76,10 +80,15 @@ async def test_lazy_client_caches_failed_discovery_as_empty():
 @pytest.mark.asyncio
 async def test_lazy_client_times_out_and_caches_empty_discovery():
     cache = MCPToolDiscoveryCache(ttl_seconds=60)
+    close_finished = asyncio.Event()
+
+    async def close_client():
+        close_finished.set()
+
     discovery_client = SimpleNamespace(
         connect=AsyncMock(),
         list_tools=AsyncMock(side_effect=asyncio.Event().wait),
-        close=AsyncMock(),
+        close=AsyncMock(side_effect=close_client),
     )
     create_client = AsyncMock(return_value=discovery_client)
     client = LazyMCPClient(
@@ -92,10 +101,44 @@ async def test_lazy_client_times_out_and_caches_empty_discovery():
 
     assert await asyncio.wait_for(client.list_tools(), timeout=0.5) == []
     assert await client.list_tools() == []
+    await asyncio.wait_for(close_finished.wait(), timeout=0.5)
 
     create_client.assert_awaited_once()
     discovery_client.list_tools.assert_awaited_once()
     discovery_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_lazy_client_timeout_does_not_wait_for_hanging_close():
+    cache = MCPToolDiscoveryCache(ttl_seconds=60)
+    close_started = asyncio.Event()
+    close_cancelled = asyncio.Event()
+
+    async def close_client():
+        close_started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            close_cancelled.set()
+            raise
+
+    discovery_client = SimpleNamespace(
+        connect=AsyncMock(),
+        list_tools=AsyncMock(side_effect=asyncio.Event().wait),
+        close=AsyncMock(side_effect=close_client),
+    )
+    client = LazyMCPClient(
+        name="weather-mcp",
+        discovery_key="tenant:user:weather:v1",
+        create_client=AsyncMock(return_value=discovery_client),
+        discovery_cache=cache,
+        discovery_timeout=0.01,
+    )
+
+    assert await asyncio.wait_for(client.list_tools(), timeout=0.2) == []
+    await asyncio.wait_for(close_started.wait(), timeout=0.2)
+    assert discovery_client.close.await_count == 1
+    await asyncio.wait_for(close_cancelled.wait(), timeout=1.5)
 
 
 @pytest.mark.asyncio

@@ -15,12 +15,33 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 _MCP_TOOL_DISCOVERY_TIMEOUT_SECONDS = 10.0
+_MCP_DISCOVERY_CLOSE_TIMEOUT_SECONDS = 1.0
 
 
 @dataclass(frozen=True)
 class _DiscoveryEntry:
     tools: tuple[Any, ...]
     expires_at: float
+    error_type: str | None = None
+    error_message: str | None = None
+
+
+class MCPToolDiscoveryError(RuntimeError):
+    """A cached MCP discovery failure surfaced to strict callers."""
+
+    def __init__(self, error_type: str, message: str) -> None:
+        self.original_error_type = error_type
+        super().__init__(message)
+
+
+def _consume_task_completion(task: asyncio.Task[Any]) -> None:
+    """Retrieve detached task exceptions after cancellation or timeout."""
+    if task.cancelled():
+        return
+    try:
+        task.exception()
+    except Exception:
+        logger.debug("Detached MCP discovery task failed", exc_info=True)
 
 
 class MCPToolDiscoveryCache:
@@ -36,17 +57,25 @@ class MCPToolDiscoveryCache:
         self._capacity = capacity
         self._clock = clock
         self._entries: OrderedDict[str, _DiscoveryEntry] = OrderedDict()
-        self._refreshes: dict[str, asyncio.Task[tuple[Any, ...]]] = {}
+        self._refreshes: dict[str, asyncio.Task[_DiscoveryEntry]] = {}
 
     async def get_or_discover(
         self,
         key: str,
         discover: Callable[[], Awaitable[list[Any]]],
     ) -> list[Any]:
+        entry = await self._get_or_discover_entry(key, discover)
+        return list(entry.tools)
+
+    async def _get_or_discover_entry(
+        self,
+        key: str,
+        discover: Callable[[], Awaitable[list[Any]]],
+    ) -> _DiscoveryEntry:
         cached = self._entries.get(key)
         if cached is not None and cached.expires_at > self._clock():
             self._entries.move_to_end(key)
-            return list(cached.tools)
+            return cached
         if cached is not None:
             self._entries.pop(key, None)
 
@@ -54,14 +83,20 @@ class MCPToolDiscoveryCache:
         if task is None:
             task = asyncio.create_task(self._discover(key, discover))
             self._refreshes[key] = task
-        return list(await asyncio.shield(task))
+        return await asyncio.shield(task)
 
     async def put(self, key: str, tools: list[Any]) -> None:
-        self._entries.pop(key, None)
-        self._entries[key] = _DiscoveryEntry(
-            tools=tuple(tools),
-            expires_at=self._clock() + self._ttl_seconds,
+        self._store_entry(
+            key,
+            _DiscoveryEntry(
+                tools=tuple(tools),
+                expires_at=self._clock() + self._ttl_seconds,
+            ),
         )
+
+    def _store_entry(self, key: str, entry: _DiscoveryEntry) -> None:
+        self._entries.pop(key, None)
+        self._entries[key] = entry
         while len(self._entries) > self._capacity:
             self._entries.popitem(last=False)
 
@@ -69,11 +104,25 @@ class MCPToolDiscoveryCache:
         self,
         key: str,
         discover: Callable[[], Awaitable[list[Any]]],
-    ) -> tuple[Any, ...]:
+    ) -> _DiscoveryEntry:
         try:
-            tools = await discover()
-            await self.put(key, tools)
-            return tuple(tools)
+            try:
+                tools = await discover()
+                entry = _DiscoveryEntry(
+                    tools=tuple(tools),
+                    expires_at=self._clock() + self._ttl_seconds,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as error:
+                entry = _DiscoveryEntry(
+                    tools=(),
+                    expires_at=self._clock() + self._ttl_seconds,
+                    error_type=type(error).__name__,
+                    error_message=str(error),
+                )
+            self._store_entry(key, entry)
+            return entry
         finally:
             self._refreshes.pop(key, None)
 
@@ -102,30 +151,57 @@ class LazyMCPClient:
         self.on_progress_callback = None
 
     async def list_tools(self) -> list[Any]:
+        return await self._list_tools(raise_on_error=False)
+
+    async def list_tools_or_raise(self) -> list[Any]:
+        """Return discovered tools and preserve failures for strict callers."""
+        return await self._list_tools(raise_on_error=True)
+
+    async def _list_tools(self, *, raise_on_error: bool) -> list[Any]:
         if self._frozen_tools is not None:
             return list(self._frozen_tools)
 
-        async def discover_tools_or_empty() -> list[Any]:
+        async def discover_tools() -> list[Any]:
+            discovery_task: asyncio.Task[list[Any]] | None = None
             try:
-                return await asyncio.wait_for(
-                    self._discover_tools(),
+                discovery_task = asyncio.create_task(self._discover_tools())
+                completed, _ = await asyncio.wait(
+                    {discovery_task},
                     timeout=self._discovery_timeout,
+                )
+                if discovery_task in completed:
+                    return discovery_task.result()
+                raise asyncio.TimeoutError(
+                    f"MCP tool discovery exceeded "
+                    f"{self._discovery_timeout:.1f}s",
                 )
             except asyncio.CancelledError:
                 raise
             except Exception as error:
                 logger.warning(
                     "MCP tool discovery failed, caching an empty tool list: "
-                    "client=%s error_type=%s",
+                    "client=%s error_type=%s error=%s",
                     self.name,
                     type(error).__name__,
+                    error,
+                    exc_info=True,
                 )
-                return []
+                raise
+            finally:
+                if discovery_task is not None and not discovery_task.done():
+                    discovery_task.cancel()
+                    discovery_task.add_done_callback(_consume_task_completion)
 
-        return await self._discovery_cache.get_or_discover(
+        entry = await self._discovery_cache._get_or_discover_entry(
             self._discovery_key,
-            discover_tools_or_empty,
+            discover_tools,
         )
+        if raise_on_error and entry.error_type is not None:
+            raise MCPToolDiscoveryError(
+                entry.error_type,
+                entry.error_message or "MCP tool discovery failed",
+            )
+        return list(entry.tools)
 
     async def call_tool(
         self,
@@ -192,7 +268,28 @@ class LazyMCPClient:
             await client.connect(timeout=self._connect_timeout)
             return await client.list_tools()
         finally:
-            await self._close_client(client)
+            await self._close_discovery_client(client)
+
+    async def _close_discovery_client(self, client: Any) -> None:
+        """Bound discovery cleanup and cancel a stuck transport shutdown."""
+        close_task = asyncio.create_task(self._close_client(client))
+        try:
+            completed, _ = await asyncio.wait(
+                {close_task},
+                timeout=_MCP_DISCOVERY_CLOSE_TIMEOUT_SECONDS,
+            )
+            if close_task in completed:
+                await close_task
+                return
+            logger.warning(
+                "MCP discovery client close timed out: client=%s timeout=%.1fs",
+                self.name,
+                _MCP_DISCOVERY_CLOSE_TIMEOUT_SECONDS,
+            )
+        finally:
+            if not close_task.done():
+                close_task.cancel()
+                close_task.add_done_callback(_consume_task_completion)
 
     async def _close_client(self, client: Any) -> None:
         """Close a temporary client without hiding an active call failure."""
