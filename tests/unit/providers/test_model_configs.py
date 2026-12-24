@@ -321,10 +321,11 @@ def test_reasoning_effort_is_independent_of_thinking_switch_capability() -> (
         ),
     ],
 )
-def test_openai_provider_adapts_thinking_arguments_by_model_id(
+def test_openai_provider_uses_chat_template_kwargs_for_all_model_ids(
     model_id: str,
     expected: dict,
 ) -> None:
+    """All model IDs share the uniform chat-template request shape."""
     provider = _provider()
     config = ModelRuntimeConfig(
         max_output_length=4_096,

@@ -147,3 +147,31 @@ async def test_kimi_chat_model_wraps_plain_text_when_thinking_is_enabled(
     assert responses[0].content == [
         {"type": "thinking", "thinking": "reasoning"},
     ]
+
+
+async def test_kimi_chat_model_wraps_plain_text_when_legacy_thinking_is_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _clear_proxy_env(monkeypatch)
+    model = KimiHarnessChatModel(
+        "dummy",
+        api_key="sk-test",
+        stream=True,
+        generate_kwargs={
+            "extra_body": {
+                "enable_thinking": True,
+            },
+        },
+    )
+
+    responses = await model.parse_stream_for_test(
+        [
+            _response(
+                [{"type": "text", "text": "reasoning"}],
+            ),
+        ],
+    )
+
+    assert responses[0].content == [
+        {"type": "thinking", "thinking": "reasoning"},
+    ]
