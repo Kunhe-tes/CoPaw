@@ -273,48 +273,42 @@ def _compute_backoff(attempt: int, retry_config: RetryConfig) -> float:
     )
 
 
+def _content_field(value: Any, field_name: str) -> Any:
+    if isinstance(value, Mapping):
+        return value.get(field_name)
+    return getattr(value, field_name, None)
+
+
+def _has_nonempty_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _has_nonempty_payload(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return bool(value)
+
+
+def _audio_block_has_payload(block: Any) -> bool:
+    source = _content_field(block, "source")
+    data = _content_field(source, "data") or _content_field(block, "data")
+    return _has_nonempty_payload(data)
+
+
 def _content_block_has_visible_output(block: Any) -> bool:
     if block is None:
         return False
     if isinstance(block, str):
-        return bool(block.strip())
+        return _has_nonempty_text(block)
 
-    if isinstance(block, Mapping):
-        block_type = block.get("type")
-        if block_type == "tool_use":
-            name = block.get("name")
-            return isinstance(name, str) and bool(name.strip())
-        if block_type in {"thinking", "reasoning"}:
-            return False
-        if block_type in {"text", "output_text", "refusal"}:
-            text = block.get(
-                "refusal" if block_type == "refusal" else "text",
-            )
-            return isinstance(text, str) and bool(text.strip())
-        if block_type == "audio":
-            source = block.get("source")
-            data = source.get("data") if isinstance(source, Mapping) else None
-            data = data or block.get("data")
-            return bool(data.strip()) if isinstance(data, str) else bool(data)
-        return False
-
-    block_type = getattr(block, "type", None)
+    block_type = _content_field(block, "type")
     if block_type == "tool_use":
-        name = getattr(block, "name", None)
-        return isinstance(name, str) and bool(name.strip())
-    if block_type in {"thinking", "reasoning"}:
-        return False
+        return _has_nonempty_text(_content_field(block, "name"))
     if block_type in {"text", "output_text", "refusal"}:
-        text = getattr(
-            block,
-            "refusal" if block_type == "refusal" else "text",
-            None,
-        )
-        return isinstance(text, str) and bool(text.strip())
+        field_name = "refusal" if block_type == "refusal" else "text"
+        return _has_nonempty_text(_content_field(block, field_name))
     if block_type == "audio":
-        source = getattr(block, "source", None)
-        data = getattr(source, "data", None) or getattr(block, "data", None)
-        return bool(data.strip()) if isinstance(data, str) else bool(data)
+        return _audio_block_has_payload(block)
     return False
 
 
