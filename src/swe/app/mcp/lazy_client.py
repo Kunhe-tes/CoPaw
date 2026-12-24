@@ -44,6 +44,11 @@ def _consume_task_completion(task: asyncio.Task[Any]) -> None:
         logger.debug("Detached MCP discovery task failed", exc_info=True)
 
 
+def _current_task_is_cancelling() -> bool:
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
 class MCPToolDiscoveryCache:
     """Process-local cache for MCP tool schemas, never live sessions."""
 
@@ -112,8 +117,18 @@ class MCPToolDiscoveryCache:
                     tools=tuple(tools),
                     expires_at=self._clock() + self._ttl_seconds,
                 )
-            except asyncio.CancelledError:
-                raise
+            except asyncio.CancelledError as error:
+                if _current_task_is_cancelling():
+                    raise
+                entry = _DiscoveryEntry(
+                    tools=(),
+                    expires_at=self._clock() + self._ttl_seconds,
+                    error_type=type(error).__name__,
+                    error_message=(
+                        str(error)
+                        or "MCP tool discovery was cancelled internally"
+                    ),
+                )
             except Exception as error:
                 entry = _DiscoveryEntry(
                     tools=(),
@@ -296,7 +311,12 @@ class LazyMCPClient:
         try:
             await client.close()
         except asyncio.CancelledError:
-            raise
+            if _current_task_is_cancelling():
+                raise
+            logger.warning(
+                "MCP lazy close was cancelled internally: client=%s",
+                self.name,
+            )
         except Exception as error:  # pylint: disable=broad-except
             logger.warning(
                 "MCP lazy close failed: client=%s error_type=%s",

@@ -13,6 +13,10 @@ from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from ...config.context import (
+    get_current_effective_tenant_id,
+    get_current_user_id,
+)
 from .service import ScenarioPresetCatalogService
 
 logger = logging.getLogger(__name__)
@@ -219,7 +223,7 @@ async def _resolve_temporary_mcp_resources(
     for resource in resources:
         if resource.get("type") != "mcp_service":
             continue
-        if resource.get("status") == "persistent":
+        if resource.get("status") != "unresolved":
             continue
         try:
             detail = await client.get_mcp_detail(
@@ -302,8 +306,8 @@ async def _discover_snapshot_mcp_tools(
     )
     lazy_clients = _build_lazy_mcp_clients(
         MCPConfig(clients={resource_id: client_config}),
-        tenant_id=None,
-        user_id=None,
+        tenant_id=get_current_effective_tenant_id(),
+        user_id=get_current_user_id(),
     )
     if not lazy_clients:
         return []
@@ -323,8 +327,8 @@ async def _discover_persistent_mcp_tools(
 
     clients = _build_lazy_mcp_clients(
         MCPConfig(clients={client_key: client_config}),
-        tenant_id=None,
-        user_id=None,
+        tenant_id=get_current_effective_tenant_id(),
+        user_id=get_current_user_id(),
     )
     if not clients:
         return []
