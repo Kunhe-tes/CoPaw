@@ -168,6 +168,10 @@ async def test_streamable_http_business_failure_keeps_error_and_partial_output(
     assert chunks[0].content["error_type"] == "mcp_business_error"
     assert chunks[0].content["errorMsg"] == "upstream rejected the request"
     assert chunks[0].content["partial_output"] == "partial server detail"
+    assert chunks[0].content["content"] == [
+        {"type": "text", "text": "partial server detail"},
+        {"type": "text", "text": "upstream rejected the request"},
+    ]
 
 
 @pytest.mark.asyncio
@@ -288,4 +292,146 @@ async def test_streamable_http_final_model_output_is_delta_concatenation(
         )
     ]
 
-    assert chunks[0].content == "前一段最后一段"
+    assert chunks[0].content == [
+        {"type": "text", "text": "前一段最后一段"},
+    ]
+
+
+def test_business_failure_bounds_server_error_detail(monkeypatch):
+    monkeypatch.setattr(app_mcp, "_stream_output_budget", lambda: 512)
+    failure = app_mcp._business_failure(
+        [
+            {
+                "type": "text",
+                "text": json.dumps(
+                    {
+                        "returnCode": "ERR001",
+                        "errorMsg": "reason " + "x" * 60000,
+                        "data": {},
+                    },
+                ),
+            },
+        ],
+        "",
+    )
+
+    assert failure is not None
+    assert len(failure["errorMsg"].encode("utf-8")) <= 512
+    assert len(failure["content"][-1]["text"].encode("utf-8")) <= 512
+    assert len(failure["output"].encode("utf-8")) <= 512
+
+
+@pytest.mark.asyncio
+async def test_incomplete_stream_sends_partial_and_reason_to_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _IncompleteError(Exception):
+        error = SimpleNamespace(code=app_mcp.INCOMPLETE_STREAM_ERROR_CODE)
+
+    async def _fake_drain(_queue, _tool_name, _result_box):
+        yield {"mcp_output": "partial response"}
+        raise _IncompleteError("stream ended")
+
+    monkeypatch.setattr(app_mcp, "_drain_progress", _fake_drain)
+    monkeypatch.setattr(
+        app_mcp,
+        "_launch_call_tool",
+        lambda *_args, **_kwargs: asyncio.create_task(asyncio.sleep(0)),
+    )
+
+    chunks = [
+        chunk
+        async for chunk in app_mcp._call_with_progress(
+            session=SimpleNamespace(),
+            tool_name="demo-tool",
+            kwargs={},
+            timeout=5.0,
+            meta={},
+            per_timeout=1.0,
+            max_total=None,
+            progress_event=asyncio.Event(),
+            watchdog_cb=None,
+            progress_queue=asyncio.Queue(),
+            wrap_tool_result=True,
+            transport="streamable_http",
+        )
+    ]
+
+    assert len(chunks) == 1
+    assert chunks[0].content["content"] == [
+        {"type": "text", "text": "partial response"},
+        {
+            "type": "text",
+            "text": "MCP result stream ended before completion",
+        },
+    ]
+
+
+def test_resolve_transport_reads_explicit_client_generator_marker() -> None:
+    client_gen = lambda: None
+    setattr(client_gen, "transport", "streamable_http")
+
+    assert (
+        app_mcp._resolve_transport(
+            SimpleNamespace(transport=None, session=None, client_gen=client_gen),
+        )
+        == "streamable_http"
+    )
+
+
+@pytest.mark.asyncio
+async def test_successful_stream_replaces_envelope_and_keeps_other_text_blocks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp.types import TextContent
+
+    result = SimpleNamespace(
+        content=[
+            TextContent(
+                type="text",
+                text=json.dumps(
+                    {
+                        "returnCode": "SUC0000",
+                        "data": {"output": "final"},
+                    },
+                ),
+            ),
+            TextContent(type="text", text="supplemental content"),
+        ],
+        meta=None,
+        isError=False,
+    )
+
+    async def _fake_drain(_queue, _tool_name, result_box):
+        yield {"mcp_output": "partial "}
+        result_box.append(result)
+
+    monkeypatch.setattr(app_mcp, "_drain_progress", _fake_drain)
+    monkeypatch.setattr(
+        app_mcp,
+        "_launch_call_tool",
+        lambda *_args, **_kwargs: asyncio.create_task(asyncio.sleep(0)),
+    )
+
+    chunks = [
+        chunk
+        async for chunk in app_mcp._call_with_progress(
+            session=SimpleNamespace(),
+            tool_name="demo-tool",
+            kwargs={},
+            timeout=5.0,
+            meta={},
+            per_timeout=1.0,
+            max_total=None,
+            progress_event=asyncio.Event(),
+            watchdog_cb=None,
+            progress_queue=asyncio.Queue(),
+            wrap_tool_result=True,
+            transport="streamable_http",
+        )
+    ]
+
+    assert chunks[0].content == [
+        {"type": "text", "text": "partial final"},
+        {"type": "text", "text": "supplemental content"},
+    ]

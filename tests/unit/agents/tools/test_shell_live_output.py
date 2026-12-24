@@ -325,3 +325,15 @@ async def test_unix_shell_success_cleans_background_process_group(tmp_path):
                 os.killpg(os.getpgid(background_pid), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+
+
+def test_normalize_tool_output_keeps_content_from_long_single_line() -> None:
+    from swe.app.runner.tool_output_frames import normalize_tool_output
+
+    text = "x" * 60000
+
+    normalized = normalize_tool_output(text, max_bytes=51200)
+
+    assert len(normalized.encode("utf-8")) <= 51200
+    assert "x" * 100 in normalized
+    assert "工具输出已截断" in normalized

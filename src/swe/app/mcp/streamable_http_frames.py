@@ -218,7 +218,7 @@ async def _handle_tool_call_sse_response(
                     return
                 # A clean EOF with an event ID must follow the SDK resumption
                 # path before declaring the result incomplete.
-                if last_event_id is None:
+                if pending_result is not None or last_event_id is None:
                     break
             except Exception:
                 interrupted = True

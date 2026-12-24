@@ -399,3 +399,24 @@ describe("tool call title", () => {
     );
   });
 });
+
+
+it("shows the business failure detail alongside partial output", () => {
+  const base = toolMessage({
+    toolName: "remote_mcp_tool",
+    toolStatus: "failed",
+  });
+  const data = base.content[1].data as Record<string, unknown>;
+  data.output = "partial response";
+  data.partial_output = "partial response";
+  data.error_type = "mcp_business_error";
+  data.errorMsg = "upstream rejected the request";
+
+  render(React.createElement(Tool, { data: base }));
+
+  const toolCall = screen.getByTestId("tool-call");
+  expect(toolCall).toHaveAttribute(
+    "data-output",
+    "partial response\n\nupstream rejected the request",
+  );
+});

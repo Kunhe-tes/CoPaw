@@ -36,6 +36,10 @@ const Tool = React.memo(function ({
     summary?: string;
     output_summary?: string;
     tool_status?: "running" | "success" | "failed";
+    status?: "incomplete" | "failed";
+    partial_output?: string;
+    error_type?: string;
+    errorMsg?: string | null;
     tool_error?: string | null;
     live_output?: string;
     live_output_truncated?: boolean;
@@ -71,11 +75,24 @@ const Tool = React.memo(function ({
         ? outputData.errorMsg
         : "MCP result stream ended before completion"
       : undefined;
-  const output =
+  const businessFailureDetail =
+    outputData.error_type === "mcp_business_error" &&
+    typeof outputData.errorMsg === "string" &&
+    outputData.errorMsg.trim().length > 0
+      ? outputData.errorMsg
+      : undefined;
+  const baseOutput =
     incompleteOutput ??
     outputData.output ??
     inputData.live_output ??
     inputData.output;
+  const output =
+    businessFailureDetail !== undefined &&
+    businessFailureDetail !== baseOutput
+      ? [baseOutput, businessFailureDetail].filter(
+          (value) => value !== undefined && value !== null && value !== "",
+        ).join("\n\n")
+      : baseOutput;
   const outputSummary =
     (incompleteOutput !== undefined ? "结果不完整" : undefined) ??
     outputData.output_summary ??

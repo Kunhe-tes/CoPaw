@@ -155,13 +155,29 @@ def normalize_tool_output(
         max_bytes=available_bytes - _text_bytes("".join(head)),
         max_lines=available_lines - len(head),
     )
-    retained = "".join(head) + "".join(tail)
+    prefix_text = "".join(head)
+    suffix_text = "".join(tail)
+    retained = prefix_text + suffix_text
+    if not retained and text:
+        encoded = text.encode("utf-8", errors="replace")
+        prefix_budget = available_bytes // 2
+        suffix_budget = available_bytes - prefix_budget
+        prefix_text = encoded[:prefix_budget].decode(
+            "utf-8",
+            errors="ignore",
+        )
+        suffix_text = (
+            encoded[-suffix_budget:].decode("utf-8", errors="ignore")
+            if suffix_budget
+            else ""
+        )
+        retained = prefix_text + suffix_text
     omitted_bytes = original_bytes - _text_bytes(retained)
     marker = (
         f"{TOOL_OUTPUT_TRUNCATION_PREFIX}原始 {original_bytes} bytes，"
         f"省略 {omitted_bytes} bytes]\n"
     )
-    return "".join(head) + marker + "".join(tail)
+    return prefix_text + marker + suffix_text
 
 
 def _live_output_budget_bytes() -> int:
