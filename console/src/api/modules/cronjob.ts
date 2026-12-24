@@ -15,6 +15,7 @@ import type {
   CronJobSpecOutput,
   CronJobView,
 } from "../types";
+import { v4 } from "uuid";
 
 export const cronJobApi = {
   listCronJobs: (excludeMigrated = false) => request<CronJobSpecOutput[]>(
@@ -73,6 +74,14 @@ export const cronJobApi = {
       {
         method: "POST",
         body: JSON.stringify({ marked_read }),
+      },
+    ),
+  markTaskReadNew: (jobId: string) =>
+    request<{ marked_read: boolean }>(
+      `/scheduler/cron/jobs/${encodeURIComponent(jobId)}/read`,
+      {
+        method: "POST",
+        body: JSON.stringify({ request_id: v4() }),
       },
     ),
 
