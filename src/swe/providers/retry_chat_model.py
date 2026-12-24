@@ -279,17 +279,21 @@ def _content_block_has_usable_model_output(block: Any) -> bool:
         return bool(block.strip())
     if isinstance(block, dict):
         block_type = block.get("type")
-        if block_type in {"tool_use", "thinking", "reasoning"}:
+        if block_type == "tool_use":
             return True
+        if block_type in {"thinking", "reasoning"}:
+            return False
         if "text" in block:
             return bool(str(block.get("text") or "").strip())
         return bool(block)
+    block_type = getattr(block, "type", None)
+    if block_type == "tool_use":
+        return True
+    if block_type in {"thinking", "reasoning"}:
+        return False
     text = getattr(block, "text", None)
     if text is not None:
         return bool(str(text).strip())
-    block_type = getattr(block, "type", None)
-    if block_type in {"tool_use", "thinking", "reasoning"}:
-        return True
     return True
 
 

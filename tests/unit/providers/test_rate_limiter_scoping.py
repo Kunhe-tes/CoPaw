@@ -565,10 +565,11 @@ async def test_empty_model_output_raises_after_single_retry_is_exhausted():
 
 
 @pytest.mark.asyncio
-async def test_reasoning_only_model_output_does_not_retry_as_empty():
+async def test_reasoning_only_model_output_retries_as_empty():
     bottom = _SequenceChatModel(
         [
-            ChatResponse(content=[{"type": "thinking", "text": ""}]),
+            ChatResponse(content=[{"type": "thinking", "text": "plan"}]),
+            ChatResponse(content=[{"type": "text", "text": "retry ok"}]),
         ],
     )
     model = RetryChatModel(
@@ -579,7 +580,57 @@ async def test_reasoning_only_model_output_does_not_retry_as_empty():
 
     response = await model()
 
-    assert response.content[0]["type"] == "thinking"
+    assert response.content[0]["text"] == "retry ok"
+    assert bottom.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_whitespace_only_text_retries_even_with_reasoning():
+    bottom = _SequenceChatModel(
+        [
+            ChatResponse(
+                content=[
+                    {"type": "thinking", "thinking": "planned a tool call"},
+                    {"type": "text", "text": "\n\n\n"},
+                ],
+            ),
+            ChatResponse(content=[{"type": "text", "text": "retry ok"}]),
+        ],
+    )
+    model = RetryChatModel(
+        bottom,
+        retry_config=RetryConfig(enabled=False, max_retries=1),
+        rate_limit_config=RateLimitConfig(max_qpm=0),
+    )
+
+    response = await model()
+
+    assert response.content[0]["text"] == "retry ok"
+    assert bottom.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_tool_use_counts_as_usable_output_without_text():
+    bottom = _SequenceChatModel(
+        [
+            ChatResponse(
+                content=[
+                    {"type": "thinking", "thinking": "use the tool"},
+                    {"type": "text", "text": " \n "},
+                    {"type": "tool_use", "name": "lookup", "input": {}},
+                ],
+            ),
+        ],
+    )
+    model = RetryChatModel(
+        bottom,
+        retry_config=RetryConfig(enabled=False, max_retries=1),
+        rate_limit_config=RateLimitConfig(max_qpm=0),
+    )
+
+    response = await model()
+
+    assert response.content[-1]["type"] == "tool_use"
     assert bottom.calls == 1
 
 
@@ -657,10 +708,18 @@ async def test_streaming_empty_model_output_raises_after_single_retry():
 
 
 @pytest.mark.asyncio
-async def test_streaming_reasoning_output_does_not_retry_as_empty():
+async def test_streaming_reasoning_only_output_retries_as_empty():
     bottom = _SequenceStreamChatModel(
         [
-            [ChatResponse(content=[{"type": "reasoning", "text": ""}])],
+            [
+                ChatResponse(
+                    content=[
+                        {"type": "reasoning", "text": "planned a tool call"},
+                        {"type": "text", "text": "\n\n"},
+                    ],
+                ),
+            ],
+            [ChatResponse(content=[{"type": "text", "text": "retry ok"}])],
         ],
     )
     model = RetryChatModel(
@@ -672,8 +731,8 @@ async def test_streaming_reasoning_output_does_not_retry_as_empty():
     stream = await model()
     chunks = [chunk async for chunk in stream]
 
-    assert chunks[0].content[0]["type"] == "reasoning"
-    assert bottom.calls == 1
+    assert chunks[-1].content[0]["text"] == "retry ok"
+    assert bottom.calls == 2
 
 
 @pytest.mark.asyncio
