@@ -41,7 +41,7 @@ from ...marketplace.schemas import (
     FileContentResponse,
     FileTreeNode,
     MarketSkillDetail,
-    MarketSkillResponse,
+    MarketSkillSelectOption,
     MySkillItem,
     OperationResponse,
     ParseZipResponse,
@@ -689,7 +689,7 @@ async def list_bbk_ids(
     return BranchCountsResponse(branches=filtered)
 
 
-@router.get("/market/skills", response_model=list[MarketSkillResponse])
+@router.get("/market/skills", response_model=list[MarketSkillSelectOption])
 async def list_skills(
     request: Request,
     category_id: Optional[int] = None,
@@ -728,7 +728,7 @@ async def list_skills(
             (source_id,),
         )
         visible_category_ids = {int(row["id"]) for row in category_rows}
-    return await svc.list_skills(
+    return await svc.list_skill_options(
         source_id,
         user_bbk_id,
         category_id=category_id,

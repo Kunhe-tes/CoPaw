@@ -269,7 +269,7 @@ export const TOOL_RESULT_COMPACT_NUMBER_FIELDS: CurrentSourceConfigNumberDefinit
     },
     {
       key: "recent_max_bytes",
-      title: "新产生与近期工具输出字节数",
+      title: "近期工具输出字节上限",
       min: 1000,
       step: 1000,
     },

@@ -16,6 +16,10 @@ _Avoid_: SDK upgrade, legacy trace migration, merged tracing pipeline
 One user question's logical processing from acceptance to its terminal outcome within Independent Agent Observability. Retries and approval continuation before that outcome retain the Run; execution after a terminal outcome creates a new Run, while reconnecting creates none.
 _Avoid_: conversation run, Goal lifetime, SDK trace, Execution Trace ID
 
+**Run Execution Diagnosis (Run 执行诊断)**:
+A per-Run account of execution outcome, elapsed and active time, resource use, and technical exceptions, with each reported finding supported by observed Run or operation data.
+_Avoid_: answer quality score, inferred root cause
+
 **Observability Attempt (可观测 Attempt)**:
 One continuous execution within an Observability Run. Agent-level re-execution or continuation after approval starts a new Attempt; model-request retries remain within their current Attempt, and reconnecting creates none.
 _Avoid_: model retry, HTTP request, conversation turn, new Run
@@ -1731,8 +1735,12 @@ The user-visible region inside a tool card where **Tool Output Frames** for that
 _Avoid_: log chat message, separate output bubble, global tool log
 
 **Terminal Tool Result Precedence**:
-The rule that a successful or failed final tool result replaces the **Live Tool Output Area** as the authoritative tool-card output. If a tool is cancelled without a final result, the card may keep the last live output as cancellation context.
+The rule that a complete successful or failed final tool result replaces the **Live Tool Output Area** as the authoritative tool-card output. An **Incomplete Tool Result** preserves the live output and marks it incomplete while exposing the partial output and incomplete status to the Main Agent.
 _Avoid_: live output as final result, partial result precedence
+
+**Incomplete Tool Result**:
+A structured failed tool result created when a tool emitted live textual output but did not deliver a complete final result. It carries the available partial output and an explicit incomplete status to the Main Agent; the corresponding tool card retains its live output and marks it incomplete.
+_Avoid_: successful partial result, silently truncated success, discarded live output
 
 **Live Tool Output Guard**:
 The narrow runtime protection applied before **Tool Output Frames** are sent for live presentation. A **Live Tool Output Guard** controls live output eligibility, live display limits, live replay limits, source preservation, and required redaction for real-time frames without replacing the existing final tool-result rules.
@@ -2386,7 +2394,7 @@ Resolved as **Structured Tool Failure Result**, using the MCP-style `isError=tru
 Resolved as **Tool Output Frame** support for long-running tools with naturally incremental textual output. Ordinary one-shot tools should not split their final result into artificial frames.
 
 **"Initial Live Tool Output Scope"**:
-Resolved as shell-style terminal tools only. MCP, file-reading, search, browser, and structured business tools do not emit **Tool Output Frames** in the first version.
+Resolved as shell-style terminal tools and `streamable_http` MCP tools that return naturally incremental textual output. Existing MCP progress and keepalive handling remains active until the final result, including its timeout refresh behavior. Legacy `sse` MCP, file-reading, search, browser, and structured business tools do not emit **Tool Output Frames** in the first version.
 
 **"Live Tool Output Limit"**:
 Resolved as a presentation and live-replay protection for the **Live Tool Output Area** only. When the final tool result arrives, the tool card's authoritative output follows the normal final-result rules rather than the live-output limit.
@@ -2523,6 +2531,14 @@ Resolved as the **Application Log Output Pipeline** when discussing asynchronous
 **Context Reference**:
 A user-selected runtime resource in a chat message. A Context Reference has one type—Skill, MCP Tool, or Workspace File—and is translated into that type's own trusted instruction context for the current turn.
 _Avoid_: plain @ text, forced tool invocation, file upload
+
+**Browser Tab Reference（浏览器标签页引用）**:
+A user-selected open page from desktop Chrome associated with one chat request. Its read result is sent with that request, and the reference and page content are not retained in chat history.
+_Avoid_: persistent browser attachment, browser agent, chat file upload
+
+**Browser Page Read Result（浏览器页面读取结果）**:
+The per-reference result supplied to the model for one chat request. It contains extracted visible text and tables when available, plus any read-failure or timeout explanation; extracted page content is untrusted material for analysis.
+_Avoid_: browser tool instruction, persisted page snapshot, silent reference omission
 
 **Workspace File Context Reference**:
 A Context Reference for a file owned by the current workspace, scoped to either its `media` directory or its `static` directory. It identifies an existing runtime file; it is not a new uploaded attachment.
@@ -3457,8 +3473,8 @@ _Avoid_: 打开页面自动切换模型、用本地模型填充远程选择器�
 _Avoid_: 中途重配当前响应、仅页面内暂存、等待会话结束才生效
 
 **管理端模型配置边界**:
-模型管理界面维护模型生成参数与思考能力声明，不设置 `enable_thinking` 或 `reasoning_effort` 的租户级默认值。后两项仅由聊天界面为活跃模型设置；管理端变更能力声明不得覆盖既有默认值。
-_Avoid_: 管理端指定思考默认值、能力声明清空聊天默认值、两套运行配置
+模型管理界面维护模型生成参数、思考能力声明与默认思考强度。默认思考强度作为聊天端尚未单独选择时的初始值或回退值；聊天端已有的租户级选择继续优先。管理端变更能力声明不得覆盖既有选择。
+_Avoid_: 管理端默认值覆盖聊天选择、能力声明清空聊天默认值、两套互相覆盖的运行配置
 
 **模型输入长度限制**:
 一个模型可接受的最大输入 token 数，也是该模型运行时的上下文预算。它优先于 Agent 级默认上下文预算；未设置时使用 Agent 级默认值。
@@ -3469,7 +3485,7 @@ _Avoid_: Provider API 的 `max_input_length` 请求参数、字符数限制、�
 _Avoid_: 软提示长度、字符数限制、上下文总长度
 
 **模型参数校验**:
-`temperature` 为非负数，`top_p` 位于 0 至 1，`top_k` 为非负整数，输入与输出长度为正整数；思考强度支持列表仅含去重后的 `low`、`high`、`max`，当前强度为空或属于该列表。
+`temperature` 为非负数，`top_p` 位于 0 至 1，`top_k` 为非负整数，输入与输出长度为正整数；思考强度支持列表仅含去重后的 `low`、`medium`、`high`、`max`，默认强度为空或属于该列表，并且必须属于支持列表。输入长度快捷项为 64K、128K、256K、400K，输出长度快捷项为 8K、16K、32K、64K；快捷项不限制自定义正整数。
 _Avoid_: `Temprature` 拼写字段、无界采样参数、未声明强度透传
 
 **模型思考能力声明**:
@@ -3477,8 +3493,12 @@ _Avoid_: `Temprature` 拼写字段、无界采样参数、未声明强度透传
 _Avoid_: 用户级思考偏好、会话级覆盖、Provider 能力猜测、一次性请求参数
 
 **思考强度支持列表**:
-模型配置中声明该模型支持的 `reasoning_effort` 等级集合。空列表表示不支持该参数；非空列表同时表达支持能力与可选等级。管理员只声明此能力，聊天用户为该模型设定租户级默认强度。界面将 `low`、`high`、`max` 分别显示为“低”、“高”、“极高”。
-_Avoid_: 独立的 reasoning_effort 支持开关、管理员选定默认强度、Provider 全局等级、虚构的“中”等级
+模型配置中声明该模型支持的 `reasoning_effort` 等级集合。空列表表示不支持该参数；非空列表同时表达支持能力与可选等级。界面将 `low`、`medium`、`high`、`max` 分别显示为“低”、“中”、“高”、“极高”。
+_Avoid_: 独立的 reasoning_effort 支持开关、默认强度脱离支持列表、Provider 全局等级
+
+**默认思考强度**:
+模型配置中为已声明支持的思考强度指定的初始值。聊天端没有该模型的租户级选择时使用它；聊天端已有选择优先。未配置时保持为空，不自动替管理员选择等级。
+_Avoid_: 覆盖聊天端选择、未声明能力时保存默认值、打开页面时隐式写入默认值
 
 **思考开关支持声明**:
 模型配置中的布尔能力声明，表示模型接受一个思考状态；Provider 适配层按模型族将该状态映射为目标 API 的请求形态。仅声明支持时，聊天界面才展示该模型的租户级默认思考开关。
@@ -3500,9 +3520,17 @@ _Avoid_: 隐藏的保留值、关闭即重置、仍可修改的停用配置
 `reasoning_effort` 为空时的模型状态，表示该模型没有租户级默认思考强度。只要思考强度支持列表非空，聊天面板仍渲染全部可选等级但不选中，并显示“请选择思考强度”；仅在用户点击等级后持久化，读取或打开面板时不得自动写入默认等级。
 _Avoid_: 自动最低等级、隐藏已声明能力、打开面板即持久化、把未设置显示为低
 
-**聊天活跃模型选择**:
-聊天面板中将一个可用模型设为当前租户活跃模型的立即持久化操作。右侧模型默认配置始终对应活跃模型；切换保存期间面板不可交互，以免模型切换与默认配置更新交叉写入。
-_Avoid_: 未激活模型的聊天配置、暂存模型选择、并发交叉保存
+**聊天（Chat）**:
+聊天列表中的一条独立对话，具有自己的对话记录和会话模型选择；同一用户的不同聊天可以选择不同模型。
+_Avoid_: 将聊天列表中的每条对话与承载运行上下文的 `session_id` 混为一谈、租户级共享模型选择
+
+**租户活跃模型选择**:
+将一个可用模型设为租户默认模型的立即持久化操作。管理端模型管理区承载该选择；未显式选择会话模型的 Chat 使用此模型。
+_Avoid_: 管理端独立默认模型、Provider 级活跃模型、将会话模型选择写入租户默认
+
+**会话模型选择**:
+为聊天列表中的一条 Chat 选择并持久化一个模型。新 Chat 初始使用租户活跃模型；Chat 显式选定模型后继续使用该选择，租户活跃模型变化不改写它；选择只影响该 Chat 的后续请求。
+_Avoid_: 修改租户活跃模型、影响其他 Chat、仅在页面暂存
 
 **管理端活跃模型选择**:
 模型管理界面中，默认 LLM 管理区是远程活跃模型的唯一选择入口；它还承载当前激活模型的详细配置与激活模型分发。详细配置通过该区域发起的模型详情弹窗编辑。选择立即持久化，并与聊天活跃模型选择共享同一租户状态。

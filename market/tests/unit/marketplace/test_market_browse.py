@@ -924,6 +924,45 @@ def test_skill_stats_keep_same_name_ids_separate(tmp_path):
     assert "COALESCE(NULLIF(skill_id, '')," in sql
 
 
+def test_mcp_browse_stats_use_name_and_completed_calls(tmp_path):
+    from market.app.routers.market_browse import (
+        _browse_item_dict,
+        _fetch_batch_stats_chunk,
+        _stats_keys,
+    )
+    from market.marketplace.models import MarketItem
+
+    app = _make_app(tmp_path)
+    app.state.marketplace.db.fetch_all = AsyncMock(
+        return_value=[
+            {"item_key": "睿策小助", "call_count": 4, "user_count": 2},
+        ],
+    )
+    item = MarketItem(
+        item_id="mcp-1",
+        item_type="mcp",
+        client_key="different-local-key",
+        name="睿策小助",
+        creator_id="u1",
+    )
+    assert _stats_keys("mcp", [item]) == ["睿策小助"]
+
+    stats = asyncio.run(
+        _fetch_batch_stats_chunk(
+            SimpleNamespace(app=app),
+            "src_a",
+            "mcp",
+            ["睿策小助"],
+            "100",
+        ),
+    )
+
+    assert _browse_item_dict(item, "mcp", stats)["call_count"] == 4
+    sql, params = app.state.marketplace.db.fetch_all.await_args.args
+    assert "event_type = 'tool_call_end'" in sql
+    assert params == ("src_a", "睿策小助")
+
+
 def test_browse_can_skip_statistics_query(tmp_path):
     from market.marketplace.models import MarketItem
 

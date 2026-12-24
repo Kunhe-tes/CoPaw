@@ -415,6 +415,19 @@ async def test_configure_cron_auth_always_refreshes_user_info(monkeypatch):
         "save_user_info_from_access_token",
         fake_save_user_info_from_access_token,
     )
+    resolve_token = AsyncMock(
+        return_value=auth_state.ResolvedAuthToken(
+            token="issued-token",
+            expires_at=auth_state.utc_now() + timedelta(hours=2),
+            reused=False,
+            cookie_header="cookie-with-issued-token",
+        ),
+    )
+    monkeypatch.setattr(
+        auth_router,
+        "resolve_auth_token_for_execution",
+        resolve_token,
+    )
     monkeypatch.setattr(
         auth_router,
         "get_auth_snapshot",
@@ -422,8 +435,10 @@ async def test_configure_cron_auth_always_refreshes_user_info(monkeypatch):
             return_value=auth_state.CronAuthSnapshot(
                 configured=True,
                 user_info_expires_at=None,
-                auth_token_expires_at=None,
-                has_auth_token=False,
+                auth_token_expires_at=(
+                    auth_state.utc_now() + timedelta(hours=2)
+                ),
+                has_auth_token=True,
             ),
         ),
     )
@@ -439,6 +454,10 @@ async def test_configure_cron_auth_always_refreshes_user_info(monkeypatch):
     assert saved_args["args"] == ("token-from-cookie",)
     assert saved_args["kwargs"]["cookie_header"] == (
         "foo=bar; com.cmb.dw.rtl.sso.token=token-from-cookie"
+    )
+    resolve_token.assert_awaited_once_with(
+        tenant_id="tenant-a",
+        workspace_dir="/tmp/ws",
     )
 
 
@@ -464,6 +483,19 @@ async def test_configure_cron_auth_returns_refreshed_status(monkeypatch):
             side_effect=lambda *args, **kwargs: auth_state.CronAuthState(),
         ),
     )
+    resolve_token = AsyncMock(
+        return_value=auth_state.ResolvedAuthToken(
+            token="issued-token",
+            expires_at=auth_state.utc_now() + timedelta(hours=2),
+            reused=False,
+            cookie_header="cookie-with-issued-token",
+        ),
+    )
+    monkeypatch.setattr(
+        auth_router,
+        "resolve_auth_token_for_execution",
+        resolve_token,
+    )
     monkeypatch.setattr(
         auth_router,
         "get_auth_snapshot",
@@ -471,8 +503,10 @@ async def test_configure_cron_auth_returns_refreshed_status(monkeypatch):
             return_value=auth_state.CronAuthSnapshot(
                 configured=True,
                 user_info_expires_at=None,
-                auth_token_expires_at=None,
-                has_auth_token=False,
+                auth_token_expires_at=(
+                    auth_state.utc_now() + timedelta(hours=2)
+                ),
+                has_auth_token=True,
             ),
         ),
     )
@@ -491,6 +525,57 @@ async def test_configure_cron_auth_returns_refreshed_status(monkeypatch):
 
     assert response["user_info_status"] == "refreshed"
     assert response["env_synced_keys"] == ["bbkOrgId", "sapId"]
+    resolve_token.assert_awaited_once_with(
+        tenant_id="tenant-a",
+        workspace_dir="/tmp/ws",
+    )
+
+
+@pytest.mark.asyncio
+async def test_configure_cron_auth_rejects_missing_issued_token(monkeypatch):
+    monkeypatch.setattr(
+        auth_router,
+        "get_agent_for_request",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                tenant_id="tenant-a",
+                workspace_dir="/tmp/ws",
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        auth_router,
+        "extract_access_token_from_cookie",
+        lambda _cookie: "token-from-cookie",
+    )
+    monkeypatch.setattr(
+        auth_router,
+        "save_user_info_from_access_token",
+        AsyncMock(return_value=auth_state.CronAuthState()),
+    )
+    monkeypatch.setattr(
+        auth_router,
+        "resolve_auth_token_for_execution",
+        AsyncMock(
+            return_value=auth_state.ResolvedAuthToken(
+                token=None,
+                expires_at=None,
+                reused=False,
+                cookie_header=None,
+            ),
+        ),
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth_router.configure_cron_auth(
+            auth_router.CronAuthConfigureRequest(
+                cookie="com.cmb.dw.rtl.sso.token=token-from-cookie",
+            ),
+            request=SimpleNamespace(),
+        )
+
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == "cron auth is not configured"
 
 
 @pytest.mark.asyncio

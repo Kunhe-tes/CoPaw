@@ -297,6 +297,64 @@ class TestProviderAPIModelConfig:
                 {"temperature": 0.2},
             )
 
+    def test_default_effort_update_returns_value(self, client):
+        with patch(
+            "swe.app.routers.providers.ProviderManager",
+        ) as mock_pm_class:
+            mock_manager = MagicMock()
+            mock_manager.update_model_config.return_value = ModelRuntimeConfig(
+                supported_reasoning_efforts=["high"],
+                default_reasoning_effort="high",
+            )
+            mock_pm_class.get_or_create_instance = AsyncMock(
+                return_value=mock_manager,
+            )
+
+            response = client.put(
+                "/models/openai/models/gpt-5/config",
+                headers={"X-Tenant-Id": "tenant-c"},
+                json={
+                    "supported_reasoning_efforts": ["high"],
+                    "default_reasoning_effort": "high",
+                },
+            )
+
+            assert response.status_code == 200
+            assert response.json()["default_reasoning_effort"] == "high"
+            mock_manager.update_model_config.assert_called_once_with(
+                "openai",
+                "gpt-5",
+                {
+                    "supported_reasoning_efforts": ["high"],
+                    "default_reasoning_effort": "high",
+                },
+            )
+
+    def test_default_effort_null_clears_value(self, client):
+        with patch(
+            "swe.app.routers.providers.ProviderManager",
+        ) as mock_pm_class:
+            mock_manager = MagicMock()
+            mock_manager.update_model_config.return_value = (
+                ModelRuntimeConfig()
+            )
+            mock_pm_class.get_or_create_instance = AsyncMock(
+                return_value=mock_manager,
+            )
+
+            response = client.put(
+                "/models/openai/models/gpt-5/config",
+                headers={"X-Tenant-Id": "tenant-c"},
+                json={"default_reasoning_effort": None},
+            )
+
+            assert response.status_code == 200
+            mock_manager.update_model_config.assert_called_once_with(
+                "openai",
+                "gpt-5",
+                {"default_reasoning_effort": None},
+            )
+
 
 class TestProviderAPIDeleteProvider:
     """Tests for DELETE /models/custom-providers/{provider_id} endpoint."""

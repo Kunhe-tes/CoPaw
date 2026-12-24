@@ -81,3 +81,60 @@ async def test_market_mcp_queries_raise_when_database_is_unavailable():
 
     with pytest.raises(MarketplaceDatabaseUnavailableError):
         await registry.get_market_mcp("src-1", "mcp-item-1")
+
+
+@pytest.mark.asyncio
+async def test_upsert_market_mcp_updates_only_row_with_matching_item_id():
+    from market.marketplace.models import MarketItem
+
+    db = MagicMock()
+    db.is_connected = True
+    db.fetch_one = AsyncMock(return_value={"id": 1})
+    db.execute = AsyncMock(return_value=1)
+
+    await MCPMarketRegistry(db).upsert_market_mcp(
+        source_id="src-a",
+        item=MarketItem(
+            item_id="item-a",
+            item_type="mcp",
+            client_key="复用键",
+            name="连接器 A",
+            creator_id="admin",
+        ),
+        content_path="/mcp/item-a/config.json",
+    )
+
+    lookup_sql, lookup_params = db.fetch_one.call_args.args
+    assert "source_id = %s AND item_id = %s" in lookup_sql
+    assert lookup_params == ("src-a", "item-a")
+    update_sql, update_params = db.execute.call_args.args
+    assert "ON DUPLICATE KEY" not in update_sql
+    assert "WHERE source_id = %s AND item_id = %s" in update_sql
+    assert update_params[-2:] == ("src-a", "item-a")
+
+
+@pytest.mark.asyncio
+async def test_upsert_market_mcp_inserts_new_item_even_when_client_key_is_reused():
+    from market.marketplace.models import MarketItem
+
+    db = MagicMock()
+    db.is_connected = True
+    db.fetch_one = AsyncMock(return_value=None)
+    db.execute = AsyncMock(return_value=1)
+
+    await MCPMarketRegistry(db).upsert_market_mcp(
+        source_id="src-a",
+        item=MarketItem(
+            item_id="item-b",
+            item_type="mcp",
+            client_key="复用键",
+            name="连接器 B",
+            creator_id="admin",
+        ),
+        content_path="/mcp/item-b/config.json",
+    )
+
+    insert_sql, insert_params = db.execute.call_args.args
+    assert insert_sql.lstrip().startswith("INSERT INTO swe_marketplace_mcps")
+    assert "ON DUPLICATE KEY" not in insert_sql
+    assert insert_params[:3] == ("src-a", "item-b", "复用键")

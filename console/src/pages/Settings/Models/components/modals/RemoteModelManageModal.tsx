@@ -6,6 +6,7 @@ import {
   ApiOutlined,
   SyncOutlined,
   EyeOutlined,
+  SettingOutlined,
 } from "@ant-design/icons";
 import type { ProviderInfo } from "../../../../../api/types";
 import api from "../../../../../api";
@@ -19,6 +20,7 @@ interface RemoteModelManageModalProps {
   open: boolean;
   onClose: () => void;
   onSaved: () => void | Promise<void>;
+  onConfigureModel: (modelId: string) => void;
 }
 
 export function RemoteModelManageModal({
@@ -26,6 +28,7 @@ export function RemoteModelManageModal({
   open,
   onClose,
   onSaved,
+  onConfigureModel,
 }: RemoteModelManageModalProps) {
   const { t } = useTranslation();
   const { isDark } = useTheme();
@@ -284,6 +287,17 @@ export function RemoteModelManageModal({
                   <span className={styles.modelListItemId}>{m.id}</span>
                 </div>
                 <div className={styles.modelListItemActions}>
+                  <Button
+                    type="text"
+                    size="small"
+                    icon={<SettingOutlined />}
+                    onClick={() => onConfigureModel(m.id)}
+                    style={{
+                      color: isDark ? "rgba(255,255,255,0.65)" : undefined,
+                    }}
+                  >
+                    {t("models.configure", "配置")}
+                  </Button>
                   {isDeletable ? (
                     <>
                       <Tag

@@ -91,6 +91,8 @@ _TOOL_FAILURE_TYPES = frozenset(
         "hook_denied",
         "invalid_arguments",
         "mcp_tool_error",
+        "mcp_business_error",
+        "mcp_incomplete",
         "mcp_transport_error",
         "not_found",
         "permission_denied",
@@ -103,7 +105,12 @@ _TOOL_FAILURE_TYPES = frozenset(
     },
 )
 _TECHNICAL_TOOL_FAILURE_TYPES = frozenset(
-    {"mcp_transport_error", "tool_timeout", "unexpected_tool_error"},
+    {
+        "mcp_incomplete",
+        "mcp_transport_error",
+        "tool_timeout",
+        "unexpected_tool_error",
+    },
 )
 try:
     LOCAL_TOOL_EXECUTION_HARD_TIMEOUT = max(

@@ -67,19 +67,20 @@ async def _get_target_workspace(
     pool = getattr(request.app.state, "tenant_workspace_pool", None)
     if pool is not None:
         # 该入口也可能触发租户首次初始化，先补齐身份字段再写映射表。
+        identity_headers = {
+            key: value
+            for key, value in {
+                "Content-Type": "application/json",
+                "Authorization": request.headers.get("Authorization"),
+            }.items()
+            if value
+        }
         resolved_identity = await resolve_user_identity(
             tenant_id=target_user_id,
             source_id=source_id,
             user_name=None,
             bbk_id=request.headers.get("X-Bbk-Id"),
-            headers={
-                key: value
-                for key, value in {
-                    "Content-Type": "application/json",
-                    "Authorization": request.headers.get("Authorization"),
-                }.items()
-                if value
-            },
+            headers=identity_headers,
             allow_remote_lookup=True,
         )
         await pool.ensure_bootstrap(
@@ -87,6 +88,7 @@ async def _get_target_workspace(
             source_id=source_id,
             tenant_name=resolved_identity.user_name,
             bbk_id=resolved_identity.bbk_id,
+            bbk_id_lookup_attempted=True,
         )
 
     manager = getattr(request.app.state, "multi_agent_manager", None)

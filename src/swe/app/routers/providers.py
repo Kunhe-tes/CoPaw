@@ -286,6 +286,7 @@ class ModelRuntimeConfigUpdate(BaseModel):
     supports_enable_thinking: bool | None = None
     supported_reasoning_efforts: list[ReasoningEffort] | None = None
     enable_thinking: bool | None = None
+    default_reasoning_effort: ReasoningEffort | None = None
     reasoning_effort: ReasoningEffort | None = None
 
 

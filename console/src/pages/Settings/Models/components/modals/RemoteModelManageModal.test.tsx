@@ -58,6 +58,7 @@ vi.mock("@ant-design/icons", () => ({
   DeleteOutlined: () => <span />,
   EyeOutlined: () => <span />,
   PlusOutlined: () => <span />,
+  SettingOutlined: () => <span />,
   SyncOutlined: () => <span />,
 }));
 
@@ -82,7 +83,15 @@ const provider: ProviderInfo = {
       supports_video: false,
     },
   ],
-  extra_models: [],
+  extra_models: [
+    {
+      id: "gpt-custom",
+      name: "GPT Custom",
+      supports_multimodal: null,
+      supports_image: null,
+      supports_video: null,
+    },
+  ],
   is_custom: false,
   is_local: false,
   support_model_discovery: false,
@@ -96,22 +105,25 @@ const provider: ProviderInfo = {
 describe("RemoteModelManageModal", () => {
   afterEach(cleanup);
 
-  it("keeps model management focused on directory maintenance", () => {
+  it("offers runtime configuration for every listed model", () => {
+    const onConfigureModel = vi.fn();
     render(
       <RemoteModelManageModal
         provider={provider}
         open
         onClose={vi.fn()}
         onSaved={vi.fn()}
+        onConfigureModel={onConfigureModel}
       />,
     );
 
     expect(
       screen.getAllByRole("button", { name: "models.testConnection" }),
-    ).toHaveLength(2);
-    expect(
-      screen.queryByRole("button", { name: "配置" }),
-    ).not.toBeInTheDocument();
+    ).toHaveLength(3);
+    const configButtons = screen.getAllByRole("button", { name: "配置" });
+    expect(configButtons).toHaveLength(3);
+    configButtons[2].click();
+    expect(onConfigureModel).toHaveBeenCalledWith("gpt-custom");
     expect(
       screen.queryByRole("button", { name: /GPT-5/ }),
     ).not.toBeInTheDocument();

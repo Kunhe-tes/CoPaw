@@ -497,6 +497,34 @@ class TestTenantInitSourceStore:
 
     # pylint: disable=protected-access
 
+    @pytest.mark.asyncio
+    async def test_get_by_tenant_prefix_applies_optional_filters(self):
+        mock_db = MagicMock()
+        mock_db.is_connected = True
+        mock_db.fetch_all = AsyncMock(return_value=[])
+        store = TenantInitSourceStore(db=mock_db)
+
+        await store.get_by_tenant_prefix(
+            ["80", "0", "IT"],
+            bbk_ids=["110", "120"],
+            tenant_ids=["80-user"],
+            source_id="ruice",
+        )
+
+        query, params = mock_db.fetch_all.call_args.args
+        assert "bbk_id IN (%s, %s)" in query
+        assert "tenant_id IN (%s)" in query
+        assert "source_id = %s" in query
+        assert params == (
+            "80%",
+            "0%",
+            "IT%",
+            "110",
+            "120",
+            "80-user",
+            "ruice",
+        )
+
     def test_store_without_db(self):
         """Store operates in stub mode without database."""
         store = TenantInitSourceStore(db=None)
@@ -544,6 +572,111 @@ class TestTenantInitSourceStore:
 
         assert result == "default_ruice"
         mock_db.execute.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_get_or_create_resolves_v00_before_insert(self, monkeypatch):
+        mock_db = MagicMock()
+        mock_db.is_connected = True
+        mock_db.fetch_one = AsyncMock(return_value=None)
+        mock_db.execute = AsyncMock()
+        fetch_mock = AsyncMock(return_value=("用户甲", "110"))
+        monkeypatch.setattr(
+            "swe.app.routers.user_info._fetch_user_info_for_tenant",
+            fetch_mock,
+        )
+        store = TenantInitSourceStore(db=mock_db)
+
+        await store.get_or_create(
+            tenant_id="tenant-v00",
+            source_id="ruice",
+            init_source="default_ruice",
+            bbk_id="V00",
+        )
+
+        fetch_mock.assert_awaited_once_with(
+            "tenant-v00",
+            {"Content-Type": "application/json"},
+        )
+        inserted_bbk_id = mock_db.execute.call_args.args[1][3]
+        assert inserted_bbk_id == "110"
+
+    @pytest.mark.asyncio
+    async def test_get_or_create_preserves_v00_when_lookup_finds_nothing(
+        self,
+        monkeypatch,
+    ):
+        mock_db = MagicMock()
+        mock_db.is_connected = True
+        mock_db.fetch_one = AsyncMock(return_value=None)
+        mock_db.execute = AsyncMock()
+        fetch_mock = AsyncMock(return_value=(None, None))
+        monkeypatch.setattr(
+            "swe.app.routers.user_info._fetch_user_info_for_tenant",
+            fetch_mock,
+        )
+        store = TenantInitSourceStore(db=mock_db)
+
+        await store.get_or_create(
+            tenant_id="tenant-v00",
+            source_id="ruice",
+            init_source="default_ruice",
+            bbk_id="V00",
+        )
+
+        inserted_bbk_id = mock_db.execute.call_args.args[1][3]
+        assert inserted_bbk_id == "V00"
+
+    @pytest.mark.asyncio
+    async def test_get_or_create_repairs_existing_v00_record(
+        self,
+        monkeypatch,
+    ):
+        mock_db = MagicMock()
+        mock_db.is_connected = True
+        mock_db.fetch_one = AsyncMock(
+            return_value={"init_source": "default_ruice", "bbk_id": "V00"},
+        )
+        mock_db.execute = AsyncMock()
+        fetch_mock = AsyncMock(return_value=("用户甲", "110"))
+        monkeypatch.setattr(
+            "swe.app.routers.user_info._fetch_user_info_for_tenant",
+            fetch_mock,
+        )
+        store = TenantInitSourceStore(db=mock_db)
+
+        await store.get_or_create(
+            tenant_id="tenant-v00",
+            source_id="ruice",
+            init_source="default_ruice",
+            bbk_id="V00",
+        )
+
+        fetch_mock.assert_awaited_once_with(
+            "tenant-v00",
+            {"Content-Type": "application/json"},
+        )
+        mock_db.execute.assert_awaited_once()
+        assert mock_db.execute.call_args.args[1] == (
+            "110",
+            "tenant-v00",
+            "ruice",
+        )
+
+    @pytest.mark.asyncio
+    async def test_store_skips_duplicate_lookup_when_already_attempted(self):
+        mock_db = MagicMock()
+        mock_db.is_connected = True
+        mock_db.execute = AsyncMock()
+        store = TenantInitSourceStore(db=mock_db)
+
+        await store.update_tenant_info(
+            tenant_id="tenant-v00",
+            source_id="ruice",
+            bbk_id="V00",
+            bbk_id_lookup_attempted=True,
+        )
+
+        assert mock_db.execute.call_args.args[1][1] == "V00"
 
     @pytest.mark.asyncio
     async def test_get_or_create_returns_existing(self):

@@ -1000,7 +1000,7 @@ describe("SystemConfigPage", () => {
     });
   }, 15_000);
 
-  it("uses the tool output override for new and recent output without a file-read field", async () => {
+  it("uses the tool output overrides without a file-read field", async () => {
     mocks.sourceSystemConfigApi.getCurrent.mockResolvedValueOnce({
       source_id: "portal",
       config: {
@@ -1037,16 +1037,26 @@ describe("SystemConfigPage", () => {
     openConfigSection("工具输出控制");
 
     expect(screen.getByRole("region", { name: "工具输出控制" })).toBeTruthy();
-    expect(
-      screen.getByText(
-        "recent_max_bytes 同时控制新产生和近期的工具输出；old_max_bytes 仅控制历史工具输出。",
-      ),
-    ).toBeTruthy();
+    const toolOutputRegion = screen.getByRole("region", {
+      name: "工具输出控制",
+    });
+    const compactDescription = Array.from(
+      toolOutputRegion.querySelectorAll("p"),
+    ).find(
+      (paragraph) =>
+        paragraph.textContent?.startsWith("近期工具结果至少包含最近"),
+    );
+    expect(compactDescription?.textContent).toBe(
+      "近期工具结果至少包含最近 2 条，每条最多保留 12000 字节；较早的结果每条最多保留 3000 字节。",
+    );
     expect(screen.queryByText("文件读取截断")).toBeNull();
 
     fireEvent.change(screen.getByDisplayValue("12000"), {
       target: { value: "16000" },
     });
+    expect(compactDescription?.textContent).toBe(
+      "近期工具结果至少包含最近 2 条，每条最多保留 16000 字节；较早的结果每条最多保留 3000 字节。",
+    );
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
 
     await waitFor(() => {

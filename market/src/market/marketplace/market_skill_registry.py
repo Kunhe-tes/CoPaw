@@ -69,6 +69,39 @@ class MarketSkillRegistry:
         """检查数据库是否已连接."""
         return self.db.is_connected
 
+    async def list_market_skill_options(
+        self,
+        source_id: str,
+        user_bbk_id: str = "100",
+        is_manager: bool = False,
+    ) -> list[MarketItem]:
+        """Read only metadata needed to render market-skill Select options."""
+        if not self.is_connected():
+            raise MarketplaceDatabaseUnavailableError("Database unavailable")
+        clauses = [
+            "source_id = %s",
+            "COALESCE(is_unpublished, 0) = 0",
+            "COALESCE(is_deleted, 0) = 0",
+            "COALESCE(status, 'active') = 'active'",
+        ]
+        params: list[Any] = [source_id]
+        if not is_manager and user_bbk_id != "100":
+            clauses.append(
+                "(bbk_ids IS NULL OR JSON_LENGTH(bbk_ids) = 0 "
+                "OR JSON_CONTAINS(bbk_ids, JSON_QUOTE(%s)) "
+                "OR JSON_CONTAINS(bbk_ids, JSON_QUOTE('100')))",
+            )
+            params.append(user_bbk_id)
+        rows = await self.db.fetch_all(
+            "SELECT item_id, skill_id, skill_name, cn_name, category_id, "
+            "bbk_ids, status "
+            "FROM swe_marketplace_skills WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY COALESCE(updated_at, created_at) DESC, item_id",
+            tuple(params),
+        )
+        return [market_skill_from_row(dict(row)) for row in rows]
+
     async def list_market_skills(
         self,
         source_id: str,

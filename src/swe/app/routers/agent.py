@@ -46,13 +46,20 @@ async def get_personal_config(request: Request):
     """Read the current user's source and tenant scoped preferences."""
     source_id, tenant_id, user_id = request_identity(request)
     try:
-        preference = await PersonalConfigStore(
-            getattr(request.app.state, "db_connection", None),
-        ).get_preference(source_id, tenant_id, user_id)
+        store = (
+            getattr(
+                request.app.state,
+                "personal_answer_closure_config_store",
+                None,
+            )
+            or PersonalConfigStore()
+        )
+        preference = await store.get_preference(source_id, tenant_id, user_id)
         return await personal_config_response(request, preference)
     except RuntimeError as exc:
         raise HTTPException(
-            503, "Personal config storage unavailable",
+            503,
+            "Personal config storage unavailable",
         ) from exc
     except ValueError as exc:
         raise HTTPException(500, "Personal config data is invalid") from exc
@@ -65,8 +72,13 @@ async def put_personal_config(
 ):
     """Save or clear the current user's personal preference."""
     source_id, tenant_id, user_id = request_identity(request)
-    store = PersonalConfigStore(
-        getattr(request.app.state, "db_connection", None),
+    store = (
+        getattr(
+            request.app.state,
+            "personal_answer_closure_config_store",
+            None,
+        )
+        or PersonalConfigStore()
     )
     try:
         await store.set_preference(
@@ -79,7 +91,8 @@ async def put_personal_config(
         return await personal_config_response(request, preference)
     except RuntimeError as exc:
         raise HTTPException(
-            503, "Personal config storage unavailable",
+            503,
+            "Personal config storage unavailable",
         ) from exc
     except ValueError as exc:
         raise HTTPException(500, "Personal config data is invalid") from exc

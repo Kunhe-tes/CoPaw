@@ -72,7 +72,9 @@ def apply_terminal_tool_status(
 ) -> MutableMapping[str, Any]:
     """Attach terminal tool status and bounded error summary."""
     tool_output = data.get("output") if raw_output is _UNSET else raw_output
-    error_text = _extract_error_text(tool_output, data=data)
+    error_text = _stringify_error(data.get("errorMsg"))
+    if error_text is None:
+        error_text = _extract_error_text(tool_output, data=data)
     if error_text is None:
         if data.get(TOOL_STATUS_FIELD) == TOOL_STATUS_FAILED:
             data[TOOL_STATUS_FIELD] = TOOL_STATUS_FAILED

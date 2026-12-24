@@ -728,6 +728,7 @@ class HttpStatefulClient(StatefulClientBase):
 
                     # Initialize session
                     self.session = ClientSession(read_stream, write_stream)
+                    self.session._swe_transport = self.transport
                     await stack.enter_async_context(self.session)
                     await self.session.initialize()
 

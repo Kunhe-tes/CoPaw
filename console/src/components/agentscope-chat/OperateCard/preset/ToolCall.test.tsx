@@ -6,8 +6,10 @@ import ToolCall from "./ToolCall";
 vi.mock("@/components/agentscope-chat", () => {
   const OperateCard = ({
     header,
+    body,
   }: {
     header: Record<string, React.ReactNode>;
+    body: { children: React.ReactNode };
   }) =>
     React.createElement(
       "div",
@@ -15,6 +17,7 @@ vi.mock("@/components/agentscope-chat", () => {
       header.icon,
       header.title,
       header.extra,
+      body.children,
     );
   OperateCard.LineBody = ({ children }: { children: React.ReactNode }) =>
     React.createElement("div", null, children);
@@ -40,7 +43,11 @@ vi.mock("@agentscope-ai/icons", () => ({
 }));
 
 vi.mock("@agentscope-ai/design", () => ({
-  CodeBlock: () => null,
+  CodeBlock: ({ value }: { value: string }) =>
+    React.createElement("pre", {
+      "data-testid": "code-block",
+      "data-value": value,
+    }),
   IconButton: () => null,
 }));
 
@@ -53,6 +60,23 @@ afterEach(() => {
 });
 
 describe("ToolCall governance badges", () => {
+  it("renders empty text blocks as empty output", () => {
+    render(
+      <ToolCall
+        input={{}}
+        loading={false}
+        msgStatus="completed"
+        output='[{"type":"text","text":""}]'
+        title="执行操作"
+      />,
+    );
+
+    expect(screen.getAllByTestId("code-block")[1]).toHaveAttribute(
+      "data-value",
+      "",
+    );
+  });
+
   it("shows pending approval without a loading icon", () => {
     render(
       <ToolCall

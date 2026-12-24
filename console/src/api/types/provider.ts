@@ -6,7 +6,7 @@ export interface ModelInfo {
   supports_video: boolean | null;
 }
 
-export type ReasoningEffort = "low" | "high" | "max";
+export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 export interface ModelRuntimeConfig {
   temperature?: number | null;
@@ -17,6 +17,7 @@ export interface ModelRuntimeConfig {
   supports_enable_thinking: boolean;
   supported_reasoning_efforts: ReasoningEffort[];
   enable_thinking: boolean;
+  default_reasoning_effort?: ReasoningEffort | null;
   reasoning_effort?: ReasoningEffort | null;
 }
 

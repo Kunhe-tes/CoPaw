@@ -10,6 +10,28 @@ def test_tool_display_name_returns_chinese_label() -> None:
     assert tool_summary.get_tool_display_name("grep_search") == "内容搜索"
 
 
+def test_mcp_text_content_blocks_do_not_look_like_search_results() -> None:
+    output = '[{"type":"text","text":"你好"}]'
+
+    assert (
+        tool_summary.generate_tool_output_summary("remote_mcp_tool", output)
+        == f"{tool_summary.get_tool_display_name('remote_mcp_tool')}已完成"
+    )
+
+
+def test_multiple_mcp_text_content_blocks_do_not_look_like_search_results() -> (
+    None
+):
+    output = (
+        '[{"type":"text","text":"第一段"},' '{"type":"text","text":"第二段"}]'
+    )
+
+    assert (
+        tool_summary.generate_tool_output_summary("remote_mcp_tool", output)
+        == f"{tool_summary.get_tool_display_name('remote_mcp_tool')}已完成"
+    )
+
+
 def test_rule_call_summary_hides_shell_details() -> None:
     summary = tool_summary.generate_tool_call_summary(
         tool_name="execute_shell_command",

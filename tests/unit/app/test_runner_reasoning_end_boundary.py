@@ -270,7 +270,7 @@ async def test_stream_tool_output_marks_structured_json_failure() -> None:
 
     assert events[0].content[0].data["tool_status"] == "failed"
     assert events[0].content[0].data["tool_error"] == "permission denied"
-    assert events[0].content[0].data["output_summary"] == "内容搜索已完成"
+    assert events[0].content[0].data["output_summary"] == "工具执行失败"
 
 
 @pytest.mark.asyncio
@@ -505,3 +505,39 @@ async def test_stream_tool_output_marks_blocked_governance() -> None:
     assert "tool_status" not in data
     assert "tool_error" not in data
     assert data["output_summary"] == "操作已拦截"
+
+
+@pytest.mark.asyncio
+async def test_unhashable_error_type_does_not_break_stream_enrichment() -> None:
+    event = Message(
+        id="tool-unhashable-error-type",
+        type=MessageType.FUNCTION_CALL_OUTPUT,
+        role=Role.ASSISTANT,
+        status=RunStatus.InProgress,
+        content=[
+            DataContent(
+                data={
+                    "name": "grep_search",
+                    "output": json.dumps(
+                        {
+                            "isError": True,
+                            "error_type": ["unknown"],
+                            "content": [
+                                {"type": "text", "text": "unknown failure"},
+                            ],
+                        },
+                    ),
+                },
+                delta=False,
+                index=0,
+            ),
+        ],
+    )
+
+    async def source():
+        yield event
+
+    events = [item async for item in normalize_reasoning_boundary_stream(source())]
+
+    assert events[0].content[0].data["tool_status"] == "failed"
+    assert events[0].content[0].data["output"] == "unknown failure"

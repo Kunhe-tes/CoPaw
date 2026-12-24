@@ -26,24 +26,28 @@ interface EligibleModel {
 
 const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
   low: "低",
+  medium: "中",
   high: "高",
   max: "极高",
 };
 
 const REASONING_EFFORT_HINTS: Record<ReasoningEffort, string> = {
   low: "更快响应",
+  medium: "平衡速度与推理",
   high: "平衡推理效果与速度",
   max: "优先推理质量",
 };
 
 const REASONING_EFFORT_LABEL_KEYS: Record<ReasoningEffort, string> = {
   low: "modelSelector.reasoningLow",
+  medium: "modelSelector.reasoningMedium",
   high: "modelSelector.reasoningHigh",
   max: "modelSelector.reasoningMax",
 };
 
 const REASONING_EFFORT_HINT_KEYS: Record<ReasoningEffort, string> = {
   low: "modelSelector.reasoningLowHint",
+  medium: "modelSelector.reasoningMediumHint",
   high: "modelSelector.reasoningHighHint",
   max: "modelSelector.reasoningMaxHint",
 };
@@ -235,10 +239,12 @@ export default function ModelSelector() {
     !!(
       runtimeConfig?.supports_enable_thinking && !runtimeConfig.enable_thinking
     );
-  const reasoningHint = runtimeConfig?.reasoning_effort
+  const selectedReasoningEffort =
+    runtimeConfig?.reasoning_effort ?? runtimeConfig?.default_reasoning_effort;
+  const reasoningHint = selectedReasoningEffort
     ? t(
-        REASONING_EFFORT_HINT_KEYS[runtimeConfig.reasoning_effort],
-        REASONING_EFFORT_HINTS[runtimeConfig.reasoning_effort],
+        REASONING_EFFORT_HINT_KEYS[selectedReasoningEffort],
+        REASONING_EFFORT_HINTS[selectedReasoningEffort],
       )
     : t("modelSelector.selectThinkingEffort", "请选择思考强度");
 
@@ -321,11 +327,11 @@ export default function ModelSelector() {
                   <Button
                     key={effort}
                     type={
-                      runtimeConfig.reasoning_effort === effort
+                      selectedReasoningEffort === effort
                         ? "primary"
                         : "default"
                     }
-                    aria-pressed={runtimeConfig.reasoning_effort === effort}
+                    aria-pressed={selectedReasoningEffort === effort}
                     disabled={reasoningEffortDisabled}
                     className={styles.reasoningOption}
                     onClick={() =>
@@ -339,6 +345,14 @@ export default function ModelSelector() {
                   </Button>
                 ))}
               </div>
+              <Button
+                type="default"
+                disabled={saving || runtimeConfig.reasoning_effort == null}
+                className={styles.reasoningOption}
+                onClick={() => updateRuntimeConfig({ reasoning_effort: null })}
+              >
+                {t("modelSelector.followDefault", "使用默认")}
+              </Button>
               <span className={styles.reasoningHint}>{reasoningHint}</span>
             </div>
           )}

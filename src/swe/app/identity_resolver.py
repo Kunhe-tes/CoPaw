@@ -72,6 +72,7 @@ async def _persist_remote_identity(
             source_id=source_id,
             tenant_name=user_name,
             bbk_id=bbk_id,
+            bbk_id_lookup_attempted=True,
         )
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning(
@@ -92,15 +93,24 @@ async def _load_identity_from_remote(
     headers: Optional[dict[str, str]],
 ) -> ResolvedIdentity:
     """从远端接口补齐缺失身份字段，并按需回写本地表。"""
-    if tenant_id is None or (user_name and bbk_id):
+    if tenant_id is None or (user_name and bbk_id and bbk_id != "V00"):
         return ResolvedIdentity(user_name, bbk_id)
 
+    lookup_headers = (
+        {"Content-Type": "application/json"}
+        if bbk_id == "V00"
+        else headers or {"Content-Type": "application/json"}
+    )
     fetched_name, fetched_bbk_id = await _fetch_user_info_for_tenant(
         tenant_id,
-        headers or {"Content-Type": "application/json"},
+        lookup_headers,
     )
     resolved_name = user_name or fetched_name
-    resolved_bbk_id = bbk_id or fetched_bbk_id
+    resolved_bbk_id = (
+        fetched_bbk_id or bbk_id
+        if bbk_id == "V00"
+        else bbk_id or fetched_bbk_id
+    )
     await _persist_remote_identity(
         store=store,
         tenant_id=tenant_id,
@@ -125,7 +135,7 @@ async def resolve_user_identity(
     优先保留调用方已提供的 user_name / bbk_id，再尝试本地映射表，
     最后按需回退到 USER_INFO_API_URL。
     """
-    if user_name and bbk_id:
+    if user_name and bbk_id and bbk_id != "V00":
         return ResolvedIdentity(user_name=user_name, bbk_id=bbk_id)
 
     normalized_source_id = _normalize_identity_value(source_id)

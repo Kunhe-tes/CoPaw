@@ -63,6 +63,33 @@ class MCPMarketRegistry:
     def is_connected(self) -> bool:
         return bool(self.db.is_connected)
 
+    async def list_market_mcp_options(
+        self,
+        source_id: str,
+        user_bbk_id: str = "100",
+        is_manager: bool = False,
+    ) -> list[MarketItem]:
+        """Read only metadata needed to render market-MCP Select options."""
+        if not self.is_connected():
+            raise MarketplaceDatabaseUnavailableError("Database unavailable")
+        clauses = ["source_id = %s", "status = 'active'"]
+        params: list[Any] = [source_id]
+        if not is_manager and user_bbk_id != "100":
+            clauses.append(
+                "(bbk_ids IS NULL OR JSON_LENGTH(bbk_ids) = 0 "
+                "OR JSON_CONTAINS(bbk_ids, JSON_QUOTE(%s)) "
+                "OR JSON_CONTAINS(bbk_ids, JSON_QUOTE('100')))",
+            )
+            params.append(user_bbk_id)
+        rows = await self.db.fetch_all(
+            "SELECT item_id, name, chinese_name, category_id, bbk_ids, status "
+            "FROM swe_marketplace_mcps WHERE "
+            + " AND ".join(clauses)
+            + " ORDER BY COALESCE(updated_at, created_at) DESC, item_id",
+            tuple(params),
+        )
+        return [market_mcp_from_row(dict(row)) for row in rows]
+
     async def upsert_market_mcp(
         self,
         source_id: str,
@@ -74,47 +101,66 @@ class MCPMarketRegistry:
         """Upsert market MCP metadata while keeping its config on NAS."""
         if not self.is_connected():
             return False
-        await self.db.execute(
-            """
-            INSERT INTO swe_marketplace_mcps
-                (source_id, item_id, client_key, name, chinese_name,
-                 description, guidance, version, creator_id, creator_name,
-                 category_id, bbk_ids, content_path, status)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            ON DUPLICATE KEY UPDATE
-                client_key = VALUES(client_key),
-                name = VALUES(name),
-                chinese_name = VALUES(chinese_name),
-                description = VALUES(description),
-                guidance = VALUES(guidance),
-                version = VALUES(version),
-                category_id = VALUES(category_id),
-                bbk_ids = VALUES(bbk_ids),
-                content_path = VALUES(content_path),
-                status = VALUES(status),
-                updator_id = %s,
-                updator_name = %s,
-                updated_at = CURRENT_TIMESTAMP
-            """,
-            (
-                source_id,
-                item.item_id,
-                item.client_key,
-                item.name,
-                item.chinese_name,
-                item.description,
-                item.guidance,
-                item.version,
-                item.creator_id,
-                item.creator_name,
-                item.category_id,
-                json.dumps(item.bbk_ids),
-                content_path,
-                item.status,
-                updator_id,
-                updator_name,
-            ),
+        update_values = (
+            item.client_key,
+            item.name,
+            item.chinese_name,
+            item.description,
+            item.guidance,
+            item.version,
+            item.category_id,
+            json.dumps(item.bbk_ids),
+            content_path,
+            item.status,
+            updator_id,
+            updator_name,
+            source_id,
+            item.item_id,
         )
+        existing = await self.db.fetch_one(
+            "SELECT id FROM swe_marketplace_mcps "
+            "WHERE source_id = %s AND item_id = %s",
+            (source_id, item.item_id),
+        )
+        if existing:
+            await self.db.execute(
+                """
+                UPDATE swe_marketplace_mcps SET
+                    client_key = %s, name = %s, chinese_name = %s,
+                    description = %s, guidance = %s, version = %s,
+                    category_id = %s, bbk_ids = %s, content_path = %s,
+                    status = %s, updator_id = %s, updator_name = %s,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE source_id = %s AND item_id = %s
+                """,
+                update_values,
+            )
+        else:
+            await self.db.execute(
+                """
+                INSERT INTO swe_marketplace_mcps
+                    (source_id, item_id, client_key, name, chinese_name,
+                     description, guidance, version, creator_id, creator_name,
+                     category_id, bbk_ids, content_path, status)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    source_id,
+                    item.item_id,
+                    item.client_key,
+                    item.name,
+                    item.chinese_name,
+                    item.description,
+                    item.guidance,
+                    item.version,
+                    item.creator_id,
+                    item.creator_name,
+                    item.category_id,
+                    json.dumps(item.bbk_ids),
+                    content_path,
+                    item.status,
+                ),
+            )
         return True
 
     async def mark_deleted(

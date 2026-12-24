@@ -262,7 +262,7 @@ describe("ModelSelector", () => {
     expect(screen.getByText("请选择思考强度")).toBeInTheDocument();
   });
 
-  it("persists the selected reasoning effort as a tenant model default", async () => {
+  it("persists the selected reasoning effort as a chat override", async () => {
     renderOpen();
 
     fireEvent.click(screen.getByRole("button", { name: "高" }));
@@ -272,6 +272,23 @@ describe("ModelSelector", () => {
         "openai",
         "gpt-5",
         { reasoning_effort: "high" },
+      ),
+    );
+  });
+
+  it("clears a chat override to follow the configured default", async () => {
+    const config = providerFixture[0].model_configs!["gpt-5"]!;
+    config.default_reasoning_effort = "low";
+    config.reasoning_effort = "high";
+    renderOpen();
+
+    fireEvent.click(screen.getByRole("button", { name: "使用默认" }));
+
+    await waitFor(() =>
+      expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
+        "openai",
+        "gpt-5",
+        { reasoning_effort: null },
       ),
     );
   });

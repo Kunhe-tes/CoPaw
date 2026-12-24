@@ -480,6 +480,7 @@ class TenantWorkspacePool:
         tenant_name: str | None,
         bbk_id: str | None,
         enable_bootstrap_chat: bool = True,
+        bbk_id_lookup_attempted: bool = False,
     ) -> None:
         """Perform the actual bootstrap process.
 
@@ -551,6 +552,7 @@ class TenantWorkspacePool:
                 init_source,
                 tenant_name=tenant_name,
                 bbk_id=bbk_id,
+                bbk_id_lookup_attempted=bbk_id_lookup_attempted,
             )
 
             # Register in pool
@@ -593,6 +595,7 @@ class TenantWorkspacePool:
         tenant_name: str | None = None,
         bbk_id: str | None = None,
         enable_bootstrap_chat: bool = True,
+        bbk_id_lookup_attempted: bool = False,
     ) -> BootstrapOutcome:
         storage_id = self._resolve_bootstrap_tenant_id(
             tenant_id,
@@ -607,6 +610,7 @@ class TenantWorkspacePool:
                 tenant_name,
                 bbk_id,
                 enable_bootstrap_chat,
+                bbk_id_lookup_attempted,
             )
 
     async def reset_workspace(
@@ -675,6 +679,7 @@ class TenantWorkspacePool:
         tenant_name: str | None = None,
         bbk_id: str | None = None,
         enable_bootstrap_chat: bool = True,
+        bbk_id_lookup_attempted: bool = False,
     ) -> BootstrapOutcome:
         """Ensure tenant directory has a complete, strict bootstrap.
 
@@ -799,6 +804,7 @@ class TenantWorkspacePool:
                     tenant_name,
                     bbk_id,
                     enable_bootstrap_chat,
+                    bbk_id_lookup_attempted,
                 )
                 published_ready = await self._mark_bootstrap_ready(
                     bootstrap_tenant_id,
@@ -858,6 +864,7 @@ class TenantWorkspacePool:
         init_source: str,
         tenant_name: str | None = None,
         bbk_id: str | None = None,
+        bbk_id_lookup_attempted: bool = False,
     ) -> None:
         """Record tenant init source mapping to database.
 
@@ -881,6 +888,7 @@ class TenantWorkspacePool:
                 tenant_name=tenant_name,
                 bbk_id=bbk_id,
                 tenant_type="tenant",
+                bbk_id_lookup_attempted=bbk_id_lookup_attempted,
             )
         except Exception as e:
             # Non-fatal: log warning but don't fail bootstrap

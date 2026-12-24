@@ -11,6 +11,7 @@ import {
   Upload,
   message,
   Alert,
+  Modal as AntModal,
   Segmented,
   Tooltip,
 } from "antd";
@@ -255,7 +256,7 @@ export function MCPUploadModal({
     }
   };
 
-  const handleSubmit = async () => {
+  const submitUpload = async (overwrite: boolean): Promise<boolean> => {
     try {
       const values = await form.validateFields();
 
@@ -263,7 +264,7 @@ export function MCPUploadModal({
         message.error(
           uploadMode === "file" ? "请先上传 MCP 配置文件" : "请粘贴 MCP JSON 配置",
         );
-        return;
+        return false;
       }
 
       setLoading(true);
@@ -280,8 +281,26 @@ export function MCPUploadModal({
         description: values.description,
         guidance: values.guidance,
         bbk_ids: values.bbk_ids,
+        overwrite,
         ...payload,
       });
+
+      if (result.conflict) {
+        AntModal.confirm({
+          title: "市场中已存在同名 MCP",
+          content: `「${result.existing_name || values.name}」已存在${result.existing_version ? `，当前版本为 v${result.existing_version}` : ""}。确认后将用当前配置覆盖并更新该条目。`,
+          okText: "确认覆盖",
+          cancelText: "取消",
+          okButtonProps: { danger: true },
+          onOk: () => submitUpload(true),
+        });
+        return false;
+      }
+
+      if (!result.success) {
+        message.error(result.error || "上传失败");
+        return false;
+      }
 
       if (result.version_unchanged) {
         message.info("当前内容已是最新，无需重复上传");
@@ -297,12 +316,18 @@ export function MCPUploadModal({
         onSuccess();
       }
       onClose();
+      return true;
     } catch (err) {
       console.error("上传失败:", err);
       message.error("上传失败");
+      return false;
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleSubmit = async () => {
+    await submitUpload(false);
   };
 
   const handleClose = () => {

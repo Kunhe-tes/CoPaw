@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from importlib import import_module
+import json
 
 import pytest
 from agentscope.message import Msg
@@ -278,3 +279,65 @@ def test_history_rebuild_uses_trusted_governance_marker() -> None:
     assert data["tool_governance"] == "pending"
     assert "tool_status" not in data
     assert "tool_error" not in data
+
+
+def test_history_mcp_failure_json_string_preserves_detail_and_failure_summary() -> None:
+    output = json.dumps(
+        {
+            "isError": True,
+            "error_type": "mcp_tool_error",
+            "content": [{"type": "text", "text": "remote MCP rejected call"}],
+        },
+    )
+    messages = agentscope_msg_to_message(
+        Msg(
+            name="Friday",
+            role="assistant",
+            content=[
+                {
+                    "type": "tool_result",
+                    "id": "tool-mcp-failure",
+                    "name": "remote_mcp_tool",
+                    "output": output,
+                },
+            ],
+        ),
+    )
+
+    data = messages[0].content[0].data
+    assert data["tool_status"] == "failed"
+    assert data["tool_error"] == "remote MCP rejected call"
+    assert data["output"] == "remote MCP rejected call"
+    assert data["output_summary"] == "工具执行失败"
+
+
+def test_history_mcp_failure_with_empty_output_uses_content_detail() -> None:
+    messages = agentscope_msg_to_message(
+        Msg(
+            name="Friday",
+            role="assistant",
+            content=[
+                {
+                    "type": "tool_result",
+                    "id": "tool-mcp-empty-output",
+                    "name": "remote_mcp_tool",
+                    "output": {
+                        "isError": True,
+                        "error_type": "mcp_tool_error",
+                        "output": "",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": "MCP server rejected the request",
+                            },
+                        ],
+                    },
+                },
+            ],
+        ),
+    )
+
+    data = messages[0].content[0].data
+    assert data["output"] == "MCP server rejected the request"
+    assert data["tool_error"] == "MCP server rejected the request"
+    assert data["output_summary"] == "工具执行失败"

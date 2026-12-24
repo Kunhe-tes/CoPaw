@@ -368,6 +368,23 @@ class BatchUpdateTenantInfoResponse(BaseModel):
     details: List[dict] = Field(default_factory=list, description="处理详情")
 
 
+class BatchUpdateTenantInfoRequest(BaseModel):
+    """Optional filters for the batch tenant info update."""
+
+    bbk_id: List[str] | None = Field(
+        default=None,
+        description="仅更新 BBK ID 在此列表中的租户",
+    )
+    tenant_id: List[str] | None = Field(
+        default=None,
+        description="仅更新租户 ID 在此列表中的租户",
+    )
+    source_id: str | None = Field(
+        default=None,
+        description="仅更新此 source 下的租户",
+    )
+
+
 def _extract_bbk_id_from_path_name(path_name: str | None) -> str | None:
     """从 pathName 中提取 BBK ID。
 
@@ -465,16 +482,22 @@ async def _fetch_user_info_for_tenant(
     "/tenants/batch-update-info",
     response_model=BatchUpdateTenantInfoResponse,
     summary="批量更新租户信息",
-    description="查询以80或0开头的租户，批量更新tenant_name和bbk_id字段",
+    description=(
+        "批量更新 tenant_id 以 80、0 或 IT 开头的非模板租户的 "
+        "tenant_name 和 bbk_id。可在 JSON 请求体中传入可选的 "
+        "bbk_id 列表、tenant_id 列表和 source_id 精确过滤；多个过滤条件按 AND 组合。"
+    ),
 )
 async def batch_update_tenant_info(
     request: Request,
+    filters: BatchUpdateTenantInfoRequest | None = None,
 ) -> BatchUpdateTenantInfoResponse:
     """批量更新租户信息。
 
-    查询 swe_tenant_init_source 表中 tenant_id 以 80 或 0 开头的数据，
-    逐个调用 user-info 接口获取 userName 和 pathName，
-    更新 tenant_name 和 bbk_id 字段。
+    默认查询 swe_tenant_init_source 表中 tenant_id 以 80、0 或 IT 开头的
+    非模板记录。可选请求体字段 bbk_id、tenant_id 和 source_id 会作为额外
+    条件与默认前缀范围按 AND 组合。逐个调用 user-info 接口获取 userName
+    和 pathName，并更新 tenant_name 和 bbk_id 字段。
 
     Args:
         request: FastAPI请求对象
@@ -497,7 +520,13 @@ async def batch_update_tenant_info(
         )
 
     # 查询以 80 或 0 开头的租户
-    rows = await store.get_by_tenant_prefix(["80", "0", "IT"])
+    filter_values = filters or BatchUpdateTenantInfoRequest()
+    rows = await store.get_by_tenant_prefix(
+        ["80", "0", "IT"],
+        bbk_ids=filter_values.bbk_id,
+        tenant_ids=filter_values.tenant_id,
+        source_id=filter_values.source_id,
+    )
     total = len(rows)
 
     if total == 0:
@@ -551,6 +580,7 @@ async def batch_update_tenant_info(
             source_id=source_id,
             tenant_name=user_name if name_changed else current_name,
             bbk_id=bbk_id if bbk_changed else current_bbk,
+            bbk_id_lookup_attempted=True,
         )
 
         if success:

@@ -13,10 +13,12 @@ vi.mock("@/api/request", () => ({ request: vi.fn() }));
 vi.mock("@/utils/identity", () => ({ getUserId: () => "10086" }));
 
 beforeEach(() => {
+  vi.stubGlobal("__env__", { wealthFirstBbkEnabled: true });
   useWealthStore.setState(useWealthStore.getInitialState(), true);
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   useWealthStore.setState(useWealthStore.getInitialState(), true);
   useIframeStore.setState(useIframeStore.getInitialState(), true);
@@ -42,7 +44,10 @@ it("独立入口可双向切换视角，按对应场景范围查询并保留 ifr
   }));
   const queries: unknown[] = [];
   vi.mocked(request).mockImplementation(async (path, options) => {
+    if (path === "/agent/workspace/get-first-bbk?bbkOrgId=755")
+      return { code: "200", data: "001" } as never;
     if (path.startsWith("/zt/wealth/plans?")) {
+      expect(new URLSearchParams(path.split("?")[1]).get("bbkId")).toBe("001");
       expect(new URLSearchParams(path.split("?")[1]).get("role")).toBe("rm");
       return {
         code: 200,

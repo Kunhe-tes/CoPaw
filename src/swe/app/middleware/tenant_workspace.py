@@ -344,7 +344,16 @@ class TenantWorkspaceMiddleware(BaseHTTPMiddleware):
             user_name = getattr(request.state, "user_name", None)
             bbk_id = getattr(request.state, "bbk_id", None)
             resolve_identity_ms = 0
-            if not user_name or not bbk_id:
+            bbk_id_lookup_attempted = False
+            identity_headers = {
+                key: value
+                for key, value in {
+                    "Content-Type": "application/json",
+                    "Authorization": request.headers.get("Authorization"),
+                }.items()
+                if value
+            }
+            if not user_name or not bbk_id or bbk_id == "V00":
                 resolve_identity_started_at = time.perf_counter()
                 resolved_identity = await resolve_user_identity(
                     tenant_id=getattr(request.state, "tenant_id", None)
@@ -352,18 +361,10 @@ class TenantWorkspaceMiddleware(BaseHTTPMiddleware):
                     source_id=source_id,
                     user_name=user_name,
                     bbk_id=bbk_id,
-                    headers={
-                        key: value
-                        for key, value in {
-                            "Content-Type": "application/json",
-                            "Authorization": request.headers.get(
-                                "Authorization",
-                            ),
-                        }.items()
-                        if value
-                    },
+                    headers=identity_headers,
                     allow_remote_lookup=True,
                 )
+                bbk_id_lookup_attempted = True
                 resolve_identity_ms = int(
                     (time.perf_counter() - resolve_identity_started_at) * 1000,
                 )
@@ -380,6 +381,7 @@ class TenantWorkspaceMiddleware(BaseHTTPMiddleware):
                 scope_id=scope_id,
                 tenant_name=user_name,
                 bbk_id=bbk_id,
+                bbk_id_lookup_attempted=bbk_id_lookup_attempted,
             )
             bootstrap_duration_ms = int(
                 (time.perf_counter() - bootstrap_started_at) * 1000,

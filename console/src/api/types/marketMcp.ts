@@ -94,6 +94,8 @@ export interface MCPUploadRequest {
   guidance?: string;
   /** 关联 BBK ID 列表 */
   bbk_ids?: string[];
+  /** 同名时是否覆盖现有市场条目 */
+  overwrite?: boolean;
 }
 
 /** MCP 上传响应 */
@@ -104,6 +106,11 @@ export interface UploadMCPResponse {
   error?: string;
   /** 内容未变化，市场版本未增加 */
   version_unchanged?: boolean;
+  /** 上传因同名条目而等待用户确认 */
+  conflict?: boolean;
+  existing_item_id?: string;
+  existing_name?: string;
+  existing_version?: string;
 }
 
 /** MCP 分发请求 */

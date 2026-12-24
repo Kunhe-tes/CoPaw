@@ -137,6 +137,8 @@ def normalize_tool_output(
     marker_bytes = _text_bytes(marker)
     marker_lines = _line_count(marker)
     if marker_bytes > max_bytes or marker_lines > max_lines:
+        if marker_lines > max_lines:
+            marker = marker.strip("\n")
         return marker.encode("utf-8", errors="replace")[:max_bytes].decode(
             "utf-8",
             errors="ignore",
@@ -155,13 +157,50 @@ def normalize_tool_output(
         max_bytes=available_bytes - _text_bytes("".join(head)),
         max_lines=available_lines - len(head),
     )
-    retained = "".join(head) + "".join(tail)
+    prefix_text = "".join(head)
+    suffix_text = "".join(tail)
+    retained = prefix_text + suffix_text
+    if text and (not prefix_text or not suffix_text):
+        had_prefix = bool(prefix_text)
+        had_suffix = bool(suffix_text)
+        if not prefix_text and available_lines > _line_count(suffix_text):
+            remaining_bytes = max(
+                0,
+                available_bytes - _text_bytes(suffix_text),
+            )
+            prefix_budget = (
+                remaining_bytes // 2 if not had_suffix else remaining_bytes
+            )
+            prefix_candidates = lines[: len(lines) - len(tail)]
+            prefix_source = prefix_candidates[0] if prefix_candidates else ""
+            prefix_text = prefix_source.encode("utf-8", errors="replace")[
+                :prefix_budget
+            ].decode("utf-8", errors="ignore")
+        if not suffix_text and available_lines > _line_count(prefix_text):
+            remaining_bytes = max(
+                0,
+                available_bytes - _text_bytes(prefix_text),
+            )
+            suffix_budget = remaining_bytes
+            suffix_candidates = lines[len(head) :]
+            suffix_source = suffix_candidates[-1] if suffix_candidates else ""
+            suffix_text = (
+                suffix_source.encode("utf-8", errors="replace")[
+                    -suffix_budget:
+                ].decode(
+                    "utf-8",
+                    errors="ignore",
+                )
+                if suffix_budget
+                else ""
+            )
+        retained = prefix_text + suffix_text
     omitted_bytes = original_bytes - _text_bytes(retained)
     marker = (
         f"{TOOL_OUTPUT_TRUNCATION_PREFIX}原始 {original_bytes} bytes，"
         f"省略 {omitted_bytes} bytes]\n"
     )
-    return "".join(head) + marker + "".join(tail)
+    return prefix_text + marker + suffix_text
 
 
 def _live_output_budget_bytes() -> int:
@@ -204,6 +243,8 @@ def _bounded_text(
 async def emit_tool_output_text(
     source: ToolOutputSource,
     text: str,
+    *,
+    allow_mcp: bool = False,
 ) -> None:
     """Emit a guarded live output frame when the current context supports it."""
     if not text:
@@ -213,7 +254,7 @@ async def emit_tool_output_text(
     state = _invocation_var.get()
     if emitter is None or state is None:
         return
-    if state.tool_name not in _LIVE_OUTPUT_TOOL_ALLOWLIST:
+    if state.tool_name not in _LIVE_OUTPUT_TOOL_ALLOWLIST and not allow_mcp:
         return
 
     frame_text, truncated, budget_bytes = _bounded_text(state, text)

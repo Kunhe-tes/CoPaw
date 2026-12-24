@@ -1,4 +1,6 @@
 /** 独立今日任务入口：复用智拓今日任务，配置初始化角色与名单参数策略。 */
+import { useIframeStore } from "@/stores/iframeStore";
+import { operationsIdentity } from "../WealthWorkbench/operations";
 import { useEffect } from "react";
 import AuthGuard from "@/access/AuthGuard";
 import Tasks from "../WealthWorkbench/Tasks";
@@ -8,13 +10,16 @@ import { useWealthStore } from "../WealthWorkbench/store";
 import styles from "../WealthWorkbench/index.module.less";
 
 export default function CustomerListView() {
-  const initialized = useWealthStore((state) => state.initialized);
+  const identity = useIframeStore(operationsIdentity);
+  const initialized = useWealthStore(
+    (state) => state.initialized && state.loginIdentity === identity,
+  );
   const standaloneTasks = useWealthStore((state) => state.standaloneTasks);
   const init = useWealthStore((state) => state.init);
 
   useEffect(() => {
     void init({ role: "rm", standaloneTasks: true });
-  }, [init]);
+  }, [init, identity]);
 
   return (
     <AuthGuard>

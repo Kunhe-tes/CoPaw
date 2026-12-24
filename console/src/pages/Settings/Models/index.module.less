@@ -535,15 +535,16 @@
 
 .defaultLlmControls {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 16px;
 }
 
 .defaultLlmSelection {
   flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
   min-width: 0;
 }
 
@@ -556,6 +557,7 @@
 .defaultLlmCurrentValue {
   color: #6b7280;
   font-size: 12px;
+  white-space: nowrap;
 }
 
 .defaultLlmActions {
@@ -568,6 +570,14 @@
   .defaultLlmControls {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .defaultLlmSelection {
+    grid-template-columns: 1fr;
+  }
+
+  .defaultLlmCurrentValue {
+    white-space: normal;
   }
 
   .defaultLlmActions {
@@ -893,15 +903,15 @@
 }
 
 .providerCards {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
+  align-items: stretch;
+  gap: 16px;
   margin-bottom: 12px;
 }
 
 .providerCard {
-  flex: 1 1 360px;
-  min-width: min(100%, 340px);
+  min-width: 0;
   padding: 0;
   overflow: hidden;
   cursor: default;
@@ -923,12 +933,114 @@
   border-color: #dfe8e3;
 }
 
+.providerModelPreview {
+  margin: 0 18px 8px;
+  padding: 8px 0 0;
+  border-top: 1px solid #edf0f5;
+}
+
+.providerSubsectionLabel {
+  color: var(--console-management-text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+}
+
+.providerSubsectionLabel {
+  margin-bottom: 2px;
+}
+
+.providerModelRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 5px 0;
+}
+
+.providerModelIdentity {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.providerModelName,
+.providerModelId {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.providerModelName {
+  color: var(--console-management-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.providerModelId {
+  color: var(--console-management-text-muted);
+  font-family: var(--console-font-mono);
+  font-size: 11px;
+}
+
+.providerModelActions {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+}
+
+.activeModelLabel {
+  padding: 3px 7px;
+  color: #16805b;
+  background: #eaf8f1;
+  border-radius: 999px;
+  font-size: 11px;
+}
+
+.providerModelConfigure {
+  color: var(--console-management-text-secondary);
+}
+
+.providerMoreModels {
+  padding: 6px 0;
+  color: var(--console-management-primary);
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+}
+
+.providerMoreModels:focus-visible,
+.providerModelConfigure:focus-visible {
+  outline: 3px solid rgba(55, 105, 252, 0.22);
+  outline-offset: 2px;
+}
+
 .cardIdentity {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 12px;
   padding: 13px 14px 11px;
+}
+
+.cardHeaderRight {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.providerHeaderActions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .providerBrand {
@@ -1250,7 +1362,10 @@
 
   :global(.ant-modal-body),
   :global(.swe-modal-body) {
+    max-height: min(680px, calc(100vh - 180px));
+    overflow-y: auto;
     padding: 20px 24px 24px;
+    scrollbar-gutter: stable;
   }
 
   :global(.ant-modal-footer),
@@ -1266,11 +1381,42 @@
 
 .runtimeConfigTitle {
   display: flex;
-  align-items: baseline;
-  gap: 12px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   min-width: 0;
+}
+
+.runtimeConfigHeading {
+  color: var(--console-management-text);
   font-size: 20px;
+  font-weight: 600;
   line-height: 28px;
+}
+
+.runtimeConfigIdentity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.runtimeConfigProviderName {
+  color: var(--console-management-text-muted);
+  font-weight: 500;
+}
+
+.runtimeConfigIdentityDivider {
+  color: var(--console-management-text-muted);
+}
+
+.runtimeConfigModelName {
+  min-width: 0;
+  color: var(--console-management-text);
+  font-weight: 600;
 }
 
 .runtimeConfigModelId {
@@ -1289,14 +1435,49 @@
   color: var(--console-management-text);
 }
 
-.runtimeConfigGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 24px 56px;
+.runtimeConfigSection + .runtimeConfigSection {
+  margin-top: 14px;
 }
 
-.runtimeConfigColumn {
-  min-width: 0;
+.runtimeConfigSection {
+  padding: 18px;
+  background: var(--console-management-surface-subtle);
+  border: 1px solid var(--console-management-border);
+  border-radius: 12px;
+}
+
+.runtimeConfigSectionHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 16px;
+}
+
+.runtimeConfigSectionTitle {
+  color: var(--console-management-text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.runtimeConfigSectionHint {
+  color: var(--console-management-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.runtimeConfigLimitGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 20px 24px;
+  align-items: start;
+}
+
+.runtimeConfigGenerationGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
 }
 
 .runtimeConfigInput {
@@ -1340,10 +1521,19 @@
   box-shadow: 0 0 0 3px rgba(55, 105, 252, 0.12);
 }
 
+.runtimeConfigForm :global(.ant-form-item-extra),
+.runtimeConfigForm :global(.swe-form-item-extra) {
+  margin-top: 4px;
+  color: var(--console-management-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
 .runtimeConfigPresets {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  margin: -4px 0 14px;
+  margin: 10px 0 2px;
 }
 
 .runtimeConfigPreset {
@@ -1375,17 +1565,10 @@
   }
 }
 
-.runtimeConfigAdvanced {
-  margin-top: 2px;
-  padding-top: 18px;
-  border-top: 1px solid var(--console-management-border);
-}
-
-.runtimeConfigAdvancedGrid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
-  gap: 28px;
-  align-items: start;
+.runtimeConfigPresetActive {
+  color: var(--console-management-primary);
+  background: var(--console-management-primary-soft);
+  border-color: var(--console-management-primary);
 }
 
 .runtimeConfigThinkingRow {
@@ -1393,27 +1576,17 @@
   align-items: center;
   justify-content: space-between;
   gap: 24px;
+  padding: 14px 16px;
+  background: var(--console-management-surface);
+  border: 1px solid var(--console-management-border);
+  border-radius: 8px;
 }
 
-.runtimeConfigSectionLabel {
+.runtimeConfigControlLabel {
   color: var(--console-management-text);
-  font-size: 16px;
+  font-size: 14px;
   font-weight: 600;
-  line-height: 24px;
-}
-
-.runtimeConfigHint {
-  margin-top: 4px;
-  color: var(--console-management-text-muted);
-  font-size: 12px;
-  line-height: 18px;
-}
-
-.runtimeConfigGenerationHint {
-  margin-top: -4px;
-  color: var(--console-management-text-muted);
-  font-size: 12px;
-  line-height: 18px;
+  line-height: 20px;
 }
 
 .runtimeConfigReasoning {
@@ -1423,28 +1596,18 @@
 .runtimeConfigReasoningGroup {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 8px 28px;
 }
 
 .runtimeConfigReasoningOption {
   display: flex !important;
   align-items: center;
-  min-height: 38px;
+  min-height: 32px;
   margin-inline-end: 0 !important;
-  padding: 0 12px;
+  padding: 0;
   color: var(--console-management-text);
   font-size: 14px;
-  background: var(--console-management-surface);
-  border: 1px solid var(--console-management-border-strong);
-  border-radius: 7px;
-  transition:
-    border-color 160ms ease,
-    background 160ms ease;
-
-  &:hover {
-    border-color: var(--console-management-primary);
-    background: var(--console-management-primary-soft);
-  }
+  background: transparent;
 
   :global(.ant-checkbox),
   :global(.swe-checkbox) {
@@ -1453,9 +1616,10 @@
 }
 
 @media (max-width: 680px) {
-  .runtimeConfigGrid {
+  .runtimeConfigLimitGrid,
+  .runtimeConfigGenerationGrid {
     grid-template-columns: 1fr;
-    gap: 0;
+    gap: 4px;
   }
 
   .runtimeConfigModal {
@@ -1474,19 +1638,8 @@
     }
   }
 
-  .runtimeConfigTitle {
-    align-items: flex-start;
-    flex-direction: column;
-    gap: 2px;
-  }
-
   .runtimeConfigReasoningGroup {
     grid-template-columns: 1fr;
-  }
-
-  .runtimeConfigAdvancedGrid {
-    grid-template-columns: 1fr;
-    gap: 24px;
   }
 }
 

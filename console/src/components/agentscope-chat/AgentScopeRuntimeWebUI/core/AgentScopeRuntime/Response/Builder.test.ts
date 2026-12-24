@@ -235,6 +235,79 @@ describe("AgentScopeRuntimeResponseBuilder tool output frames", () => {
       "final output\n",
     );
   });
+
+  it("retains ordered live output and incomplete failure for the matching MCP call", () => {
+    const builder = new AgentScopeRuntimeResponseBuilder({
+      id: "response-1",
+      status: AgentScopeRuntimeRunStatus.InProgress,
+      created_at: 1,
+    });
+
+    builder.handle({
+      id: "call-message",
+      object: "message",
+      role: "assistant",
+      type: AgentScopeRuntimeMessageType.MCP_CALL,
+      status: AgentScopeRuntimeRunStatus.InProgress,
+      content: [
+        {
+          type: AgentScopeRuntimeContentType.DATA,
+          status: AgentScopeRuntimeRunStatus.InProgress,
+          data: {
+            tool_call_id: "mcp-call-1",
+            tool_name: "remote_mcp_tool",
+            arguments: "{}",
+          },
+        },
+      ],
+    });
+
+    for (const [sequence, text] of ["partial ", "response"].entries()) {
+      builder.handle({
+        object: "tool_output_frame",
+        tool_call_id: "mcp-call-1",
+        tool_name: "remote_mcp_tool",
+        sequence: sequence + 1,
+        source: "message",
+        text,
+        truncated: false,
+      } as never);
+    }
+
+    builder.handle({
+      id: "output-message",
+      object: "message",
+      role: "tool",
+      type: AgentScopeRuntimeMessageType.MCP_CALL_OUTPUT,
+      status: AgentScopeRuntimeRunStatus.Failed,
+      content: [
+        {
+          type: AgentScopeRuntimeContentType.DATA,
+          status: AgentScopeRuntimeRunStatus.Failed,
+          data: {
+            tool_call_id: "mcp-call-1",
+            tool_name: "remote_mcp_tool",
+            status: "incomplete",
+            tool_status: "failed",
+            partial_output: "partial response",
+          },
+        },
+      ],
+    });
+
+    const merged = mergeToolMessages(builder.data.output);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].status).toBe(AgentScopeRuntimeRunStatus.Failed);
+    expect((merged[0].content[0] as IDataContent).data.tool_call_id).toBe(
+      "mcp-call-1",
+    );
+    expect((merged[0].content[0] as IDataContent).data.live_output).toBe(
+      "partial response",
+    );
+    expect((merged[0].content[1] as IDataContent).data.partial_output).toBe(
+      "partial response",
+    );
+  });
 });
 
 describe("AgentScopeRuntimeResponseBuilder failed responses", () => {

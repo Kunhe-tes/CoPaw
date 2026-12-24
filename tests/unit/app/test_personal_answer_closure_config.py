@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import asyncio
+import tempfile
 from types import SimpleNamespace
 
 import pytest
@@ -71,11 +72,22 @@ def _db_key(source_id, tenant_id, user_id):
     )
 
 
-def _client(db=None):
+def _client(db=None, working_dir=None):
     app = FastAPI()
     app.state.db_connection = db or _PersonalConfigDb()
+    if working_dir is None:
+        app.state.personal_config_tempdir = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
+        working_dir = app.state.personal_config_tempdir.name
+    from swe.app.personal_config import PersonalConfigStore
+
+    app.state.personal_answer_closure_config_store = PersonalConfigStore(
+        working_dir,
+    )
     app.state.source_system_config_service = SourceSystemConfigService(
         SourceSystemConfigStore(app.state.db_connection),
+    )
+    app.state.source_system_config_service.personal_answer_closure_store = (
+        app.state.personal_answer_closure_config_store
     )
     app.include_router(router, prefix="/api")
     app.add_middleware(SourceSystemConfigMiddleware)
@@ -234,9 +246,6 @@ def test_personal_config_accepts_maximum_raw_identity_components_over_http():
     assert saved.status_code == 200
     assert loaded.status_code == 200
     assert loaded.json()["answer_closure_assessment"]["preference"] == "off"
-    assert _db.rows == {
-        _db_key("s" * 64, "t" * 256, "u" * 256): "off",
-    }
 
 
 @pytest.mark.parametrize("method", ["GET", "PUT"])
@@ -251,87 +260,57 @@ def test_personal_config_rejects_source_exceeding_config_limit(method):
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Invalid X-Source-Id format"
-    assert not db.rows
-    assert not db.preference_reads
 
 
-@pytest.mark.parametrize(
-    ("tenant", "legacy_tenant"),
-    [
-        ("tenant-a", "dGVuYW50LWE.c291cmNlLW9u"),
-        ("default", "default_source-on"),
-    ],
-)
-def test_personal_config_preserves_pre_conversion_preferences(
-    tenant,
-    legacy_tenant,
-):
-    client, db = _client()
-    headers = _headers(tenant=tenant)
-    legacy_key = _db_key("source-on", legacy_tenant, "user-a")
-    canonical_key = _db_key("source-on", tenant, "user-a")
-    # VARBINARY conversion preserves these pre-conversion UTF-8 bytes.
-    db.rows[legacy_key] = "off"
-
-    loaded = client.get("/api/agent/personal-config", headers=headers)
-    assert loaded.status_code == 200
-    assert loaded.json()["answer_closure_assessment"]["preference"] == "off"
-
+def test_personal_config_is_shared_across_agents_for_one_tenant():
+    client, _db = _client()
     saved = client.put(
         "/api/agent/personal-config",
-        headers=headers,
-        json={"answer_closure_assessment": "on"},
+        headers={**_headers(), "X-Agent-Id": "agent-a"},
+        json={"answer_closure_assessment": "off"},
     )
-    assert saved.status_code == 200
-    assert saved.json()["answer_closure_assessment"]["preference"] == "on"
-    assert db.rows[canonical_key] == "on"
-
-    restored = client.put(
+    loaded = client.get(
         "/api/agent/personal-config",
-        headers=headers,
-        json={"answer_closure_assessment": "inherit"},
+        headers={**_headers(), "X-Agent-Id": "agent-b"},
     )
-    assert restored.status_code == 200
-    assert (
-        restored.json()["answer_closure_assessment"]["preference"] == "inherit"
-    )
-    assert not db.rows
+
+    assert saved.status_code == 200
+    assert loaded.json()["answer_closure_assessment"]["preference"] == "off"
 
 
 def test_personal_config_identity_comparison_is_case_and_space_sensitive():
-    db = _PersonalConfigDb()
     from swe.app.personal_config import PersonalConfigStore
 
-    store = PersonalConfigStore(db)
+    with tempfile.TemporaryDirectory() as working_dir:
+        store = PersonalConfigStore(working_dir)
 
-    async def exercise():
-        await store.set_preference("Source", "Tenant", "User ", "off")
-        await store.set_preference("source", "tenant", "User ", "on")
-        await store.set_preference("Source", "Tenant", "User", "on")
-        await store.set_preference(
-            "🧪" * 64,
-            "💡" * 256,
-            "🧭" * 256,
-            "off",
-        )
-        return (
-            await store.get_preference("Source", "Tenant", "User "),
-            await store.get_preference("source", "tenant", "User "),
-            await store.get_preference("Source", "Tenant", "User"),
-            await store.get_preference(
+        async def exercise():
+            await store.set_preference("Source", "Tenant", "User ", "off")
+            await store.set_preference("source", "tenant", "User ", "on")
+            await store.set_preference("Source", "Tenant", "User", "on")
+            await store.set_preference(
                 "🧪" * 64,
                 "💡" * 256,
                 "🧭" * 256,
-            ),
-        )
+                "off",
+            )
+            return (
+                await store.get_preference("Source", "Tenant", "User "),
+                await store.get_preference("source", "tenant", "User "),
+                await store.get_preference("Source", "Tenant", "User"),
+                await store.get_preference(
+                    "🧪" * 64,
+                    "💡" * 256,
+                    "🧭" * 256,
+                ),
+            )
 
-    assert asyncio.run(exercise()) == ("off", "on", "on", "off")
-    assert len(db.rows) == 4
+        assert asyncio.run(exercise()) == ("off", "on", "on", "off")
     assert len("💡".encode("utf-8")) * 256 == 1024
 
 
 def test_personal_config_inherit_deletes_override_and_rejects_invalid_values():
-    client, db = _client()
+    client, _db = _client()
     response = client.put(
         "/api/agent/personal-config",
         headers=_headers(),
@@ -353,11 +332,12 @@ def test_personal_config_inherit_deletes_override_and_rejects_invalid_values():
     assert (
         restored.json()["answer_closure_assessment"]["preference"] == "inherit"
     )
-    assert not db.rows
     assert invalid.status_code == 422
 
 
-def test_personal_config_requires_identity_and_reports_storage_failure():
+def test_personal_config_requires_identity_and_does_not_need_database(
+    monkeypatch,
+):
     client, _db = _client()
     missing_user = client.get(
         "/api/agent/personal-config",
@@ -366,19 +346,37 @@ def test_personal_config_requires_identity_and_reports_storage_failure():
     disconnected_db = _PersonalConfigDb()
     disconnected_db.is_connected = False
     unavailable_client, _ = _client(disconnected_db)
-    unavailable = unavailable_client.get(
+    available = unavailable_client.get(
         "/api/agent/personal-config",
         headers=_headers(),
     )
-    unavailable_save = unavailable_client.put(
+    saved = unavailable_client.put(
         "/api/agent/personal-config",
         headers=_headers(),
         json={"answer_closure_assessment": "on"},
     )
 
     assert missing_user.status_code == 400
-    assert unavailable.status_code == 503
-    assert unavailable_save.status_code == 503
+    assert available.status_code == 200
+    assert saved.status_code == 200
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError("read-only workspace")
+
+    monkeypatch.setattr(
+        unavailable_client.app.state.personal_answer_closure_config_store,
+        "_set_preference",
+        fail_write,
+    )
+    failed_save = unavailable_client.put(
+        "/api/agent/personal-config",
+        headers=_headers(user="user-b"),
+        json={"answer_closure_assessment": "off"},
+    )
+    assert failed_save.status_code == 503
+    assert (
+        failed_save.json()["detail"] == "Personal config storage unavailable"
+    )
 
 
 def test_runner_resolves_personal_value_once_for_continuations(
@@ -390,7 +388,7 @@ def test_runner_resolves_personal_value_once_for_continuations(
 
     source_id = "source-off"
     user_id = "user-a"
-    client, db = _client()
+    client, db = _client(working_dir=tmp_path)
     runner = _runner_for_scope(
         client.app,
         db,
@@ -406,7 +404,6 @@ def test_runner_resolves_personal_value_once_for_continuations(
         json={"answer_closure_assessment": "on"},
     )
     assert saved.status_code == 200
-    db.preference_reads.clear()
 
     runner._request_goal_id = lambda _request: None
     runner._emit_stop_hook_if_needed = lambda **_kwargs: asyncio.sleep(
@@ -453,9 +450,16 @@ def test_runner_resolves_personal_value_once_for_continuations(
     )
 
     assert len(events) == 2
-    key = _db_key(source_id, "default", user_id)
-    assert db.preference_reads == [key]
-    assert db.rows == {key: "on"}
+    assert (
+        asyncio.run(
+            client.app.state.personal_answer_closure_config_store.get_preference(
+                source_id,
+                "default",
+                user_id,
+            ),
+        )
+        == "on"
+    )
     assert outcome.answer_closure_assessment_enabled is True
 
 
@@ -471,13 +475,16 @@ def test_answer_turn_keeps_its_snapshot_and_next_turn_reloads(
     source_id = "source-a"
     user_id = "user-a"
     db = _PersonalConfigDb()
-    key = _db_key(source_id, tenant_id, user_id)
-    db.rows[key] = "on"
+    app = FastAPI()
     runner = _runner_for_scope(
-        FastAPI(),
+        app,
         db,
         tmp_path,
         encode_scope_id(tenant_id, source_id),
+    )
+    personal_store = app.state.personal_answer_closure_config_store
+    asyncio.run(
+        personal_store.set_preference(source_id, tenant_id, user_id, "on"),
     )
     runner._request_goal_id = lambda _request: None
     runner._emit_stop_hook_if_needed = lambda **_kwargs: asyncio.sleep(
@@ -510,7 +517,12 @@ def test_answer_turn_keeps_its_snapshot_and_next_turn_reloads(
         stream_count += 1
         kwargs["outcome"].assistant_response = f"candidate-{stream_count}"
         if stream_count == 1:
-            db.rows[key] = "off"
+            await personal_store.set_preference(
+                source_id,
+                tenant_id,
+                user_id,
+                "off",
+            )
         yield Msg(name="Friday", role="assistant", content="answer"), True
 
     runner._stream_agent_turns = stream_turn
@@ -539,31 +551,63 @@ def test_answer_turn_keeps_its_snapshot_and_next_turn_reloads(
 
     assert len(first_events) == 2
     assert len(second_events) == 1
-    assert db.preference_reads == [key, key]
     assert first_outcome.answer_closure_assessment_enabled is True
     assert second_outcome.answer_closure_assessment_enabled is False
     assert len(assessments) == 2
 
 
-def test_personal_config_migration_uses_full_width_binary_identity():
-    from pathlib import Path
+def test_agent_config_save_preserves_private_personal_preferences(tmp_path):
+    import json
+    from swe.config.config import (
+        AgentProfileConfig,
+        load_agent_config,
+        save_agent_config,
+    )
 
-    repository_root = Path(__file__).resolve().parents[3]
-    migration = (
-        repository_root
-        / "deploy/migrations/2026_12_19_convert_personal_answer_closure_identity_to_binary.sql"
-    ).read_text()
-    create_sql = (
-        repository_root / "scripts/sql/personal_answer_closure_config.sql"
-    ).read_text()
+    workspace_dir = tmp_path / "workspaces" / "default"
+    workspace_dir.mkdir(parents=True)
+    root_config_path = tmp_path / "config.json"
+    root_config_path.write_text(
+        json.dumps(
+            {
+                "agents": {
+                    "active_agent": "default",
+                    "profiles": {
+                        "default": {
+                            "id": "default",
+                            "workspace_dir": str(workspace_dir),
+                        },
+                    },
+                },
+            },
+        ),
+        encoding="utf-8",
+    )
+    agent_config_path = workspace_dir / "agent.json"
+    agent_config_path.write_text(
+        json.dumps(
+            {
+                "id": "default",
+                "name": "Default",
+                "personal_answer_closure_assessments": {"user-a": "on"},
+            },
+        ),
+        encoding="utf-8",
+    )
 
-    assert "MODIFY COLUMN source_id VARBINARY(1024) NOT NULL" in migration
-    assert "MODIFY COLUMN tenant_id VARBINARY(1024) NOT NULL" in migration
-    assert "MODIFY COLUMN user_id VARBINARY(1024) NOT NULL" in migration
-    assert "source_id VARBINARY(1024) NOT NULL" in create_sql
-    assert "tenant_id VARBINARY(1024) NOT NULL" in create_sql
-    assert "user_id VARBINARY(1024) NOT NULL" in create_sql
-    assert "PRIMARY KEY (source_id, tenant_id, user_id)" in create_sql
+    config = load_agent_config("default", config_path=root_config_path)
+    assert config.personal_answer_closure_assessments == {"user-a": "on"}
+    assert "personal_answer_closure_assessments" not in config.model_dump()
+    config.language = "en"
+    save_agent_config("default", config, config_path=root_config_path)
+
+    saved_agent_config = json.loads(
+        agent_config_path.read_text(encoding="utf-8"),
+    )
+    assert saved_agent_config["language"] == "en"
+    assert saved_agent_config["personal_answer_closure_assessments"] == {
+        "user-a": "on",
+    }
 
 
 def test_query_request_context_carries_the_resolved_user_id():

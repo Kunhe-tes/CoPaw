@@ -72,6 +72,7 @@ class UploadMCPFormData:
         guidance: Optional[str] = Form(default=""),
         bbk_ids: Optional[str] = Form(default=None),
         raw_json: Optional[str] = Form(default=None),
+        overwrite: bool = Form(default=False),
     ) -> None:
         self.name = name
         self.chinese_name = chinese_name
@@ -80,13 +81,12 @@ class UploadMCPFormData:
         self.bbk_ids = bbk_ids
         # 与 file 二选一：用户在前端选择"粘贴 JSON"模式时，原始 JSON 字符串走这里
         self.raw_json = raw_json
+        self.overwrite = overwrite
 
 
 def _normalize_client_key(value: str) -> str:
-    """规范化 client_key，保持与前端自动生成逻辑一致。"""
-    normalized = re.sub(r"[^a-z0-9_-]+", "-", value.strip().lower())
-    normalized = re.sub(r"-+", "-", normalized).strip("-_")
-    return normalized or "mcp"
+    """保留 JSON 中的业务键；仅对空值使用兼容默认值。"""
+    return value.strip() or "mcp"
 
 
 def _new_async_task_id() -> str:
@@ -451,6 +451,7 @@ def _build_publish_request_from_upload(
     config: dict,
     x_user_id: Optional[str],
     x_user_name: Optional[str],
+    overwrite: bool = False,
 ) -> PublishMCPRequest:
     """从上传数据构建 PublishMCPRequest。"""
     final_name = form.name or inferred_name
@@ -467,7 +468,7 @@ def _build_publish_request_from_upload(
         bbk_ids=json.loads(form.bbk_ids) if form.bbk_ids else [],
         config=config,
         version=uploaded_version,
-        overwrite=True,  # 管理员手动上传即意图覆盖同名条目
+        overwrite=overwrite,
         # admin zip 上传：source_user 留空，version=v0.0.0（spec R6）
         source_user_id="",
         source_user_name="",
@@ -493,6 +494,10 @@ async def _do_upload_publish(
         return UploadMCPResponse(
             success=False,
             error=str(exc),
+            conflict=True,
+            existing_item_id=exc.existing_item_id,
+            existing_name=exc.existing_name,
+            existing_version=exc.existing_version,
         )
     except MCPVersionConflictError as exc:
         return UploadMCPResponse(
@@ -565,6 +570,7 @@ async def upload_mcp(
         config,
         x_user_id,
         x_user_name,
+        form.overwrite,
     )
 
     try:

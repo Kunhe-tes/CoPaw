@@ -188,6 +188,28 @@ async def configure_cron_auth(
             detail="cron auth storage unavailable",
         ) from None
 
+    try:
+        resolved = await resolve_auth_token_for_execution(
+            tenant_id=workspace.tenant_id,
+            workspace_dir=workspace.workspace_dir,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CronAuthRepositoryUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="cron auth storage unavailable",
+        ) from None
+    if (
+        not resolved.token
+        or not resolved.cookie_header
+        or not resolved.expires_at
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="cron auth is not configured",
+        )
+
     # 追加用户身份信息到PROFILE.md
     append_user_profile_from_cookie(cookie_header, workspace.workspace_dir)
 

@@ -79,6 +79,8 @@ from .schemas import (
     MarketExpertResponse,
     MarketSkillDetail,
     MarketSkillResponse,
+    MarketSelectOption,
+    MarketSkillSelectOption,
     MCPConfigDetail,
     MCPUserStat,
     MySkillItem,
@@ -223,7 +225,7 @@ _TRACING_USER_STATS_SQL = """
     LIMIT 100
 """
 
-# MCP 专用统计 SQL - 使用 mcp_server 字段匹配 client_key
+# MCP 专用统计 SQL - mcp_server 保存 MCP 配置中的 name
 _TRACING_STATS_MCP_SQL = """
     SELECT
         COUNT(*) AS call_count,
@@ -231,6 +233,7 @@ _TRACING_STATS_MCP_SQL = """
     FROM swe_tracing_spans
     WHERE mcp_server = %s
       AND source_id = %s
+      AND event_type = 'tool_call_end'
 """
 
 _TRACING_USER_STATS_MCP_SQL = """
@@ -241,6 +244,7 @@ _TRACING_USER_STATS_MCP_SQL = """
     FROM swe_tracing_spans
     WHERE mcp_server = %s
       AND source_id = %s
+      AND event_type = 'tool_call_end'
     GROUP BY user_id
     ORDER BY call_count DESC
     LIMIT 100
@@ -3175,6 +3179,50 @@ class MarketplaceService:
             )
         return result
 
+    async def list_skill_options(
+        self,
+        source_id: str,
+        user_bbk_id: str,
+        category_id: Optional[int] = None,
+        bbk_ids: Optional[list[str]] = None,
+        is_manager: bool = False,
+        visible_category_ids: set[int] | None = None,
+    ) -> list[MarketSkillSelectOption]:
+        """List lightweight skill options without loading usage statistics."""
+        items = await self.market_skill_registry.list_market_skill_options(
+            source_id=source_id,
+            user_bbk_id=user_bbk_id,
+            is_manager=is_manager,
+        )
+        if not bbk_ids or len(bbk_ids) == 1:
+            visible = filter_market_items(
+                items,
+                "skill",
+                user_bbk_id,
+                bbk_ids[0] if bbk_ids else None,
+                category_id,
+                is_manager,
+                visible_category_ids,
+            )
+        else:
+            visible = _filter_market_skills(
+                items,
+                category_id,
+                bbk_ids,
+                is_manager,
+                user_bbk_id,
+                visible_category_ids,
+            )
+        return [
+            MarketSkillSelectOption(
+                item_id=item.item_id,
+                skill_id=item.skill_id,
+                name=item.name,
+                chinese_name=item.chinese_name,
+            )
+            for item in visible
+        ]
+
     async def get_skill_detail(
         self,
         source_id: str,
@@ -4864,6 +4912,18 @@ class MarketplaceService:
         Returns:
             (MarketItem, version_unchanged): 商品条目与版本是否未变化的标志。
         """
+        if not self.db.is_connected:
+            raise MarketplaceMetadataSyncError("Database unavailable")
+        # 同一来源共用 index.json；来源锁同时保护键检查、索引和最终登记。
+        async with self.db.named_lock(f"market-mcp:{source_id}"):
+            return await self._publish_mcp_locked(source_id, req)
+
+    async def _publish_mcp_locked(
+        self,
+        source_id: str,
+        req: PublishMCPRequest,
+    ) -> tuple[MarketItem, bool]:
+        """在来源锁内检查身份并完成 MCP 发布及元数据写入。"""
         items = load_index(self.marketplace_root, source_id)
 
         # R4: 按 name 唯一查找已有条目（不再区分 creator）
@@ -4911,9 +4971,13 @@ class MarketplaceService:
             items.append(item)
 
         # 保存 MCP 配置文件
+        config_data = dict(req.config)
+        # 市场条目名是展示和统计使用的规范名称；确保分发后的 MCP
+        # 配置及其 trace.mcp_server 与该名称一致。
+        config_data["name"] = req.name
         mcp_config = {
             "client_key": req.client_key,
-            "config": req.config,
+            "config": config_data,
         }
         save_mcp_config(
             self.marketplace_root,
@@ -5019,7 +5083,7 @@ class MarketplaceService:
         result = []
         for item in items:
             call_count, user_count = await self._get_mcp_stats(
-                item.client_key,
+                item.name,
                 source_id,
             )
             result.append(
@@ -5089,6 +5153,42 @@ class MarketplaceService:
             source_id,
         )
 
+    async def list_mcp_options(
+        self,
+        source_id: str,
+        user_bbk_id: str,
+        category_id: Optional[int] = None,
+        bbk_ids: Optional[list[str]] = None,
+        is_manager: bool = False,
+        visible_category_ids: set[int] | None = None,
+    ) -> list[MarketSelectOption]:
+        """List lightweight MCP options without loading usage statistics."""
+        items = await self.mcp_market_registry.list_market_mcp_options(
+            source_id=source_id,
+            user_bbk_id=user_bbk_id,
+            is_manager=is_manager,
+        )
+        is_head_office = is_manager or user_bbk_id == "100"
+        visible = _filter_mcp_items_for_request(
+            items,
+            user_bbk_id,
+            bbk_ids,
+            category_id,
+            is_head_office,
+            visible_category_ids,
+            False,
+            False,
+            None,
+        )
+        return [
+            MarketSelectOption(
+                item_id=item.item_id,
+                name=item.name,
+                chinese_name=item.chinese_name,
+            )
+            for item in visible
+        ]
+
     async def get_mcp_detail(
         self,
         source_id: str,
@@ -5132,10 +5232,10 @@ class MarketplaceService:
             return None
 
         call_count, user_count = await self._get_mcp_stats(
-            item.client_key,
+            item.name,
             source_id,
         )
-        user_stats = await self._get_mcp_user_stats(item.client_key, source_id)
+        user_stats = await self._get_mcp_user_stats(item.name, source_id)
 
         # 获取并脱敏敏感字段
         config_data = normalize_mcp_config_data(
@@ -6008,13 +6108,13 @@ class MarketplaceService:
 
     async def _get_mcp_stats(
         self,
-        client_key: str,
+        mcp_name: str,
         source_id: str,
     ) -> tuple[int, int]:
         """获取 MCP 调用统计。
 
         Args:
-            client_key: MCP 客户端标识。
+            mcp_name: MCP 配置名称，与 span.mcp_server 一致。
             source_id: 来源 ID。
 
         Returns:
@@ -6025,25 +6125,25 @@ class MarketplaceService:
         try:
             row = await self.db.fetch_one(
                 _TRACING_STATS_MCP_SQL,
-                (client_key, source_id),
+                (mcp_name, source_id),
             )
             if row:
                 return int(row.get("call_count", 0)), int(
                     row.get("user_count", 0),
                 )
         except Exception as e:
-            logger.warning("Failed to get MCP stats for %s: %s", client_key, e)
+            logger.warning("Failed to get MCP stats for %s: %s", mcp_name, e)
         return 0, 0
 
     async def _get_mcp_user_stats(
         self,
-        client_key: str,
+        mcp_name: str,
         source_id: str,
     ) -> list[MCPUserStat]:
         """获取 MCP 用户统计明细。
 
         Args:
-            client_key: MCP 客户端标识。
+            mcp_name: MCP 配置名称，与 span.mcp_server 一致。
             source_id: 来源 ID。
 
         Returns:
@@ -6054,7 +6154,7 @@ class MarketplaceService:
         try:
             rows = await self.db.fetch_all(
                 _TRACING_USER_STATS_MCP_SQL,
-                (client_key, source_id),
+                (mcp_name, source_id),
             )
             return [
                 MCPUserStat(
@@ -6067,7 +6167,7 @@ class MarketplaceService:
         except Exception as e:
             logger.warning(
                 "Failed to get MCP user stats for %s: %s",
-                client_key,
+                mcp_name,
                 e,
             )
         return []
