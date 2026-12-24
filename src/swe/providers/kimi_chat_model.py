@@ -23,6 +23,19 @@ from .openai_chat_model_compat import OpenAIChatModelCompat
 class KimiChatModel(OpenAIChatModelCompat):
     """OpenAI-compatible model with Kimi think-tag normalization."""
 
+    def _thinking_enabled(self) -> bool:
+        generation_kwargs = getattr(self, "generate_kwargs", {}) or {}
+        if generation_kwargs.get("enable_thinking") is True:
+            return True
+        extra_body = generation_kwargs.get("extra_body")
+        if not isinstance(extra_body, dict):
+            return False
+        chat_template_kwargs = extra_body.get("chat_template_kwargs")
+        return extra_body.get("enable_thinking") is True or (
+            isinstance(chat_template_kwargs, dict)
+            and chat_template_kwargs.get("enable_thinking") is True
+        )
+
     def _prepend_open_think_tag_to_first_frame(
         self,
         parsed: ChatResponse,
@@ -131,7 +144,7 @@ class KimiChatModel(OpenAIChatModelCompat):
         response: Any,
         structured_model: Type[BaseModel] | None = None,
     ) -> AsyncGenerator[ChatResponse, None]:
-        should_inject_open_think = True
+        should_inject_open_think = self._thinking_enabled()
 
         responses = self._iter_base_stream_responses(
             start_datetime=start_datetime,
