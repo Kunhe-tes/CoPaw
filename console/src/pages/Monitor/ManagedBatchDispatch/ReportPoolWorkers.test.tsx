@@ -122,6 +122,63 @@ it("按排队量降序展示技能，按名称筛选，并在确认后重试范�
   );
 }, 15000);
 
+it("按技能统计支持二次确认后一键清理渠道范围内全部排队任务", async () => {
+  api.reportPoolSkillStats.mockResolvedValue({
+    skill_stats: [
+      { skill_id: "SK1", queued: 0 },
+      { skill_id: "SK2", queued: 3 },
+    ],
+    skill_names: { SK1: "经营方案", SK2: "客户报告" },
+  });
+  render(<ReportPoolSkillStatsPanel source="SRC" {...timeRange} refresh={0} />);
+
+  await screen.findByRole("button", { name: "客户报告" });
+  const panel = screen
+    .getByRole("heading", { name: "按技能统计" })
+    .closest("article")!;
+  fireEvent.change(
+    within(panel).getByRole("textbox", { name: "筛选技能名称" }),
+    { target: { value: "经营" } },
+  );
+  expect(within(panel).queryByRole("button", { name: "客户报告" })).toBeNull();
+
+  const clearButton = within(panel).getByRole("button", {
+    name: "一键清理所有排队任务",
+  });
+  expect(clearButton).toBeEnabled();
+  fireEvent.click(clearButton);
+  const confirm = await screen.findByRole("button", { name: "确认清理" });
+  expect(api.cancelUnfinishedReportPool).not.toHaveBeenCalled();
+  fireEvent.click(confirm);
+
+  await waitFor(() =>
+    expect(api.cancelUnfinishedReportPool).toHaveBeenCalledWith("SRC", {
+      sourceId: "SRC",
+      scope: "source",
+      startTime: timeRange.start,
+      endTime: timeRange.end,
+    }),
+  );
+  await waitFor(() =>
+    expect(api.reportPoolSkillStats).toHaveBeenCalledTimes(2),
+  );
+}, 15000);
+
+it("没有排队任务时禁用一键清理按钮", async () => {
+  api.reportPoolSkillStats.mockResolvedValue({
+    skill_stats: [{ skill_id: "SK1", queued: 0, in_progress: 1 }],
+    skill_names: { SK1: "经营方案" },
+  });
+  render(<ReportPoolSkillStatsPanel source="SRC" {...timeRange} refresh={0} />);
+
+  await screen.findByRole("button", { name: "经营方案" });
+  const clearButton = screen.getByRole("button", {
+    name: "一键清理所有排队任务",
+  });
+  expect(clearButton).toBeDisabled();
+  expect(api.cancelUnfinishedReportPool).not.toHaveBeenCalled();
+}, 15000);
+
 beforeEach(() => {
   api.reportPoolSkillStats.mockResolvedValue({
     source_id: "SRC",

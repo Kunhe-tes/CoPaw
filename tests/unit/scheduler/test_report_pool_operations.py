@@ -1094,7 +1094,8 @@ async def test_cancel_unfinished_member_scope_skips_only_queued(conn):
 
 
 @pytest.mark.asyncio
-async def test_cancel_unfinished_skill_scope_respects_time_range(conn):
+@pytest.mark.parametrize("scope_name", ["skill", "source"])
+async def test_cancel_unfinished_scope_respects_time_range(conn, scope_name):
     add_report(
         conn,
         id=1,
@@ -1127,11 +1128,20 @@ async def test_cancel_unfinished_skill_scope_respects_time_range(conn):
         enqueue_time="2026-12-15 09:00:00",
         status="running",
     )
+    add_report(
+        conn,
+        id=5,
+        custuid="C5",
+        source_id="OTHER",
+        skill_id="SK1",
+        enqueue_time="2026-12-15 09:00:00",
+        status="queued",
+    )
     db = SqliteDb(conn)
     scope = ReportPoolScope(
         source_id="SRC",
-        scope="skill",
-        skill_id="SK1",
+        scope=scope_name,
+        skill_id="SK1" if scope_name == "skill" else None,
         start_time=datetime(2026, 12, 15, 0, 0),
         end_time=datetime(2026, 12, 15, 23, 59, 59),
     )
@@ -1139,14 +1149,16 @@ async def test_cancel_unfinished_skill_scope_respects_time_range(conn):
     result = await cancel_unfinished(db, scope)
 
     assert result == {
-        "cancelled": 1,
+        "cancelled": 1 if scope_name == "skill" else 2,
         "skipped": 1,
         "reasons": {"in_flight_not_cancellable": 1},
     }
     assert report_rows(conn, id=1)[0]["status"] == "skipped"
     assert report_rows(conn, id=2)[0]["status"] == "queued"
-    assert report_rows(conn, id=3)[0]["status"] == "queued"
+    other_skill_status = "queued" if scope_name == "skill" else "skipped"
+    assert report_rows(conn, id=3)[0]["status"] == other_skill_status
     assert report_rows(conn, id=4)[0]["status"] == "running"
+    assert report_rows(conn, id=5)[0]["status"] == "queued"
 
 
 @pytest.mark.asyncio
