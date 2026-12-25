@@ -11,7 +11,9 @@ from ..runner.expert_binding import (
 )
 from ..runner.models import (
     CHAT_MODEL_SELECTION_META_KEY,
+    CHAT_MODEL_THINKING_SETTINGS_META_KEY,
     ChatModelSelection,
+    ChatModelThinkingSettingsEntry,
     ChatPage,
     ChatSpec,
     ChatsFile,
@@ -109,6 +111,21 @@ class MetadataCatalog(BaseChatRepository):
                 pass
             else:
                 meta.pop(CHAT_MODEL_SELECTION_META_KEY, None)
+        thinking_settings: list[ChatModelThinkingSettingsEntry] = []
+        thinking_raw = meta.get(CHAT_MODEL_THINKING_SETTINGS_META_KEY)
+        if thinking_raw is not None:
+            try:
+                if not isinstance(thinking_raw, list):
+                    raise ValueError("Chat thinking settings must be a list")
+                thinking_settings = [
+                    ChatModelThinkingSettingsEntry.model_validate(item)
+                    for item in thinking_raw
+                ]
+            except (ValueError, TypeError):
+                # Preserve malformed legacy free-form metadata as unknown.
+                pass
+            else:
+                meta.pop(CHAT_MODEL_THINKING_SETTINGS_META_KEY, None)
         return ChatSpec(
             id=_text(row["external_chat_key"]),
             session_id=_text(row["external_session_key"]),
@@ -117,6 +134,7 @@ class MetadataCatalog(BaseChatRepository):
             name=row["title"],
             meta=meta,
             model_selection=model_selection,
+            model_thinking_settings=thinking_settings,
             status=row.get("projected_status", row["status"]),
             created_at=_utc(row["created_at"]),
             updated_at=_utc(row["updated_at"]),

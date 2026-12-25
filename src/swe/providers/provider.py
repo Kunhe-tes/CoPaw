@@ -64,8 +64,10 @@ class ModelRuntimeConfig(BaseModel):
             )
         return self
 
-    def generation_kwargs(self, output_length_key: str) -> dict[str, Any]:
-        """Build provider-ready arguments without exposing input capacity."""
+    def _shared_generation_kwargs(
+        self,
+        output_length_key: str,
+    ) -> dict[str, Any]:
         result = {
             name: value
             for name, value in (
@@ -77,6 +79,11 @@ class ModelRuntimeConfig(BaseModel):
         }
         if self.max_output_length is not None:
             result[output_length_key] = self.max_output_length
+        return result
+
+    def generation_kwargs(self, output_length_key: str) -> dict[str, Any]:
+        """Build provider-ready arguments without exposing input capacity."""
+        result = self._shared_generation_kwargs(output_length_key)
         if self.supports_enable_thinking:
             result["enable_thinking"] = self.enable_thinking
         selected_effort = (
@@ -88,6 +95,28 @@ class ModelRuntimeConfig(BaseModel):
             and selected_effort in self.supported_reasoning_efforts
         ):
             result["reasoning_effort"] = selected_effort
+        return result
+
+    def chat_generation_kwargs(
+        self,
+        output_length_key: str,
+        thinking_settings: Any,
+    ) -> dict[str, Any]:
+        """Build arguments from explicit Chat thinking values.
+
+        Capability declarations shape selector options only. A Chat's saved
+        switch or effort is still sent so mismatches fail visibly instead of
+        being rewritten or silently dropped.
+        """
+        result = self._shared_generation_kwargs(output_length_key)
+        if thinking_settings.enable_thinking is not None:
+            result["enable_thinking"] = thinking_settings.enable_thinking
+        effort = thinking_settings.reasoning_effort
+        if (
+            effort is not None
+            and thinking_settings.enable_thinking is not False
+        ):
+            result["reasoning_effort"] = effort
         return result
 
 
@@ -187,6 +216,23 @@ class Provider(ProviderInfo, ABC):
     ) -> dict[str, Any]:
         """Map model runtime configuration to this provider's API shape."""
         return model_config.generation_kwargs(self._output_length_key)
+
+    def build_chat_generation_kwargs(
+        self,
+        model_config: ModelRuntimeConfig,
+        model_id: str = "",
+        thinking_settings: Any | None = None,
+    ) -> dict[str, Any]:
+        """Map model config and Chat thinking settings to API arguments."""
+        if thinking_settings is None:
+            return self.build_generation_kwargs(
+                model_config,
+                model_id=model_id,
+            )
+        return model_config.chat_generation_kwargs(
+            self._output_length_key,
+            thinking_settings,
+        )
 
     @abstractmethod
     async def check_connection(self, timeout: float = 5) -> tuple[bool, str]:

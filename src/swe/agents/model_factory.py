@@ -836,18 +836,78 @@ def active_model_input_limit(tenant_id: str | None) -> int:
     return model_input_limit(provider.get_model_config(slot.model))
 
 
+def _chat_thinking_generation_kwargs(
+    provider: Any,
+    model_config: Any,
+    model_id: str,
+    chat_thinking_settings: Any,
+) -> dict[str, Any]:
+    """Build generation kwargs for Chat-owned thinking values.
+
+    Provider subclasses implement ``build_chat_generation_kwargs`` so Chat
+    values are not filtered out by capability declarations. Minimal test
+    providers without that method still receive an effective config copy.
+    """
+    build_chat = getattr(provider, "build_chat_generation_kwargs", None)
+    if callable(build_chat):
+        return build_chat(
+            model_config,
+            model_id=model_id,
+            thinking_settings=chat_thinking_settings,
+        )
+    if not hasattr(model_config, "model_copy"):
+        return provider.build_generation_kwargs(
+            model_config,
+            model_id=model_id,
+        )
+    updates: dict[str, Any] = {}
+    enable_thinking = chat_thinking_settings.enable_thinking
+    if enable_thinking is not None:
+        updates["enable_thinking"] = enable_thinking
+        if enable_thinking:
+            updates["supports_enable_thinking"] = True
+    effort = chat_thinking_settings.reasoning_effort
+    if enable_thinking is False:
+        updates["reasoning_effort"] = None
+        updates["default_reasoning_effort"] = None
+    elif effort is not None:
+        updates["reasoning_effort"] = effort
+        supported = list(
+            getattr(model_config, "supported_reasoning_efforts", None) or [],
+        )
+        if effort not in supported:
+            supported.append(effort)
+            updates["supported_reasoning_efforts"] = supported
+    effective_config = model_config.model_copy(update=updates)
+    return provider.build_generation_kwargs(
+        effective_config,
+        model_id=model_id,
+    )
+
+
 def _create_model_from_provider(
     provider: Any,
     model_slot: Any,
+    *,
+    chat_thinking_settings: Any | None = None,
 ) -> tuple[Any, ChatModelBase]:
     """Create a chat model from one resolved provider and model slot."""
     model_config = provider.get_model_config(model_slot.model)
-    model = provider.get_chat_model_instance(
-        model_slot.model,
-        generation_kwargs=provider.build_generation_kwargs(
+    if chat_thinking_settings is None:
+        generation_kwargs = provider.build_generation_kwargs(
             model_config,
             model_id=model_slot.model,
-        ),
+        )
+    else:
+        generation_kwargs = _chat_thinking_generation_kwargs(
+            provider,
+            model_config,
+            model_slot.model,
+            chat_thinking_settings,
+        )
+    model = provider.get_chat_model_instance(
+        model_slot.model,
+        generation_kwargs=generation_kwargs,
     )
     return model_config, model
 
@@ -857,10 +917,16 @@ def _create_model_with_fallback(
     provider: Any,
     fallback_model_slot: Any | None,
     fallback_model_provider: Any | None,
+    *,
+    chat_thinking_settings: Any | None = None,
 ) -> tuple[Any, ChatModelBase, Any, Any]:
     """Create the selected model, using the frozen fallback when needed."""
     try:
-        model_config, model = _create_model_from_provider(provider, model_slot)
+        model_config, model = _create_model_from_provider(
+            provider,
+            model_slot,
+            chat_thinking_settings=chat_thinking_settings,
+        )
         return model_config, model, model_slot, provider
     except Exception:
         if (
@@ -895,6 +961,7 @@ class PreparedModelConfig:
     fallback_model_slot: Any | None = None
     fallback_model_provider: Any | None = None
     tls_context: SSLContext | PreparedTLSFailure | None = None
+    chat_thinking_settings: Any | None = None
 
 
 def _prepare_model_config_sync(
@@ -902,6 +969,7 @@ def _prepare_model_config_sync(
     tenant_id: str | None,
     agent_id: str | None,
     overrides: tuple[Any, Any, Any, Any],
+    chat_thinking_settings: Any | None = None,
 ) -> PreparedModelConfig:
     agent_id = _get_agent_id(agent_id, tenant_id)
     model_slot, provider, fallback_slot, fallback_provider = overrides
@@ -943,6 +1011,7 @@ def _prepare_model_config_sync(
         fallback_model_slot=copy.deepcopy(fallback_slot),
         fallback_model_provider=copy.deepcopy(fallback_provider),
         tls_context=tls_context,
+        chat_thinking_settings=copy.deepcopy(chat_thinking_settings),
     )
 
 
@@ -955,6 +1024,7 @@ async def prepare_model_config_async(
     model_provider_override: Any | None = None,
     fallback_model_slot: Any | None = None,
     fallback_model_provider: Any | None = None,
+    chat_thinking_settings: Any | None = None,
 ) -> PreparedModelConfig:
     """Capture model/retry configuration on the existing Provider executor.
 
@@ -980,6 +1050,7 @@ async def prepare_model_config_async(
             fallback_model_slot,
             fallback_model_provider,
         ),
+        chat_thinking_settings,
     )
     context = contextvars.copy_context()
     future = ProviderManager._runtime_cache.submit(context.run, callback)
@@ -1017,6 +1088,7 @@ def create_model_and_formatter(
     on_model_config_resolved: Callable[[Any], None] | None = None,
     on_model_provider_resolved: Callable[[Any], None] | None = None,
     prepared_model_config: PreparedModelConfig | None = None,
+    chat_thinking_settings: Any | None = None,
 ) -> Tuple[ChatModelBase, FormatterBase]:
     """Factory method to create model and formatter instances.
 
@@ -1074,6 +1146,11 @@ def create_model_and_formatter(
                 else None
             ),
         ):
+            resolved_thinking_settings = (
+                prepared_model_config.chat_thinking_settings
+                if prepared_model_config is not None
+                else chat_thinking_settings
+            )
             (
                 model_config,
                 model,
@@ -1084,6 +1161,7 @@ def create_model_and_formatter(
                 provider,
                 fallback_model_slot,
                 fallback_model_provider,
+                chat_thinking_settings=resolved_thinking_settings,
             )
         provider_id = resolved_slot.provider_id
 

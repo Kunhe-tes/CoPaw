@@ -36,6 +36,12 @@ from .chat_summary import (
     MAX_SUMMARY_PAGE_SIZE,
     MAX_SUMMARY_CURSOR_LENGTH,
 )
+from .chat_thinking_settings import (
+    default_chat_thinking_settings,
+    find_chat_thinking_settings,
+    merge_chat_thinking_settings,
+    settings_from_entry,
+)
 from .expert_binding import (
     ChatExpertBinding,
     EXPERT_BINDING_META_KEY,
@@ -52,15 +58,19 @@ from .expert_binding import (
 )
 from .models import (
     CHAT_MODEL_SELECTION_META_KEY,
+    CHAT_MODEL_THINKING_SETTINGS_META_KEY,
     MANUAL_CHAT_TITLE_META_KEY,
     ChatArchiveMetadata,
     ChatArchivePage,
     ChatCompactionBoundary,
     ChatModelSelection,
+    ChatModelThinkingSettings,
+    ChatModelThinkingSettingsEntry,
     ChatPage,
     ChatSpec,
     ChatHistory,
     ChatMessage,
+    ReasoningEffort,
 )
 from ...agents.memory.conversation_archive import ConversationArchiveStore
 from .model_call_error_detail import MODEL_CALL_FAILED_MESSAGES_STATE_KEY
@@ -84,6 +94,7 @@ _SERVER_OWNED_CHAT_META_KEYS = frozenset(
         "scenario_preset_snapshot",
         "scenario_preset_snapshot_source",
         CHAT_MODEL_SELECTION_META_KEY,
+        CHAT_MODEL_THINKING_SETTINGS_META_KEY,
     },
 )
 
@@ -111,11 +122,28 @@ class ChatUpdateRequest(BaseModel):
     updated_at: datetime | None = None
     meta: dict[str, Any] | None = None
     model_selection: ChatModelSelection | None = None
+    model_thinking_settings: list[ChatModelThinkingSettingsEntry] | None = None
     status: str | None = None
 
 
 class ChatModelSelectionView(BaseModel):
     model_selection: ChatModelSelection | None = None
+
+
+class ChatModelThinkingSettingsView(BaseModel):
+    provider_id: str
+    model: str
+    settings: ChatModelThinkingSettings
+    saved: bool = False
+
+
+class ChatModelThinkingSettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    provider_id: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    enable_thinking: bool | None = None
+    reasoning_effort: ReasoningEffort | None = None
 
 
 class MultiAgentModeUpdate(BaseModel):
@@ -196,6 +224,10 @@ def _merge_chat_update(
 
     if patch.model_selection is not None:
         merged["model_selection"] = patch.model_selection.model_dump()
+    if patch.model_thinking_settings is not None:
+        merged["model_thinking_settings"] = [
+            entry.model_dump() for entry in patch.model_thinking_settings
+        ]
 
     name = _chat_title_update(existing, patch)
     if name is not None:
@@ -256,6 +288,54 @@ async def _apply_chat_model_selection(
         raise HTTPException(status_code=404, detail="Chat not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _apply_chat_model_thinking_settings(
+    mgr: ChatManager,
+    chat_id: str,
+    provider_id: str,
+    model: str,
+    updates: dict[str, Any],
+    defaults: ChatModelThinkingSettings,
+) -> ChatSpec:
+    try:
+        return await mgr.update_chat_model_thinking_settings(
+            chat_id,
+            provider_id,
+            model,
+            updates,
+            defaults,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Chat not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _validate_chat_model_thinking_settings_entries(
+    request: Request,
+    entries: list[ChatModelThinkingSettingsEntry],
+) -> None:
+    seen: set[tuple[str, str]] = set()
+    for entry in entries:
+        key = (entry.provider_id, entry.model)
+        if key in seen:
+            raise HTTPException(
+                status_code=400,
+                detail="Duplicate Chat model thinking settings",
+            )
+        seen.add(key)
+    manager = await _request_provider_manager(request)
+    for entry in entries:
+        provider = manager.get_provider(entry.provider_id)
+        if provider is None or not provider.has_model(entry.model):
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Model '{entry.model}' not found in provider "
+                    f"'{entry.provider_id}'."
+                ),
+            )
 
 
 async def _annotate_approval_action_statuses(
@@ -1610,6 +1690,11 @@ async def create_chat(
             request_context,
             request.model_selection,
         )
+    if request.model_thinking_settings:
+        await _validate_chat_model_thinking_settings_entries(
+            request_context,
+            request.model_thinking_settings,
+        )
     current_user_id = _request_user_id(request_context)
     if current_user_id is not None:
         _authorize_requested_user(request_context, request.user_id)
@@ -1633,6 +1718,7 @@ async def create_chat(
         channel=request.channel,
         meta=meta,
         model_selection=request.model_selection,
+        model_thinking_settings=request.model_thinking_settings or [],
     )
     binding = None
     if request.initial_expert_id is not None:
@@ -2187,6 +2273,111 @@ async def put_chat_model_selection(
     return ChatModelSelectionView(model_selection=updated.model_selection)
 
 
+@router.get(
+    "/{chat_id}/model-thinking-settings",
+    response_model=ChatModelThinkingSettingsView,
+)
+async def get_chat_model_thinking_settings(
+    chat_id: str,
+    request: Request,
+    provider_id: str = Query(..., min_length=1),
+    model: str = Query(..., min_length=1),
+    mgr: ChatManager = Depends(get_chat_manager),
+):
+    """Read effective Chat+model thinking values with defaults when unsaved."""
+    existing = await mgr.get_chat(chat_id)
+    if not existing:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Chat not found: {chat_id}",
+        )
+    _authorize_chat(request, existing, None)
+    manager = await _request_provider_manager(request)
+    provider = manager.get_provider(provider_id)
+    model_config = (
+        provider.get_model_config(model)
+        if provider is not None and provider.has_model(model)
+        else None
+    )
+    saved_entry = find_chat_thinking_settings(existing, provider_id, model)
+    if saved_entry is not None:
+        return ChatModelThinkingSettingsView(
+            provider_id=provider_id,
+            model=model,
+            settings=settings_from_entry(saved_entry),
+            saved=True,
+        )
+    if model_config is None:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Model '{model}' not found in provider '{provider_id}'.",
+        )
+    return ChatModelThinkingSettingsView(
+        provider_id=provider_id,
+        model=model,
+        settings=default_chat_thinking_settings(model_config),
+        saved=False,
+    )
+
+
+@router.put(
+    "/{chat_id}/model-thinking-settings",
+    response_model=ChatModelThinkingSettingsView,
+)
+async def put_chat_model_thinking_settings(
+    chat_id: str,
+    request: Request,
+    update: ChatModelThinkingSettingsUpdate,
+    mgr: ChatManager = Depends(get_chat_manager),
+):
+    """Persist Chat+model thinking values as a last-write-wins update."""
+    existing = await mgr.get_chat(chat_id)
+    if not existing:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Chat not found: {chat_id}",
+        )
+    _authorize_chat(request, existing, None)
+    manager = await _request_provider_manager(request)
+    provider = manager.get_provider(update.provider_id)
+    if provider is None or not provider.has_model(update.model):
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Model '{update.model}' not found in provider "
+                f"'{update.provider_id}'."
+            ),
+        )
+    defaults = default_chat_thinking_settings(
+        provider.get_model_config(update.model),
+    )
+    updates = {
+        field: getattr(update, field)
+        for field in ("enable_thinking", "reasoning_effort")
+        if field in update.model_fields_set
+    }
+    updated = await _apply_chat_model_thinking_settings(
+        mgr,
+        chat_id,
+        update.provider_id,
+        update.model,
+        updates,
+        defaults,
+    )
+    saved = find_chat_thinking_settings(
+        updated,
+        update.provider_id,
+        update.model,
+    )
+    return ChatModelThinkingSettingsView(
+        provider_id=update.provider_id,
+        model=update.model,
+        settings=settings_from_entry(saved)
+        or merge_chat_thinking_settings(defaults, updates),
+        saved=True,
+    )
+
+
 @router.put("/{chat_id}", response_model=ChatSpec)
 async def update_chat(
     chat_id: str,
@@ -2222,6 +2413,14 @@ async def update_chat(
     _authorize_chat(request, existing, None)
     if patch.user_id is not None:
         _authorize_requested_user(request, patch.user_id)
+    if (
+        patch.model_thinking_settings is not None
+        and patch.model_thinking_settings != existing.model_thinking_settings
+    ):
+        await _validate_chat_model_thinking_settings_entries(
+            request,
+            patch.model_thinking_settings,
+        )
     selection = patch.model_selection
     if (
         "model_selection" in patch.model_fields_set

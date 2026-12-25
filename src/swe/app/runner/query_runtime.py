@@ -33,6 +33,7 @@ from .query_contracts import (
     QueryRuntimeOwner,
 )
 from .chat_model_selection import resolve_chat_model_selection
+from .chat_thinking_settings import resolve_chat_thinking_settings
 from .request_model_override import resolve_request_model_override
 
 
@@ -43,6 +44,59 @@ def _current_model_slot_override():
 
 
 logger = logging.getLogger(__name__)
+
+
+def _resolve_request_model_kwargs(
+    manager: Any,
+    request: AgentRequest,
+    chat: Any,
+    *,
+    lease: Any,
+    cron_override: Any,
+) -> tuple[dict[str, Any], dict[str, Any], Any]:
+    request_model_kwargs = resolve_request_model_override(request, manager)
+    model_kwargs = dict(request_model_kwargs)
+    chat_slot = None
+    if lease is not None:
+        if request_model_kwargs:
+            raise ValueError(
+                "model_override conflicts with the expert model",
+            )
+        model_kwargs["model_slot_override"] = lease.prepared.model_slot
+    elif not model_kwargs and cron_override is None:
+        chat_slot = resolve_chat_model_selection(chat, manager)
+        if chat_slot is not None:
+            model_kwargs["model_slot_override"] = chat_slot
+    return model_kwargs, request_model_kwargs, chat_slot
+
+
+async def _resolve_chat_thinking_for_request(
+    owner: Any,
+    manager: Any,
+    chat: Any,
+    *,
+    chat_slot: Any | None,
+    allowed: bool,
+) -> Any | None:
+    if not allowed or chat is None:
+        return None
+    thinking_slot = chat_slot
+    if thinking_slot is None:
+        active_model = manager.get_active_model()
+        if active_model and active_model.provider_id and active_model.model:
+            thinking_slot = active_model
+    if thinking_slot is None:
+        return None
+    provider = manager.get_provider(thinking_slot.provider_id)
+    if provider is None:
+        return None
+    return await resolve_chat_thinking_settings(
+        chat,
+        provider_id=thinking_slot.provider_id,
+        model=thinking_slot.model,
+        model_config=provider.get_model_config(thinking_slot.model),
+        chat_manager=getattr(owner, "_chat_manager", None),
+    )
 
 
 def build_runtime_mcp_clients(
@@ -533,25 +587,38 @@ async def prepare_query_runtime(
         lease = getattr(owner, "_get_expert_main_execution", lambda _: None)(
             request,
         )
-        model_kwargs = resolve_request_model_override(request, manager)
-        if lease is not None:
-            if model_kwargs:
-                raise ValueError(
-                    "model_override conflicts with the expert model",
-                )
-            model_kwargs["model_slot_override"] = lease.prepared.model_slot
-        elif not model_kwargs and _current_model_slot_override() is None:
-            chat_slot = resolve_chat_model_selection(
-                getattr(resources, "chat", None),
+        cron_override = _current_model_slot_override()
+        chat = getattr(resources, "chat", None)
+        model_kwargs, request_model_kwargs, chat_slot = (
+            _resolve_request_model_kwargs(
                 manager,
+                request,
+                chat,
+                lease=lease,
+                cron_override=cron_override,
             )
-            if chat_slot is not None:
-                model_kwargs["model_slot_override"] = chat_slot
-        inputs.prepared_model_config = await prepare_model_config_async(
-            agent_id=inputs.agent_config.id,
-            tenant_id=owner.tenant_id,
-            manager=manager,
+        )
+        chat_thinking_settings = await _resolve_chat_thinking_for_request(
+            owner,
+            manager,
+            chat,
+            chat_slot=chat_slot,
+            allowed=(
+                lease is None
+                and not request_model_kwargs
+                and cron_override is None
+            ),
+        )
+        prepare_kwargs = {
+            "agent_id": inputs.agent_config.id,
+            "tenant_id": owner.tenant_id,
+            "manager": manager,
             **model_kwargs,
+        }
+        if chat_thinking_settings is not None:
+            prepare_kwargs["chat_thinking_settings"] = chat_thinking_settings
+        inputs.prepared_model_config = await prepare_model_config_async(
+            **prepare_kwargs,
         )
         runtime = await owner._finalize_query_runtime(
             request=request,

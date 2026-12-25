@@ -9,18 +9,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ModelSelector from ".";
 import { getModelIcon } from "./modelIcon";
 import { useChatModelSelectionStore } from "../../../stores/chatModelSelectionStore";
+import { useChatModelThinkingSettingsStore } from "../../../stores/chatModelThinkingSettingsStore";
 import type {
   ChatModelSelection,
-  ModelRuntimeConfig,
+  ChatModelThinkingSettings,
+  ChatModelThinkingSettingsUpdate,
   ProviderInfo,
 } from "../../../api/types";
 
 const mocks = vi.hoisted(() => ({
   loadModelData: vi.fn(),
-  setModelRuntimeConfig: vi.fn(),
   getChatModelSelection: vi.fn(),
   updateChatModelSelection: vi.fn(),
-  updateModelRuntimeConfig: vi.fn(),
+  getChatModelThinkingSettings: vi.fn(),
+  updateChatModelThinkingSettings: vi.fn(),
   messageError: vi.fn(),
 }));
 
@@ -85,7 +87,7 @@ const providerFixture: ProviderInfo[] = [
         supports_enable_thinking: false,
         supported_reasoning_efforts: ["low", "max"],
         enable_thinking: false,
-        reasoning_effort: "max",
+        default_reasoning_effort: "max",
       },
     },
   },
@@ -124,6 +126,27 @@ const providerFixture: ProviderInfo[] = [
 ];
 
 let activeModel = { provider_id: "openai", model: "gpt-5" };
+const savedThinking = new Map<string, ChatModelThinkingSettings>();
+
+function defaultThinkingFor(
+  providerId: string,
+  modelId: string,
+): ChatModelThinkingSettings {
+  const config = providerFixture.find((provider) => provider.id === providerId)
+    ?.model_configs?.[modelId];
+  if (!config) {
+    return { enable_thinking: null, reasoning_effort: null };
+  }
+  const supported = config.supported_reasoning_efforts ?? [];
+  const rawEffort = config.default_reasoning_effort ?? null;
+  return {
+    enable_thinking: config.supports_enable_thinking
+      ? config.enable_thinking
+      : null,
+    reasoning_effort:
+      rawEffort !== null && supported.includes(rawEffort) ? rawEffort : null,
+  };
+}
 
 vi.mock("antd", () => ({
   Button: ({
@@ -173,12 +196,15 @@ vi.mock("antd", () => ({
   Switch: ({
     checked,
     onChange,
+    disabled,
   }: {
     checked: boolean;
     onChange: (next: boolean) => void;
+    disabled?: boolean;
   }) => (
     <button
       aria-checked={checked}
+      disabled={disabled}
       role="switch"
       onClick={() => onChange(!checked)}
     />
@@ -210,16 +236,12 @@ vi.mock("../../../hooks/useAppMessage", () => ({
   useAppMessage: () => ({ message: { error: mocks.messageError } }),
 }));
 
-vi.mock("../../../api/modules/provider", () => ({
-  providerApi: {
-    updateModelRuntimeConfig: mocks.updateModelRuntimeConfig,
-  },
-}));
-
 vi.mock("../../../api/modules/chat", () => ({
   chatApi: {
     getChatModelSelection: mocks.getChatModelSelection,
     updateChatModelSelection: mocks.updateChatModelSelection,
+    getChatModelThinkingSettings: mocks.getChatModelThinkingSettings,
+    updateChatModelThinkingSettings: mocks.updateChatModelThinkingSettings,
   },
 }));
 
@@ -232,7 +254,6 @@ vi.mock("../../../stores/providerModelStore", () => ({
       activeModels: { active_llm: activeModel },
       loading: false,
       loadModelData: mocks.loadModelData,
-      setModelRuntimeConfig: mocks.setModelRuntimeConfig,
     }),
 }));
 
@@ -258,12 +279,13 @@ describe("ModelSelector", () => {
       reasoning_effort: null,
     };
     useChatModelSelectionStore.getState().reset();
+    useChatModelThinkingSettingsStore.getState().reset();
+    savedThinking.clear();
     mocks.loadModelData.mockReset();
     mocks.loadModelData.mockResolvedValue({
       providers: providerFixture,
       activeModels: { active_llm: activeModel },
     });
-    mocks.setModelRuntimeConfig.mockReset();
     mocks.getChatModelSelection.mockReset();
     mocks.getChatModelSelection.mockResolvedValue({ model_selection: null });
     mocks.updateChatModelSelection.mockReset();
@@ -272,9 +294,43 @@ describe("ModelSelector", () => {
         model_selection: selection,
       }),
     );
-    mocks.updateModelRuntimeConfig.mockReset();
-    mocks.updateModelRuntimeConfig.mockResolvedValue(
-      providerFixture[0].model_configs?.["gpt-5"],
+    mocks.getChatModelThinkingSettings.mockReset();
+    mocks.getChatModelThinkingSettings.mockImplementation(
+      async (chatId: string, providerId: string, modelId: string) => {
+        const key = `${chatId}:${providerId}:${modelId}`;
+        const saved = savedThinking.has(key);
+        return {
+          provider_id: providerId,
+          model: modelId,
+          settings: saved
+            ? savedThinking.get(key)!
+            : defaultThinkingFor(providerId, modelId),
+          saved,
+        };
+      },
+    );
+    mocks.updateChatModelThinkingSettings.mockReset();
+    mocks.updateChatModelThinkingSettings.mockImplementation(
+      async (chatId: string, update: ChatModelThinkingSettingsUpdate) => {
+        const key = `${chatId}:${update.provider_id}:${update.model}`;
+        const base =
+          savedThinking.get(key) ??
+          defaultThinkingFor(update.provider_id, update.model);
+        const next: ChatModelThinkingSettings = { ...base };
+        if (Object.prototype.hasOwnProperty.call(update, "enable_thinking")) {
+          next.enable_thinking = update.enable_thinking ?? null;
+        }
+        if (Object.prototype.hasOwnProperty.call(update, "reasoning_effort")) {
+          next.reasoning_effort = update.reasoning_effort ?? null;
+        }
+        savedThinking.set(key, next);
+        return {
+          provider_id: update.provider_id,
+          model: update.model,
+          settings: next,
+          saved: true,
+        };
+      },
     );
     mocks.messageError.mockReset();
   });
@@ -302,48 +358,95 @@ describe("ModelSelector", () => {
     expect(screen.getByText("DashScope · Qwen Max")).toBeInTheDocument();
   });
 
-  it("shows declared efforts without selecting one until the user chooses", () => {
+  it("shows declared efforts without selecting or persisting one until the user chooses", () => {
     renderOpen();
 
     expect(screen.getByRole("button", { name: "低" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "高" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "极高" })).toBeInTheDocument();
     expect(screen.getByText("请选择思考强度")).toBeInTheDocument();
+    expect(mocks.updateChatModelThinkingSettings).not.toHaveBeenCalled();
   });
 
-  it("persists the selected reasoning effort as a chat override", async () => {
+  it("persists the selected reasoning effort for the current Chat model", async () => {
     renderOpen();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toBeEnabled(),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "高" }));
 
     await waitFor(() =>
-      expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
-        "openai",
-        "gpt-5",
-        { reasoning_effort: "high" },
+      expect(mocks.updateChatModelThinkingSettings).toHaveBeenCalledWith(
+        "chat-1",
+        {
+          provider_id: "openai",
+          model: "gpt-5",
+          reasoning_effort: "high",
+        },
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
       ),
     );
   });
 
-  it("clears a chat override to follow the configured default", async () => {
-    const config = providerFixture[0].model_configs!["gpt-5"]!;
-    config.default_reasoning_effort = "low";
-    config.reasoning_effort = "high";
+  it("persists switch changes without clearing the saved effort", async () => {
+    providerFixture[0].model_configs!["gpt-5"]!.default_reasoning_effort =
+      "high";
     renderOpen();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toBeEnabled(),
+    );
 
-    fireEvent.click(screen.getByRole("button", { name: "使用默认" }));
+    fireEvent.click(screen.getByRole("switch"));
 
     await waitFor(() =>
-      expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
-        "openai",
-        "gpt-5",
-        { reasoning_effort: null },
+      expect(mocks.updateChatModelThinkingSettings).toHaveBeenCalledWith(
+        "chat-1",
+        {
+          provider_id: "openai",
+          model: "gpt-5",
+          enable_thinking: false,
+        },
       ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toBeDisabled(),
+    );
+    expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+
+    fireEvent.click(screen.getByRole("switch"));
+    await waitFor(() =>
+      expect(mocks.updateChatModelThinkingSettings).toHaveBeenLastCalledWith(
+        "chat-1",
+        {
+          provider_id: "openai",
+          model: "gpt-5",
+          enable_thinking: true,
+        },
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toBeEnabled(),
+    );
+    expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
   });
 
   it("keeps the selector open after changing the reasoning effort", async () => {
     renderOpen();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toBeEnabled(),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "高" }));
 
@@ -357,6 +460,7 @@ describe("ModelSelector", () => {
 
   it("keeps the selector open after changing thinking mode", async () => {
     renderOpen();
+    await waitFor(() => expect(screen.getByRole("switch")).toBeEnabled());
 
     fireEvent.click(screen.getByRole("switch"));
 
@@ -369,14 +473,22 @@ describe("ModelSelector", () => {
   });
 
   it("prevents concurrent model configuration updates while one is saving", async () => {
-    let resolveUpdate!: (config: ModelRuntimeConfig) => void;
-    mocks.updateModelRuntimeConfig.mockImplementationOnce(
+    let resolveUpdate!: (view: {
+      provider_id: string;
+      model: string;
+      settings: ChatModelThinkingSettings;
+      saved: boolean;
+    }) => void;
+    mocks.updateChatModelThinkingSettings.mockImplementationOnce(
       () =>
-        new Promise<ModelRuntimeConfig>((resolve) => {
+        new Promise((resolve) => {
           resolveUpdate = resolve;
         }),
     );
     renderOpen();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "低" })).toBeEnabled(),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "高" }));
 
@@ -385,31 +497,44 @@ describe("ModelSelector", () => {
     );
     expect(screen.getByRole("button", { name: /qwen-max/i })).toBeDisabled();
 
-    resolveUpdate(providerFixture[0].model_configs!["gpt-5"]!);
+    resolveUpdate({
+      provider_id: "openai",
+      model: "gpt-5",
+      settings: { enable_thinking: true, reasoning_effort: "high" },
+      saved: true,
+    });
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "低" })).toBeEnabled(),
     );
   });
 
-  it("keeps a selected effort visible but disabled while thinking is off", () => {
+  it("keeps a selected effort visible but disabled while thinking is off", async () => {
     providerFixture[0].model_configs!["gpt-5"] = {
       supports_enable_thinking: true,
       supported_reasoning_efforts: ["low", "high"],
       enable_thinking: false,
-      reasoning_effort: "high",
+      default_reasoning_effort: "high",
     };
     renderOpen();
 
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
     expect(screen.getByRole("button", { name: "高" })).toBeDisabled();
     expect(screen.getByText("平衡推理效果与速度")).toBeInTheDocument();
   });
 
-  it("shows only effort controls for a reasoning-only model", () => {
+  it("shows only effort controls for a reasoning-only model", async () => {
     activeModel = { provider_id: "dashscope", model: "qwen-max" };
     renderOpen();
 
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "低" })).toBeEnabled(),
+    );
     expect(screen.queryByText("思考模式")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "低" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "极高" })).toHaveAttribute(
       "aria-pressed",
       "true",
@@ -656,20 +781,171 @@ describe("ModelSelector", () => {
     );
   });
 
-  it("restores the previous effort when saving it fails", async () => {
-    mocks.updateModelRuntimeConfig.mockRejectedValueOnce(
-      new Error("save failed"),
+  it("restores the previous effort when saving thinking settings fails", async () => {
+    mocks.updateChatModelThinkingSettings.mockRejectedValueOnce(
+      new Error("save thinking failed"),
     );
     renderOpen();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toBeEnabled(),
+    );
 
     fireEvent.click(screen.getByRole("button", { name: "高" }));
 
     await waitFor(() =>
-      expect(mocks.messageError).toHaveBeenCalledWith("save failed"),
+      expect(mocks.messageError).toHaveBeenCalledWith("save thinking failed"),
     );
     expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
       "aria-pressed",
       "false",
+    );
+  });
+
+  it("loads saved thinking settings when switching models and restores them when switching back", async () => {
+    savedThinking.set("chat-1:openai:gpt-5", {
+      enable_thinking: false,
+      reasoning_effort: "low",
+    });
+    savedThinking.set("chat-1:dashscope:qwen-max", {
+      enable_thinking: null,
+      reasoning_effort: "low",
+    });
+    renderOpen();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "低" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("switch")).toHaveAttribute(
+        "aria-checked",
+        "false",
+      ),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
+    await waitFor(() =>
+      expect(mocks.getChatModelThinkingSettings).toHaveBeenCalledWith(
+        "chat-1",
+        "dashscope",
+        "qwen-max",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "低" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    expect(screen.queryByText("思考模式")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "极高" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /gpt-5/i }));
+    await waitFor(() =>
+      expect(screen.getByRole("switch")).toHaveAttribute(
+        "aria-checked",
+        "false",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "低" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("keeps thinking settings isolated between Chats", async () => {
+    savedThinking.set("chat-1:openai:gpt-5", {
+      enable_thinking: true,
+      reasoning_effort: "low",
+    });
+    savedThinking.set("chat-2:openai:gpt-5", {
+      enable_thinking: true,
+      reasoning_effort: "high",
+    });
+    const view = render(<ModelSelector chatId="chat-1" />);
+    fireEvent.click(screen.getByTestId("model-selector-trigger"));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "低" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    view.rerender(<ModelSelector chatId="chat-2" />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    view.rerender(<ModelSelector chatId="chat-1" />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "低" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+  });
+
+  it("shows saved values that mismatch current capabilities while keeping them", async () => {
+    providerFixture[0].model_configs!["gpt-5"] = {
+      supports_enable_thinking: false,
+      supported_reasoning_efforts: ["low"],
+      enable_thinking: false,
+      reasoning_effort: null,
+    };
+    savedThinking.set("chat-1:openai:gpt-5", {
+      enable_thinking: true,
+      reasoning_effort: "high",
+    });
+    renderOpen();
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/已保存思考模式：开启（不匹配）/),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByRole("switch")).toHaveAttribute("aria-checked", "true");
+    expect(screen.getByRole("switch")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "低" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "高（不匹配）" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByText(/已保存思考强度：高（不匹配）/),
+    ).toBeInTheDocument();
+  });
+
+  it("saves thinking settings for a draft after creating its Chat", async () => {
+    const ensureChatId = vi.fn(async () => "chat-created");
+    renderOpen({ chatId: null, onEnsureChatId: ensureChatId });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toBeEnabled(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "高" }));
+
+    await waitFor(() => expect(ensureChatId).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(mocks.updateChatModelThinkingSettings).toHaveBeenCalledWith(
+        "chat-created",
+        {
+          provider_id: "openai",
+          model: "gpt-5",
+          reasoning_effort: "high",
+        },
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
     );
   });
 });

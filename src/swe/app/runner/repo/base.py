@@ -10,7 +10,19 @@ from datetime import datetime, timezone
 import json
 from typing import Optional
 
-from ..models import ChatModelSelection, ChatPage, ChatSpec, ChatsFile
+from ..models import (
+    ChatModelSelection,
+    ChatModelThinkingSettings,
+    ChatModelThinkingSettingsEntry,
+    ChatPage,
+    ChatSpec,
+    ChatsFile,
+)
+from ..chat_thinking_settings import (
+    merge_chat_thinking_settings,
+    settings_from_entry,
+    upsert_chat_thinking_settings_entry,
+)
 from ..chat_summary import ChatSummary, ChatSummaryPage, validate_summary_page
 from ...channels.schema import DEFAULT_CHANNEL
 
@@ -81,6 +93,93 @@ class BaseChatRepository(ABC):
             await self.upsert_chat(updated)
             return await self.get_chat(chat_id)
         return await update(updated)
+
+    async def set_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        settings: ChatModelThinkingSettings,
+    ) -> Optional[ChatSpec]:
+        """Persist Chat+model thinking settings as a last-write-wins update."""
+        existing = await self.get_chat(chat_id)
+        if existing is None:
+            return None
+        updated = existing.model_copy(deep=True)
+        updated.model_thinking_settings = upsert_chat_thinking_settings_entry(
+            existing.model_thinking_settings,
+            provider_id,
+            model,
+            settings,
+        )
+        updated.updated_at = datetime.now(timezone.utc)
+        return await self.update_chat_if_exists(updated)
+
+    async def update_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        updates: dict,
+        defaults: ChatModelThinkingSettings,
+    ) -> Optional[ChatSpec]:
+        """Merge a partial Chat+model thinking update under storage locking."""
+        existing = await self.get_chat(chat_id)
+        if existing is None:
+            return None
+        base = (
+            settings_from_entry(
+                next(
+                    (
+                        entry
+                        for entry in existing.model_thinking_settings
+                        if entry.provider_id == provider_id
+                        and entry.model == model
+                    ),
+                    None,
+                ),
+            )
+            or defaults
+        )
+        updated = existing.model_copy(deep=True)
+        updated.model_thinking_settings = upsert_chat_thinking_settings_entry(
+            existing.model_thinking_settings,
+            provider_id,
+            model,
+            merge_chat_thinking_settings(base, updates),
+        )
+        updated.updated_at = datetime.now(timezone.utc)
+        return await self.update_chat_if_exists(updated)
+
+    async def ensure_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        defaults: ChatModelThinkingSettings,
+    ) -> Optional[ChatModelThinkingSettingsEntry]:
+        """Initialize a Chat+model entry once and return the stored values."""
+        existing = await self.get_chat(chat_id)
+        if existing is None:
+            return None
+        for entry in existing.model_thinking_settings:
+            if entry.provider_id == provider_id and entry.model == model:
+                return entry.model_copy(deep=True)
+        updated = existing.model_copy(deep=True)
+        updated.model_thinking_settings = upsert_chat_thinking_settings_entry(
+            existing.model_thinking_settings,
+            provider_id,
+            model,
+            defaults,
+        )
+        updated.updated_at = datetime.now(timezone.utc)
+        result = await self.update_chat_if_exists(updated)
+        if result is None:
+            return None
+        for entry in result.model_thinking_settings:
+            if entry.provider_id == provider_id and entry.model == model:
+                return entry.model_copy(deep=True)
+        return None
 
     # ---- Convenience operations ----
 

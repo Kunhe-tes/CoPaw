@@ -274,7 +274,7 @@ export function ModelRuntimeConfigModal({
             <div className={styles.runtimeConfigSectionHint}>
               {t(
                 "models.reasoningCapabilitiesHint",
-              "声明模型能力，并设置聊天端未单独选择时的默认思考强度",
+              "声明模型能力，并设置 Chat 首次使用该模型时的默认思考配置",
               )}
             </div>
           </div>
@@ -331,7 +331,7 @@ export function ModelRuntimeConfigModal({
             label={t("models.defaultReasoningEffort", "默认思考强度")}
             extra={t(
               "models.defaultReasoningEffortHint",
-              "聊天端未单独选择时使用，已有聊天选择优先",
+              "仅用于初始化 Chat 首次使用该模型时的思考强度，已有 Chat 设置优先",
             )}
           >
             <Select

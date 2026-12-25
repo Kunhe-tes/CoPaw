@@ -6,12 +6,16 @@ import { SparkDownLine } from "@agentscope-ai/icons";
 import { useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { chatApi } from "../../../api/modules/chat";
-import { providerApi } from "../../../api/modules/provider";
 import { useProviderModelStore } from "../../../stores/providerModelStore";
 import { useChatModelSelectionStore } from "../../../stores/chatModelSelectionStore";
+import {
+  chatThinkingSettingsKey,
+  useChatModelThinkingSettingsStore,
+} from "../../../stores/chatModelThinkingSettingsStore";
 import { getModelIcon } from "./modelIcon";
 import type {
   ChatModelSelection,
+  ChatModelThinkingSettings,
   ModelRuntimeConfig,
   ProviderInfo,
   ReasoningEffort,
@@ -69,9 +73,6 @@ export default function ModelSelector({
   const activeModels = useProviderModelStore((state) => state.activeModels);
   const loading = useProviderModelStore((state) => state.loading);
   const loadModelData = useProviderModelStore((state) => state.loadModelData);
-  const setModelRuntimeConfig = useProviderModelStore(
-    (state) => state.setModelRuntimeConfig,
-  );
   const explicitSelection = useChatModelSelectionStore((state) =>
     chatId ? state.selections[chatId] ?? null : null,
   );
@@ -83,11 +84,12 @@ export default function ModelSelector({
   );
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
-  const [runtimeConfig, setRuntimeConfig] = useState<ModelRuntimeConfig | null>(
-    null,
-  );
   const [pendingSelection, setPendingSelection] =
     useState<ChatModelSelection | null>(null);
+  const [pendingThinking, setPendingThinking] = useState<{
+    key: string;
+    settings: ChatModelThinkingSettings;
+  } | null>(null);
   const savingRef = useRef(false);
   const { message } = useAppMessage();
 
@@ -157,37 +159,146 @@ export default function ModelSelector({
   const selectedProviderId = selectedSelection?.provider_id ?? activeProviderId;
   const selectedModelId = selectedSelection?.model ?? activeModelId;
 
-  useEffect(() => {
+  const runtimeConfig: ModelRuntimeConfig | null = useMemo(() => {
     const provider = providers.find((item) => item.id === selectedProviderId);
-    setRuntimeConfig(provider?.model_configs?.[selectedModelId || ""] ?? null);
+    return provider?.model_configs?.[selectedModelId || ""] ?? null;
   }, [providers, selectedProviderId, selectedModelId]);
 
-  const updateRuntimeConfig = useCallback(
-    async (updates: Partial<ModelRuntimeConfig>) => {
+  const defaultThinkingSettings = useMemo<ChatModelThinkingSettings>(() => {
+    if (!runtimeConfig) {
+      return { enable_thinking: null, reasoning_effort: null };
+    }
+    const supported = runtimeConfig.supported_reasoning_efforts ?? [];
+    const rawEffort = runtimeConfig.default_reasoning_effort ?? null;
+    return {
+      enable_thinking: runtimeConfig.supports_enable_thinking
+        ? runtimeConfig.enable_thinking
+        : null,
+      reasoning_effort:
+        rawEffort !== null && supported.includes(rawEffort) ? rawEffort : null,
+    };
+  }, [runtimeConfig]);
+
+  const thinkingStorageKey =
+    chatId && selectedProviderId && selectedModelId
+      ? chatThinkingSettingsKey(chatId, selectedProviderId, selectedModelId)
+      : null;
+  const thinkingSettingsGetterAvailable =
+    typeof chatApi.getChatModelThinkingSettings === "function";
+  const storedThinkingEntry = useChatModelThinkingSettingsStore((state) =>
+    thinkingStorageKey ? state.entries[thinkingStorageKey] : undefined,
+  );
+  const thinkingRequestLoading = useChatModelThinkingSettingsStore((state) =>
+    thinkingStorageKey ? Boolean(state.loading[thinkingStorageKey]) : false,
+  );
+  const loadThinkingSettings = useChatModelThinkingSettingsStore(
+    (state) => state.loadSettings,
+  );
+  const setThinkingSettings = useChatModelThinkingSettingsStore(
+    (state) => state.setSettings,
+  );
+
+  useEffect(() => {
+    if (
+      !chatId ||
+      !selectedProviderId ||
+      !selectedModelId ||
+      !thinkingStorageKey ||
+      !thinkingSettingsGetterAvailable
+    ) {
+      return;
+    }
+    loadThinkingSettings(chatId, selectedProviderId, selectedModelId).catch(
+      (err) => {
+        console.error("ModelSelector: failed to load thinking settings", err);
+      },
+    );
+  }, [
+    chatId,
+    selectedProviderId,
+    selectedModelId,
+    thinkingStorageKey,
+    thinkingSettingsGetterAvailable,
+    loadThinkingSettings,
+  ]);
+
+  const displayThinkingKey = `${chatId ?? "draft"}:${
+    selectedProviderId ?? ""
+  }:${selectedModelId ?? ""}`;
+  const baseThinkingSettings =
+    storedThinkingEntry?.settings ?? defaultThinkingSettings;
+  const effectiveThinking =
+    pendingThinking?.key === displayThinkingKey
+      ? pendingThinking.settings
+      : baseThinkingSettings;
+  const waitingForThinkingSettings = Boolean(
+    chatId &&
+      thinkingStorageKey &&
+      thinkingSettingsGetterAvailable &&
+      storedThinkingEntry === undefined &&
+      thinkingRequestLoading,
+  );
+
+  const updateThinkingSettings = useCallback(
+    async (updates: Partial<ChatModelThinkingSettings>) => {
       if (
         savingRef.current ||
+        waitingForThinkingSettings ||
+        thinkingRequestLoading ||
         !selectedProviderId ||
-        !selectedModelId ||
-        !runtimeConfig
+        !selectedModelId
       ) {
         return;
       }
-      const previous = runtimeConfig;
+      const displayKey = displayThinkingKey;
+      const previous = effectiveThinking;
+      const optimistic = { ...previous, ...updates };
+      setPendingThinking({ key: displayKey, settings: optimistic });
       savingRef.current = true;
       setSaving(true);
-      setRuntimeConfig({ ...runtimeConfig, ...updates });
       try {
-        const saved = await providerApi.updateModelRuntimeConfig(
+        let targetChatId = chatId;
+        if (!targetChatId && onEnsureChatId) {
+          targetChatId = await onEnsureChatId();
+        }
+        if (!targetChatId) {
+          throw new Error(
+            t(
+              "modelSelector.missingChat",
+              "当前会话尚未保存，无法保存思考设置",
+            ),
+          );
+        }
+        const view = await chatApi.updateChatModelThinkingSettings(
+          targetChatId,
+          {
+            provider_id: selectedProviderId,
+            model: selectedModelId,
+            ...updates,
+          },
+        );
+        const savedSettings = view?.settings ?? optimistic;
+        setThinkingSettings(
+          targetChatId,
           selectedProviderId,
           selectedModelId,
-          updates,
+          savedSettings,
+          Boolean(view?.saved ?? true),
         );
-        setModelRuntimeConfig(selectedProviderId, selectedModelId, saved);
-        setRuntimeConfig(saved);
+        if (chatId === targetChatId) {
+          setPendingThinking(null);
+        } else {
+          setPendingThinking({
+            key: displayKey,
+            settings: savedSettings,
+          });
+        }
       } catch (err) {
-        setRuntimeConfig(previous);
+        setPendingThinking(null);
         message.error(
-          err instanceof Error ? err.message : t("models.failedToSaveConfig"),
+          err instanceof Error
+            ? err.message
+            : t("modelSelector.saveThinkingFailed", "保存思考设置失败"),
         );
       } finally {
         setSaving(false);
@@ -195,12 +306,17 @@ export default function ModelSelector({
       }
     },
     [
-      selectedProviderId,
-      selectedModelId,
+      chatId,
+      displayThinkingKey,
+      effectiveThinking,
       message,
-      runtimeConfig,
-      setModelRuntimeConfig,
+      onEnsureChatId,
+      selectedModelId,
+      selectedProviderId,
+      setThinkingSettings,
       t,
+      thinkingRequestLoading,
+      waitingForThinkingSettings,
     ],
   );
 
@@ -235,9 +351,34 @@ export default function ModelSelector({
             // ignore
           }
         }
+        if (
+          chatId &&
+          selectedProviderId &&
+          selectedModelId &&
+          thinkingSettingsGetterAvailable
+        ) {
+          try {
+            await loadThinkingSettings(
+              chatId,
+              selectedProviderId,
+              selectedModelId,
+              { force: true },
+            );
+          } catch {
+            // ignore
+          }
+        }
       }
     },
-    [chatId, loadModelData, loadSelection],
+    [
+      chatId,
+      loadModelData,
+      loadSelection,
+      loadThinkingSettings,
+      selectedModelId,
+      selectedProviderId,
+      thinkingSettingsGetterAvailable,
+    ],
   );
 
   const handleSelect = async (providerId: string, modelId: string) => {
@@ -292,17 +433,29 @@ export default function ModelSelector({
     }
   };
 
+  const supportsSwitch = runtimeConfig?.supports_enable_thinking ?? false;
+  const supportedEfforts = runtimeConfig?.supported_reasoning_efforts ?? [];
+  const capabilitiesKnown = runtimeConfig !== null || providers.length > 0;
+  const switchMismatch =
+    capabilitiesKnown &&
+    effectiveThinking.enable_thinking != null &&
+    !supportsSwitch;
+  const effortMismatch =
+    capabilitiesKnown &&
+    effectiveThinking.reasoning_effort != null &&
+    !supportedEfforts.includes(effectiveThinking.reasoning_effort);
   const hasThinkingConfiguration =
-    runtimeConfig !== null &&
-    (runtimeConfig.supports_enable_thinking ||
-      runtimeConfig.supported_reasoning_efforts.length > 0);
+    supportsSwitch ||
+    supportedEfforts.length > 0 ||
+    switchMismatch ||
+    effortMismatch;
+  const controlsDisabled =
+    saving || waitingForThinkingSettings || thinkingRequestLoading;
   const reasoningEffortDisabled =
-    saving ||
-    !!(
-      runtimeConfig?.supports_enable_thinking && !runtimeConfig.enable_thinking
-    );
-  const chosenReasoningEffort =
-    runtimeConfig?.reasoning_effort ?? runtimeConfig?.default_reasoning_effort;
+    controlsDisabled || effectiveThinking.enable_thinking === false;
+  const chosenReasoningEffort = effectiveThinking.reasoning_effort;
+  const effortLabel = (effort: ReasoningEffort) =>
+    t(REASONING_EFFORT_LABEL_KEYS[effort], REASONING_EFFORT_LABELS[effort]);
   const reasoningHint = chosenReasoningEffort
     ? t(
         REASONING_EFFORT_HINT_KEYS[chosenReasoningEffort],
@@ -358,7 +511,7 @@ export default function ModelSelector({
           })}
         </div>
       )}
-      {hasThinkingConfiguration && runtimeConfig && (
+      {hasThinkingConfiguration && (
         <div
           className={styles.runtimeConfig}
           onClick={(event) => event.stopPropagation()}
@@ -366,26 +519,35 @@ export default function ModelSelector({
           <h3 className={styles.runtimeConfigTitle}>
             {t("modelSelector.settings", "模型配置")}
           </h3>
-          {runtimeConfig.supports_enable_thinking && (
+          {(supportsSwitch || switchMismatch) && (
             <div className={styles.runtimeConfigRow}>
               <span>{t("modelSelector.thinkingMode", "思考模式")}</span>
               <Switch
                 size="small"
-                checked={runtimeConfig.enable_thinking}
-                disabled={saving}
+                checked={Boolean(effectiveThinking.enable_thinking)}
+                disabled={controlsDisabled || !supportsSwitch}
                 onChange={(checked) =>
-                  updateRuntimeConfig({ enable_thinking: checked })
+                  updateThinkingSettings({ enable_thinking: checked })
                 }
               />
             </div>
           )}
-          {runtimeConfig.supported_reasoning_efforts.length > 0 && (
+          {switchMismatch && (
+            <span className={styles.reasoningHint}>
+              {`${t("modelSelector.savedThinkingMode", "已保存思考模式")}：${
+                effectiveThinking.enable_thinking
+                  ? t("modelSelector.on", "开启")
+                  : t("modelSelector.off", "关闭")
+              }（${t("modelSelector.mismatch", "不匹配")}）`}
+            </span>
+          )}
+          {(supportedEfforts.length > 0 || effortMismatch) && (
             <div className={styles.reasoningSection}>
               <span className={styles.reasoningLabel}>
                 {t("modelSelector.thinkingEffort", "思考强度")}
               </span>
               <div className={styles.reasoningOptions}>
-                {runtimeConfig.supported_reasoning_efforts.map((effort) => (
+                {supportedEfforts.map((effort) => (
                   <Button
                     key={effort}
                     type={
@@ -395,25 +557,40 @@ export default function ModelSelector({
                     disabled={reasoningEffortDisabled}
                     className={styles.reasoningOption}
                     onClick={() =>
-                      updateRuntimeConfig({ reasoning_effort: effort })
+                      updateThinkingSettings({ reasoning_effort: effort })
                     }
                   >
-                    {t(
-                      REASONING_EFFORT_LABEL_KEYS[effort],
-                      REASONING_EFFORT_LABELS[effort],
-                    )}
+                    {effortLabel(effort)}
                   </Button>
                 ))}
+                {effortMismatch &&
+                  effectiveThinking.reasoning_effort != null && (
+                    <Button
+                      key={`mismatch-${effectiveThinking.reasoning_effort}`}
+                      type="primary"
+                      aria-pressed={true}
+                      disabled
+                      className={styles.reasoningOption}
+                    >
+                      {`${effortLabel(effectiveThinking.reasoning_effort)}（${t(
+                        "modelSelector.mismatch",
+                        "不匹配",
+                      )}）`}
+                    </Button>
+                  )}
               </div>
-              <Button
-                type="default"
-                disabled={saving || runtimeConfig.reasoning_effort == null}
-                className={styles.reasoningOption}
-                onClick={() => updateRuntimeConfig({ reasoning_effort: null })}
-              >
-                {t("modelSelector.followDefault", "使用默认")}
-              </Button>
               <span className={styles.reasoningHint}>{reasoningHint}</span>
+              {effortMismatch && effectiveThinking.reasoning_effort != null && (
+                <span className={styles.reasoningHint}>
+                  {`${t(
+                    "modelSelector.savedThinkingEffort",
+                    "已保存思考强度",
+                  )}：${effortLabel(effectiveThinking.reasoning_effort)}（${t(
+                    "modelSelector.mismatch",
+                    "不匹配",
+                  )}）`}
+                </span>
+              )}
             </div>
           )}
         </div>

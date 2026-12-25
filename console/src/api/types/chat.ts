@@ -1,3 +1,5 @@
+import type { ReasoningEffort } from "./provider";
+
 export type ChatStatus = "idle" | "running" | "stopping";
 
 export interface ExpertBindingView {
@@ -38,12 +40,38 @@ export interface ChatSpec {
   updated_at: string | null; // Chat last update timestamp (ISO 8601)
   meta?: Record<string, unknown>; // Additional metadata
   model_selection?: ChatModelSelection | null; // Explicit main-agent model
+  model_thinking_settings?: ChatModelThinkingSettingsEntry[];
   status?: ChatStatus; // Conversation status: idle, running, or stopping
 }
 
 export interface ChatModelSelection {
   provider_id: string;
   model: string;
+}
+
+export interface ChatModelThinkingSettings {
+  enable_thinking: boolean | null;
+  reasoning_effort: ReasoningEffort | null;
+}
+
+export interface ChatModelThinkingSettingsEntry
+  extends ChatModelThinkingSettings {
+  provider_id: string;
+  model: string;
+}
+
+export interface ChatModelThinkingSettingsView {
+  provider_id: string;
+  model: string;
+  settings: ChatModelThinkingSettings;
+  saved: boolean;
+}
+
+export interface ChatModelThinkingSettingsUpdate {
+  provider_id: string;
+  model: string;
+  enable_thinking?: boolean | null;
+  reasoning_effort?: ReasoningEffort | null;
 }
 
 export interface ChatModelSelectionView {

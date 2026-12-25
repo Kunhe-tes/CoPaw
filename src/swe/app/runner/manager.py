@@ -508,6 +508,65 @@ class ChatManager:
                 raise KeyError(chat_id)
             return updated
 
+    async def set_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        settings: Any,
+    ) -> Any:
+        """Persist one Chat+model thinking settings as last write wins."""
+        async with self._lock:
+            updated = await self._repo.set_chat_model_thinking_settings(
+                chat_id,
+                provider_id,
+                model,
+                settings,
+            )
+            if updated is None:
+                raise KeyError(chat_id)
+            return updated
+
+    async def update_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        updates: dict[str, Any],
+        defaults: Any,
+    ) -> Any:
+        """Merge one Chat+model thinking update under the Chat lock."""
+        async with self._lock:
+            updated = await self._repo.update_chat_model_thinking_settings(
+                chat_id,
+                provider_id,
+                model,
+                updates,
+                defaults,
+            )
+            if updated is None:
+                raise KeyError(chat_id)
+            return updated
+
+    async def ensure_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        defaults: Any,
+    ) -> Any:
+        """Initialize Chat+model thinking settings once from defaults."""
+        async with self._lock:
+            entry = await self._repo.ensure_chat_model_thinking_settings(
+                chat_id,
+                provider_id,
+                model,
+                defaults,
+            )
+            if entry is None:
+                raise KeyError(chat_id)
+            return entry
+
     async def update_chat_name(
         self,
         chat_id: str,
