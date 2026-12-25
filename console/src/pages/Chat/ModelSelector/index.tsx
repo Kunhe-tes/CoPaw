@@ -1,17 +1,17 @@
 import { useEffect, useCallback, useRef, useMemo, useState } from "react";
 import { Button, Dropdown, Spin, Switch, Tooltip } from "antd";
 import { useAppMessage } from "../../../hooks/useAppMessage";
-import {
-  CheckOutlined,
-  LoadingOutlined,
-} from "@ant-design/icons";
+import { CheckOutlined, LoadingOutlined } from "@ant-design/icons";
 import { SparkDownLine } from "@agentscope-ai/icons";
 import { useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
+import { chatApi } from "../../../api/modules/chat";
 import { providerApi } from "../../../api/modules/provider";
 import { useProviderModelStore } from "../../../stores/providerModelStore";
+import { useChatModelSelectionStore } from "../../../stores/chatModelSelectionStore";
 import { getModelIcon } from "./modelIcon";
 import type {
+  ChatModelSelection,
   ModelRuntimeConfig,
   ProviderInfo,
   ReasoningEffort,
@@ -22,6 +22,11 @@ interface EligibleModel {
   providerId: string;
   providerName: string;
   model: ProviderInfo["models"][number];
+}
+
+interface ModelSelectorProps {
+  chatId?: string | null;
+  onEnsureChatId?: () => Promise<string | null>;
 }
 
 const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
@@ -52,8 +57,14 @@ const REASONING_EFFORT_HINT_KEYS: Record<ReasoningEffort, string> = {
   max: "modelSelector.reasoningMaxHint",
 };
 
-export default function ModelSelector() {
+export default function ModelSelector({
+  chatId: chatIdProp,
+  onEnsureChatId,
+}: ModelSelectorProps) {
   const { t } = useTranslation();
+  const location = useLocation();
+  const routeChatId = location.pathname.match(/^\/chat\/(.+)$/)?.[1] ?? null;
+  const chatId = chatIdProp === undefined ? routeChatId : chatIdProp;
   const providers = useProviderModelStore((state) => state.providers);
   const activeModels = useProviderModelStore((state) => state.activeModels);
   const loading = useProviderModelStore((state) => state.loading);
@@ -61,13 +72,23 @@ export default function ModelSelector() {
   const setModelRuntimeConfig = useProviderModelStore(
     (state) => state.setModelRuntimeConfig,
   );
+  const explicitSelection = useChatModelSelectionStore((state) =>
+    chatId ? state.selections[chatId] ?? null : null,
+  );
+  const loadSelection = useChatModelSelectionStore(
+    (state) => state.loadSelection,
+  );
+  const setSelection = useChatModelSelectionStore(
+    (state) => state.setSelection,
+  );
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
   const [runtimeConfig, setRuntimeConfig] = useState<ModelRuntimeConfig | null>(
     null,
   );
+  const [pendingSelection, setPendingSelection] =
+    useState<ChatModelSelection | null>(null);
   const savingRef = useRef(false);
-  const location = useLocation();
   const { message } = useAppMessage();
 
   const fetchData = useCallback(async () => {
@@ -77,9 +98,18 @@ export default function ModelSelector() {
     } catch (err) {
       console.error("ModelSelector: failed to load data", err);
     }
-  }, [loadModelData]);
+    if (!chatId) return;
+    try {
+      await loadSelection(chatId);
+    } catch (err) {
+      console.error("ModelSelector: failed to load chat model", err);
+    }
+  }, [chatId, loadModelData, loadSelection]);
 
   useEffect(() => {
+    if (!savingRef.current) {
+      setPendingSelection(null);
+    }
     fetchData();
   }, [fetchData]);
 
@@ -93,8 +123,9 @@ export default function ModelSelector() {
     if (comingToChat) {
       // Use tenant-level scope (agent scope deprecated)
       loadModelData({ scope: "effective" }).catch(() => {});
+      if (chatId) loadSelection(chatId, { force: true }).catch(() => {});
     }
-  }, [loadModelData, location.pathname]);
+  }, [chatId, loadModelData, loadSelection, location.pathname]);
 
   const eligibleModels: EligibleModel[] = useMemo(
     () =>
@@ -122,18 +153,21 @@ export default function ModelSelector() {
 
   const activeProviderId = activeModels?.active_llm?.provider_id;
   const activeModelId = activeModels?.active_llm?.model;
+  const selectedSelection = pendingSelection ?? explicitSelection;
+  const selectedProviderId = selectedSelection?.provider_id ?? activeProviderId;
+  const selectedModelId = selectedSelection?.model ?? activeModelId;
 
   useEffect(() => {
-    const provider = providers.find((item) => item.id === activeProviderId);
-    setRuntimeConfig(provider?.model_configs?.[activeModelId || ""] ?? null);
-  }, [providers, activeProviderId, activeModelId]);
+    const provider = providers.find((item) => item.id === selectedProviderId);
+    setRuntimeConfig(provider?.model_configs?.[selectedModelId || ""] ?? null);
+  }, [providers, selectedProviderId, selectedModelId]);
 
   const updateRuntimeConfig = useCallback(
     async (updates: Partial<ModelRuntimeConfig>) => {
       if (
         savingRef.current ||
-        !activeProviderId ||
-        !activeModelId ||
+        !selectedProviderId ||
+        !selectedModelId ||
         !runtimeConfig
       ) {
         return;
@@ -144,11 +178,11 @@ export default function ModelSelector() {
       setRuntimeConfig({ ...runtimeConfig, ...updates });
       try {
         const saved = await providerApi.updateModelRuntimeConfig(
-          activeProviderId,
-          activeModelId,
+          selectedProviderId,
+          selectedModelId,
           updates,
         );
-        setModelRuntimeConfig(activeProviderId, activeModelId, saved);
+        setModelRuntimeConfig(selectedProviderId, selectedModelId, saved);
         setRuntimeConfig(saved);
       } catch (err) {
         setRuntimeConfig(previous);
@@ -161,8 +195,8 @@ export default function ModelSelector() {
       }
     },
     [
-      activeProviderId,
-      activeModelId,
+      selectedProviderId,
+      selectedModelId,
       message,
       runtimeConfig,
       setModelRuntimeConfig,
@@ -171,56 +205,84 @@ export default function ModelSelector() {
   );
 
   // Display label for trigger button
-  const activeModelName = (() => {
-    if (!activeProviderId || !activeModelId)
+  const selectedModelName = (() => {
+    if (!selectedProviderId || !selectedModelId)
       return t("modelSelector.selectModel");
-    const activeModel = eligibleModels.find(
+    const selectedModel = eligibleModels.find(
       (item) =>
-        item.providerId === activeProviderId && item.model.id === activeModelId,
+        item.providerId === selectedProviderId &&
+        item.model.id === selectedModelId,
     );
-    if (activeModel) return activeModel.model.name || activeModel.model.id;
-    return activeModelId;
+    if (selectedModel)
+      return selectedModel.model.name || selectedModel.model.id;
+    return selectedModelId;
   })();
 
   const handleOpenChange = useCallback(
     async (next: boolean) => {
       setOpen(next);
       if (next) {
-        // Re-fetch active model every time the dropdown opens
-        // Use tenant-level scope (agent scope deprecated)
+        // Re-fetch active model and Chat selection every time the dropdown opens
         try {
           await loadModelData({ scope: "effective" });
         } catch {
           // ignore
         }
+        if (chatId) {
+          try {
+            await loadSelection(chatId, { force: true });
+          } catch {
+            // ignore
+          }
+        }
       }
     },
-    [loadModelData],
+    [chatId, loadModelData, loadSelection],
   );
 
   const handleSelect = async (providerId: string, modelId: string) => {
     if (savingRef.current) return;
-    if (providerId === activeProviderId && modelId === activeModelId) {
+    if (
+      explicitSelection &&
+      providerId === explicitSelection.provider_id &&
+      modelId === explicitSelection.model
+    ) {
       return;
     }
+    const nextSelection: ChatModelSelection = {
+      provider_id: providerId,
+      model: modelId,
+    };
     savingRef.current = true;
     setSaving(true);
+    setPendingSelection(nextSelection);
     try {
-      // Use 'global' scope - tenant-level active model (agent scope deprecated)
-      await providerApi.setActiveLlm({
-        provider_id: providerId,
-        model: modelId,
-        scope: "global",
-      });
+      let targetChatId = chatId;
+      if (!targetChatId && onEnsureChatId) {
+        targetChatId = await onEnsureChatId();
+      }
+      if (!targetChatId) {
+        throw new Error(
+          t("modelSelector.missingChat", "当前会话尚未保存，无法选择模型"),
+        );
+      }
+      const saved = await chatApi.updateChatModelSelection(
+        targetChatId,
+        nextSelection,
+      );
+      const savedSelection = saved.model_selection ?? nextSelection;
+      setSelection(targetChatId, savedSelection);
+      setPendingSelection(null);
       try {
         await loadModelData({ scope: "effective" });
       } catch (err) {
-        // Activation already succeeded; a stale refresh must not report a failed switch.
+        // Saving succeeded; a stale refresh must not report a failed switch.
         console.error("ModelSelector: failed to refresh model data", err);
       }
       // Notify ChatPage to refresh multimodal capabilities
       window.dispatchEvent(new CustomEvent("model-switched"));
     } catch (err) {
+      setPendingSelection(null);
       const msg =
         err instanceof Error ? err.message : t("modelSelector.switchFailed");
       message.error(msg);
@@ -239,12 +301,12 @@ export default function ModelSelector() {
     !!(
       runtimeConfig?.supports_enable_thinking && !runtimeConfig.enable_thinking
     );
-  const selectedReasoningEffort =
+  const chosenReasoningEffort =
     runtimeConfig?.reasoning_effort ?? runtimeConfig?.default_reasoning_effort;
-  const reasoningHint = selectedReasoningEffort
+  const reasoningHint = chosenReasoningEffort
     ? t(
-        REASONING_EFFORT_HINT_KEYS[selectedReasoningEffort],
-        REASONING_EFFORT_HINTS[selectedReasoningEffort],
+        REASONING_EFFORT_HINT_KEYS[chosenReasoningEffort],
+        REASONING_EFFORT_HINTS[chosenReasoningEffort],
       )
     : t("modelSelector.selectThinkingEffort", "请选择思考强度");
 
@@ -267,7 +329,7 @@ export default function ModelSelector() {
         <div className={styles.modelList}>
           {eligibleModels.map(({ providerId, providerName, model }) => {
             const isActive =
-              providerId === activeProviderId && model.id === activeModelId;
+              providerId === selectedProviderId && model.id === selectedModelId;
             return (
               <button
                 key={`${providerId}:${model.id}`}
@@ -327,11 +389,9 @@ export default function ModelSelector() {
                   <Button
                     key={effort}
                     type={
-                      selectedReasoningEffort === effort
-                        ? "primary"
-                        : "default"
+                      chosenReasoningEffort === effort ? "primary" : "default"
                     }
-                    aria-pressed={selectedReasoningEffort === effort}
+                    aria-pressed={chosenReasoningEffort === effort}
                     disabled={reasoningEffortDisabled}
                     className={styles.reasoningOption}
                     onClick={() =>
@@ -378,7 +438,7 @@ export default function ModelSelector() {
           {saving && (
             <LoadingOutlined style={{ fontSize: 11, color: "#3769FC" }} />
           )}
-          <span className={styles.triggerName}>{activeModelName}</span>
+          <span className={styles.triggerName}>{selectedModelName}</span>
           <SparkDownLine
             className={[
               styles.triggerArrow,

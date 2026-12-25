@@ -9,7 +9,13 @@ from ..runner.expert_binding import (
     ExpertBindingConflict,
     ExpertBindingModeConflict,
 )
-from ..runner.models import ChatPage, ChatSpec, ChatsFile
+from ..runner.models import (
+    CHAT_MODEL_SELECTION_META_KEY,
+    ChatModelSelection,
+    ChatPage,
+    ChatSpec,
+    ChatsFile,
+)
 from ..runner.chat_summary import (
     ChatSummary,
     ChatSummaryPage,
@@ -91,6 +97,18 @@ class MetadataCatalog(BaseChatRepository):
                 "revision": row["expert_binding_revision"],
                 "expert_id": _text(row["expert_id"]),
             }
+        model_selection = None
+        selection_raw = meta.get(CHAT_MODEL_SELECTION_META_KEY)
+        if selection_raw is not None:
+            try:
+                model_selection = ChatModelSelection.model_validate(
+                    selection_raw,
+                )
+            except (ValueError, TypeError):
+                # Preserve malformed legacy free-form metadata as unknown.
+                pass
+            else:
+                meta.pop(CHAT_MODEL_SELECTION_META_KEY, None)
         return ChatSpec(
             id=_text(row["external_chat_key"]),
             session_id=_text(row["external_session_key"]),
@@ -98,6 +116,7 @@ class MetadataCatalog(BaseChatRepository):
             channel=_text(row["channel_key"]),
             name=row["title"],
             meta=meta,
+            model_selection=model_selection,
             status=row.get("projected_status", row["status"]),
             created_at=_utc(row["created_at"]),
             updated_at=_utc(row["updated_at"]),
@@ -229,7 +248,11 @@ class MetadataCatalog(BaseChatRepository):
         )
 
         scope = search_scope(
-            query, user_id, source_id, agent_id, self.scope.values
+            query,
+            user_id,
+            source_id,
+            agent_id,
+            self.scope.values,
         )
         encoded_boundary, consumed = (
             decode_cursor(cursor, scope) if cursor else (None, 0)
@@ -249,7 +272,9 @@ class MetadataCatalog(BaseChatRepository):
                 items=page.items,
                 next_cursor=(
                     encode_cursor(
-                        scope, page.next_cursor, consumed + len(page.items)
+                        scope,
+                        page.next_cursor,
+                        consumed + len(page.items),
                     )
                     if page.next_cursor
                     and consumed + len(page.items) < MAX_SEARCH_RESULTS
@@ -265,7 +290,7 @@ class MetadataCatalog(BaseChatRepository):
                 raise ValueError("Invalid chat search cursor")
             where += " AND (c.updated_at<%s OR (c.updated_at=%s AND c.external_chat_key<%s))"
             params.extend(
-                [_sql_time(stamp), _sql_time(stamp), chat_key_bytes(key)]
+                [_sql_time(stamp), _sql_time(stamp), chat_key_bytes(key)],
             )
         rows = await self.db.fetch_all(
             self.select_summary

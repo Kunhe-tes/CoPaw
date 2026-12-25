@@ -493,6 +493,21 @@ class ChatManager:
                 raise KeyError(spec.id)
             return updated
 
+    async def set_chat_model_selection(
+        self,
+        chat_id: str,
+        selection: Any,
+    ) -> Any:
+        """Persist the Chat's explicit main-agent model as last write wins."""
+        async with self._lock:
+            updated = await self._repo.set_chat_model_selection(
+                chat_id,
+                selection,
+            )
+            if updated is None:
+                raise KeyError(chat_id)
+            return updated
+
     async def update_chat_name(
         self,
         chat_id: str,

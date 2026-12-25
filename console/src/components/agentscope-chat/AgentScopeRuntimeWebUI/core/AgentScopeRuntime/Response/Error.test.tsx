@@ -77,7 +77,9 @@ describe("duplicate question error", () => {
   });
 
   it("shows the default notice outside the provider", () => {
-    render(<Error data={{ code: "DUPLICATE_QUESTION", message: "Duplicate" }} />);
+    render(
+      <Error data={{ code: "DUPLICATE_QUESTION", message: "Duplicate" }} />,
+    );
 
     expect(screen.getByTestId("interrupted")).toHaveTextContent(
       "这条消息已提交，请勿重复提交。",
@@ -151,11 +153,28 @@ describe("model call failed card", () => {
       screen.getByText("模型响应超时，暂时无法生成回复。"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(
-        "请稍后重新发送消息；如问题持续，请检查模型服务状态。",
-      ),
+      screen.getByText("请稍后重新发送消息；如问题持续，请检查模型服务状态。"),
     ).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveClass("swe-model-call-failed");
+  });
+
+  it("asks the user to switch models when the selected Chat model is unavailable", () => {
+    render(
+      <MemoryRouter>
+        <Error
+          data={{
+            code: "model_call_failed",
+            message:
+              "The selected Chat model is unavailable. Please switch to another model.",
+          }}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText("当前会话选择的模型不可用。")).toBeInTheDocument();
+    expect(
+      screen.getByText("请在模型选择器中切换其他模型后重新发送消息。"),
+    ).toBeInTheDocument();
   });
 
   it("keeps the existing interrupted component for other errors", () => {

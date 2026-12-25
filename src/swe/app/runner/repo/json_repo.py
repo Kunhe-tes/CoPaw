@@ -529,6 +529,10 @@ class JsonChatRepository(BaseChatRepository):
                             "Chat changed since patch was read",
                         )
                     updated = spec.model_copy(deep=True)
+                    # An existing explicit selection wins over stale generic
+                    # writes; a Chat following the default may still be pinned.
+                    if existing.model_selection is not None:
+                        updated.model_selection = existing.model_selection
                     if expected_chat is None and existing.meta.get(
                         MANUAL_CHAT_TITLE_META_KEY,
                     ):
@@ -701,6 +705,44 @@ class JsonChatRepository(BaseChatRepository):
             return None
         self._set_snapshot(snapshot)
         return await self.get_chat(spec.id)
+
+    def _set_chat_model_selection_sync(
+        self,
+        chat_id: str,
+        selection,
+    ):
+        from datetime import datetime, timezone
+
+        with self._write_lock_sync():
+            _, chats_file = self._load_sync()
+            chat = next(
+                (item for item in chats_file.chats if item.id == chat_id),
+                None,
+            )
+            if chat is None:
+                return None, None
+            chat.model_selection = selection.model_copy(deep=True)
+            chat.updated_at = datetime.now(timezone.utc)
+            snapshot = self._save_and_prepare_snapshot_sync(
+                chats_file,
+                already_locked=True,
+            )
+            return snapshot, chat.model_copy(deep=True)
+
+    async def set_chat_model_selection(
+        self,
+        chat_id: str,
+        selection,
+    ) -> ChatSpec | None:
+        snapshot, chat = await run_runtime_state_work(
+            self._set_chat_model_selection_sync,
+            chat_id,
+            selection,
+        )
+        if chat is None:
+            return None
+        self._set_snapshot(snapshot)
+        return chat
 
     async def update_chat_if_unchanged(
         self,

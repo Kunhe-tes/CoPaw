@@ -8,12 +8,18 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ModelSelector from ".";
 import { getModelIcon } from "./modelIcon";
-import type { ModelRuntimeConfig, ProviderInfo } from "../../../api/types";
+import { useChatModelSelectionStore } from "../../../stores/chatModelSelectionStore";
+import type {
+  ChatModelSelection,
+  ModelRuntimeConfig,
+  ProviderInfo,
+} from "../../../api/types";
 
 const mocks = vi.hoisted(() => ({
   loadModelData: vi.fn(),
   setModelRuntimeConfig: vi.fn(),
-  setActiveLlm: vi.fn(),
+  getChatModelSelection: vi.fn(),
+  updateChatModelSelection: vi.fn(),
   updateModelRuntimeConfig: vi.fn(),
   messageError: vi.fn(),
 }));
@@ -120,7 +126,10 @@ const providerFixture: ProviderInfo[] = [
 let activeModel = { provider_id: "openai", model: "gpt-5" };
 
 vi.mock("antd", () => ({
-  Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
+  Button: ({
+    children,
+    ...props
+  }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
     <button {...props}>{children}</button>
   ),
   Dropdown: ({
@@ -145,7 +154,13 @@ vi.mock("antd", () => ({
       {open ? dropdownRender() : null}
     </>
   ),
-  Select: ({ onChange, options }: { onChange: (value: string) => void; options: Array<{ value: string; label: string }> }) => (
+  Select: ({
+    onChange,
+    options,
+  }: {
+    onChange: (value: string) => void;
+    options: Array<{ value: string; label: string }>;
+  }) => (
     <select onChange={(event) => onChange(event.target.value)}>
       {options.map((option) => (
         <option key={option.value} value={option.value}>
@@ -155,8 +170,18 @@ vi.mock("antd", () => ({
     </select>
   ),
   Spin: () => <span>loading</span>,
-  Switch: ({ checked, onChange }: { checked: boolean; onChange: (next: boolean) => void }) => (
-    <button aria-checked={checked} role="switch" onClick={() => onChange(!checked)} />
+  Switch: ({
+    checked,
+    onChange,
+  }: {
+    checked: boolean;
+    onChange: (next: boolean) => void;
+  }) => (
+    <button
+      aria-checked={checked}
+      role="switch"
+      onClick={() => onChange(!checked)}
+    />
   ),
   Tooltip: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
@@ -178,7 +203,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("react-router-dom", () => ({
-  useLocation: () => ({ pathname: "/chat" }),
+  useLocation: () => ({ pathname: "/chat/chat-1" }),
 }));
 
 vi.mock("../../../hooks/useAppMessage", () => ({
@@ -187,13 +212,21 @@ vi.mock("../../../hooks/useAppMessage", () => ({
 
 vi.mock("../../../api/modules/provider", () => ({
   providerApi: {
-    setActiveLlm: mocks.setActiveLlm,
     updateModelRuntimeConfig: mocks.updateModelRuntimeConfig,
   },
 }));
 
+vi.mock("../../../api/modules/chat", () => ({
+  chatApi: {
+    getChatModelSelection: mocks.getChatModelSelection,
+    updateChatModelSelection: mocks.updateChatModelSelection,
+  },
+}));
+
 vi.mock("../../../stores/providerModelStore", () => ({
-  useProviderModelStore: (selector: (state: Record<string, unknown>) => unknown) =>
+  useProviderModelStore: (
+    selector: (state: Record<string, unknown>) => unknown,
+  ) =>
     selector({
       providers: providerFixture,
       activeModels: { active_llm: activeModel },
@@ -206,8 +239,13 @@ vi.mock("../../../stores/providerModelStore", () => ({
 describe("ModelSelector", () => {
   afterEach(cleanup);
 
-  const renderOpen = () => {
-    render(<ModelSelector />);
+  const renderOpen = (
+    props: {
+      chatId?: string | null;
+      onEnsureChatId?: () => Promise<string | null>;
+    } = { chatId: "chat-1" },
+  ) => {
+    render(<ModelSelector {...props} />);
     fireEvent.click(screen.getByTestId("model-selector-trigger"));
   };
 
@@ -219,15 +257,26 @@ describe("ModelSelector", () => {
       enable_thinking: true,
       reasoning_effort: null,
     };
+    useChatModelSelectionStore.getState().reset();
+    mocks.loadModelData.mockReset();
     mocks.loadModelData.mockResolvedValue({
       providers: providerFixture,
       activeModels: { active_llm: activeModel },
     });
-    mocks.setActiveLlm.mockResolvedValue({ active_llm: activeModel });
+    mocks.setModelRuntimeConfig.mockReset();
+    mocks.getChatModelSelection.mockReset();
+    mocks.getChatModelSelection.mockResolvedValue({ model_selection: null });
+    mocks.updateChatModelSelection.mockReset();
+    mocks.updateChatModelSelection.mockImplementation(
+      async (_chatId: string, selection: ChatModelSelection) => ({
+        model_selection: selection,
+      }),
+    );
+    mocks.updateModelRuntimeConfig.mockReset();
     mocks.updateModelRuntimeConfig.mockResolvedValue(
       providerFixture[0].model_configs?.["gpt-5"],
     );
-    vi.clearAllMocks();
+    mocks.messageError.mockReset();
   });
 
   it.each([
@@ -375,19 +424,43 @@ describe("ModelSelector", () => {
     expect(screen.queryByText("思考模式")).not.toBeInTheDocument();
   });
 
-  it("persists a selected model and refreshes its runtime configuration", async () => {
+  it("selects the tenant active model as an explicit Chat selection", async () => {
+    renderOpen();
+
+    fireEvent.click(screen.getByRole("button", { name: /gpt-5/i }));
+
+    await waitFor(() =>
+      expect(mocks.updateChatModelSelection).toHaveBeenCalledWith("chat-1", {
+        provider_id: "openai",
+        model: "gpt-5",
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /gpt-5/i })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+  });
+
+  it("persists a selected model for the current Chat and refreshes its runtime configuration", async () => {
     renderOpen();
 
     fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
 
     await waitFor(() =>
-      expect(mocks.setActiveLlm).toHaveBeenCalledWith({
+      expect(mocks.updateChatModelSelection).toHaveBeenCalledWith("chat-1", {
         provider_id: "dashscope",
         model: "qwen-max",
-        scope: "global",
       }),
     );
     expect(mocks.loadModelData).toHaveBeenCalledWith({ scope: "effective" });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /qwen-max/i })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
   });
 
   it("keeps the selector open after changing the model", async () => {
@@ -403,7 +476,7 @@ describe("ModelSelector", () => {
     );
   });
 
-  it("keeps activation successful when the post-activation refresh fails", async () => {
+  it("keeps selection successful when the post-save refresh fails", async () => {
     renderOpen();
     await waitFor(() => expect(mocks.loadModelData).toHaveBeenCalled());
     mocks.loadModelData.mockRejectedValueOnce(new Error("refresh failed"));
@@ -414,10 +487,9 @@ describe("ModelSelector", () => {
     fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
 
     await waitFor(() =>
-      expect(mocks.setActiveLlm).toHaveBeenCalledWith({
+      expect(mocks.updateChatModelSelection).toHaveBeenCalledWith("chat-1", {
         provider_id: "dashscope",
         model: "qwen-max",
-        scope: "global",
       }),
     );
     await waitFor(() =>
@@ -429,18 +501,158 @@ describe("ModelSelector", () => {
     dispatchSpy.mockRestore();
   });
 
-  it("keeps the previous active card and reports an error when model activation fails", async () => {
-    mocks.setActiveLlm.mockRejectedValueOnce(new Error("activation failed"));
+  it("restores the last successful selection and reports an error when saving fails", async () => {
+    mocks.updateChatModelSelection.mockRejectedValueOnce(
+      new Error("save failed"),
+    );
     renderOpen();
 
     fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
 
     await waitFor(() =>
-      expect(mocks.messageError).toHaveBeenCalledWith("activation failed"),
+      expect(mocks.messageError).toHaveBeenCalledWith("save failed"),
     );
     expect(screen.getByRole("button", { name: /gpt-5/i })).toHaveAttribute(
       "aria-pressed",
       "true",
+    );
+    expect(screen.getByRole("button", { name: /qwen-max/i })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("restores the previous explicit selection when switching fails", async () => {
+    mocks.getChatModelSelection.mockResolvedValue({
+      model_selection: { provider_id: "dashscope", model: "qwen-max" },
+    });
+    mocks.updateChatModelSelection.mockRejectedValueOnce(
+      new Error("switch failed"),
+    );
+    renderOpen();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /qwen-max/i })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /gpt-5/i }));
+
+    await waitFor(() =>
+      expect(mocks.messageError).toHaveBeenCalledWith("switch failed"),
+    );
+    expect(screen.getByRole("button", { name: /qwen-max/i })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: /gpt-5/i })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+  });
+
+  it("disables model cards while saving a Chat selection", async () => {
+    let resolveSave!: (value: { model_selection: ChatModelSelection }) => void;
+    mocks.updateChatModelSelection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    renderOpen();
+
+    fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /gpt-5/i })).toBeDisabled(),
+    );
+    expect(screen.getByRole("button", { name: /qwen-max/i })).toBeDisabled();
+
+    resolveSave({
+      model_selection: { provider_id: "dashscope", model: "qwen-max" },
+    });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /gpt-5/i })).toBeEnabled(),
+    );
+  });
+
+  it("restores an explicit Chat selection and its settings on refresh", async () => {
+    mocks.getChatModelSelection.mockResolvedValue({
+      model_selection: { provider_id: "dashscope", model: "qwen-max" },
+    });
+    renderOpen();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /qwen-max/i })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+    expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+      "Qwen Max",
+    );
+    expect(screen.getByRole("button", { name: "极高" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByText("思考模式")).not.toBeInTheDocument();
+  });
+
+  it("keeps model selections isolated when switching Chats", async () => {
+    mocks.getChatModelSelection.mockImplementation(async (chatId: string) =>
+      chatId === "chat-1"
+        ? {
+            model_selection: {
+              provider_id: "dashscope",
+              model: "qwen-max",
+            },
+          }
+        : { model_selection: null },
+    );
+    const view = render(<ModelSelector chatId="chat-1" />);
+    await waitFor(() =>
+      expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+        "Qwen Max",
+      ),
+    );
+
+    view.rerender(<ModelSelector chatId="chat-2" />);
+    await waitFor(() =>
+      expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+        "GPT-5",
+      ),
+    );
+  });
+
+  it("uses the route Chat identity when mounted without a chatId prop", async () => {
+    render(<ModelSelector />);
+
+    await waitFor(() =>
+      expect(mocks.getChatModelSelection).toHaveBeenCalledWith("chat-1"),
+    );
+    fireEvent.click(screen.getByTestId("model-selector-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
+    await waitFor(() =>
+      expect(mocks.updateChatModelSelection).toHaveBeenCalledWith("chat-1", {
+        provider_id: "dashscope",
+        model: "qwen-max",
+      }),
+    );
+  });
+
+  it("creates a Chat identity before saving a selection on a draft", async () => {
+    const ensureChatId = vi.fn(async () => "chat-created");
+    renderOpen({ chatId: null, onEnsureChatId: ensureChatId });
+
+    fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
+
+    await waitFor(() => expect(ensureChatId).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(mocks.updateChatModelSelection).toHaveBeenCalledWith(
+        "chat-created",
+        { provider_id: "dashscope", model: "qwen-max" },
+      ),
     );
   });
 

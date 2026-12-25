@@ -11,6 +11,8 @@ import type {
   ExpertBindingUpdate,
   ChatPage,
   ChatSummaryPage,
+  ChatModelSelection,
+  ChatModelSelectionView,
   ChatSpec,
   ChatCreateRequest,
   ChatCreateResponse,
@@ -384,6 +386,20 @@ export const chatApi = {
       method: "PUT",
       body: JSON.stringify(chat),
     }),
+
+  getChatModelSelection: (chatId: string) =>
+    request<ChatModelSelectionView>(
+      `/chats/${encodeURIComponent(chatId)}/model-selection`,
+    ),
+
+  updateChatModelSelection: (chatId: string, selection: ChatModelSelection) =>
+    request<ChatModelSelectionView>(
+      `/chats/${encodeURIComponent(chatId)}/model-selection`,
+      {
+        method: "PUT",
+        body: JSON.stringify(selection),
+      },
+    ),
 
   deleteChat: (chatId: string) =>
     request<ChatDeleteResponse>(`/chats/${encodeURIComponent(chatId)}`, {

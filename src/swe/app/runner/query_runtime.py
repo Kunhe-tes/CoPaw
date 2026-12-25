@@ -32,7 +32,15 @@ from .query_contracts import (
     _RuntimeStartResult,
     QueryRuntimeOwner,
 )
+from .chat_model_selection import resolve_chat_model_selection
 from .request_model_override import resolve_request_model_override
+
+
+def _current_model_slot_override():
+    from ..crons.model_slot_context import get_current_model_slot_override
+
+    return get_current_model_slot_override()
+
 
 logger = logging.getLogger(__name__)
 
@@ -532,6 +540,13 @@ async def prepare_query_runtime(
                     "model_override conflicts with the expert model",
                 )
             model_kwargs["model_slot_override"] = lease.prepared.model_slot
+        elif not model_kwargs and _current_model_slot_override() is None:
+            chat_slot = resolve_chat_model_selection(
+                getattr(resources, "chat", None),
+                manager,
+            )
+            if chat_slot is not None:
+                model_kwargs["model_slot_override"] = chat_slot
         inputs.prepared_model_config = await prepare_model_config_async(
             agent_id=inputs.agent_config.id,
             tenant_id=owner.tenant_id,

@@ -15,7 +15,10 @@ from ..runner.expert_binding import (
     read_expert_binding,
 )
 from ..runner.chat_summary import display_metadata
-from ..runner.models import MANUAL_CHAT_TITLE_META_KEY
+from ..runner.models import (
+    CHAT_MODEL_SELECTION_META_KEY,
+    MANUAL_CHAT_TITLE_META_KEY,
+)
 from ..runner.session import session_filename
 from .chat_mutations import (
     ChatMetadataInstall,
@@ -343,6 +346,21 @@ class MySQLMetadataRepository(MetadataCatalog):
                 ):
                     raise IntegrityError("Draft Chat scope mismatch")
         meta = dict(spec.meta)
+        meta.pop(CHAT_MODEL_SELECTION_META_KEY, None)
+        if row is not None and current is not None:
+            current_selection = self._spec(current).model_selection
+            if current_selection is not None:
+                meta[CHAT_MODEL_SELECTION_META_KEY] = (
+                    current_selection.model_dump()
+                )
+            elif spec.model_selection is not None:
+                meta[CHAT_MODEL_SELECTION_META_KEY] = (
+                    spec.model_selection.model_dump()
+                )
+        elif spec.model_selection is not None:
+            meta[CHAT_MODEL_SELECTION_META_KEY] = (
+                spec.model_selection.model_dump()
+            )
         if row is not None and current is not None:
             mode_key = "multi_agent_mode_enabled"
             current_meta = self._spec(current).meta
@@ -395,6 +413,44 @@ class MySQLMetadataRepository(MetadataCatalog):
             session = await self._session_for(spec)
             await self._install(spec, session, row)
             return await self.get_chat(spec.id)
+
+    async def set_chat_model_selection(self, chat_id, selection):
+        async with self.db.transaction():
+            await self._assert_writes_allowed()
+            try:
+                _, row = await self._locked_chat(chat_id)
+            except KeyError:
+                return None
+            try:
+                extended = load_metadata_json(
+                    row["extended_metadata_text"] or "{}",
+                )
+                if not isinstance(extended, dict):
+                    raise ValueError(
+                        "Extended Chat metadata must be an object",
+                    )
+            except (ValueError, TypeError) as error:
+                raise IntegrityError(
+                    "Extended Chat metadata is invalid",
+                ) from error
+            extended[CHAT_MODEL_SELECTION_META_KEY] = selection.model_dump()
+            payload = _json(extended)
+            if len(payload.encode()) > 16_777_215:
+                raise ValueError(
+                    "Extended Chat metadata exceeds the SQL column size",
+                )
+            await self.db.execute(
+                "UPDATE swe_conversation_chats SET extended_metadata_text=%s,"
+                "metadata_revision=metadata_revision+1,updated_at=%s "
+                "WHERE id=%s AND service_unit_key=%s AND deleted_at IS NULL",
+                (
+                    payload,
+                    datetime.now(timezone.utc).replace(tzinfo=None),
+                    row["id"],
+                    self.scope.sql_values[0],
+                ),
+            )
+            return await self.get_chat(chat_id)
 
     async def _write_expert_binding(self, row, updated):
         if updated.expert_id is None:

@@ -51,10 +51,12 @@ from .expert_binding import (
     is_ordinary_chat,
 )
 from .models import (
+    CHAT_MODEL_SELECTION_META_KEY,
     MANUAL_CHAT_TITLE_META_KEY,
     ChatArchiveMetadata,
     ChatArchivePage,
     ChatCompactionBoundary,
+    ChatModelSelection,
     ChatPage,
     ChatSpec,
     ChatHistory,
@@ -81,6 +83,7 @@ _SERVER_OWNED_CHAT_META_KEYS = frozenset(
         "multi_agent_mode_enabled",
         "scenario_preset_snapshot",
         "scenario_preset_snapshot_source",
+        CHAT_MODEL_SELECTION_META_KEY,
     },
 )
 
@@ -107,7 +110,12 @@ class ChatUpdateRequest(BaseModel):
     created_at: datetime | None = None
     updated_at: datetime | None = None
     meta: dict[str, Any] | None = None
+    model_selection: ChatModelSelection | None = None
     status: str | None = None
+
+
+class ChatModelSelectionView(BaseModel):
+    model_selection: ChatModelSelection | None = None
 
 
 class MultiAgentModeUpdate(BaseModel):
@@ -186,11 +194,68 @@ def _merge_chat_update(
                 None,
             )
 
+    if patch.model_selection is not None:
+        merged["model_selection"] = patch.model_selection.model_dump()
+
     name = _chat_title_update(existing, patch)
     if name is not None:
         merged["name"] = name
         merged["meta"][MANUAL_CHAT_TITLE_META_KEY] = True
     return ChatSpec.model_validate(merged)
+
+
+def _is_model_selection_only_patch(patch: ChatUpdateRequest) -> bool:
+    if "model_selection" not in patch.model_fields_set:
+        return False
+    if patch.model_selection is None:
+        return False
+    return not (patch.model_fields_set - {"id", "model_selection"})
+
+
+async def _request_provider_manager(request: Request) -> Any:
+    from ...config.context import resolve_request_effective_tenant_id
+    from ...providers.provider_manager import ProviderManager
+
+    state = getattr(request, "state", None)
+    tenant_id = resolve_request_effective_tenant_id(
+        getattr(state, "tenant_id", None),
+        getattr(state, "source_id", None),
+        getattr(state, "scope_id", None),
+    )
+    manager = await ProviderManager.get_or_create_instance(tenant_id)
+    refresh = getattr(manager, "refresh_if_due", None)
+    if callable(refresh):
+        await refresh()
+    return manager
+
+
+async def _validate_chat_model_selection(
+    request: Request,
+    selection: ChatModelSelection,
+) -> None:
+    from .chat_model_selection import (
+        ChatModelUnavailableError,
+        validate_chat_model_selection,
+    )
+
+    manager = await _request_provider_manager(request)
+    try:
+        validate_chat_model_selection(manager, selection)
+    except ChatModelUnavailableError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+async def _apply_chat_model_selection(
+    mgr: ChatManager,
+    chat_id: str,
+    selection: ChatModelSelection,
+) -> ChatSpec:
+    try:
+        return await mgr.set_chat_model_selection(chat_id, selection)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Chat not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 async def _annotate_approval_action_statuses(
@@ -1540,6 +1605,11 @@ async def create_chat(
         Created chat spec with UUID
     """
     _reject_server_owned_chat_meta(request.meta)
+    if request.model_selection is not None:
+        await _validate_chat_model_selection(
+            request_context,
+            request.model_selection,
+        )
     current_user_id = _request_user_id(request_context)
     if current_user_id is not None:
         _authorize_requested_user(request_context, request.user_id)
@@ -1562,6 +1632,7 @@ async def create_chat(
         user_id=request.user_id,
         channel=request.channel,
         meta=meta,
+        model_selection=request.model_selection,
     )
     binding = None
     if request.initial_expert_id is not None:
@@ -2073,6 +2144,49 @@ async def put_chat_expert_binding(
     return view
 
 
+@router.get(
+    "/{chat_id}/model-selection",
+    response_model=ChatModelSelectionView,
+)
+async def get_chat_model_selection(
+    chat_id: str,
+    request: Request,
+    mgr: ChatManager = Depends(get_chat_manager),
+):
+    """Read the Chat's explicit main-agent model, or null when it follows default."""
+    existing = await mgr.get_chat(chat_id)
+    if not existing:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Chat not found: {chat_id}",
+        )
+    _authorize_chat(request, existing, None)
+    return ChatModelSelectionView(model_selection=existing.model_selection)
+
+
+@router.put(
+    "/{chat_id}/model-selection",
+    response_model=ChatModelSelectionView,
+)
+async def put_chat_model_selection(
+    chat_id: str,
+    request: Request,
+    selection: ChatModelSelection,
+    mgr: ChatManager = Depends(get_chat_manager),
+):
+    """Select the main-agent model for one Chat as a last-write-wins update."""
+    existing = await mgr.get_chat(chat_id)
+    if not existing:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Chat not found: {chat_id}",
+        )
+    _authorize_chat(request, existing, None)
+    await _validate_chat_model_selection(request, selection)
+    updated = await _apply_chat_model_selection(mgr, chat_id, selection)
+    return ChatModelSelectionView(model_selection=updated.model_selection)
+
+
 @router.put("/{chat_id}", response_model=ChatSpec)
 async def update_chat(
     chat_id: str,
@@ -2108,6 +2222,21 @@ async def update_chat(
     _authorize_chat(request, existing, None)
     if patch.user_id is not None:
         _authorize_requested_user(request, patch.user_id)
+    selection = patch.model_selection
+    if (
+        "model_selection" in patch.model_fields_set
+        and selection is None
+        and existing.model_selection is not None
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Chat model selection cannot be cleared",
+        )
+    if selection is not None and _is_model_selection_only_patch(patch):
+        await _validate_chat_model_selection(request, selection)
+        return await _apply_chat_model_selection(mgr, chat_id, selection)
+    if selection is not None and selection != existing.model_selection:
+        await _validate_chat_model_selection(request, selection)
 
     spec = _merge_chat_update(existing, patch)
     from ..conversation_storage.errors import ConflictError
@@ -2118,6 +2247,8 @@ async def update_chat(
         raise HTTPException(status_code=404, detail="Chat not found") from exc
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if selection is not None and selection != existing.model_selection:
+        updated = await _apply_chat_model_selection(mgr, chat_id, selection)
     return updated
 
 

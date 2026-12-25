@@ -7,12 +7,26 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from agentscope_runtime.engine.schemas.agent_schemas import Message
 
 from ..channels.schema import DEFAULT_CHANNEL
 
 MANUAL_CHAT_TITLE_META_KEY = "session_title_edited"
+CHAT_MODEL_SELECTION_META_KEY = "model_selection"
+
+
+class ChatModelSelection(BaseModel):
+    """An explicit model selected for one Chat's main agent."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+        str_min_length=1,
+    )
+
+    provider_id: str
+    model: str
 
 
 class ChatSpec(BaseModel):
@@ -43,6 +57,13 @@ class ChatSpec(BaseModel):
     meta: Dict[str, Any] = Field(
         default_factory=dict,
         description="Additional metadata",
+    )
+    model_selection: ChatModelSelection | None = Field(
+        default=None,
+        description=(
+            "Explicit model for this Chat's main agent; null follows the "
+            "tenant active model."
+        ),
     )
     status: str = Field(
         default="idle",

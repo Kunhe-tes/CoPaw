@@ -63,6 +63,7 @@ import type { SkillMentionItem } from "../../components/agentscope-chat/SkillMen
 import { getApiUrl } from "../../api/config";
 import { buildAuthHeaders } from "../../api/authHeaders";
 import type {
+  ChatModelSelection,
   ProviderInfo,
   ModelInfo,
   CronJobSpecOutput,
@@ -88,6 +89,7 @@ import { useTheme } from "../../contexts/ThemeContext";
 import { useAgentStore } from "../../stores/agentStore";
 import { useSourceSystemConfigStore } from "../../stores/sourceSystemConfigStore";
 import { useProviderModelStore } from "../../stores/providerModelStore";
+import { useChatModelSelectionStore } from "../../stores/chatModelSelectionStore";
 // ==================== 组件引入方式变更 (Kun He) ====================
 import { useChatAnywhereInput } from "@/components/agentscope-chat";
 import DragUploadOverlay from "@/components/agentscope-chat/DragUploadOverlay";
@@ -493,6 +495,7 @@ function useMultimodalCapabilities(
   modelRefreshKey: number,
   locationPathname: string,
   isChatActive: () => boolean,
+  chatId?: string | null,
 ) {
   const [multimodalCaps, setMultimodalCaps] = useState<{
     supportsMultimodal: boolean;
@@ -500,14 +503,21 @@ function useMultimodalCapabilities(
     supportsVideo: boolean;
   }>({ supportsMultimodal: false, supportsImage: false, supportsVideo: false });
   const loadModelData = useProviderModelStore((state) => state.loadModelData);
+  const chatSelection = useChatModelSelectionStore((state) =>
+    chatId ? state.selections[chatId] ?? null : null,
+  );
 
   const fetchMultimodalCaps = useCallback(async () => {
     try {
       const { providers, activeModels } = await loadModelData({
         scope: "effective",
       });
-      const activeProviderId = activeModels?.active_llm?.provider_id;
-      const activeModelId = activeModels?.active_llm?.model;
+      const selected = chatId
+        ? useChatModelSelectionStore.getState().selections[chatId] ?? null
+        : null;
+      const activeProviderId =
+        selected?.provider_id ?? activeModels?.active_llm?.provider_id;
+      const activeModelId = selected?.model ?? activeModels?.active_llm?.model;
       if (!activeProviderId || !activeModelId) {
         setMultimodalCaps({
           supportsMultimodal: false,
@@ -544,12 +554,12 @@ function useMultimodalCapabilities(
         supportsVideo: false,
       });
     }
-  }, [loadModelData]);
+  }, [chatId, loadModelData]);
 
-  // Fetch caps on mount and whenever modelRefreshKey changes
+  // Fetch caps on mount and whenever modelRefreshKey or Chat selection changes
   useEffect(() => {
     fetchMultimodalCaps();
-  }, [fetchMultimodalCaps, modelRefreshKey]);
+  }, [chatSelection, fetchMultimodalCaps, modelRefreshKey]);
 
   // Also poll caps when navigating back to chat
   useEffect(() => {
@@ -809,6 +819,13 @@ export default function ChatPage() {
     : activeSessionId
     ? sessionApi.getChatIdForSession(activeSessionId)
     : null;
+  const loadChatModelSelection = useChatModelSelectionStore(
+    (state) => state.loadSelection,
+  );
+  useEffect(() => {
+    if (!contextUsageChatId) return;
+    loadChatModelSelection(contextUsageChatId).catch(() => {});
+  }, [contextUsageChatId, loadChatModelSelection]);
   const contextUsage = useContextUsageController(
     contextUsageChatId,
     composerLoading,
@@ -981,6 +998,7 @@ export default function ChatPage() {
     modelRefreshKey,
     location.pathname,
     isChatActive,
+    contextUsageChatId,
   );
 
   const lastSessionIdRef = useRef<string | null>(null);
@@ -1524,6 +1542,32 @@ export default function ChatPage() {
     },
     [activeSessionId, chatId, getDraftSessionId],
   );
+
+  const ensureModelSelectionChatId = useCallback(async () => {
+    const resolvedChatId =
+      contextUsageChatId || (chatId && !/^\d+$/.test(chatId) ? chatId : null);
+    if (resolvedChatId) return resolvedChatId;
+    const created = await ensurePlanModeChatId(
+      activePlanModeSessionRef.current,
+      {},
+    );
+    if (!created) return null;
+    const temporaryId = chatId || activeSessionId;
+    if (temporaryId) rememberResolvedChatId(temporaryId, created);
+    try {
+      const nextSessions = await sessionApi.getSessionList();
+      setSessions(nextSessions);
+    } catch {
+      // The saved selection still targets the created Chat id.
+    }
+    return created;
+  }, [
+    activeSessionId,
+    chatId,
+    contextUsageChatId,
+    ensurePlanModeChatId,
+    setSessions,
+  ]);
 
   const expertBinding = useExpertBinding({
     chatId: contextUsageChatId,
@@ -2100,7 +2144,7 @@ export default function ChatPage() {
       performManagedTask,
       setJobs,
       isCurrentTaskView,
-        canWriteTask,
+      canWriteTask,
     ],
   );
 
@@ -2147,7 +2191,7 @@ export default function ChatPage() {
       performManagedTask,
       setJobs,
       isCurrentTaskView,
-        canWriteTask,
+      canWriteTask,
     ],
   );
 
@@ -2197,7 +2241,7 @@ export default function ChatPage() {
       performManagedTask,
       setJobs,
       isCurrentTaskView,
-        canWriteTask,
+      canWriteTask,
     ],
   );
 
@@ -2458,23 +2502,6 @@ export default function ChatPage() {
         "Content-Type": "application/json",
         ...buildAuthHeaders(),
       };
-
-      try {
-        const activeModels = await loadActiveModelData({
-          scope: "effective",
-        });
-        if (
-          !activeModels?.active_llm?.provider_id ||
-          !activeModels?.active_llm?.model
-        ) {
-          setShowModelPrompt(true);
-          return buildModelError();
-        }
-      } catch {
-        setShowModelPrompt(true);
-        return buildModelError();
-      }
-
       const {
         input = [],
         biz_params,
@@ -2484,6 +2511,49 @@ export default function ChatPage() {
         browser_page_results,
       } = data;
       const session: SessionInfo = input[input.length - 1]?.session || {};
+      const resolvedLogicalSessionId = resolveLogicalRequestSessionId(
+        {
+          session_id,
+          logical_session_id,
+          chat_id,
+        },
+        session,
+      );
+      const backendChatId = resolveRequestChatId(
+        {
+          session_id,
+          logical_session_id: resolvedLogicalSessionId,
+          chat_id,
+        },
+        resolvedLogicalSessionId,
+      );
+      let chatModelSelection: ChatModelSelection | null = null;
+      if (backendChatId) {
+        try {
+          chatModelSelection = await loadChatModelSelection(backendChatId);
+        } catch {
+          chatModelSelection = null;
+        }
+      }
+
+      if (!chatModelSelection) {
+        try {
+          const activeModels = await loadActiveModelData({
+            scope: "effective",
+          });
+          if (
+            !activeModels?.active_llm?.provider_id ||
+            !activeModels?.active_llm?.model
+          ) {
+            setShowModelPrompt(true);
+            return buildModelError();
+          }
+        } catch {
+          setShowModelPrompt(true);
+          return buildModelError();
+        }
+      }
+
       const lastInput = input.slice(-1);
       const lastMsg = lastInput[0];
       const rewrittenInput =
@@ -2500,15 +2570,6 @@ export default function ChatPage() {
         .map(extractUserMessageText)
         .join("\n")
         .trim();
-
-      const resolvedLogicalSessionId = resolveLogicalRequestSessionId(
-        {
-          session_id,
-          logical_session_id,
-          chat_id,
-        },
-        session,
-      );
 
       const requestBody = {
         input: rewrittenInput,
@@ -2545,14 +2606,6 @@ export default function ChatPage() {
           0,
       };
 
-      const backendChatId = resolveRequestChatId(
-        {
-          session_id,
-          logical_session_id: resolvedLogicalSessionId,
-          chat_id,
-        },
-        requestBody.session_id,
-      );
       Object.assign(requestBody, { chat_id: backendChatId || undefined });
       let routedAsSteering = false;
       if (backendChatId && userText) {
@@ -2708,6 +2761,7 @@ export default function ChatPage() {
     },
     [
       loadActiveModelData,
+      loadChatModelSelection,
       planModeEnabled,
       goalModeEnabled,
       resolveLogicalRequestSessionId,
@@ -2943,9 +2997,7 @@ export default function ChatPage() {
           selected_expert_id: expertMainEnabled ? null : selectedExpertId,
         },
       };
-      const skillPrepared = await handleSkillMentionsBeforeSubmit(
-        requestData,
-      );
+      const skillPrepared = await handleSkillMentionsBeforeSubmit(requestData);
       if (skillPrepared === false || snapshot !== getExpertBindingSnapshot())
         return false;
       let prepared = await preparePlanModeSubmit(skillPrepared, {
@@ -3112,7 +3164,12 @@ export default function ChatPage() {
             {replyNotificationsEnabled && <ChatNotificationPermissionLink />}
             {!isContentOnly && <FileManager />}
             {!isContentOnly && <ChatActionGroup chatId={chatId} />}
-            {!isContentOnly && <ModelSelector />}
+            {!isContentOnly && (
+              <ModelSelector
+                chatId={contextUsageChatId}
+                onEnsureChatId={ensureModelSelectionChatId}
+              />
+            )}
           </>
         ),
       },
@@ -3342,6 +3399,7 @@ export default function ChatPage() {
     composerLoading,
     contextUsageChatId,
     contextUsage,
+    ensureModelSelectionChatId,
     pendingPlanRevision,
     persistPlanMode,
     planModeEnabled,
