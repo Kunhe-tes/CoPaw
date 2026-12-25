@@ -44,6 +44,9 @@ vi.mock("../../constants/bbk", async (original) => ({
     { label: "测试B分行", value: "120" },
   ],
 }));
+vi.mock("../../api/request", () => ({
+  request: vi.fn(async () => ({ code: "200", data: "V00001" })),
+}));
 vi.mock("./api", async (original) => ({
   ...(await original<typeof import("./api")>()),
   fetchBootstrap: vi.fn(),

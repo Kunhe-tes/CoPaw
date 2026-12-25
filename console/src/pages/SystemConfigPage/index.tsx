@@ -699,6 +699,7 @@ export default function SystemConfigPage() {
     effectiveConfigPayload,
   );
   const toolResultCompactConfig = readToolResultCompactConfig(draftConfig);
+  const toolResultCompactDescription = `近期工具结果至少包含最近 ${toolResultCompactConfig.recent_n} 条，每条最多保留 ${toolResultCompactConfig.recent_max_bytes} 字节；较早的结果每条最多保留 ${toolResultCompactConfig.old_max_bytes} 字节。`;
   const capabilitySummaries = buildCapabilitySummaries({
     savedConfig: record?.config ?? {},
     draftConfig,
@@ -1064,8 +1065,7 @@ export default function SystemConfigPage() {
       <div className={styles.drawerEditor}>
         <section className={styles.toolOutputSection}>
           <p className={styles.toolResultIntro}>
-            recent_max_bytes 同时控制新产生和近期的工具输出；old_max_bytes
-            仅控制历史工具输出。
+            {toolResultCompactDescription}
           </p>
           <div className={styles.switchRow}>
             <span className={styles.switchTitle}>启用工具结果压缩</span>

@@ -1,5 +1,7 @@
 # -*- coding: utf-8 -*-
 import json
+import fcntl
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional, Dict, List, Literal
@@ -1198,6 +1200,12 @@ class AgentProfileConfig(BaseModel):
         default_factory=HookConfig,
         description="Agent-scoped lifecycle hook configuration",
     )
+    personal_answer_closure_assessments: dict[str, Literal["on", "off"]] = (
+        Field(
+            default_factory=dict,
+            exclude=True,
+        )
+    )
 
     @model_validator(mode="after")
     def _normalize_system_prompt_files(self):
@@ -2042,13 +2050,37 @@ def save_agent_config(
 
     agent_config_path = workspace_dir / "agent.json"
 
-    with open(agent_config_path, "w", encoding="utf-8") as f:
-        json.dump(
-            agent_config.model_dump(exclude_none=True),
-            f,
-            ensure_ascii=False,
-            indent=2,
-        )
+    with agent_config_file_lock(agent_config_path):
+        data = agent_config.model_dump(exclude_none=True)
+        if agent_config_path.is_file():
+            with open(agent_config_path, "r", encoding="utf-8") as f:
+                current_data = json.load(f)
+            data["personal_answer_closure_assessments"] = current_data.get(
+                "personal_answer_closure_assessments",
+                agent_config.personal_answer_closure_assessments,
+            )
+        else:
+            data["personal_answer_closure_assessments"] = (
+                agent_config.personal_answer_closure_assessments
+            )
+
+        temporary_path = agent_config_path.with_suffix(".json.tmp")
+        with open(temporary_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        temporary_path.replace(agent_config_path)
+
+
+@contextmanager
+def agent_config_file_lock(agent_config_path: Path):
+    """Serialize agent.json writes across application processes."""
+    lock_path = agent_config_path.with_suffix(".json.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def migrate_legacy_config_to_multi_agent() -> bool:

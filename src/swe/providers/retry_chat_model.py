@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass
 from typing import Any, AsyncGenerator, Callable, Awaitable
@@ -272,38 +273,56 @@ def _compute_backoff(attempt: int, retry_config: RetryConfig) -> float:
     )
 
 
-def _content_block_has_usable_model_output(block: Any) -> bool:
+def _content_field(value: Any, field_name: str) -> Any:
+    if isinstance(value, Mapping):
+        return value.get(field_name)
+    return getattr(value, field_name, None)
+
+
+def _has_nonempty_text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _has_nonempty_payload(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    return bool(value)
+
+
+def _audio_block_has_payload(block: Any) -> bool:
+    source = _content_field(block, "source")
+    data = _content_field(source, "data") or _content_field(block, "data")
+    return _has_nonempty_payload(data)
+
+
+def _content_block_has_visible_output(block: Any) -> bool:
     if block is None:
         return False
     if isinstance(block, str):
-        return bool(block.strip())
-    if isinstance(block, dict):
-        block_type = block.get("type")
-        if block_type in {"tool_use", "thinking", "reasoning"}:
-            return True
-        if "text" in block:
-            return bool(str(block.get("text") or "").strip())
-        return bool(block)
-    text = getattr(block, "text", None)
-    if text is not None:
-        return bool(str(text).strip())
-    block_type = getattr(block, "type", None)
-    if block_type in {"tool_use", "thinking", "reasoning"}:
-        return True
-    return True
+        return _has_nonempty_text(block)
+
+    block_type = _content_field(block, "type")
+    if block_type == "tool_use":
+        return _has_nonempty_text(_content_field(block, "name"))
+    if block_type in {"text", "output_text", "refusal"}:
+        field_name = "refusal" if block_type == "refusal" else "text"
+        return _has_nonempty_text(_content_field(block, field_name))
+    if block_type == "audio":
+        return _audio_block_has_payload(block)
+    return False
 
 
-def _has_usable_model_output(response: ChatResponse) -> bool:
+def _has_visible_model_output(response: ChatResponse) -> bool:
     content = getattr(response, "content", None)
     if content is None:
         return False
     if isinstance(content, str):
         return bool(content.strip())
-    if isinstance(content, list):
+    if isinstance(content, Sequence):
         return any(
-            _content_block_has_usable_model_output(block) for block in content
+            _content_block_has_visible_output(block) for block in content
         )
-    return True
+    return False
 
 
 async def _invoke_model_in_capture_task(model, *args, **kwargs):
@@ -538,7 +557,7 @@ class RetryChatModel(ChatModelBase):
                     )
 
                 record_model_response_observation(result)
-                if not _has_usable_model_output(result):
+                if not _has_visible_model_output(result):
                     if empty_output_retries_remaining <= 0:
                         raise EmptyModelOutputError(
                             "LLM call returned empty model output after "
@@ -694,7 +713,17 @@ class RetryChatModel(ChatModelBase):
         ) as chunks:
             async for chunk in chunks:
                 record_model_response_observation(chunk)
-                yield chunk, _has_usable_model_output(chunk)
+                yield chunk, _has_visible_model_output(chunk)
+
+    async def _consume_stream(
+        self,
+        stream: AsyncGenerator[ChatResponse, None],
+        limiter: LLMRateLimiter,
+    ) -> AsyncGenerator[tuple[ChatResponse, bool], None]:
+        chunks = self._consume_stream_with_usage(stream, limiter)
+        async with aclosing(chunks):
+            async for chunk in chunks:
+                yield chunk
 
     async def _consume_empty_output_retry(
         self,
@@ -746,15 +775,17 @@ class RetryChatModel(ChatModelBase):
         try:
             try:
                 has_usable_output = False
-                async with aclosing(
-                    self._consume_stream_with_usage(
-                        stream,
-                        limiter,
-                    ),
-                ) as chunks:
-                    async for chunk, chunk_usable in chunks:
-                        has_usable_output = has_usable_output or chunk_usable
-                        yield chunk
+                async for (
+                    chunk,
+                    chunk_has_visible_output,
+                ) in self._consume_stream(
+                    stream,
+                    limiter,
+                ):
+                    has_usable_output = (
+                        has_usable_output or chunk_has_visible_output
+                    )
+                    yield chunk
                 if has_usable_output:
                     return  # stream completed without error
                 empty_output_retries_remaining = (
@@ -801,17 +832,17 @@ class RetryChatModel(ChatModelBase):
                     if isinstance(result, AsyncGenerator):
                         owns_semaphore = False
                         has_usable_output = False
-                        async with aclosing(
-                            self._consume_stream_with_usage(
-                                result,
-                                limiter,
-                            ),
-                        ) as chunks:
-                            async for chunk, chunk_usable in chunks:
-                                has_usable_output = (
-                                    has_usable_output or chunk_usable
-                                )
-                                yield chunk
+                        async for (
+                            chunk,
+                            chunk_has_visible_output,
+                        ) in self._consume_stream(
+                            result,
+                            limiter,
+                        ):
+                            has_usable_output = (
+                                has_usable_output or chunk_has_visible_output
+                            )
+                            yield chunk
                         if has_usable_output:
                             return  # stream completed without error
                         empty_output_retries_remaining = await self._consume_empty_output_retry(
@@ -823,7 +854,7 @@ class RetryChatModel(ChatModelBase):
                         continue
 
                     record_model_response_observation(result)
-                    if _has_usable_model_output(result):
+                    if _has_visible_model_output(result):
                         yield result
                         return
 

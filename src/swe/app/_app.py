@@ -471,7 +471,9 @@ def _initialize_source_system_config(
             SourceSystemConfigStore(db_connection),
         )
         app.state.source_system_config_service = source_config_service
-        personal_config_store = PersonalConfigStore(db_connection)
+        personal_config_store = PersonalConfigStore(
+            tenant_workspace_pool._base_working_dir,
+        )
         app.state.personal_answer_closure_config_store = personal_config_store
         source_config_service.personal_answer_closure_store = (
             personal_config_store

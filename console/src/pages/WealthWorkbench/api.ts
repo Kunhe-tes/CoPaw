@@ -491,6 +491,7 @@ export async function fetchNameList(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 60000);
   try {
+    // 名单查询必须使用宿主原始分行号，不能用一级分行号。
     const context = getIframeContext();
     const urlParams = new URLSearchParams(window.location.search);
     const pageSource = options.standalone
@@ -1179,7 +1180,7 @@ export async function fetchCustomerName(
   custUid: string,
   signal: AbortSignal,
 ): Promise<string | null> {
-  const { bbk } = getIframeContext();
+  const { bbk } = getWorkbenchContext();
   if (!custUid || !bbk) {
     throw new Error("缺少客户或分行信息");
   }

@@ -9,6 +9,7 @@ import {
 import type { ProviderInfo, ActiveModelsInfo } from "../../../../../api/types";
 import { ProviderConfigModal } from "../modals/ProviderConfigModal";
 import { RemoteModelManageModal } from "../modals/RemoteModelManageModal";
+import { ModelRuntimeConfigModal } from "../modals/ModelRuntimeConfigModal";
 import api from "../../../../../api";
 import { useTranslation } from "react-i18next";
 import { useAppMessage } from "../../../../../hooks/useAppMessage";
@@ -34,6 +35,16 @@ export function RemoteProviderCard({
   const { message } = useAppMessage();
   const [modalOpen, setModalOpen] = useState(false);
   const [modelManageOpen, setModelManageOpen] = useState(false);
+  const [configuringModelId, setConfiguringModelId] = useState<string | null>(
+    null,
+  );
+  const [returnToModelManage, setReturnToModelManage] = useState(false);
+
+  const returnToModelList = () => {
+    setConfiguringModelId(null);
+    if (returnToModelManage) setModelManageOpen(true);
+    setReturnToModelManage(false);
+  };
 
   const handleDeleteProvider = () => {
     Modal.confirm({
@@ -72,6 +83,12 @@ export function RemoteProviderCard({
 
   const hasModels = totalCount > 0;
   const isAvailable = isConfigured && hasModels;
+  const allModels = [...(provider.models ?? []), ...(provider.extra_models ?? [])];
+  const activeModelId =
+    activeModels?.active_llm?.provider_id === provider.id
+      ? activeModels.active_llm.model
+      : undefined;
+  const visibleModels = allModels.slice(0, 3);
 
   const providerTag = provider.is_custom ? (
     <span className={styles.customTag}>{t("models.custom")}</span>
@@ -126,25 +143,71 @@ export function RemoteProviderCard({
             </div>
           </div>
         </div>
-        <div className={styles.cardStatusHeader}>
-          <span
-            className={styles.statusDot}
-            style={{
-              backgroundColor: statusDotColor,
-              boxShadow: statusDotShadow,
-            }}
-          />
-          <span
-            className={`${styles.statusText} ${
-              statusType === "enabled"
-                ? styles.enabled
-                : statusType === "partial"
-                ? styles.partial
-                : styles.disabled
-            }`}
-          >
-            {statusLabel}
-          </span>
+        <div className={styles.cardHeaderRight}>
+          <div className={styles.cardStatusHeader}>
+            <span
+              className={styles.statusDot}
+              style={{
+                backgroundColor: statusDotColor,
+                boxShadow: statusDotShadow,
+              }}
+            />
+            <span
+              className={`${styles.statusText} ${
+                statusType === "enabled"
+                  ? styles.enabled
+                  : statusType === "partial"
+                  ? styles.partial
+                  : styles.disabled
+              }`}
+            >
+              {statusLabel}
+            </span>
+          </div>
+          <div className={styles.providerHeaderActions}>
+            <Button
+              type="text"
+              size="small"
+              icon={<AppstoreOutlined />}
+              onClick={() => setModelManageOpen(true)}
+              className={styles.actionBtn}
+            >
+              {t("models.models")}
+            </Button>
+            <Button
+              type="text"
+              size="small"
+              icon={<SettingOutlined />}
+              onClick={() => setModalOpen(true)}
+              className={styles.actionBtn}
+            >
+              {t("models.settings")}
+            </Button>
+            {provider.is_custom && (
+              <Dropdown
+                trigger={["click"]}
+                menu={{
+                  items: [
+                    {
+                      key: "delete",
+                      danger: true,
+                      icon: <DeleteOutlined />,
+                      label: t("common.delete"),
+                      onClick: handleDeleteProvider,
+                    },
+                  ],
+                }}
+              >
+                <Button
+                  type="text"
+                  size="small"
+                  icon={<MoreOutlined />}
+                  aria-label={t("models.moreActions", "更多操作")}
+                  className={styles.moreActionBtn}
+                />
+              </Dropdown>
+            )}
+          </div>
         </div>
       </div>
 
@@ -177,48 +240,47 @@ export function RemoteProviderCard({
         </div>
       </div>
 
-      <div className={styles.cardActions}>
-        <Button
-          type="text"
-          size="small"
-          icon={<AppstoreOutlined />}
-          onClick={() => setModelManageOpen(true)}
-          className={styles.actionBtn}
-        >
-          {t("models.models")}
-        </Button>
-        <Button
-          type="text"
-          size="small"
-          icon={<SettingOutlined />}
-          onClick={() => setModalOpen(true)}
-          className={styles.actionBtn}
-        >
-          {t("models.settings")}
-        </Button>
-        {provider.is_custom && (
-          <Dropdown
-            trigger={["click"]}
-            menu={{
-              items: [
-                {
-                  key: "delete",
-                  danger: true,
-                  icon: <DeleteOutlined />,
-                  label: t("common.delete"),
-                  onClick: handleDeleteProvider,
-                },
-              ],
-            }}
+      <div className={styles.providerModelPreview}>
+        <div className={styles.providerSubsectionLabel}>
+          {t("models.models", "模型")}
+        </div>
+        {visibleModels.map((model) => (
+          <div className={styles.providerModelRow} key={model.id}>
+            <div className={styles.providerModelIdentity}>
+              <span className={styles.providerModelName}>{model.name}</span>
+              <span className={styles.providerModelId} title={model.id}>
+                {model.id}
+              </span>
+            </div>
+            <div className={styles.providerModelActions}>
+              {activeModelId === model.id && (
+                <span className={styles.activeModelLabel}>
+                  {t("models.active", "当前")}
+                </span>
+              )}
+              <Button
+                type="text"
+                size="small"
+                icon={<SettingOutlined />}
+                onClick={() => {
+                  setReturnToModelManage(false);
+                  setConfiguringModelId(model.id);
+                }}
+                className={styles.providerModelConfigure}
+              >
+                {t("models.runtimeConfiguration", "运行配置")}
+              </Button>
+            </div>
+          </div>
+        ))}
+        {allModels.length > visibleModels.length && (
+          <button
+            type="button"
+            className={styles.providerMoreModels}
+            onClick={() => setModelManageOpen(true)}
           >
-            <Button
-              type="text"
-              size="small"
-              icon={<MoreOutlined />}
-              aria-label={t("models.moreActions", "更多操作")}
-              className={styles.moreActionBtn}
-            />
-          </Dropdown>
+            {t("models.viewAllModels", "查看全部模型")} · {allModels.length}
+          </button>
         )}
       </div>
 
@@ -234,7 +296,22 @@ export function RemoteProviderCard({
         open={modelManageOpen}
         onClose={() => setModelManageOpen(false)}
         onSaved={onSaved}
+        onConfigureModel={(modelId) => {
+          setModelManageOpen(false);
+          setReturnToModelManage(true);
+          setConfiguringModelId(modelId);
+        }}
       />
+      {configuringModelId && (
+        <ModelRuntimeConfigModal
+          provider={provider}
+          modelId={configuringModelId}
+          open
+          onClose={returnToModelList}
+          onBack={returnToModelList}
+          onSaved={onSaved}
+        />
+      )}
     </Card>
   );
 }

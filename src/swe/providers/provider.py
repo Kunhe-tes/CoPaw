@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from .multimodal_prober import ProbeResult
 
 
-ReasoningEffort = Literal["low", "high", "max"]
+ReasoningEffort = Literal["low", "medium", "high", "max"]
 
 
 class ModelRuntimeConfig(BaseModel):
@@ -29,6 +29,7 @@ class ModelRuntimeConfig(BaseModel):
         default_factory=list,
     )
     enable_thinking: bool = False
+    default_reasoning_effort: ReasoningEffort | None = None
     reasoning_effort: ReasoningEffort | None = None
 
     @field_validator("supported_reasoning_efforts")
@@ -41,12 +42,24 @@ class ModelRuntimeConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_selected_reasoning_effort(self) -> "ModelRuntimeConfig":
-        if (
-            self.reasoning_effort is not None
-            and self.reasoning_effort not in self.supported_reasoning_efforts
-        ):
+        invalid = next(
+            (
+                name
+                for name, value in (
+                    (
+                        "default_reasoning_effort",
+                        self.default_reasoning_effort,
+                    ),
+                    ("reasoning_effort", self.reasoning_effort),
+                )
+                if value is not None
+                and value not in self.supported_reasoning_efforts
+            ),
+            None,
+        )
+        if invalid:
             raise ValueError(
-                "reasoning_effort must be declared in "
+                f"{invalid} must be declared in "
                 "supported_reasoning_efforts",
             )
         return self
@@ -66,12 +79,15 @@ class ModelRuntimeConfig(BaseModel):
             result[output_length_key] = self.max_output_length
         if self.supports_enable_thinking:
             result["enable_thinking"] = self.enable_thinking
+        selected_effort = (
+            self.reasoning_effort or self.default_reasoning_effort
+        )
         if (
             (self.enable_thinking or not self.supports_enable_thinking)
-            and self.reasoning_effort is not None
-            and self.reasoning_effort in self.supported_reasoning_efforts
+            and selected_effort is not None
+            and selected_effort in self.supported_reasoning_efforts
         ):
-            result["reasoning_effort"] = self.reasoning_effort
+            result["reasoning_effort"] = selected_effort
         return result
 
 
@@ -262,12 +278,18 @@ class Provider(ProviderInfo, ABC):
         current = self.get_model_config(model_id)
         if "supported_reasoning_efforts" in updates:
             supported = updates.get("supported_reasoning_efforts") or []
-            selected = updates.get(
-                "reasoning_effort",
-                current.reasoning_effort,
-            )
-            if selected not in supported:
-                updates = {**updates, "reasoning_effort": None}
+            updates = {
+                **updates,
+                **{
+                    field: None
+                    for field in (
+                        "default_reasoning_effort",
+                        "reasoning_effort",
+                    )
+                    if updates.get(field, getattr(current, field))
+                    not in supported
+                },
+            }
         updated = ModelRuntimeConfig.model_validate(
             {**current.model_dump(), **updates},
         )

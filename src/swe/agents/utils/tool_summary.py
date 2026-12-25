@@ -335,6 +335,17 @@ def _generate_rule_based_output_summary(
         return f"{display_name}已完成"
 
     parsed = _parse_json_like(output) if isinstance(output, str) else output
+    if (
+        isinstance(parsed, list)
+        and parsed
+        and all(
+            isinstance(block, dict)
+            and block.get("type") == "text"
+            and isinstance(block.get("text"), str)
+            for block in parsed
+        )
+    ):
+        return f"{display_name}已完成"
     if isinstance(parsed, list) and not parsed:
         return "这次没有找到相关内容"
     if isinstance(parsed, dict):

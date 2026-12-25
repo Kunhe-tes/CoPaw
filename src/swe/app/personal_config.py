@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Persistent per-user Answer Closure Assessment preference."""
+"""Tenant-wide per-user Answer Closure Assessment preferences."""
 
 import logging
+import json
+import hashlib
+from pathlib import Path
 from typing import Literal
 
 from fastapi import HTTPException, Request
@@ -11,7 +14,12 @@ from swe.config.context import (
     is_valid_identity_value,
     resolve_request_effective_tenant_id,
     resolve_runtime_identity,
+    resolve_storage_tenant_id,
 )
+from swe.config.config import agent_config_file_lock
+from swe.config.utils import load_config
+from swe.constant import WORKING_DIR
+from ..runtime_workers import run_runtime_state_work
 
 from .source_system_config.models import SOURCE_ID_MAX_LENGTH
 from .source_system_config.runtime import is_answer_closure_assessment_enabled
@@ -64,23 +72,6 @@ def identity(
     return logical_source, logical_tenant, user_id
 
 
-def _storage_identity(key: tuple[str, str, str]) -> tuple[bytes, bytes, bytes]:
-    """Encode validated identity components for exact binary SQL matching."""
-    source_id, tenant_id, user_id = key
-    return (
-        source_id.encode("utf-8"),
-        tenant_id.encode("utf-8"),
-        user_id.encode("utf-8"),
-    )
-
-
-def _legacy_tenant_id(source_id: str, tenant_id: str) -> bytes:
-    """Reproduce the tenant key written before raw identity storage."""
-    runtime_id = resolve_request_effective_tenant_id(tenant_id, source_id)
-    assert runtime_id is not None
-    return runtime_id.encode("utf-8")
-
-
 def request_identity(request: Request) -> tuple[str, str, str]:
     try:
         return identity(
@@ -94,25 +85,89 @@ def request_identity(request: Request) -> tuple[str, str, str]:
 
 
 class PersonalConfigStore:
-    def __init__(self, db):
-        self.db = db
+    """Persist tenant-wide user preferences in the default agent.json."""
 
-    def _database(self):
-        if self.db is None or not getattr(self.db, "is_connected", False):
-            raise RuntimeError("Personal config storage unavailable")
-        return self.db
+    def __init__(self, working_dir=None):
+        self.working_dir = Path(working_dir or WORKING_DIR).expanduser()
 
-    async def _fetch_one(self, query, params):
-        try:
-            return await self._database().fetch_one(query, params)
-        except Exception as exc:
-            raise RuntimeError("Personal config storage unavailable") from exc
+    def _agent_config_path(self, source_id, tenant_id):
+        logical_source, logical_tenant, _ = identity(
+            source_id,
+            tenant_id,
+            "personal-config-path-user",
+        )
+        storage_tenant = resolve_storage_tenant_id(
+            logical_tenant,
+            logical_source,
+        )
+        if len(storage_tenant.encode("utf-8")) > 200:
+            tenant_key = hashlib.sha256(
+                f"{logical_source}\0{logical_tenant}".encode("utf-8"),
+            ).hexdigest()
+            tenant_dir = (
+                self.working_dir / ".personal-config-scopes" / tenant_key
+            )
+        else:
+            tenant_dir = self.working_dir / storage_tenant
+        root_config_path = tenant_dir / "config.json"
+        if root_config_path.is_file():
+            root_config = load_config(root_config_path)
+            agent_ref = root_config.agents.profiles.get("default")
+            if agent_ref is None:
+                raise RuntimeError("Default agent config is unavailable")
+            workspace_dir = Path(agent_ref.workspace_dir).expanduser()
+        else:
+            workspace_dir = tenant_dir / "workspaces" / "default"
+        return workspace_dir / "agent.json"
 
-    async def _execute(self, query, params):
-        try:
-            return await self._database().execute(query, params)
-        except Exception as exc:
-            raise RuntimeError("Personal config storage unavailable") from exc
+    @staticmethod
+    def _read_preferences(agent_config_path):
+        if not agent_config_path.is_file():
+            return {}
+        with open(agent_config_path, "r", encoding="utf-8") as config_file:
+            data = json.load(config_file)
+        preferences = data.get("personal_answer_closure_assessments", {})
+        if not isinstance(preferences, dict):
+            raise ValueError("Invalid personal config data")
+        return preferences
+
+    @staticmethod
+    def _write_data(agent_config_path, data):
+        agent_config_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = agent_config_path.with_suffix(".json.tmp")
+        with open(temporary_path, "w", encoding="utf-8") as config_file:
+            json.dump(data, config_file, ensure_ascii=False, indent=2)
+        temporary_path.replace(agent_config_path)
+
+    def _get_preference(self, source_id, tenant_id, user_id):
+        agent_config_path = self._agent_config_path(source_id, tenant_id)
+        with agent_config_file_lock(agent_config_path):
+            value = self._read_preferences(agent_config_path).get(
+                user_id,
+                "inherit",
+            )
+        if value not in ("inherit", "on", "off"):
+            raise ValueError("Invalid personal config data")
+        return value
+
+    def _set_preference(self, source_id, tenant_id, user_id, preference):
+        agent_config_path = self._agent_config_path(source_id, tenant_id)
+        with agent_config_file_lock(agent_config_path):
+            data = {}
+            if agent_config_path.is_file():
+                with open(
+                    agent_config_path, "r", encoding="utf-8",
+                ) as config_file:
+                    data = json.load(config_file)
+            preferences = data.get("personal_answer_closure_assessments", {})
+            if not isinstance(preferences, dict):
+                raise ValueError("Invalid personal config data")
+            if preference == "inherit":
+                preferences.pop(user_id, None)
+            else:
+                preferences[user_id] = preference
+            data["personal_answer_closure_assessments"] = preferences
+            self._write_data(agent_config_path, data)
 
     async def get_preference(
         self,
@@ -120,40 +175,37 @@ class PersonalConfigStore:
         tenant_id,
         user_id,
     ) -> Preference:
-        logical_key = identity(source_id, tenant_id, user_id)
-        source, tenant, user = _storage_identity(logical_key)
-        legacy_tenant = _legacy_tenant_id(logical_key[0], logical_key[1])
-        row = await self._fetch_one(
-            "SELECT preference FROM swe_personal_answer_closure_config "
-            "WHERE source_id = %s AND tenant_id IN (%s, %s) AND user_id = %s "
-            "ORDER BY tenant_id = %s DESC LIMIT 1",
-            (source, tenant, legacy_tenant, user, tenant),
+        logical_source, logical_tenant, logical_user = identity(
+            source_id,
+            tenant_id,
+            user_id,
         )
-        if row is None:
-            return "inherit"
-        value = row["preference"]
-        if value not in ("on", "off"):
-            raise ValueError("Invalid personal config data")
-        return value
+        try:
+            return await run_runtime_state_work(
+                self._get_preference,
+                logical_source,
+                logical_tenant,
+                logical_user,
+            )
+        except OSError as exc:
+            raise RuntimeError("Personal config storage unavailable") from exc
 
     async def set_preference(self, source_id, tenant_id, user_id, preference):
-        logical_key = identity(source_id, tenant_id, user_id)
-        key = _storage_identity(logical_key)
-        if preference == "inherit":
-            source, tenant, user = key
-            legacy_tenant = _legacy_tenant_id(logical_key[0], logical_key[1])
-            await self._execute(
-                "DELETE FROM swe_personal_answer_closure_config "
-                "WHERE source_id = %s AND tenant_id IN (%s, %s) AND user_id = %s",
-                (source, tenant, legacy_tenant, user),
+        logical_source, logical_tenant, logical_user = identity(
+            source_id,
+            tenant_id,
+            user_id,
+        )
+        try:
+            await run_runtime_state_work(
+                self._set_preference,
+                logical_source,
+                logical_tenant,
+                logical_user,
+                preference,
             )
-        else:
-            await self._execute(
-                "INSERT INTO swe_personal_answer_closure_config "
-                "(source_id, tenant_id, user_id, preference) VALUES (%s, %s, %s, %s) "
-                "ON DUPLICATE KEY UPDATE preference = VALUES(preference)",
-                (*key, preference),
-            )
+        except OSError as exc:
+            raise RuntimeError("Personal config storage unavailable") from exc
 
 
 def effective(preference: Preference, source_default: bool) -> bool:

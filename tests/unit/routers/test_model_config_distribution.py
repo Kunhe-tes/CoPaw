@@ -43,6 +43,7 @@ def test_active_model_distribution_copies_only_active_model_config() -> None:
             "supports_enable_thinking": False,
             "supported_reasoning_efforts": [],
             "enable_thinking": False,
+            "default_reasoning_effort": None,
             "reasoning_effort": None,
         },
     }
