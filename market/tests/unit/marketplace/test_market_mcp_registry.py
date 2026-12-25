@@ -25,6 +25,8 @@ async def test_list_market_mcps_maps_tdsql_metadata_to_market_items():
                 "version": "1.0.1",
                 "creator_id": "admin",
                 "creator_name": "管理员",
+                "updator_id": "updater",
+                "updator_name": "更新人",
                 "category_id": None,
                 "bbk_ids": ["100"],
                 "content_path": "/market/mcp-item-1/mcp.json",
@@ -46,8 +48,11 @@ async def test_list_market_mcps_maps_tdsql_metadata_to_market_items():
     assert items[0].client_key == "weather"
     assert items[0].bbk_ids == ["100"]
     assert items[0].content_path == "/market/mcp-item-1/mcp.json"
+    assert items[0].updater_id == "updater"
+    assert items[0].updater_name == "更新人"
     sql = db.fetch_all.call_args.args[0]
     assert "FROM swe_marketplace_mcps" in sql
+    assert "updator_id, updator_name" in sql
     assert db.fetch_all.call_args.args[1] == ("src-1",)
 
 
@@ -111,6 +116,34 @@ async def test_upsert_market_mcp_updates_only_row_with_matching_item_id():
     assert "ON DUPLICATE KEY" not in update_sql
     assert "WHERE source_id = %s AND item_id = %s" in update_sql
     assert update_params[-2:] == ("src-a", "item-a")
+
+
+@pytest.mark.asyncio
+async def test_upsert_market_mcp_preserves_updater_when_not_provided():
+    from market.marketplace.models import MarketItem
+
+    db = MagicMock()
+    db.is_connected = True
+    db.fetch_one = AsyncMock(return_value={"id": 1})
+    db.execute = AsyncMock(return_value=1)
+
+    await MCPMarketRegistry(db).upsert_market_mcp(
+        source_id="src-a",
+        item=MarketItem(
+            item_id="item-a",
+            item_type="mcp",
+            client_key="weather",
+            name="Weather",
+            creator_id="creator",
+        ),
+        content_path="/market/item-a/mcp.json",
+    )
+
+    update_sql = db.execute.call_args.args[0]
+    assert "updator_id = COALESCE(NULLIF(%s, ''), updator_id)" in update_sql
+    assert (
+        "updator_name = COALESCE(NULLIF(%s, ''), updator_name)" in update_sql
+    )
 
 
 @pytest.mark.asyncio

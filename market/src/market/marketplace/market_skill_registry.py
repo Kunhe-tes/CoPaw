@@ -48,6 +48,8 @@ def market_skill_from_row(row: dict[str, Any]) -> MarketItem:
         version=str(row.get("version") or "1.0.0"),
         creator_id=str(row.get("creator_id") or ""),
         creator_name=str(row.get("creator_name") or ""),
+        updater_id=str(row.get("updator_id") or ""),
+        updater_name=str(row.get("updator_name") or ""),
         category_id=row.get("category_id"),
         bbk_ids=_as_bbk_ids(row.get("bbk_ids")),
         status=str(row.get("status") or "active"),
@@ -134,7 +136,8 @@ class MarketSkillRegistry:
         rows = await self.db.fetch_all(
             """
             SELECT item_id, skill_id, skill_name, cn_name, description,
-                   version, creator_id, creator_name, category_id, bbk_ids,
+                   version, creator_id, creator_name, updator_id, updator_name,
+                   category_id, bbk_ids,
                    status, created_at, updated_at, include_in_statistics,
                    content_path
             FROM swe_marketplace_skills
@@ -156,7 +159,8 @@ class MarketSkillRegistry:
         row = await self.db.fetch_one(
             """
             SELECT item_id, skill_id, skill_name, cn_name, description,
-                   version, creator_id, creator_name, category_id, bbk_ids,
+                   version, creator_id, creator_name, updator_id, updator_name,
+                   category_id, bbk_ids,
                    status, created_at, updated_at, include_in_statistics,
                    content_path
             FROM swe_marketplace_skills
@@ -238,7 +242,8 @@ class MarketSkillRegistry:
                         category_id = %s, bbk_ids = %s, content_path = %s,
                         include_in_statistics = %s,
                         is_unpublished = 0, is_deleted = 0,
-                        updator_id = %s, updator_name = %s,
+                        updator_id = COALESCE(NULLIF(%s, ''), updator_id),
+                        updator_name = COALESCE(NULLIF(%s, ''), updator_name),
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = %s
                     """,
