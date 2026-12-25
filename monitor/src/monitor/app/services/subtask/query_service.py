@@ -771,6 +771,121 @@ class QueryService:
             business_id,
         )
 
+    async def apply_non_report_plan_callback(
+        self,
+        business_id: str,
+    ) -> int:
+        """Index successful main-task plan subtasks outside the report pool."""
+        if not self.db:
+            return 0
+
+        subtasks = await self.db.fetch_all(
+            """
+            SELECT
+                s.id AS subtask_id,
+                s.trace_id,
+                s.task_id,
+                s.filename,
+                s.task_type,
+                s.skill_id,
+                s.custuid,
+                s.cust_nm,
+                s.bbk_org_id,
+                s.template_id,
+                s.result_id,
+                s.status
+            FROM swe_cron_subtasks s
+            WHERE s.business_id = %s
+              AND s.has_main_task = 1
+              AND s.task_type = 'plan'
+              AND s.status = 'SUC'
+              AND s.template_id IS NOT NULL
+              AND s.template_id > 0
+              AND s.result_id IS NOT NULL
+              AND s.result_id <> ''
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM swe_cron_report_pool_tasks r
+                  WHERE r.trace_id = s.trace_id
+                    AND r.custuid = s.custuid
+                    AND (r.skill_id = s.skill_id OR s.skill_id IS NULL)
+                    AND (
+                        r.task_id = s.task_id
+                        OR (r.status = 'dispatching' AND r.task_id IS NULL)
+                    )
+              )
+            ORDER BY s.id DESC
+            """,
+            (business_id,),
+        )
+        if not subtasks:
+            return 0
+
+        deduped_subtasks = self._dedupe_success_subtasks(subtasks)
+        customer_names = await self._get_missing_customer_names(
+            deduped_subtasks,
+        )
+
+        grouped: dict[str, list[dict]] = {}
+        for subtask in deduped_subtasks:
+            grouped.setdefault(subtask["trace_id"], []).append(subtask)
+
+        trace_ids = list(grouped)
+        placeholders = ", ".join(["%s"] * len(trace_ids))
+        executions = await self.db.fetch_all(
+            f"""
+            SELECT
+                e.id AS execution_id,
+                e.job_id,
+                e.trace_id,
+                e.actual_time,
+                e.created_at,
+                j.tenant_id,
+                j.bbk_id,
+                j.source_id,
+                j.skill_ids
+            FROM swe_cron_executions e
+            JOIN swe_cron_jobs j ON j.id = e.job_id
+            WHERE e.trace_id IN ({placeholders})
+            ORDER BY e.id DESC
+            """,
+            tuple(trace_ids),
+        )
+        execution_by_trace: dict[str, dict] = {}
+        for execution in executions:
+            execution_by_trace.setdefault(
+                execution["trace_id"],
+                execution,
+            )
+
+        result_rows: list[dict] = []
+        for trace_id, trace_subtasks in grouped.items():
+            execution = execution_by_trace.get(trace_id)
+            if execution is None:
+                logger.warning(
+                    "Skipped non-report-pool plan result index without "
+                    "execution: business_id=%s trace_id=%s",
+                    business_id,
+                    trace_id,
+                )
+                continue
+            result_rows.extend(
+                self._build_result_index_rows_for_execution(
+                    execution,
+                    trace_subtasks,
+                    self._split_skill_ids(execution.get("skill_ids")),
+                    customer_names,
+                )
+            )
+
+        valid_rows = [
+            row
+            for row in result_rows
+            if self._is_valid_result_index_row(row)
+        ]
+        await self._write_result_index_rows(valid_rows)
+        return len(valid_rows)
+
     async def get_pending_executions(
         self,
         limit: int = 100,
