@@ -87,6 +87,8 @@ async def test_list_skills_reads_market_metadata_from_tdsql_without_index(
                 skill_id="skill-1",
                 description="desc",
                 creator_id="u1",
+                updater_id="updater-1",
+                updater_name="技能更新人",
                 bbk_ids=[],
                 status="active",
             ),
@@ -100,6 +102,8 @@ async def test_list_skills_reads_market_metadata_from_tdsql_without_index(
     )
 
     assert [item.item_id for item in items] == ["item-1"]
+    assert items[0].updater_id == "updater-1"
+    assert items[0].updater_name == "技能更新人"
     svc.market_skill_registry.list_market_skills.assert_awaited_once()
 
 
@@ -219,6 +223,8 @@ async def test_get_skill_detail_reads_market_metadata_from_tdsql_without_index(
             skill_id="skill-1",
             description="desc",
             creator_id="u1",
+            updater_id="updater-1",
+            updater_name="技能更新人",
             bbk_ids=[],
             status="active",
         ),
@@ -235,6 +241,8 @@ async def test_get_skill_detail_reads_market_metadata_from_tdsql_without_index(
 
     assert detail is not None
     assert detail.name == "risk_check"
+    assert detail.updater_id == "updater-1"
+    assert detail.updater_name == "技能更新人"
     svc.market_skill_registry.get_market_skill.assert_awaited_once_with(
         "src-1",
         "item-1",

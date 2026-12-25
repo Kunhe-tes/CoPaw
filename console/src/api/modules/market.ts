@@ -15,6 +15,8 @@ export interface MarketSkill {
   version: string;
   creator_id: string;
   creator_name: string;
+  updater_id?: string;
+  updater_name?: string;
   category_id: number | null;
   bbk_ids: string[];
   status: "active" | "inactive";
