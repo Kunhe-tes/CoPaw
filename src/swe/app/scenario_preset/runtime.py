@@ -187,7 +187,11 @@ async def _freeze_persistent_mcp_tools(
             resource.update(
                 {
                     "status": "unavailable",
-                    "unavailable_reason": type(exc).__name__,
+                    "unavailable_reason": getattr(
+                        exc,
+                        "original_error_type",
+                        type(exc).__name__,
+                    ),
                 },
             )
             logger.warning(
@@ -269,7 +273,11 @@ async def _resolve_temporary_mcp_resources(
             resource.update(
                 {
                     "status": "unavailable",
-                    "unavailable_reason": type(exc).__name__,
+                    "unavailable_reason": getattr(
+                        exc,
+                        "original_error_type",
+                        type(exc).__name__,
+                    ),
                 },
             )
             logger.warning(
@@ -300,7 +308,7 @@ async def _discover_snapshot_mcp_tools(
     if not lazy_clients:
         return []
     try:
-        tools = await lazy_clients[0].list_tools()
+        tools = await lazy_clients[0].list_tools_or_raise()
         return _serialize_mcp_tools(tools)
     finally:
         await lazy_clients[0].close()
@@ -321,7 +329,7 @@ async def _discover_persistent_mcp_tools(
     if not clients:
         return []
     try:
-        return _serialize_mcp_tools(await clients[0].list_tools())
+        return _serialize_mcp_tools(await clients[0].list_tools_or_raise())
     finally:
         await clients[0].close()
 

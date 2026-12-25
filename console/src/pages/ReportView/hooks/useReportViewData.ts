@@ -1,7 +1,4 @@
-/**
- * ！！！！注意代码不同步，不能合并
- */
-import { useReducer, useCallback, useRef, useEffect } from "react";
+import { useReducer, useCallback, useRef, useEffect, useState } from "react";
 import Handlebars from "handlebars";
 import { useDynamicRender } from "@/components/agentscope-chat/DynamicRenderContext";
 import { dynamicRenderApi, RecordDataResponse } from "@/api/modules/dynamicRender";
@@ -138,6 +135,7 @@ export function useReportViewData(
     renderTemplateByName,
     getTemplateContentByName,
     isTemplateListLoaded,
+    clearTemplateContentCache,
   } = useDynamicRender();
 
 
@@ -153,6 +151,8 @@ export function useReportViewData(
   const isFetchingResultIdRef = useRef(false);
   // 标记初始化是否完成
   const initCompleteRef = useRef(false);
+  // 手动重试触发计数：retry() 递增后加入 Effect 3 依赖，驱动主加载流程按挂载路径重新执行
+  const [retryCount, setRetryCount] = useState(0);
 
 
   // 轮询计数器和定时器
@@ -441,7 +441,6 @@ export function useReportViewData(
       );
     }
 
-
     // 如果正在通过 idKey 获取 resultId，等待
     if (idKey && isFetchingResultIdRef.current) {
       return;
@@ -457,25 +456,21 @@ export function useReportViewData(
     getTemplateContentByName,
   ]);
 
-
   // ========== Effect 3: 主数据加载流程 ==========
   useEffect(() => {
     if (initCompleteRef.current) return;
     if (!hasValidResultId) return;
     if (!hasValidTemplateParams) return;
 
-
     // 等待模板列表加载（无论使用 templateId 还是 templateName）
     if (!isTemplateListLoaded) {
       return;
     }
 
-
     // 等待 idKey 解析完成
     if (idKey && isFetchingResultIdRef.current) {
       return;
     }
-
 
     initCompleteRef.current = true;
     pollingCountRef.current = 0;
@@ -488,6 +483,7 @@ export function useReportViewData(
     templateName,
     isTemplateListLoaded,
     idKey,
+    retryCount,
     fetchDynamicRenderData,
   ]);
 
@@ -513,13 +509,18 @@ export function useReportViewData(
     initCompleteRef.current = false;
     pollingCountRef.current = 0;
     recordDataPromiseRef.current = null;
+    templateContentPromiseRef.current = null;
+    cachedRenderDataRef.current = null;
     if (pollingTimerRef.current) {
       clearTimeout(pollingTimerRef.current);
       pollingTimerRef.current = null;
     }
+    // 清除模板内容缓存（provider 内 templateCacheRef 等），强制重新拉取 `/assets/text/read`
+    clearTemplateContentCache(effectiveTemplateId || templateName || undefined);
     dispatch({ type: "RESET" });
-  }, []);
-
+    // 触发 Effect 3 重新执行，沿初始挂载路径重新拉取数据
+    setRetryCount((c) => c + 1);
+  }, [effectiveTemplateId, templateName, clearTemplateContentCache]);
 
   return {
     phase: state.phase,

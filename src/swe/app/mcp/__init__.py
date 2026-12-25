@@ -317,8 +317,8 @@ async def _call_with_progress(
             if business_failure is not None:
                 content = business_failure
             else:
-                terminal = _business_output(as_content)
-                if terminal is not None:
+                is_business_result, terminal = _business_output(as_content)
+                if is_business_result:
                     merged = _bounded_stream_output(
                         _merge_stream_output(accumulated, terminal),
                     )
@@ -390,24 +390,26 @@ def _business_failure(
     return failure
 
 
-def _business_output(content: list[dict[str, Any]]) -> str | None:
+def _business_output(
+    content: list[dict[str, Any]],
+) -> tuple[bool, str | None]:
     if not content or not isinstance(content[0], dict):
-        return None
+        return False, None
     text = content[0].get("text")
     if not isinstance(text, str):
-        return None
+        return False, None
     try:
         envelope = json.loads(text)
     except ValueError:
-        return None
+        return False, None
     if (
         not isinstance(envelope, dict)
         or envelope.get("returnCode") != "SUC0000"
     ):
-        return None
+        return False, None
     data = envelope.get("data")
     output = data.get("output") if isinstance(data, dict) else None
-    return output if isinstance(output, str) else None
+    return True, output if isinstance(output, str) else None
 
 
 def _merge_stream_output(partial: str, terminal: str | None) -> str:
