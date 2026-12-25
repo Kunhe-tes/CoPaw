@@ -3,6 +3,7 @@
 
 import json
 
+import httpx
 import pytest
 
 from scheduler.app.services.cron.system.sync_worker import SystemSyncWorker
@@ -185,3 +186,33 @@ async def test_clearing_existing_dream_cron_pauses_known_timer_without_invalid_u
     assert platform.calls == [("enabled", "123", False)]
     final = await store.get(row["job_id"])
     assert final["sync_status"] == "synced" and not final["enabled"]
+
+
+@pytest.mark.asyncio
+async def test_config_http_failure_warning_reports_status_without_response_body(
+    system_setup,
+    caplog,
+):
+    _, store, _ = system_setup
+    row = await store.refresh(ADMIN, "heartbeat", "save")
+
+    class FailingClient:
+        async def get_config(self, claimed):
+            request = httpx.Request("GET", "http://swe.test/config")
+            raise httpx.HTTPStatusError(
+                "config request failed",
+                request=request,
+                response=httpx.Response(
+                    503,
+                    json={"detail": "cron_system_config_unavailable"},
+                    request=request,
+                ),
+            )
+
+    worker = SystemSyncWorker(store, FailingClient(), Platform(store.db))
+    assert not await worker.process(row["job_id"])
+    failed = await store.get(row["job_id"])
+    assert failed["sync_status"] == "failed"
+    assert failed["sync_error_code"] == "system_config_unavailable"
+    assert "http_status=503" in caplog.text
+    assert "cron_system_config_unavailable" not in caplog.text
