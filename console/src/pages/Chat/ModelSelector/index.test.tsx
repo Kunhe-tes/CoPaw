@@ -784,10 +784,34 @@ describe("ModelSelector", () => {
       "aria-pressed",
       "false",
     );
+    expect(screen.getByRole("button", { name: /qwen-max/i })).toBeEnabled();
 
     resolveSave({
       model_selection: { provider_id: "dashscope", model: "qwen-max" },
     });
+  });
+
+  it("reloads Chat model and thinking settings after an identity reset", async () => {
+    renderOpen();
+    await waitFor(() => expect(mocks.getChatModelSelection).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(mocks.getChatModelThinkingSettings).toHaveBeenCalled(),
+    );
+    const selectionCalls = mocks.getChatModelSelection.mock.calls.length;
+    const thinkingCalls = mocks.getChatModelThinkingSettings.mock.calls.length;
+
+    window.dispatchEvent(new Event("swe:auth-cleared"));
+
+    await waitFor(() =>
+      expect(mocks.getChatModelSelection).toHaveBeenCalledTimes(
+        selectionCalls + 1,
+      ),
+    );
+    await waitFor(() =>
+      expect(mocks.getChatModelThinkingSettings).toHaveBeenCalledTimes(
+        thinkingCalls + 1,
+      ),
+    );
   });
 
   it("restores an explicit Chat selection and its settings on refresh", async () => {
@@ -872,6 +896,27 @@ describe("ModelSelector", () => {
         "Qwen Max",
       ),
     );
+  });
+
+  it("does not show a draft pending selection after navigating to another Chat", async () => {
+    let resolveChatId!: (chatId: string | null) => void;
+    const ensureChatId = vi.fn(
+      () => new Promise<string | null>((resolve) => (resolveChatId = resolve)),
+    );
+    const view = render(
+      <ModelSelector chatId={null} onEnsureChatId={ensureChatId} />,
+    );
+    fireEvent.click(screen.getByTestId("model-selector-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
+
+    view.rerender(<ModelSelector chatId="chat-2" />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+        "GPT-5",
+      ),
+    );
+    resolveChatId("chat-created");
   });
 
   it("lets the user clear thinking settings that no longer match model capabilities", async () => {

@@ -840,7 +840,8 @@ def test_sql_thinking_settings_reject_corrupt_entries_without_dropping_valid_one
         "reasoning_effort": "low",
     }
     with pytest.raises(
-        IntegrityError, match="Chat thinking settings are invalid",
+        IntegrityError,
+        match="Chat thinking settings are invalid",
     ):
         MySQLMetadataRepository._thinking_entries_from_extended(
             {
@@ -850,6 +851,26 @@ def test_sql_thinking_settings_reject_corrupt_entries_without_dropping_valid_one
                 ],
             },
         )
+
+
+@pytest.mark.asyncio
+async def test_thinking_settings_api_maps_corrupt_storage_to_diagnostic_http_error():
+    class BrokenManager:
+        async def update_chat_model_thinking_settings(self, *args):
+            raise IntegrityError("corrupt metadata")
+
+    with pytest.raises(chat_api.HTTPException) as error:
+        await chat_api._apply_chat_model_thinking_settings(
+            BrokenManager(),
+            "chat-a",
+            "normal",
+            "chat",
+            {"enable_thinking": True},
+            _settings(True, "high"),
+        )
+
+    assert error.value.status_code == 500
+    assert error.value.detail == "Stored Chat thinking settings are invalid"
 
 
 @pytest.mark.asyncio

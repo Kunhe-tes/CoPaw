@@ -389,13 +389,13 @@ class MySQLMetadataRepository(MetadataCatalog):
         )
         current_thinking = (
             self._spec(current).model_thinking_settings
-            if row is not None and current is not None
+            if current is not None
             else []
         )
         incoming_thinking = list(spec.model_thinking_settings)
         chosen_thinking = (
             current_thinking
-            if preserve_model_thinking_settings
+            if (preserve_model_thinking_settings and current is not None)
             else incoming_thinking
         )
         if chosen_thinking:

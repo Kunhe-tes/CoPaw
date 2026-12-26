@@ -39,7 +39,9 @@ from swe.app.runner.model_call_error_detail import (
 )
 from swe.app.runner.models import (
     CHAT_MODEL_SELECTION_META_KEY,
+    CHAT_MODEL_THINKING_SETTINGS_META_KEY,
     ChatModelSelection,
+    ChatModelThinkingSettingsEntry,
     ChatSpec,
 )
 from swe.app.runner.query_contracts import _QueryPreflight
@@ -898,3 +900,45 @@ async def test_sql_generic_install_preserves_malformed_model_selection(
 
     assert result == {"chat_id": 8}
     assert captured[CHAT_MODEL_SELECTION_META_KEY] == invalid_selection
+
+
+@pytest.mark.asyncio
+async def test_sql_new_chat_install_preserves_initial_thinking_settings(
+    monkeypatch,
+):
+    repo = MySQLMetadataRepository(
+        SimpleNamespace(),
+        WorkspaceScope("t", "s", "a", service_unit_id="svc"),
+    )
+    captured = {}
+
+    async def capture_install(*args, **kwargs):
+        captured.update(json.loads(kwargs["extended_metadata"]))
+        return 8
+
+    monkeypatch.setattr(
+        metadata_repository_module,
+        "install_chat_metadata",
+        capture_install,
+    )
+    spec = ChatSpec(
+        id="chat-a",
+        session_id="session-a",
+        user_id="user-1",
+        channel="console",
+        model_thinking_settings=[
+            ChatModelThinkingSettingsEntry(
+                provider_id="normal",
+                model="chat",
+                enable_thinking=True,
+                reasoning_effort="high",
+            ),
+        ],
+    )
+
+    result = await repo._install(spec, {"id": 9}, None)
+
+    assert result == {"chat_id": 8}
+    assert captured[CHAT_MODEL_THINKING_SETTINGS_META_KEY] == [
+        spec.model_thinking_settings[0].model_dump(),
+    ]

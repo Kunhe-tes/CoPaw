@@ -79,13 +79,18 @@ export default function ModelSelector({
   const selectionScopeVersion = useChatModelSelectionStore(
     (state) => state.scopeVersion,
   );
+  const thinkingScopeVersion = useChatModelThinkingSettingsStore(
+    (state) => state.scopeVersion,
+  );
   const loadSelection = useChatModelSelectionStore(
     (state) => state.loadSelection,
   );
   const setSelection = useChatModelSelectionStore(
     (state) => state.setSelection,
   );
-  const [saving, setSaving] = useState(false);
+  const [savingChatKeys, setSavingChatKeys] = useState<Set<string>>(
+    () => new Set(),
+  );
   const [open, setOpen] = useState(false);
   const [pendingSelection, setPendingSelection] = useState<{
     ownerChatId: string | null;
@@ -96,7 +101,9 @@ export default function ModelSelector({
     key: string;
     settings: ChatModelThinkingSettings;
   } | null>(null);
-  const savingRef = useRef(false);
+  const savingChatKeysRef = useRef(new Set<string>());
+  const currentChatKey = chatId ?? "draft";
+  const saving = savingChatKeys.has(currentChatKey);
   const { message } = useAppMessage();
 
   const fetchData = useCallback(async () => {
@@ -112,10 +119,10 @@ export default function ModelSelector({
     } catch (err) {
       console.error("ModelSelector: failed to load chat model", err);
     }
-  }, [chatId, loadModelData, loadSelection]);
+  }, [chatId, loadModelData, loadSelection, selectionScopeVersion]);
 
   useEffect(() => {
-    if (!savingRef.current) {
+    if (!savingChatKeysRef.current.has(currentChatKey)) {
       setPendingSelection((pending) =>
         pending &&
         pending.ownerChatId !== chatId &&
@@ -125,7 +132,7 @@ export default function ModelSelector({
       );
     }
     fetchData();
-  }, [fetchData]);
+  }, [chatId, currentChatKey, fetchData]);
 
   // Re-sync active model whenever the route switches back to /chat
   const prevPathRef = useRef(location.pathname);
@@ -170,10 +177,7 @@ export default function ModelSelector({
   const pendingSelectionApplies = Boolean(
     pendingSelection &&
       (pendingSelection.ownerChatId === chatId ||
-        pendingSelection.targetChatId === chatId ||
-        (pendingSelection.ownerChatId === null &&
-          pendingSelection.targetChatId === null &&
-          saving)),
+        pendingSelection.targetChatId === chatId),
   );
   const selectedSelection = pendingSelectionApplies
     ? pendingSelection?.selection
@@ -222,9 +226,6 @@ export default function ModelSelector({
   const setThinkingSettings = useChatModelThinkingSettingsStore(
     (state) => state.setSettings,
   );
-  const thinkingScopeVersion = useChatModelThinkingSettingsStore(
-    (state) => state.scopeVersion,
-  );
 
   useEffect(() => {
     setPendingSelection(null);
@@ -253,6 +254,7 @@ export default function ModelSelector({
     thinkingStorageKey,
     thinkingSettingsGetterAvailable,
     loadThinkingSettings,
+    thinkingScopeVersion,
   ]);
 
   const displayThinkingKey = `${chatId ?? "draft"}:${
@@ -275,7 +277,7 @@ export default function ModelSelector({
   const updateThinkingSettings = useCallback(
     async (updates: Partial<ChatModelThinkingSettings>) => {
       if (
-        savingRef.current ||
+        savingChatKeysRef.current.has(currentChatKey) ||
         waitingForThinkingSettings ||
         thinkingRequestLoading ||
         !selectedProviderId ||
@@ -284,12 +286,13 @@ export default function ModelSelector({
         return;
       }
       const displayKey = displayThinkingKey;
+      const operationChatKey = currentChatKey;
       const requestScopeVersion = thinkingScopeVersion;
       const previous = effectiveThinking;
       const optimistic = { ...previous, ...updates };
       setPendingThinking({ key: displayKey, settings: optimistic });
-      savingRef.current = true;
-      setSaving(true);
+      savingChatKeysRef.current.add(operationChatKey);
+      setSavingChatKeys(new Set(savingChatKeysRef.current));
       try {
         let targetChatId = chatId;
         if (!targetChatId && onEnsureChatId) {
@@ -341,19 +344,22 @@ export default function ModelSelector({
           });
         }
       } catch (err) {
-        setPendingThinking(null);
+        setPendingThinking((pending) =>
+          pending?.key === displayKey ? null : pending,
+        );
         message.error(
           err instanceof Error
             ? err.message
             : t("modelSelector.saveThinkingFailed", "保存思考设置失败"),
         );
       } finally {
-        setSaving(false);
-        savingRef.current = false;
+        savingChatKeysRef.current.delete(operationChatKey);
+        setSavingChatKeys(new Set(savingChatKeysRef.current));
       }
     },
     [
       chatId,
+      currentChatKey,
       displayThinkingKey,
       effectiveThinking,
       message,
@@ -430,7 +436,8 @@ export default function ModelSelector({
   );
 
   const handleSelect = async (providerId: string, modelId: string) => {
-    if (savingRef.current) return;
+    const operationChatKey = currentChatKey;
+    if (savingChatKeysRef.current.has(operationChatKey)) return;
     if (
       explicitSelection &&
       providerId === explicitSelection.provider_id &&
@@ -443,8 +450,8 @@ export default function ModelSelector({
       model: modelId,
     };
     const requestScopeVersion = selectionScopeVersion;
-    savingRef.current = true;
-    setSaving(true);
+    savingChatKeysRef.current.add(operationChatKey);
+    setSavingChatKeys(new Set(savingChatKeysRef.current));
     setPendingSelection({
       ownerChatId: chatId,
       targetChatId: chatId,
@@ -501,13 +508,17 @@ export default function ModelSelector({
       // Notify ChatPage to refresh multimodal capabilities
       window.dispatchEvent(new CustomEvent("model-switched"));
     } catch (err) {
-      setPendingSelection(null);
+      setPendingSelection((pending) =>
+        pending?.ownerChatId === chatId || pending?.targetChatId === chatId
+          ? null
+          : pending,
+      );
       const msg =
         err instanceof Error ? err.message : t("modelSelector.switchFailed");
       message.error(msg);
     } finally {
-      setSaving(false);
-      savingRef.current = false;
+      savingChatKeysRef.current.delete(operationChatKey);
+      setSavingChatKeys(new Set(savingChatKeysRef.current));
     }
   };
 

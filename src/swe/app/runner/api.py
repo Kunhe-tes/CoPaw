@@ -298,6 +298,8 @@ async def _apply_chat_model_thinking_settings(
     updates: dict[str, Any],
     defaults: ChatModelThinkingSettings,
 ) -> ChatSpec:
+    from ..conversation_storage.errors import IntegrityError
+
     try:
         return await mgr.update_chat_model_thinking_settings(
             chat_id,
@@ -310,6 +312,11 @@ async def _apply_chat_model_thinking_settings(
         raise HTTPException(status_code=404, detail="Chat not found") from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except IntegrityError as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Stored Chat thinking settings are invalid",
+        ) from exc
 
 
 async def _validate_chat_model_thinking_settings_entries(
