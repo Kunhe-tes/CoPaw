@@ -1032,6 +1032,124 @@ describe("ModelSelector", () => {
     );
   });
 
+  it("reloads the bound draft's settings even before the parent supplies its Chat ID", async () => {
+    renderOpen({ chatId: null, onEnsureChatId: async () => "chat-created" });
+    const trigger = screen.getByTestId("model-selector-trigger");
+    const qwen = () => screen.getByRole("button", { name: /qwen-max/i });
+    const low = () => screen.getByRole("button", { name: "低" });
+
+    fireEvent.click(qwen());
+    await waitFor(() => expect(qwen()).toBeEnabled());
+    expect(qwen()).toHaveAttribute("aria-pressed", "true");
+    expect(mocks.getChatModelThinkingSettings).toHaveBeenCalledWith(
+      "chat-created",
+      "dashscope",
+      "qwen-max",
+    );
+
+    // Another client changes the settings while the dropdown is closed.
+    fireEvent.click(trigger);
+    mocks.getChatModelSelection.mockClear();
+    mocks.getChatModelThinkingSettings.mockClear();
+    mocks.getChatModelSelection.mockResolvedValue({
+      model_selection: { provider_id: "dashscope", model: "qwen-max" },
+    });
+    savedThinking.set("chat-created:dashscope:qwen-max", {
+      enable_thinking: null,
+      reasoning_effort: "low",
+    });
+    fireEvent.click(trigger);
+
+    await waitFor(() => expect(low()).toHaveAttribute("aria-pressed", "true"));
+    expect(mocks.getChatModelSelection).toHaveBeenCalledWith("chat-created");
+    expect(mocks.getChatModelThinkingSettings).toHaveBeenCalledWith(
+      "chat-created",
+      "dashscope",
+      "qwen-max",
+    );
+  });
+
+  it.each([false, true])(
+    "only shows a failed draft save in its Chat (navigated away: %s)",
+    async (navigatedAway) => {
+      let rejectSave!: (error: Error) => void;
+      mocks.updateChatModelSelection.mockImplementationOnce(
+        () => new Promise((_resolve, reject) => (rejectSave = reject)),
+      );
+      const view = render(
+        <ModelSelector
+          chatId={null}
+          onEnsureChatId={async () => "chat-created"}
+        />,
+      );
+      fireEvent.click(screen.getByTestId("model-selector-trigger"));
+      const qwen = () => screen.getByRole("button", { name: /qwen-max/i });
+      fireEvent.click(qwen());
+      await waitFor(() =>
+        expect(mocks.updateChatModelSelection).toHaveBeenCalled(),
+      );
+      if (navigatedAway) view.rerender(<ModelSelector chatId="chat-other" />);
+      await act(async () => rejectSave(new Error("draft save failed")));
+
+      expect(qwen()).toBeEnabled();
+      expect(qwen()).toHaveAttribute("aria-pressed", "false");
+      if (navigatedAway) {
+        expect(mocks.messageError).not.toHaveBeenCalled();
+      } else {
+        expect(mocks.messageError).toHaveBeenCalledWith("draft save failed");
+      }
+    },
+  );
+
+  it("reports an immediate save failure after binding the visible draft", async () => {
+    mocks.updateChatModelSelection.mockRejectedValueOnce(
+      new Error("save failed"),
+    );
+    renderOpen({ chatId: null, onEnsureChatId: async () => "chat-created" });
+    fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
+
+    await waitFor(() =>
+      expect(mocks.messageError).toHaveBeenCalledWith("save failed"),
+    );
+  });
+
+  it("keeps the existing save when a draft resolves to a busy Chat", async () => {
+    let finishEnsure!: (id: string) => void;
+    let finishSave!: (view: { model_selection: ChatModelSelection }) => void;
+    mocks.updateChatModelSelection.mockImplementationOnce(
+      () => new Promise((resolve) => (finishSave = resolve)),
+    );
+    const view = render(
+      <ModelSelector
+        chatId={null}
+        onEnsureChatId={() =>
+          new Promise((resolve) => (finishEnsure = resolve))
+        }
+      />,
+    );
+    fireEvent.click(screen.getByTestId("model-selector-trigger"));
+    const qwen = () => screen.getByRole("button", { name: /qwen-max/i });
+    fireEvent.click(qwen());
+
+    view.rerender(<ModelSelector chatId="chat-created" />);
+    const gpt = () => screen.getByRole("button", { name: /gpt-5/i });
+    fireEvent.click(gpt());
+    await act(async () => finishEnsure("chat-created"));
+    expect(mocks.updateChatModelSelection).toHaveBeenCalledTimes(1);
+    expect(mocks.messageError).toHaveBeenCalledWith(
+      "当前会话正在保存模型配置，请稍后重试",
+    );
+    expect(qwen()).toBeDisabled();
+    expect(gpt()).toHaveAttribute("aria-pressed", "true");
+
+    await act(async () =>
+      finishSave({
+        model_selection: { provider_id: "openai", model: "gpt-5" },
+      }),
+    );
+    expect(qwen()).toBeEnabled();
+  });
+
   it("does not show a draft pending selection after navigating to another Chat", async () => {
     let resolveChatId!: (chatId: string | null) => void;
     const ensureChatId = vi.fn(
