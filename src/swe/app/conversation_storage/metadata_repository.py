@@ -373,6 +373,12 @@ class MySQLMetadataRepository(MetadataCatalog):
                 meta[CHAT_MODEL_SELECTION_META_KEY] = (
                     spec.model_selection.model_dump()
                 )
+            else:
+                current_extended = self._extended_metadata_for_write(current)
+                if CHAT_MODEL_SELECTION_META_KEY in current_extended:
+                    meta[CHAT_MODEL_SELECTION_META_KEY] = current_extended[
+                        CHAT_MODEL_SELECTION_META_KEY
+                    ]
         elif spec.model_selection is not None:
             meta[CHAT_MODEL_SELECTION_META_KEY] = (
                 spec.model_selection.model_dump()
@@ -389,7 +395,7 @@ class MySQLMetadataRepository(MetadataCatalog):
         incoming_thinking = list(spec.model_thinking_settings)
         chosen_thinking = (
             current_thinking
-            if preserve_model_thinking_settings and current_thinking
+            if preserve_model_thinking_settings
             else incoming_thinking
         )
         if chosen_thinking:
@@ -494,14 +500,16 @@ class MySQLMetadataRepository(MetadataCatalog):
         if raw is None:
             return []
         if not isinstance(raw, list):
-            return []
+            raise IntegrityError("Chat thinking settings must be a list")
         try:
             return [
                 ChatModelThinkingSettingsEntry.model_validate(item)
                 for item in raw
             ]
         except (ValueError, TypeError):
-            return []
+            raise IntegrityError(
+                "Chat thinking settings are invalid",
+            ) from None
 
     async def set_chat_model_selection(self, chat_id, selection):
         async with self.db.transaction():

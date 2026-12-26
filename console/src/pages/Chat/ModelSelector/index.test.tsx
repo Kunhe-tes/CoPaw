@@ -138,7 +138,8 @@ function defaultThinkingFor(
     return { enable_thinking: null, reasoning_effort: null };
   }
   const supported = config.supported_reasoning_efforts ?? [];
-  const rawEffort = config.default_reasoning_effort ?? null;
+  const rawEffort =
+    config.default_reasoning_effort ?? config.reasoning_effort ?? null;
   return {
     enable_thinking: config.supports_enable_thinking
       ? config.enable_thinking
@@ -677,6 +678,47 @@ describe("ModelSelector", () => {
     );
   });
 
+  it("clears Chat model caches when the authenticated identity is cleared", () => {
+    useChatModelSelectionStore.getState().setSelection("chat-1", {
+      provider_id: "dashscope",
+      model: "qwen-max",
+    });
+    useChatModelThinkingSettingsStore
+      .getState()
+      .setSettings("chat-1", "dashscope", "qwen-max", {
+        enable_thinking: null,
+        reasoning_effort: "low",
+      });
+
+    window.dispatchEvent(new Event("swe:auth-cleared"));
+
+    expect(useChatModelSelectionStore.getState().selections).toEqual({});
+    expect(useChatModelThinkingSettingsStore.getState().entries).toEqual({});
+  });
+
+  it("does not repopulate cleared model caches from an old request", async () => {
+    let resolveSelection!: (value: {
+      model_selection: ChatModelSelection;
+    }) => void;
+    mocks.getChatModelSelection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSelection = resolve;
+        }),
+    );
+    const pending = useChatModelSelectionStore
+      .getState()
+      .loadSelection("chat-1");
+
+    window.dispatchEvent(new Event("swe:auth-cleared"));
+    resolveSelection({
+      model_selection: { provider_id: "dashscope", model: "qwen-max" },
+    });
+    await pending;
+
+    expect(useChatModelSelectionStore.getState().selections).toEqual({});
+  });
+
   it("disables model cards while saving a Chat selection", async () => {
     let resolveSave!: (value: { model_selection: ChatModelSelection }) => void;
     mocks.updateChatModelSelection.mockImplementationOnce(
@@ -700,6 +742,52 @@ describe("ModelSelector", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: /gpt-5/i })).toBeEnabled(),
     );
+  });
+
+  it("uses the legacy model reasoning effort as a first-use default", async () => {
+    providerFixture[0].model_configs!["gpt-5"] = {
+      supports_enable_thinking: true,
+      supported_reasoning_efforts: ["low", "high"],
+      enable_thinking: true,
+      default_reasoning_effort: null,
+      reasoning_effort: "high",
+    };
+    renderOpen();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "高" })).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      ),
+    );
+  });
+
+  it("does not show a pending selection after switching Chats", async () => {
+    let resolveSave!: (value: { model_selection: ChatModelSelection }) => void;
+    mocks.updateChatModelSelection.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const view = render(<ModelSelector chatId="chat-1" />);
+    fireEvent.click(screen.getByTestId("model-selector-trigger"));
+    fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
+    view.rerender(<ModelSelector chatId="chat-2" />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+        "GPT-5",
+      ),
+    );
+    expect(screen.getByRole("button", { name: /qwen-max/i })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
+
+    resolveSave({
+      model_selection: { provider_id: "dashscope", model: "qwen-max" },
+    });
   });
 
   it("restores an explicit Chat selection and its settings on refresh", async () => {
@@ -777,6 +865,58 @@ describe("ModelSelector", () => {
       expect(mocks.updateChatModelSelection).toHaveBeenCalledWith(
         "chat-created",
         { provider_id: "dashscope", model: "qwen-max" },
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+        "Qwen Max",
+      ),
+    );
+  });
+
+  it("lets the user clear thinking settings that no longer match model capabilities", async () => {
+    savedThinking.set("chat-1:dashscope:qwen-max", {
+      enable_thinking: false,
+      reasoning_effort: "high",
+    });
+    mocks.getChatModelSelection.mockResolvedValue({
+      model_selection: { provider_id: "dashscope", model: "qwen-max" },
+    });
+    renderOpen();
+
+    const clearButtons = await screen.findAllByRole("button", {
+      name: "清除不匹配设置",
+    });
+    expect(screen.getByRole("button", { name: "低" })).toBeDisabled();
+
+    fireEvent.click(clearButtons[0]);
+    await waitFor(() =>
+      expect(mocks.updateChatModelThinkingSettings).toHaveBeenCalledWith(
+        "chat-1",
+        expect.objectContaining({
+          provider_id: "dashscope",
+          model: "qwen-max",
+          enable_thinking: null,
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "低" })).toBeEnabled(),
+    );
+
+    fireEvent.click(
+      screen.getAllByRole("button", {
+        name: "清除不匹配设置",
+      })[0],
+    );
+    await waitFor(() =>
+      expect(mocks.updateChatModelThinkingSettings).toHaveBeenCalledWith(
+        "chat-1",
+        expect.objectContaining({
+          provider_id: "dashscope",
+          model: "qwen-max",
+          reasoning_effort: null,
+        }),
       ),
     );
   });

@@ -20,6 +20,9 @@ from fastapi import FastAPI
 
 from swe.agents import model_factory
 from swe.app.conversation_storage.identity import WorkspaceScope
+from swe.app.conversation_storage import (
+    metadata_repository as metadata_repository_module,
+)
 from swe.app.conversation_storage.metadata_repository import (
     MySQLMetadataRepository,
 )
@@ -840,3 +843,58 @@ def test_sql_spec_reads_and_hides_model_selection_metadata():
     legacy = repo._spec(row)
     assert legacy.model_selection is None
     assert legacy.meta[CHAT_MODEL_SELECTION_META_KEY] == "legacy-invalid"
+
+
+@pytest.mark.asyncio
+async def test_sql_generic_install_preserves_malformed_model_selection(
+    monkeypatch,
+):
+    repo = MySQLMetadataRepository(
+        SimpleNamespace(),
+        WorkspaceScope("t", "s", "a", service_unit_id="svc"),
+    )
+    invalid_selection = {"legacy": "invalid"}
+    now = datetime.now(timezone.utc)
+    row = {
+        "id": 8,
+        "session_id": 9,
+        "metadata_revision": 3,
+        "external_chat_key": b"chat-a",
+        "external_session_key": b"session-a",
+        "user_key": b"user-1",
+        "channel_key": b"console",
+        "title": "chat",
+        "metadata_text": "{}",
+        "extended_metadata_text": json.dumps(
+            {CHAT_MODEL_SELECTION_META_KEY: invalid_selection},
+        ),
+        "expert_binding_revision": 0,
+        "expert_id": None,
+        "status": "idle",
+        "created_at": now,
+        "updated_at": now,
+    }
+    repo._locked_chat = AsyncMock(return_value=({"id": 9}, row))
+    captured = {}
+
+    async def capture_install(*args, **kwargs):
+        captured.update(json.loads(kwargs["extended_metadata"]))
+        return 8
+
+    monkeypatch.setattr(
+        metadata_repository_module,
+        "install_chat_metadata",
+        capture_install,
+    )
+    spec = ChatSpec(
+        id="chat-a",
+        session_id="session-a",
+        user_id="user-1",
+        channel="console",
+        meta={},
+    )
+
+    result = await repo._install(spec, {"id": 9}, row)
+
+    assert result == {"chat_id": 8}
+    assert captured[CHAT_MODEL_SELECTION_META_KEY] == invalid_selection

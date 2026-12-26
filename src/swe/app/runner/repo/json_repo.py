@@ -539,10 +539,7 @@ class JsonChatRepository(BaseChatRepository):
                     # writes; a Chat following the default may still be pinned.
                     if existing.model_selection is not None:
                         updated.model_selection = existing.model_selection
-                    if (
-                        expected_chat is None
-                        and existing.model_thinking_settings
-                    ):
+                    if expected_chat is None:
                         updated.model_thinking_settings = [
                             item.model_copy(deep=True)
                             for item in existing.model_thinking_settings

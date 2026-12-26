@@ -18,6 +18,7 @@ from agentscope_runtime.engine.schemas.agent_schemas import AgentRequest
 from fastapi import FastAPI
 
 from swe.agents import model_factory
+from swe.app.conversation_storage.errors import IntegrityError
 from swe.app.conversation_storage.identity import WorkspaceScope
 from swe.app.conversation_storage.metadata_repository import (
     MySQLMetadataRepository,
@@ -783,6 +784,33 @@ async def test_stale_generic_chat_update_preserves_thinking_settings(
     assert (entry.enable_thinking, entry.reasoning_effort) == (False, "low")
 
 
+@pytest.mark.asyncio
+async def test_stale_generic_chat_update_does_not_restore_cleared_thinking_settings(
+    chat_manager,
+):
+    await _create_chat(chat_manager, "chat-a")
+    await chat_manager.set_chat_model_thinking_settings(
+        "chat-a",
+        "normal",
+        "chat",
+        _settings(False, "low"),
+    )
+    stale = await chat_manager.get_chat("chat-a")
+    current = await chat_manager.get_chat("chat-a")
+    current.model_thinking_settings = []
+    await chat_manager.update_chat(
+        current,
+        expected_chat=await chat_manager.get_chat("chat-a"),
+    )
+
+    stale.name = "renamed"
+    await chat_manager.update_chat(stale)
+
+    saved = await chat_manager.get_chat("chat-a")
+    assert saved.name == "renamed"
+    assert saved.model_thinking_settings == []
+
+
 def test_default_thinking_settings_helpers():
     assert default_chat_thinking_settings(None) == _settings(None, None)
     config = SimpleNamespace(
@@ -794,9 +822,34 @@ def test_default_thinking_settings_helpers():
     )
     assert default_chat_thinking_settings(config) == _settings(None, "low")
     config.default_reasoning_effort = None
+    config.supported_reasoning_efforts = ["high"]
+    assert default_chat_thinking_settings(config) == _settings(None, "high")
+    config.reasoning_effort = "low"
+    assert default_chat_thinking_settings(config) == _settings(None, None)
+    config.reasoning_effort = None
     assert default_chat_thinking_settings(config) == _settings(None, None)
     config.supported_reasoning_efforts = []
     assert default_chat_thinking_settings(config) == _settings(None, None)
+
+
+def test_sql_thinking_settings_reject_corrupt_entries_without_dropping_valid_ones():
+    entry = {
+        "provider_id": "normal",
+        "model": "chat",
+        "enable_thinking": True,
+        "reasoning_effort": "low",
+    }
+    with pytest.raises(
+        IntegrityError, match="Chat thinking settings are invalid",
+    ):
+        MySQLMetadataRepository._thinking_entries_from_extended(
+            {
+                CHAT_MODEL_THINKING_SETTINGS_META_KEY: [
+                    entry,
+                    {"provider_id": "broken"},
+                ],
+            },
+        )
 
 
 @pytest.mark.asyncio

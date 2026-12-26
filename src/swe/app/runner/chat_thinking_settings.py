@@ -26,6 +26,10 @@ def default_chat_thinking_settings(
         else None
     )
     effort = getattr(model_config, "default_reasoning_effort", None)
+    if effort is None:
+        # Older tenant model configs stored this value under the active
+        # reasoning_effort field before Chat-scoped snapshots existed.
+        effort = getattr(model_config, "reasoning_effort", None)
     supported = list(
         getattr(model_config, "supported_reasoning_efforts", None) or [],
     )

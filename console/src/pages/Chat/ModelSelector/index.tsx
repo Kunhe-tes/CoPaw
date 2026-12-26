@@ -76,6 +76,9 @@ export default function ModelSelector({
   const explicitSelection = useChatModelSelectionStore((state) =>
     chatId ? state.selections[chatId] ?? null : null,
   );
+  const selectionScopeVersion = useChatModelSelectionStore(
+    (state) => state.scopeVersion,
+  );
   const loadSelection = useChatModelSelectionStore(
     (state) => state.loadSelection,
   );
@@ -84,8 +87,11 @@ export default function ModelSelector({
   );
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState(false);
-  const [pendingSelection, setPendingSelection] =
-    useState<ChatModelSelection | null>(null);
+  const [pendingSelection, setPendingSelection] = useState<{
+    ownerChatId: string | null;
+    targetChatId: string | null;
+    selection: ChatModelSelection;
+  } | null>(null);
   const [pendingThinking, setPendingThinking] = useState<{
     key: string;
     settings: ChatModelThinkingSettings;
@@ -110,7 +116,13 @@ export default function ModelSelector({
 
   useEffect(() => {
     if (!savingRef.current) {
-      setPendingSelection(null);
+      setPendingSelection((pending) =>
+        pending &&
+        pending.ownerChatId !== chatId &&
+        pending.targetChatId !== chatId
+          ? null
+          : pending,
+      );
     }
     fetchData();
   }, [fetchData]);
@@ -155,7 +167,17 @@ export default function ModelSelector({
 
   const activeProviderId = activeModels?.active_llm?.provider_id;
   const activeModelId = activeModels?.active_llm?.model;
-  const selectedSelection = pendingSelection ?? explicitSelection;
+  const pendingSelectionApplies = Boolean(
+    pendingSelection &&
+      (pendingSelection.ownerChatId === chatId ||
+        pendingSelection.targetChatId === chatId ||
+        (pendingSelection.ownerChatId === null &&
+          pendingSelection.targetChatId === null &&
+          saving)),
+  );
+  const selectedSelection = pendingSelectionApplies
+    ? pendingSelection?.selection
+    : explicitSelection;
   const selectedProviderId = selectedSelection?.provider_id ?? activeProviderId;
   const selectedModelId = selectedSelection?.model ?? activeModelId;
 
@@ -169,7 +191,10 @@ export default function ModelSelector({
       return { enable_thinking: null, reasoning_effort: null };
     }
     const supported = runtimeConfig.supported_reasoning_efforts ?? [];
-    const rawEffort = runtimeConfig.default_reasoning_effort ?? null;
+    const rawEffort =
+      runtimeConfig.default_reasoning_effort ??
+      runtimeConfig.reasoning_effort ??
+      null;
     return {
       enable_thinking: runtimeConfig.supports_enable_thinking
         ? runtimeConfig.enable_thinking
@@ -197,6 +222,14 @@ export default function ModelSelector({
   const setThinkingSettings = useChatModelThinkingSettingsStore(
     (state) => state.setSettings,
   );
+  const thinkingScopeVersion = useChatModelThinkingSettingsStore(
+    (state) => state.scopeVersion,
+  );
+
+  useEffect(() => {
+    setPendingSelection(null);
+    setPendingThinking(null);
+  }, [selectionScopeVersion, thinkingScopeVersion]);
 
   useEffect(() => {
     if (
@@ -251,6 +284,7 @@ export default function ModelSelector({
         return;
       }
       const displayKey = displayThinkingKey;
+      const requestScopeVersion = thinkingScopeVersion;
       const previous = effectiveThinking;
       const optimistic = { ...previous, ...updates };
       setPendingThinking({ key: displayKey, settings: optimistic });
@@ -269,6 +303,12 @@ export default function ModelSelector({
             ),
           );
         }
+        if (
+          requestScopeVersion !==
+          useChatModelThinkingSettingsStore.getState().scopeVersion
+        ) {
+          return;
+        }
         const view = await chatApi.updateChatModelThinkingSettings(
           targetChatId,
           {
@@ -277,6 +317,12 @@ export default function ModelSelector({
             ...updates,
           },
         );
+        if (
+          requestScopeVersion !==
+          useChatModelThinkingSettingsStore.getState().scopeVersion
+        ) {
+          return;
+        }
         const savedSettings = view?.settings ?? optimistic;
         setThinkingSettings(
           targetChatId,
@@ -284,6 +330,7 @@ export default function ModelSelector({
           selectedModelId,
           savedSettings,
           Boolean(view?.saved ?? true),
+          requestScopeVersion,
         );
         if (chatId === targetChatId) {
           setPendingThinking(null);
@@ -316,6 +363,7 @@ export default function ModelSelector({
       setThinkingSettings,
       t,
       thinkingRequestLoading,
+      thinkingScopeVersion,
       waitingForThinkingSettings,
     ],
   );
@@ -394,9 +442,14 @@ export default function ModelSelector({
       provider_id: providerId,
       model: modelId,
     };
+    const requestScopeVersion = selectionScopeVersion;
     savingRef.current = true;
     setSaving(true);
-    setPendingSelection(nextSelection);
+    setPendingSelection({
+      ownerChatId: chatId,
+      targetChatId: chatId,
+      selection: nextSelection,
+    });
     try {
       let targetChatId = chatId;
       if (!targetChatId && onEnsureChatId) {
@@ -407,13 +460,38 @@ export default function ModelSelector({
           t("modelSelector.missingChat", "当前会话尚未保存，无法选择模型"),
         );
       }
+      if (
+        requestScopeVersion !==
+        useChatModelSelectionStore.getState().scopeVersion
+      ) {
+        return;
+      }
+      setPendingSelection({
+        ownerChatId: chatId,
+        targetChatId: targetChatId,
+        selection: nextSelection,
+      });
       const saved = await chatApi.updateChatModelSelection(
         targetChatId,
         nextSelection,
       );
+      if (
+        requestScopeVersion !==
+        useChatModelSelectionStore.getState().scopeVersion
+      ) {
+        return;
+      }
       const savedSelection = saved.model_selection ?? nextSelection;
-      setSelection(targetChatId, savedSelection);
-      setPendingSelection(null);
+      setSelection(targetChatId, savedSelection, requestScopeVersion);
+      setPendingSelection(
+        chatId
+          ? null
+          : {
+              ownerChatId: null,
+              targetChatId,
+              selection: savedSelection,
+            },
+      );
       try {
         await loadModelData({ scope: "effective" });
       } catch (err) {
@@ -533,13 +611,25 @@ export default function ModelSelector({
             </div>
           )}
           {switchMismatch && (
-            <span className={styles.reasoningHint}>
-              {`${t("modelSelector.savedThinkingMode", "已保存思考模式")}：${
-                effectiveThinking.enable_thinking
-                  ? t("modelSelector.on", "开启")
-                  : t("modelSelector.off", "关闭")
-              }（${t("modelSelector.mismatch", "不匹配")}）`}
-            </span>
+            <div className={styles.reasoningHint}>
+              <span>
+                {`${t("modelSelector.savedThinkingMode", "已保存思考模式")}：${
+                  effectiveThinking.enable_thinking
+                    ? t("modelSelector.on", "开启")
+                    : t("modelSelector.off", "关闭")
+                }（${t("modelSelector.mismatch", "不匹配")}）`}
+              </span>
+              <Button
+                type="link"
+                size="small"
+                disabled={controlsDisabled}
+                onClick={() =>
+                  updateThinkingSettings({ enable_thinking: null })
+                }
+              >
+                {t("modelSelector.clearMismatch", "清除不匹配设置")}
+              </Button>
+            </div>
           )}
           {(supportedEfforts.length > 0 || effortMismatch) && (
             <div className={styles.reasoningSection}>
@@ -581,15 +671,27 @@ export default function ModelSelector({
               </div>
               <span className={styles.reasoningHint}>{reasoningHint}</span>
               {effortMismatch && effectiveThinking.reasoning_effort != null && (
-                <span className={styles.reasoningHint}>
-                  {`${t(
-                    "modelSelector.savedThinkingEffort",
-                    "已保存思考强度",
-                  )}：${effortLabel(effectiveThinking.reasoning_effort)}（${t(
-                    "modelSelector.mismatch",
-                    "不匹配",
-                  )}）`}
-                </span>
+                <div className={styles.reasoningHint}>
+                  <span>
+                    {`${t(
+                      "modelSelector.savedThinkingEffort",
+                      "已保存思考强度",
+                    )}：${effortLabel(effectiveThinking.reasoning_effort)}（${t(
+                      "modelSelector.mismatch",
+                      "不匹配",
+                    )}）`}
+                  </span>
+                  <Button
+                    type="link"
+                    size="small"
+                    disabled={controlsDisabled}
+                    onClick={() =>
+                      updateThinkingSettings({ reasoning_effort: null })
+                    }
+                  >
+                    {t("modelSelector.clearMismatch", "清除不匹配设置")}
+                  </Button>
+                </div>
               )}
             </div>
           )}

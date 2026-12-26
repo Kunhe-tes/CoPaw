@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { chatApi } from "../api/modules/chat";
+import { useIframeStore } from "./iframeStore";
 import type { ChatModelThinkingSettings } from "../api/types";
 
 export interface ChatThinkingSettingsEntryState {
@@ -8,6 +9,7 @@ export interface ChatThinkingSettingsEntryState {
 }
 
 interface ChatModelThinkingSettingsState {
+  scopeVersion: number;
   entries: Record<string, ChatThinkingSettingsEntryState>;
   loaded: Record<string, boolean>;
   loading: Record<string, boolean>;
@@ -23,6 +25,7 @@ interface ChatModelThinkingSettingsState {
     model: string,
     settings: ChatModelThinkingSettings,
     saved?: boolean,
+    expectedScopeVersion?: number,
   ) => void;
   reset: () => void;
 }
@@ -37,6 +40,7 @@ function thinkingKey(
 
 const inflight = new Map<string, Promise<ChatThinkingSettingsEntryState>>();
 const versions = new Map<string, number>();
+let generation = 0;
 
 function nextVersion(key: string): number {
   const version = (versions.get(key) ?? 0) + 1;
@@ -45,7 +49,7 @@ function nextVersion(key: string): number {
 }
 
 function initialCollections() {
-  return { entries: {}, loaded: {}, loading: {} };
+  return { scopeVersion: generation, entries: {}, loaded: {}, loading: {} };
 }
 
 export const useChatModelThinkingSettingsStore =
@@ -70,6 +74,7 @@ export const useChatModelThinkingSettingsStore =
         if (pending) return pending;
       }
       const version = nextVersion(key);
+      const requestGeneration = generation;
       set((current) => ({
         loading: { ...current.loading, [key]: true },
       }));
@@ -80,7 +85,10 @@ export const useChatModelThinkingSettingsStore =
             settings: view.settings,
             saved: Boolean(view.saved),
           };
-          if (versions.get(key) === version) {
+          if (
+            generation === requestGeneration &&
+            versions.get(key) === version
+          ) {
             set((current) => ({
               entries: { ...current.entries, [key]: entry },
               loaded: { ...current.loaded, [key]: true },
@@ -90,7 +98,10 @@ export const useChatModelThinkingSettingsStore =
           return entry;
         })
         .catch((error: unknown) => {
-          if (versions.get(key) === version) {
+          if (
+            generation === requestGeneration &&
+            versions.get(key) === version
+          ) {
             set((current) => ({
               loaded: { ...current.loaded, [key]: false },
               loading: { ...current.loading, [key]: false },
@@ -107,8 +118,21 @@ export const useChatModelThinkingSettingsStore =
       return promise;
     },
 
-    setSettings(chatId, providerId, model, settings, saved = true) {
+    setSettings(
+      chatId,
+      providerId,
+      model,
+      settings,
+      saved = true,
+      expectedScopeVersion,
+    ) {
       if (!chatId) return;
+      if (
+        expectedScopeVersion !== undefined &&
+        expectedScopeVersion !== generation
+      ) {
+        return;
+      }
       const key = thinkingKey(chatId, providerId, model);
       nextVersion(key);
       set((current) => ({
@@ -125,10 +149,44 @@ export const useChatModelThinkingSettingsStore =
     },
 
     reset() {
+      generation += 1;
       versions.clear();
       inflight.clear();
       set(initialCollections());
     },
   }));
+
+const resetForIdentityChange = () =>
+  useChatModelThinkingSettingsStore.getState().reset();
+
+if (typeof window !== "undefined") {
+  window.addEventListener("swe:auth-cleared", resetForIdentityChange);
+  window.addEventListener("swe:auth-ready", resetForIdentityChange);
+  window.addEventListener("swe:current-user-id-change", resetForIdentityChange);
+}
+
+useIframeStore.subscribe((current, previous) => {
+  const currentScope = [
+    current.userId,
+    current.source,
+    current.bbk,
+    current.space,
+    current.sysId,
+    current.token,
+    current.authHeaders,
+  ];
+  const previousScope = [
+    previous.userId,
+    previous.source,
+    previous.bbk,
+    previous.space,
+    previous.sysId,
+    previous.token,
+    previous.authHeaders,
+  ];
+  if (JSON.stringify(currentScope) !== JSON.stringify(previousScope)) {
+    resetForIdentityChange();
+  }
+});
 
 export { thinkingKey as chatThinkingSettingsKey };
