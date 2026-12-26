@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -789,6 +790,139 @@ describe("ModelSelector", () => {
     resolveSave({
       model_selection: { provider_id: "dashscope", model: "qwen-max" },
     });
+  });
+
+  it.each(["selection", "thinking"] as const)(
+    "keeps a draft %s save locked after the parent receives the Chat ID",
+    async (kind) => {
+      const request =
+        kind === "selection"
+          ? mocks.updateChatModelSelection
+          : mocks.updateChatModelThinkingSettings;
+      let finishSave!: () => void;
+      request.mockImplementationOnce(
+        (_id, change) =>
+          new Promise((resolve) => {
+            finishSave = () =>
+              resolve(kind === "selection" ? { model_selection: change } : {});
+          }),
+      );
+      let finishEnsure!: () => void;
+      const ensureChatId = (onResolved: (id: string) => void) => {
+        onResolved("chat-created");
+        return new Promise<string>((resolve) => {
+          finishEnsure = () => resolve("chat-created");
+        });
+      };
+      const view = render(
+        <ModelSelector chatId={null} onEnsureChatId={ensureChatId} />,
+      );
+      fireEvent.click(screen.getByTestId("model-selector-trigger"));
+      const button = () =>
+        screen.getByRole("button", {
+          name: kind === "selection" ? /qwen-max/i : "高",
+        });
+      fireEvent.click(button());
+      view.rerender(
+        <ModelSelector chatId="chat-created" onEnsureChatId={ensureChatId} />,
+      );
+
+      expect(button()).toHaveAttribute("aria-pressed", "true");
+      expect(button()).toBeDisabled();
+      expect(screen.getByRole("button", { name: /gpt-5/i })).toBeDisabled();
+      expect(request).not.toHaveBeenCalled();
+
+      await act(async () => finishEnsure());
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0][0]).toBe("chat-created");
+      expect(button()).toBeDisabled();
+      fireEvent.click(screen.getByRole("button", { name: /gpt-5/i }));
+      expect(mocks.updateChatModelSelection).toHaveBeenCalledTimes(
+        kind === "selection" ? 1 : 0,
+      );
+
+      await act(async () => finishSave());
+      expect(button()).toBeEnabled();
+      expect(button()).toHaveAttribute("aria-pressed", "true");
+    },
+  );
+
+  it.each(["selection", "thinking"] as const)(
+    "preserves in-flight %s changes when another Chat finishes saving",
+    async (kind) => {
+      const request =
+        kind === "selection"
+          ? mocks.updateChatModelSelection
+          : mocks.updateChatModelThinkingSettings;
+      const finish = new Map<string, () => void>();
+      request.mockImplementation(
+        (id, change) =>
+          new Promise((resolve) => {
+            finish.set(id, () =>
+              resolve(kind === "selection" ? { model_selection: change } : {}),
+            );
+          }),
+      );
+      const view = render(<ModelSelector chatId="chat-a" />);
+      fireEvent.click(screen.getByTestId("model-selector-trigger"));
+      const button = () =>
+        screen.getByRole("button", {
+          name: kind === "selection" ? /qwen-max/i : "高",
+        });
+      await waitFor(() => expect(button()).toBeEnabled());
+      fireEvent.click(button());
+
+      view.rerender(<ModelSelector chatId="chat-c" />);
+      await waitFor(() => expect(button()).toBeEnabled());
+      fireEvent.click(button());
+      expect(button()).toHaveAttribute("aria-pressed", "true");
+
+      await act(async () => finish.get("chat-a")!());
+      expect(button()).toHaveAttribute("aria-pressed", "true");
+      expect(button()).toBeDisabled();
+
+      await act(async () => finish.get("chat-c")!());
+      expect(button()).toBeEnabled();
+      expect(button()).toHaveAttribute("aria-pressed", "true");
+    },
+  );
+
+  it("lets a new identity save the same Chat while an old save is still pending", async () => {
+    let rejectOldSave!: (error: Error) => void;
+    let finishNewSave!: (value: {
+      model_selection: ChatModelSelection;
+    }) => void;
+    mocks.updateChatModelSelection
+      .mockImplementationOnce(
+        () => new Promise((_resolve, reject) => (rejectOldSave = reject)),
+      )
+      .mockImplementationOnce(
+        () => new Promise((resolve) => (finishNewSave = resolve)),
+      );
+    renderOpen();
+    const qwen = () => screen.getByRole("button", { name: /qwen-max/i });
+    fireEvent.click(qwen());
+    expect(qwen()).toBeDisabled();
+
+    await act(async () => {
+      window.dispatchEvent(new Event("swe:auth-cleared"));
+    });
+    expect(qwen()).toBeEnabled();
+    fireEvent.click(qwen());
+    expect(mocks.updateChatModelSelection).toHaveBeenCalledTimes(2);
+
+    await act(async () => rejectOldSave(new Error("old save failed")));
+    expect(mocks.messageError).not.toHaveBeenCalled();
+    expect(qwen()).toBeDisabled();
+    expect(qwen()).toHaveAttribute("aria-pressed", "true");
+
+    await act(async () =>
+      finishNewSave({
+        model_selection: { provider_id: "dashscope", model: "qwen-max" },
+      }),
+    );
+    expect(qwen()).toBeEnabled();
+    expect(qwen()).toHaveAttribute("aria-pressed", "true");
   });
 
   it("reloads Chat model and thinking settings after an identity reset", async () => {

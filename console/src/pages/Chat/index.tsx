@@ -1506,6 +1506,7 @@ export default function ChatPage() {
     async (
       session: PlanModeSession | null,
       meta: Record<string, unknown>,
+      onResolved?: (chatId: string) => void,
     ): Promise<string | null> => {
       const candidateSessionId = chatId || session?.id || activeSessionId || "";
       const existingChatId =
@@ -1517,6 +1518,7 @@ export default function ChatPage() {
         (!candidateSessionId ? draftIdentityRef.current.chatId : null);
 
       if (existingChatId) {
+        onResolved?.(existingChatId);
         return existingChatId;
       }
 
@@ -1537,37 +1539,45 @@ export default function ChatPage() {
       if (!candidateSessionId && draftIdentityRef.current === draftIdentity) {
         draftIdentity.chatId = created.id;
       }
+      onResolved?.(created.id);
       await sessionApi.getSessionList();
       return created.id;
     },
     [activeSessionId, chatId, getDraftSessionId],
   );
 
-  const ensureModelSelectionChatId = useCallback(async () => {
-    const resolvedChatId =
-      contextUsageChatId || (chatId && !/^\d+$/.test(chatId) ? chatId : null);
-    if (resolvedChatId) return resolvedChatId;
-    const created = await ensurePlanModeChatId(
-      activePlanModeSessionRef.current,
-      {},
-    );
-    if (!created) return null;
-    const temporaryId = chatId || activeSessionId;
-    if (temporaryId) rememberResolvedChatId(temporaryId, created);
-    try {
-      const nextSessions = await sessionApi.getSessionList();
-      setSessions(nextSessions);
-    } catch {
-      // The saved selection still targets the created Chat id.
-    }
-    return created;
-  }, [
-    activeSessionId,
-    chatId,
-    contextUsageChatId,
-    ensurePlanModeChatId,
-    setSessions,
-  ]);
+  const ensureModelSelectionChatId = useCallback(
+    async (onResolved: (chatId: string) => void) => {
+      const resolvedChatId =
+        contextUsageChatId || (chatId && !/^\d+$/.test(chatId) ? chatId : null);
+      if (resolvedChatId) {
+        onResolved(resolvedChatId);
+        return resolvedChatId;
+      }
+      const created = await ensurePlanModeChatId(
+        activePlanModeSessionRef.current,
+        {},
+        onResolved,
+      );
+      if (!created) return null;
+      const temporaryId = chatId || activeSessionId;
+      if (temporaryId) rememberResolvedChatId(temporaryId, created);
+      try {
+        const nextSessions = await sessionApi.getSessionList();
+        setSessions(nextSessions);
+      } catch {
+        // The saved selection still targets the created Chat id.
+      }
+      return created;
+    },
+    [
+      activeSessionId,
+      chatId,
+      contextUsageChatId,
+      ensurePlanModeChatId,
+      setSessions,
+    ],
+  );
 
   const expertBinding = useExpertBinding({
     chatId: contextUsageChatId,
