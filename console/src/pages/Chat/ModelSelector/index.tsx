@@ -37,6 +37,7 @@ interface EligibleModel {
 
 interface ModelSelectorProps {
   chatId?: string | null;
+  draftIdentity?: object;
   onEnsureChatId?: (
     onResolved: (chatId: string) => void,
   ) => Promise<string | null>;
@@ -58,6 +59,9 @@ type ModelChange =
     };
 
 type SaveOperation = { scope: SaveScope; change: ModelChange };
+type OperationKey = string | object;
+
+const DEFAULT_DRAFT_IDENTITY = {};
 
 const REASONING_EFFORT_LABELS: Record<ReasoningEffort, string> = {
   low: "低",
@@ -89,6 +93,7 @@ const REASONING_EFFORT_HINT_KEYS: Record<ReasoningEffort, string> = {
 
 export default function ModelSelector({
   chatId: chatIdProp,
+  draftIdentity = DEFAULT_DRAFT_IDENTITY,
   onEnsureChatId,
 }: ModelSelectorProps) {
   const { t } = useTranslation();
@@ -119,28 +124,36 @@ export default function ModelSelector({
     (state) => state.setSelection,
   );
   const [operations, setOperations] = useState(
-    () => new Map<string | null, SaveOperation>(),
+    () => new Map<OperationKey, SaveOperation>(),
   );
   const operationsRef = useRef(operations);
-  const [draft, setDraft] = useState<{ chatId: string; scope: SaveScope }>();
+  const [draft, setDraft] = useState<{
+    identity: object;
+    chatId: string;
+    scope: SaveScope;
+  }>();
+  const currentDraft =
+    draft?.identity === draftIdentity && draft.scope === scope
+      ? draft
+      : undefined;
   const [open, setOpen] = useState(false);
-  const resolvedChatId =
-    chatId ?? (draft?.scope === scope ? draft.chatId : null);
+  const resolvedChatId = chatId ?? currentDraft?.chatId ?? null;
+  const visibleKey = resolvedChatId ?? draftIdentity;
   const explicitSelection = useChatModelSelectionStore((state) =>
     resolvedChatId ? state.selections[resolvedChatId] ?? null : null,
   );
-  const operation = operations.get(resolvedChatId);
+  const operation = operations.get(visibleKey);
   const pendingChange = operation?.scope === scope ? operation.change : null;
   const saving = pendingChange !== null;
   const { message } = useAppMessage();
 
-  const visibleChatIdRef = useRef<string | null | undefined>(undefined);
+  const visibleKeyRef = useRef<OperationKey>();
   useLayoutEffect(() => {
-    visibleChatIdRef.current = resolvedChatId;
+    visibleKeyRef.current = visibleKey;
     return () => {
-      visibleChatIdRef.current = undefined;
+      visibleKeyRef.current = undefined;
     };
-  }, [resolvedChatId]);
+  }, [visibleKey]);
 
   const fetchData = useCallback(async () => {
     try {
@@ -168,8 +181,8 @@ export default function ModelSelector({
   }, [fetchData]);
 
   useEffect(() => {
-    if (chatId || (draft && draft.scope !== scope)) setDraft(undefined);
-  }, [chatId, draft, scope]);
+    if (draft && (chatId || !currentDraft)) setDraft(undefined);
+  }, [chatId, draft, currentDraft]);
 
   useEffect(() => {
     const current = operationsRef.current;
@@ -318,8 +331,8 @@ export default function ModelSelector({
   );
 
   const saveChange = async (change: ModelChange) => {
-    let key = resolvedChatId;
-    let failureChatId = resolvedChatId;
+    let key = visibleKey;
+    let failureKey = visibleKey;
     const isScopeCurrent = () =>
       useChatModelSelectionStore.getState().scopeVersion ===
         scope.selectionVersion &&
@@ -331,7 +344,7 @@ export default function ModelSelector({
 
     const entry: SaveOperation = { scope, change };
     const updateOperations = (
-      update: (next: Map<string | null, SaveOperation>) => void,
+      update: (next: Map<OperationKey, SaveOperation>) => void,
     ) => {
       const next = new Map(operationsRef.current);
       update(next);
@@ -346,10 +359,10 @@ export default function ModelSelector({
     // Bind the save before the parent publishes the resolved Chat ID.
     const bindDraft = (targetChatId: string) => {
       if (!ownsOperation() || key === targetChatId) return;
-      failureChatId = targetChatId;
-      if (visibleChatIdRef.current === null) {
-        visibleChatIdRef.current = targetChatId;
-        setDraft({ chatId: targetChatId, scope });
+      failureKey = targetChatId;
+      if (visibleKeyRef.current === draftIdentity) {
+        visibleKeyRef.current = targetChatId;
+        setDraft({ identity: draftIdentity, chatId: targetChatId, scope });
       }
       if (operationsRef.current.get(targetChatId)?.scope === scope) return;
       updateOperations((next) => {
@@ -414,8 +427,7 @@ export default function ModelSelector({
         }
       }
     } catch (err) {
-      if (!ownsOperation() || visibleChatIdRef.current !== failureChatId)
-        return;
+      if (!ownsOperation() || visibleKeyRef.current !== failureKey) return;
       message.error(
         err instanceof Error
           ? err.message

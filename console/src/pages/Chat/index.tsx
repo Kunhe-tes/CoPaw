@@ -1391,6 +1391,7 @@ export default function ChatPage() {
       attachToNextSession: false,
     };
   }
+  const draftIdentity = draftIdentityRef.current;
   const getDraftSessionId = useCallback(() => {
     if (!draftIdentityRef.current.id)
       draftIdentityRef.current.id = createLocalSessionId();
@@ -3177,6 +3178,7 @@ export default function ChatPage() {
             {!isContentOnly && (
               <ModelSelector
                 chatId={contextUsageChatId}
+                draftIdentity={draftIdentity}
                 onEnsureChatId={ensureModelSelectionChatId}
               />
             )}
@@ -3409,6 +3411,7 @@ export default function ChatPage() {
     composerLoading,
     contextUsageChatId,
     contextUsage,
+    draftIdentity,
     ensureModelSelectionChatId,
     pendingPlanRevision,
     persistPlanMode,

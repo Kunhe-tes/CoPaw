@@ -1032,6 +1032,62 @@ describe("ModelSelector", () => {
     );
   });
 
+  it.each([false, true])(
+    "keeps a new draft independent when the previous draft's Chat ID is still unresolved in the parent (creation pending: %s)",
+    async (creationPending) => {
+      let resolveFirstChat!: (id: string) => void;
+      const ensureFirst = vi.fn(
+        () => new Promise<string>((resolve) => (resolveFirstChat = resolve)),
+      );
+      const ensureSecond = vi.fn(async () => "chat-second");
+      const view = render(
+        <ModelSelector
+          chatId={null}
+          draftIdentity={{}}
+          onEnsureChatId={ensureFirst}
+        />,
+      );
+      fireEvent.click(screen.getByTestId("model-selector-trigger"));
+      fireEvent.click(screen.getByRole("button", { name: /qwen-max/i }));
+      if (!creationPending) {
+        await act(async () => resolveFirstChat("chat-first"));
+        expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+          "Qwen Max",
+        );
+      }
+
+      view.rerender(
+        <ModelSelector
+          chatId={null}
+          draftIdentity={{}}
+          onEnsureChatId={ensureSecond}
+        />,
+      );
+      expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+        "GPT-5",
+      );
+      const plain = screen.getByRole("button", { name: /plain-model/i });
+      expect(plain).toBeEnabled();
+      fireEvent.click(plain);
+      await waitFor(() =>
+        expect(mocks.updateChatModelSelection).toHaveBeenCalledWith(
+          "chat-second",
+          { provider_id: "plain", model: "plain-model" },
+        ),
+      );
+
+      if (creationPending)
+        await act(async () => resolveFirstChat("chat-first"));
+      expect(mocks.updateChatModelSelection).toHaveBeenCalledWith(
+        "chat-first",
+        { provider_id: "dashscope", model: "qwen-max" },
+      );
+      expect(screen.getByTestId("model-selector-trigger")).toHaveTextContent(
+        "Plain Model",
+      );
+    },
+  );
+
   it("reloads the bound draft's settings even before the parent supplies its Chat ID", async () => {
     renderOpen({ chatId: null, onEnsureChatId: async () => "chat-created" });
     const trigger = screen.getByTestId("model-selector-trigger");

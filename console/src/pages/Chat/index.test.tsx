@@ -3089,15 +3089,28 @@ describe("ChatPage plan mode wiring", () => {
       return undefined;
     };
     mocks.inputLoading = true;
-    render(<ChatPage />);
+    const view = render(<ChatPage />);
 
-    const props = findComponentProps(
-      mocks.capturedOptions?.theme?.rightHeader,
-      ModelSelector,
-    );
+    const getSelectorProps = () =>
+      findComponentProps(mocks.capturedOptions?.theme?.rightHeader, ModelSelector);
+    const props = getSelectorProps();
     expect(props?.chatId).toBe("chat-1");
     expect(typeof props?.onEnsureChatId).toBe("function");
     expect(props?.disabled).toBeUndefined();
+
+    mocks.pathname = "/chat";
+    mocks.getChatIdForSession.mockReturnValue(null);
+    mocks.currentSessionId = "123";
+    view.rerender(<ChatPage />);
+    const firstDraft = getSelectorProps();
+    expect(firstDraft?.chatId).toBeNull();
+    expect(firstDraft?.draftIdentity).toBeDefined();
+
+    mocks.currentSessionId = "456";
+    view.rerender(<ChatPage />);
+    const secondDraft = getSelectorProps();
+    expect(secondDraft?.chatId).toBeNull();
+    expect(secondDraft?.draftIdentity).not.toBe(firstDraft?.draftIdentity);
   });
 
   it("sends a message using an explicit Chat model without a tenant active model", async () => {
