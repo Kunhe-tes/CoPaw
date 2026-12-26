@@ -37,6 +37,10 @@ interface EligibleModel {
 
 interface ModelSelectorProps {
   chatId?: string | null;
+  /**
+   * Keep the same object reference across renders of a draft.
+   * Pass a new reference when switching to a different draft.
+   */
   draftIdentity?: object;
   onEnsureChatId?: (
     onResolved: (chatId: string) => void,
