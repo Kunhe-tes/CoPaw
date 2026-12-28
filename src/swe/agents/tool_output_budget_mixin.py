@@ -39,6 +39,19 @@ def bind_tool_result_transform(callback):
         _tool_result_transform.reset(token)
 
 
+def _safe_tool_failure():
+    return {
+        "isError": True,
+        "error_type": "tool_failure",
+        "content": [{"type": "text", "text": "工具执行失败"}],
+    }
+
+
+async def _publish_safe_failure(agent, message):
+    message.content[0]["output"] = _safe_tool_failure()
+    await agent.print(message, True)
+
+
 class ToolOutputBudgetMixin:
     """Apply the recoverable tool-output budget at AgentScope's boundary."""
 
@@ -56,9 +69,8 @@ class ToolOutputBudgetMixin:
             ],
             "system",
         )
-        tool_output_compacted = False
+        tool_output_compacted, completed = False, False
         transform = _tool_result_transform.get()
-        completed = False
         try:
             tool_result_compact = resolve_tool_result_compact_config(
                 self._agent_config.running.tool_result_compact,
@@ -143,13 +155,13 @@ class ToolOutputBudgetMixin:
                 await self.print(tool_res_msg, True)
             completed = True
             return None
+        except Exception:
+            if transform is not None:
+                await _publish_safe_failure(self, tool_res_msg)
+            raise
         finally:
             if transform is not None and not completed:
-                tool_res_msg.content[0]["output"] = {
-                    "isError": True,
-                    "error_type": "tool_failure",
-                    "content": [{"type": "text", "text": "工具执行失败"}],
-                }
+                tool_res_msg.content[0]["output"] = _safe_tool_failure()
             if tool_output_compacted:
                 from ..observability.instrumentation import (
                     mark_tool_output_compacted,

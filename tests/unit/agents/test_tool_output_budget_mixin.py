@@ -536,3 +536,39 @@ async def test_transform_delays_tool_output_until_final_value(tmp_path):
     assert printed[-1][0][0]["output"] == {"safe": True}
     assert printed[-1][1] is True
     assert agent.memory.messages[0].content[0]["output"] == {"safe": True}
+
+
+@pytest.mark.asyncio
+async def test_transform_publishes_safe_failure_when_tool_raises(tmp_path):
+    from swe.agents.tool_output_budget_mixin import bind_tool_result_transform
+
+    class BrokenToolkit:
+        async def call_tool_function(self, _call):
+            async def stream():
+                yield _chunk("private partial output")
+                raise ValueError("private error")
+
+            return stream()
+
+    agent = _AgentScopeLikeAgent(
+        config=ToolResultCompactConfig(enabled=False),
+        workspace_dir=tmp_path,
+        chunks=[],
+    )
+    agent.toolkit = BrokenToolkit()
+    printed = []
+
+    async def capture(msg, is_last):
+        printed.append((deepcopy(msg.content), is_last))
+
+    agent.print = capture
+
+    async def transform(output):
+        return output
+
+    with bind_tool_result_transform(transform), pytest.raises(ValueError):
+        await agent._acting({"id": "tool-1", "name": "read_file", "input": {}})
+    assert "private" not in str(printed)
+    assert printed[-1][1] is True
+    assert "工具执行失败" in str(printed[-1])
+    assert "private" not in str(agent.memory.messages[0].content)
