@@ -3672,6 +3672,32 @@ def _check_append_capacity(sheet, insertion_row, amount, shifts_rows):
         )
 
 
+def _load_edit_values(path, append):
+    option = "--append" if append else "--set"
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError as exc:
+        raise ValueError(f"{option} 文件不存在: {path}") from exc
+    except IsADirectoryError as exc:
+        raise ValueError(f"{option} 路径不是文件: {path}") from exc
+    except PermissionError as exc:
+        raise ValueError(f"{option} 文件无法读取（权限不足）: {path}") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"{option} JSON 文件不是有效的 UTF-8: {path}",
+        ) from exc
+    except OSError as exc:
+        raise ValueError(f"{option} 文件无法读取: {path}（{exc}）") from exc
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"{option} JSON 无效: {path}（第 {exc.lineno} 行第 {exc.colno} 列）",
+        ) from exc
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{option} JSON 无效: {path}") from exc
+
+
 def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
     book,
     sheet,
@@ -3679,7 +3705,7 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
     append,
 ):
     _require_worksheet(book, sheet, "编辑")
-    values = json.loads(path.read_text(encoding="utf-8"))
+    values = _load_edit_values(path, append)
     if append:
         if (
             not isinstance(values, list)
@@ -3688,7 +3714,13 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
         ):
             raise ValueError("需要非空的二维数组")
         if sheet.tables:
-            raise ValueError("工作表包含结构化表格，请先确认表范围和公式引用")
+            tables = "、".join(
+                f"{name} ({ref})" for name, ref in sheet.tables.items()
+            )
+            raise ValueError(
+                f"工作表包含结构化表格 {tables}，不支持 --append；"
+                "可改用 --set 逐格修改",
+            )
         append_width = max(len(row) for row in values)
         table_width = _sheet_table_width(sheet)
         if table_width is not None and append_width > table_width:
@@ -3943,6 +3975,10 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 f"目标 {sheet.title}!{key} 是公式单元格，--set 不会覆盖"
                 '公式；如需替换请使用 {"formula": "=..."}',
             )
+        if append and value is None and cell.data_type == "f":
+            # A null in an appended row keeps the formula inherited from the
+            # template row; an explicit empty string clears it.
+            continue
         changes[cell.coordinate] = apply_cell_value(cell, value)
     return changes
 

@@ -609,21 +609,29 @@ def target_paragraphs(
         return
     tables = _top_level_tables(document)
     if not 1 <= table_index <= len(tables):
-        raise ValueError(f"表格编号越界: {table_index}")
+        raise ValueError(
+            f"表格编号越界: {table_index}（共 {len(tables)} 个顶层表格）",
+        )
     table = tables[table_index - 1]
     rows = _table_rows(table)
     row_numbers = range(len(rows)) if row_index is None else [row_index - 1]
     seen = set()
     for row_number in row_numbers:
         if not 0 <= row_number < len(rows):
-            raise ValueError(f"行号越界: {row_number + 1}")
+            raise ValueError(
+                f"行号越界: {row_number + 1}（表 {table_index} 共 {len(rows)} 行）",
+            )
         cells = _row_cells(table, rows, row_number)
         columns = (
             range(len(cells)) if column_index is None else [column_index - 1]
         )
         for column_number in columns:
             if not 0 <= column_number < len(cells):
-                raise ValueError(f"列号越界: {column_number + 1}")
+                raise ValueError(
+                    f"列号越界: {column_number + 1}"
+                    f"（表 {table_index} 第 {row_number + 1} 行共 "
+                    f"{len(cells)} 列）",
+                )
             cell = cells[column_number]
             if cell is None:
                 continue
@@ -763,7 +771,7 @@ def load_document(input_name, legacy_rejection=None):
 
 def load_fields(fields_path):
     try:
-        fields_text = fields_path.read_text(encoding="utf-8")
+        fields_text = fields_path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         raise ValueError(
             f"无法读取字段文件: {fields_path} ({exc.strerror or exc})",
@@ -887,6 +895,19 @@ def main():  # pylint: disable=too-many-statements
         expected_count = args.expected_count
         if expected_count is None and args.table is not None:
             expected_count = 1
+        missing = [key for key, count in counts.items() if not count]
+        if missing:
+            if args.table is not None:
+                scope = f"表{args.table}"
+                if args.row is not None:
+                    scope += f" 第{args.row}行"
+                if args.column is not None:
+                    scope += f" 第{args.column}列"
+                raise ValueError(
+                    f"在所选范围（{scope}）内未找到占位符: {missing}。"
+                    "请核对 --table/--row/--column，或去掉范围参数后重试",
+                )
+            raise ValueError(f"未找到占位符: {missing}")
         if expected_count is not None and any(
             count != expected_count for count in counts.values()
         ):
@@ -900,9 +921,6 @@ def main():  # pylint: disable=too-many-statements
                 f"命中次数不符合要求，期望 {expected_count}，"
                 f"实际 {counts}{hint}",
             )
-        missing = [key for key, count in counts.items() if not count]
-        if missing:
-            raise ValueError(f"未找到 {missing}")
         save(document, args.out)
     except (ValueError, FileExistsError, OSError) as exc:
         parser.error(str(exc))

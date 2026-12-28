@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 """Generate short office examples and a long-table pagination sample."""
 
+import argparse
+import sys
+from pathlib import Path
+
 from docx.shared import Mm
 
 from report import (
@@ -11,6 +15,13 @@ from report import (
     set_fixed_table_widths,
 )
 from word import save
+
+EXAMPLE_FILES = (
+    "简报示例.docx",
+    "会议纪要示例.docx",
+    "通知示例.docx",
+    "长表分页检查.docx",
+)
 
 
 def long_table_sample(path):
@@ -41,13 +52,26 @@ def long_table_sample(path):
     save(doc, path)
 
 
-def main():
+def main(output_dir="."):
+    target_dir = Path(output_dir)
+    if not target_dir.is_dir():
+        raise ValueError(f"输出目录不存在: {output_dir}")
+    existing = [
+        str(target_dir / name)
+        for name in EXAMPLE_FILES
+        if (target_dir / name).exists()
+    ]
+    if existing:
+        raise ValueError(
+            "输出文件已存在，不会覆盖；请换用新的输出目录: "
+            + "、".join(existing),
+        )
     brief = report("项目进展简报", "示例项目 / 第 3 周")
     brief.add_heading("试点已覆盖三个网点", 1)
     brief.add_paragraph(
         "本周已完成现场培训。下一步汇总试用反馈，确认扩大范围的条件。",
     )
-    save(brief, "简报示例.docx")
+    save(brief, target_dir / "简报示例.docx")
     save(
         minutes(
             "产品评审会议纪要",
@@ -55,7 +79,7 @@ def main():
             ["先在三个网点试运行。", "每周复核办结时长。"],
             [("汇总反馈", "王明", "12月25日"), ("确认扩大条件", None, None)],
         ),
-        "会议纪要示例.docx",
+        target_dir / "会议纪要示例.docx",
     )
     save(
         notice(
@@ -65,10 +89,22 @@ def main():
             "请按统一口径记录业务受理与办结时间，并于每周五提交汇总。",
             "12月20日",
         ),
-        "通知示例.docx",
+        target_dir / "通知示例.docx",
     )
-    long_table_sample("长表分页检查.docx")
+    long_table_sample(target_dir / "长表分页检查.docx")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="生成 Word 示例文件")
+    parser.add_argument(
+        "output_dir",
+        nargs="?",
+        default=".",
+        help="输出目录，必须已存在（默认当前目录）",
+    )
+    args = parser.parse_args()
+    try:
+        main(args.output_dir)
+    except (ValueError, OSError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        sys.exit(1)
