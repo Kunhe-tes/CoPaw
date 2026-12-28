@@ -169,3 +169,65 @@ async def test_scheduler_sync_reads_current_profile_through_real_swe_http(
     assert final["sync_status"] == "synced"
     assert '"cron":"0 0/1 * * *"' in final["effective_config_json"]
     app.state.multi_agent_manager.get_agent.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_refresh_with_new_route_during_inflight_config_does_not_warn(
+    system_setup,
+    caplog,
+):
+    """在途SWE配置读取使用的路由身份不能被运行中的刷新覆盖。"""
+    from scheduler.app.services.cron.managed.identity import CallerIdentity
+    from scheduler.app.services.cron.system.swe_client import SystemSweClient
+    from scheduler.app.services.cron.system.sync_worker import SystemSyncWorker
+    from tests.unit.scheduler.test_system_cron_sync_worker import Platform
+
+    db, store, _ = system_setup
+    store.clock = lambda: datetime.now(timezone.utc)
+    row = await store.refresh(ADMIN, "task_session_cleanup", "save")
+    other = CallerIdentity("bob", "bank", "research", "bob", is_manager=True)
+    app = FastAPI()
+    app.include_router(system_api.router, prefix="/api")
+    app.state.db_connection = db
+    app.state.source_system_config_service = SimpleNamespace(
+        resolve_config=AsyncMock(
+            return_value={
+                "cron_task_session_cleanup": {
+                    "enabled": True,
+                    "cron": "0 2 * * *",
+                },
+            },
+        ),
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app),
+        base_url="http://swe.test",
+    ) as http:
+        refreshed = []
+
+        class RaceClient(SystemSweClient):
+            async def get_config(self, claimed):
+                if not refreshed:
+                    refreshed.append(True)
+                    await store.refresh(other, "cleanup", "save-research")
+                return await super().get_config(claimed)
+
+        worker = SystemSyncWorker(
+            store,
+            RaceClient("http://swe.test", http=http),
+            Platform(db),
+        )
+        assert await worker.process(row["job_id"]) is False
+        current = await store.get(row["job_id"])
+        assert current["sync_status"] == "pending"
+        assert current["generation"] == 2
+        assert (
+            current["route_tenant_id"],
+            current["route_agent_id"],
+        ) == ("alice", "default")
+        assert "系统任务平台同步未完成" not in caplog.text
+
+        assert await worker.process(row["job_id"]) is True
+        final = await store.get(row["job_id"])
+        assert final["sync_status"] == "synced"

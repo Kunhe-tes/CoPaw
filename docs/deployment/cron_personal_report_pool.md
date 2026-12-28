@@ -19,8 +19,8 @@ Monitor 结算符合条件的失败时，在同一事务追加 `queued` 记录�
 | `POST /rerun` | `sourceId/sapId/traceId/jobId/custUid/skillId` | `{queued, skipped, reasons}` | 最新行 `success` 且无在途行时追加 `rerun` 行；不存在 `report_not_found`、在途 `attempt_in_progress`、非完成 `latest_not_completed` |
 | `POST /rerun-batch` | `member`：`sapId+traceId+jobId`；`skill`：`skillId+startTime+endTime`；`job`：`mainJobId+startTime+endTime` | `{queued, skipped, reasons}` | 作用域内每谱系最新报告中 `success` 的追加 `rerun` 行，其余计 `latest_not_completed` |
 | `POST /tasks/skip` | `sourceId/reportTaskId` | `{skipped, reasons}` | 仅当执行行仍为 `queued` 且属于当前渠道时置 `skipped` 并写 `finished_at/updated_at`；否则 `not_found`/`not_queued` |
-| `POST /cancel-unfinished` | 同 `rerun-batch` 的三种 scope | `{cancelled, skipped, reasons}` | 仅 `queued` 置 `skipped`；`dispatching/running` 不撤销，保留原状态并计入 `skipped`、原因 `in_flight_not_cancellable` |
-| `POST /retry-failed-batch` | 同 `rerun-batch` 的三种 scope | `{queued, skipped, reasons}` | 枚举最新失败谱系逐个执行成员级重试规则；受理结果未知计 `dispatch_outcome_confirmation_required`（不自动重放）、在途 `attempt_in_progress`、锁内已非失败 `latest_not_failed` |
+| `POST /cancel-unfinished` | 同 `rerun-batch` 的三种 scope，或 `source`（`sourceId`、`scope="source"`、`startTime`、`endTime`） | `{cancelled, skipped, reasons}` | 仅 `queued` 置 `skipped`；`dispatching/running` 不撤销，保留原状态并计入 `skipped`、原因 `in_flight_not_cancellable` |
+| `POST /retry-failed-batch` | 同 `rerun-batch` 的三种 scope，或 `source`（`sourceId`、`scope="source"`、`startTime`、`endTime`） | `{queued, skipped, reasons}` | 枚举最新失败谱系逐个执行成员级重试规则；受理结果未知计 `dispatch_outcome_confirmation_required`（不自动重放）、在途 `attempt_in_progress`、锁内已非失败 `latest_not_failed` |
 | `POST /pause` | `sourceId`、`paused`，可选 `skillId` | `{source_id, all_paused, skill_paused, paused}` | 不传 `skillId` 时暂停/恢复当前渠道全部技能（`skill_id='*'`）；传 `skillId` 时暂停/恢复该技能。暂停期间不领取该技能或渠道的排队任务，已在执行中的报告继续完成；恢复后排队任务继续派发 |
 
 技能/主任务范围先在范围内按 `enqueue_time` 过滤执行行，再按谱系取最新行。主任务归属解析与 Monitor 同口径：优先使用已确认批次关系（报告行 → `swe_cron_execution_runs` 完整身份 → `swe_cron_managed_batch_members` → `swe_cron_managed_trigger_receipts`，取回执 `job_id`），其次 `swe_cron_jobs_v2` 在 `(job_id, tenant_id, source_id)` 唯一且由 Scheduler 管理、未删除时取非空 `parent_job_id`，归属缺失或历史任务回退为报告行自身 `job_id`。

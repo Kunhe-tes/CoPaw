@@ -23,6 +23,7 @@ export default function ReportPoolSkillStatsPanel({
   const [revision, setRevision] = useState(0);
   const [skillFilter, setSkillFilter] = useState("");
   const [retrying, setRetrying] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [detailSkill, setDetailSkill] = useState<{
     id: string;
     name: string;
@@ -56,6 +57,11 @@ export default function ReportPoolSkillStatsPanel({
     !resource.loading &&
     Boolean(start && end) &&
     items.some(({ failed }) => failed > 0);
+  const canClear =
+    !clearing &&
+    !resource.loading &&
+    Boolean(start && end) &&
+    items.some(({ queued }) => queued > 0);
   const reload = () => setRevision((current) => current + 1);
   const retryFailed = async () => {
     if (!canRetry) return;
@@ -76,6 +82,27 @@ export default function ReportPoolSkillStatsPanel({
       message.error("重试失败任务请求未完成，请刷新统计后重试");
     } finally {
       setRetrying(false);
+    }
+  };
+  const clearQueued = async () => {
+    if (!canClear) return;
+    setClearing(true);
+    try {
+      const result = await managedBatchBoard.cancelUnfinishedReportPool(
+        source,
+        {
+          sourceId: source,
+          scope: "source",
+          startTime: start,
+          endTime: end,
+        },
+      );
+      message.info(reportPoolResultText("cancel", result));
+      reload();
+    } catch {
+      message.error("清理排队任务请求未完成，请刷新统计后重试");
+    } finally {
+      setClearing(false);
     }
   };
   return (
@@ -111,6 +138,24 @@ export default function ReportPoolSkillStatsPanel({
             >
               <Button size="small" loading={retrying} disabled={!canRetry}>
                 重试所有失败任务
+              </Button>
+            </Popconfirm>
+            <Popconfirm
+              title="确认清理所有排队任务？"
+              description="将清理当前渠道、所选时间范围内所有技能的排队任务，名称筛选仅用于查看；派发中、执行中的任务不会撤销。"
+              okText="确认清理"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              disabled={!canClear}
+              onConfirm={clearQueued}
+            >
+              <Button
+                size="small"
+                danger
+                loading={clearing}
+                disabled={!canClear}
+              >
+                一键清理所有排队任务
               </Button>
             </Popconfirm>
             <ReportPoolPauseButton source={source} onChanged={reload} />

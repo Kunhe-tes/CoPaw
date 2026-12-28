@@ -96,7 +96,11 @@ async def update_status_by_business_id(
         request.status,
         (request.factory_trace_id or "").strip() or None,
     )
-    if await query_service.apply_report_callback(request.business_id):
+    pending_report_index = await query_service.apply_report_callback(
+        request.business_id,
+    )
+    await query_service.apply_non_report_plan_callback(request.business_id)
+    if pending_report_index:
         background_tasks.add_task(
             query_service.retry_report_callback,
             request.business_id,

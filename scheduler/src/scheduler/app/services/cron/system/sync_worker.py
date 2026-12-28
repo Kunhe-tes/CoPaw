@@ -80,11 +80,13 @@ class SystemSyncWorker:
             code = _failure_code(phase, error)
             await self.store.fail(claimed, code)
             logger.warning(
-                "系统任务平台同步未完成 job_id=%s stage=%s code=%s error_type=%s",
+                "系统任务平台同步未完成 job_id=%s stage=%s code=%s "
+                "error_type=%s http_status=%s",
                 job_id,
                 phase,
                 code,
                 type(error).__name__,
+                getattr(getattr(error, "response", None), "status_code", "-"),
             )
             return False
 
