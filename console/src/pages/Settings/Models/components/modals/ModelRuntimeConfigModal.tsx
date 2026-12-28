@@ -4,6 +4,7 @@ import {
   Form,
   InputNumber,
   Modal,
+  Radio,
   Select,
   Switch,
 } from "@agentscope-ai/design";
@@ -69,6 +70,7 @@ export function ModelRuntimeConfigModal({
       .then((config) =>
         form.setFieldsValue({
           ...config,
+          default_enable_thinking: config.default_enable_thinking ?? null,
           supported_reasoning_efforts: config.supported_reasoning_efforts ?? [],
         }),
       )
@@ -274,7 +276,7 @@ export function ModelRuntimeConfigModal({
             <div className={styles.runtimeConfigSectionHint}>
               {t(
                 "models.reasoningCapabilitiesHint",
-              "声明模型能力，并设置 Chat 首次使用该模型时的默认思考配置",
+                "声明模型能力，并设置默认思考配置",
               )}
             </div>
           </div>
@@ -289,15 +291,23 @@ export function ModelRuntimeConfigModal({
               valuePropName="checked"
               noStyle
             >
-              <Switch
-                onChange={(checked) =>
-                  form.setFieldValue("enable_thinking", checked)
-                }
-              />
+              <Switch />
             </Form.Item>
           </div>
-          <Form.Item name="enable_thinking" hidden>
-            <input type="hidden" />
+          <Form.Item
+            name="default_enable_thinking"
+            label={t("models.defaultThinkingState", "默认思考")}
+            extra={t(
+              "models.defaultThinkingStateHint",
+              "留空时沿用原设置。已有 Chat 的思考状态优先。",
+            )}
+          >
+            <Radio.Group
+              options={[
+                { value: true, label: t("modelSelector.on", "开启") },
+                { value: false, label: t("modelSelector.off", "关闭") },
+              ]}
+            />
           </Form.Item>
           <Form.Item
             name="supported_reasoning_efforts"

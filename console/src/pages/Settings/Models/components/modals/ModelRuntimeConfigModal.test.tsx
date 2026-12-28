@@ -80,6 +80,27 @@ vi.mock("@agentscope-ai/design", () => {
     Checkbox,
     Form,
     InputNumber: () => <input type="number" />,
+    Radio: {
+      Group: ({
+        options,
+      }: {
+        options: Array<{ value: boolean; label: string }>;
+      }) =>
+        options.map(({ value, label }) => (
+          <label key={String(value)}>
+            <input
+              aria-label={label}
+              name="default_enable_thinking"
+              type="radio"
+              value={String(value)}
+              onChange={() =>
+                mocks.form.setFieldValue("default_enable_thinking", value)
+              }
+            />
+            {label}
+          </label>
+        )),
+    },
     Select: ({
       options,
     }: {
@@ -269,65 +290,44 @@ describe("ModelRuntimeConfigModal", () => {
     );
   });
 
-  it("defaults thinking on when thinking support is first enabled", async () => {
-    mocks.formValues.supports_enable_thinking = true;
-    mocks.formValues.supported_reasoning_efforts = [];
-    mocks.updateModelRuntimeConfig.mockResolvedValue({});
+  it.each([
+    { label: "开启", value: true },
+    { label: "关闭", value: false },
+  ])(
+    "saves default thinking $label with toggle support disabled",
+    async ({ label, value }) => {
+      mocks.updateModelRuntimeConfig.mockResolvedValue({});
 
-    render(
-      <ModelRuntimeConfigModal
-        provider={provider}
-        modelId="gpt-5"
-        open
-        onClose={vi.fn()}
-      />,
-    );
+      render(
+        <ModelRuntimeConfigModal
+          provider={provider}
+          modelId="gpt-5"
+          open
+          onClose={vi.fn()}
+        />,
+      );
 
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "supports thinking switch" }),
-    );
+      await waitFor(() => expect(mocks.form.setFieldsValue).toHaveBeenCalled());
+      const capability = screen.getByRole("checkbox", {
+        name: "supports thinking switch",
+      });
+      expect(capability).not.toBeChecked();
+      fireEvent.click(screen.getByRole("radio", { name: label }));
+      fireEvent.click(capability);
+      fireEvent.click(capability);
+      fireEvent.click(screen.getByRole("button", { name: "确定" }));
 
-    expect(mocks.form.setFieldValue).toHaveBeenCalledWith(
-      "enable_thinking",
-      true,
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: "确定" }));
-
-    await waitFor(() =>
-      expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
-        "openai",
-        "gpt-5",
-        expect.objectContaining({
-          supports_enable_thinking: true,
-          enable_thinking: true,
-        }),
-      ),
-    );
-    expect(mocks.registeredFieldNames).toContain("enable_thinking");
-  });
-
-  it("defaults thinking off when thinking support is disabled", () => {
-    render(
-      <ModelRuntimeConfigModal
-        provider={provider}
-        modelId="gpt-5"
-        open
-        onClose={vi.fn()}
-      />,
-    );
-
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "supports thinking switch" }),
-    );
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: "supports thinking switch" }),
-    );
-
-    expect(mocks.form.setFieldValue).toHaveBeenNthCalledWith(
-      2,
-      "enable_thinking",
-      false,
-    );
-  });
+      await waitFor(() =>
+        expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
+          "openai",
+          "gpt-5",
+          expect.objectContaining({
+            supports_enable_thinking: false,
+            default_enable_thinking: value,
+          }),
+        ),
+      );
+      expect(mocks.registeredFieldNames).not.toContain("enable_thinking");
+    },
+  );
 });

@@ -3,40 +3,32 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .models import (
     ChatModelThinkingSettings,
     ChatModelThinkingSettingsEntry,
 )
 
+if TYPE_CHECKING:
+    from swe.providers.provider import ModelRuntimeConfig
+
 
 def default_chat_thinking_settings(
-    model_config: Any | None,
+    model_config: ModelRuntimeConfig | None,
 ) -> ChatModelThinkingSettings:
     """Derive first-use Chat thinking values from one tenant model config."""
     if model_config is None:
         return ChatModelThinkingSettings()
-    supports_switch = bool(
-        getattr(model_config, "supports_enable_thinking", False),
-    )
-    enable_thinking = (
-        bool(getattr(model_config, "enable_thinking", False))
-        if supports_switch
-        else None
-    )
-    effort = getattr(model_config, "default_reasoning_effort", None)
+    effort = model_config.default_reasoning_effort
     if effort is None:
         # Older tenant model configs stored this value under the active
         # reasoning_effort field before Chat-scoped snapshots existed.
-        effort = getattr(model_config, "reasoning_effort", None)
-    supported = list(
-        getattr(model_config, "supported_reasoning_efforts", None) or [],
-    )
-    if effort is not None and effort not in supported:
+        effort = model_config.reasoning_effort
+    if effort not in model_config.supported_reasoning_efforts:
         effort = None
     return ChatModelThinkingSettings(
-        enable_thinking=enable_thinking,
+        enable_thinking=model_config.default_enable_thinking,
         reasoning_effort=effort,
     )
 
@@ -110,7 +102,7 @@ async def resolve_chat_thinking_settings(
     *,
     provider_id: str,
     model: str,
-    model_config: Any | None,
+    model_config: ModelRuntimeConfig | None,
     chat_manager: Any | None = None,
 ) -> ChatModelThinkingSettings:
     """Resolve one main-agent request's Chat thinking values.

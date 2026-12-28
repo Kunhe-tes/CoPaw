@@ -551,6 +551,42 @@ describe("ModelSelector", () => {
     expect(screen.queryByText("思考模式")).not.toBeInTheDocument();
   });
 
+  it("shows a saved state that differs from the model default without a manual switch", async () => {
+    providerFixture[0].model_configs!["gpt-5"] = {
+      supports_enable_thinking: false,
+      supported_reasoning_efforts: ["low"],
+      enable_thinking: false,
+      default_enable_thinking: true,
+    };
+    savedThinking.set("chat-1:openai:gpt-5", {
+      enable_thinking: false,
+      reasoning_effort: "low",
+    });
+    renderOpen();
+
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "低" })).toBeDisabled(),
+    );
+    expect(screen.getByRole("button", { name: "低" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "使用模型当前的默认思考状态" }),
+    );
+    await waitFor(() =>
+      expect(mocks.updateChatModelThinkingSettings).toHaveBeenCalledWith(
+        "chat-1",
+        {
+          provider_id: "openai",
+          model: "gpt-5",
+          enable_thinking: true,
+        },
+      ),
+    );
+  });
+
   it("selects the tenant active model as an explicit Chat selection", async () => {
     renderOpen();
 

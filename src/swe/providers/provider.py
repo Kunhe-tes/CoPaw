@@ -29,6 +29,13 @@ class ModelRuntimeConfig(BaseModel):
         default_factory=list,
     )
     enable_thinking: bool = False
+    default_enable_thinking: bool | None = Field(
+        default_factory=lambda data: (
+            data["enable_thinking"]
+            if data["supports_enable_thinking"]
+            else None
+        ),
+    )
     default_reasoning_effort: ReasoningEffort | None = None
     reasoning_effort: ReasoningEffort | None = None
 
@@ -84,13 +91,14 @@ class ModelRuntimeConfig(BaseModel):
     def generation_kwargs(self, output_length_key: str) -> dict[str, Any]:
         """Build provider-ready arguments without exposing input capacity."""
         result = self._shared_generation_kwargs(output_length_key)
-        if self.supports_enable_thinking:
-            result["enable_thinking"] = self.enable_thinking
+        thinking = self.default_enable_thinking
+        if thinking is not None:
+            result["enable_thinking"] = thinking
         selected_effort = (
             self.reasoning_effort or self.default_reasoning_effort
         )
         if (
-            (self.enable_thinking or not self.supports_enable_thinking)
+            thinking is not False
             and selected_effort is not None
             and selected_effort in self.supported_reasoning_efforts
         ):
@@ -336,9 +344,14 @@ class Provider(ProviderInfo, ABC):
                     not in supported
                 },
             }
-        updated = ModelRuntimeConfig.model_validate(
-            {**current.model_dump(), **updates},
-        )
+        values = {**current.model_dump(), **updates}
+        if (
+            "enable_thinking" in updates
+            and "default_enable_thinking" not in updates
+        ):
+            # Older clients specify the default with the original field.
+            values.pop("default_enable_thinking")
+        updated = ModelRuntimeConfig.model_validate(values)
         self.model_configs[model_id] = updated
         return updated
 

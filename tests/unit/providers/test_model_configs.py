@@ -91,6 +91,7 @@ def test_provider_disabling_thinking_preserves_reasoning_effort() -> None:
     )
 
     assert updated.enable_thinking is False
+    assert updated.default_enable_thinking is False
     assert updated.reasoning_effort == "high"
 
 
@@ -106,6 +107,51 @@ def test_default_reasoning_effort_is_used_when_chat_has_no_override() -> None:
 
     config.reasoning_effort = "high"
     assert config.generation_kwargs("max_tokens")["reasoning_effort"] == "high"
+
+
+@pytest.mark.parametrize(
+    ("default", "expected"),
+    [
+        (None, {"reasoning_effort": "high"}),
+        (True, {"enable_thinking": True, "reasoning_effort": "high"}),
+        (False, {"enable_thinking": False}),
+    ],
+)
+def test_default_thinking_applies_without_toggle_capability(
+    default: bool | None,
+    expected: dict,
+) -> None:
+    config = ModelRuntimeConfig(
+        default_enable_thinking=default,
+        supported_reasoning_efforts=["high"],
+        default_reasoning_effort="high",
+    )
+
+    assert _provider().build_generation_kwargs(config) == {
+        "extra_body": {"chat_template_kwargs": expected},
+    }
+
+
+@pytest.mark.parametrize("original_support", [False, True])
+def test_toggle_capability_change_preserves_legacy_default(
+    original_support: bool,
+) -> None:
+    provider = _provider()
+    provider.model_configs["gpt-5"] = ModelRuntimeConfig.model_validate(
+        {
+            "supports_enable_thinking": original_support,
+            "enable_thinking": True,
+        },
+    )
+    updated = provider.update_model_config(
+        "gpt-5",
+        {"supports_enable_thinking": not original_support},
+    )
+    restored = ModelRuntimeConfig.model_validate(updated.model_dump())
+
+    assert restored.default_enable_thinking is (
+        True if original_support else None
+    )
 
 
 def test_supported_effort_changes_clear_default_and_chat_overrides() -> None:

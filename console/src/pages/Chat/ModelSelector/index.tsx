@@ -262,9 +262,12 @@ export default function ModelSelector({
       runtimeConfig.reasoning_effort ??
       null;
     return {
-      enable_thinking: runtimeConfig.supports_enable_thinking
-        ? runtimeConfig.enable_thinking
-        : null,
+      enable_thinking:
+        runtimeConfig.default_enable_thinking === undefined
+          ? runtimeConfig.supports_enable_thinking
+            ? runtimeConfig.enable_thinking
+            : null
+          : runtimeConfig.default_enable_thinking,
       reasoning_effort:
         rawEffort !== null && supported.includes(rawEffort) ? rawEffort : null,
     };
@@ -540,10 +543,12 @@ export default function ModelSelector({
 
   const supportsSwitch = runtimeConfig?.supports_enable_thinking ?? false;
   const supportedEfforts = runtimeConfig?.supported_reasoning_efforts ?? [];
+  const modelDefaultThinking = runtimeConfig?.default_enable_thinking ?? null;
   const capabilitiesKnown = runtimeConfig !== null || providers.length > 0;
   const switchMismatch =
     capabilitiesKnown &&
     effectiveThinking.enable_thinking != null &&
+    effectiveThinking.enable_thinking !== modelDefaultThinking &&
     !supportsSwitch;
   const effortMismatch =
     capabilitiesKnown &&
@@ -624,7 +629,8 @@ export default function ModelSelector({
           <h3 className={styles.runtimeConfigTitle}>
             {t("modelSelector.settings", "模型配置")}
           </h3>
-          {(supportsSwitch || switchMismatch) && (
+          {(supportsSwitch ||
+            (switchMismatch && modelDefaultThinking === null)) && (
             <div className={styles.runtimeConfigRow}>
               <span>{t("modelSelector.thinkingMode", "思考模式")}</span>
               <Switch
@@ -651,10 +657,17 @@ export default function ModelSelector({
                 size="small"
                 disabled={controlsDisabled}
                 onClick={() =>
-                  updateThinkingSettings({ enable_thinking: null })
+                  updateThinkingSettings({
+                    enable_thinking: modelDefaultThinking,
+                  })
                 }
               >
-                {t("modelSelector.clearMismatch", "清除不匹配设置")}
+                {modelDefaultThinking === null
+                  ? t("modelSelector.clearMismatch", "清除不匹配设置")
+                  : t(
+                      "modelSelector.restoreDefaultThinking",
+                      "使用模型当前的默认思考状态",
+                    )}
               </Button>
             </div>
           )}
@@ -663,6 +676,13 @@ export default function ModelSelector({
               <span className={styles.reasoningLabel}>
                 {t("modelSelector.thinkingEffort", "思考强度")}
               </span>
+              {!supportsSwitch &&
+                !switchMismatch &&
+                effectiveThinking.enable_thinking === false && (
+                  <div className={styles.reasoningHint}>
+                    {t("modelSelector.thinkingDisabledHint", "当前思考已关闭")}
+                  </div>
+                )}
               <div className={styles.reasoningOptions}>
                 {supportedEfforts.map((effort) => (
                   <Button

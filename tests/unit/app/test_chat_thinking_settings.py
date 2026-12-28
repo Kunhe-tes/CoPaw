@@ -44,6 +44,7 @@ from swe.app.runner.runner import AgentRunner
 from swe.providers import provider_manager as provider_manager_module
 from swe.providers.models import ModelSlotConfig
 from swe.providers.openai_provider import OpenAIProvider
+from swe.providers.provider import ModelRuntimeConfig
 from swe.providers.provider_manager import ProviderManager
 
 
@@ -211,7 +212,11 @@ async def test_first_request_initializes_chat_thinking_once(
 
     manager.custom_providers["normal"].update_model_config(
         "chat",
-        {"enable_thinking": False, "default_reasoning_effort": "low"},
+        {
+            "supports_enable_thinking": False,
+            "default_enable_thinking": False,
+            "default_reasoning_effort": "low",
+        },
     )
     second = await _prepare(_owner(chat_manager), "chat-a")
     assert second.chat_thinking_settings == _settings(True, "high")
@@ -813,14 +818,19 @@ async def test_stale_generic_chat_update_does_not_restore_cleared_thinking_setti
 
 def test_default_thinking_settings_helpers():
     assert default_chat_thinking_settings(None) == _settings(None, None)
-    config = SimpleNamespace(
+    config = ModelRuntimeConfig(
         supports_enable_thinking=False,
         enable_thinking=True,
-        supported_reasoning_efforts=["low"],
+        supported_reasoning_efforts=["low", "high"],
         default_reasoning_effort="low",
         reasoning_effort="high",
     )
     assert default_chat_thinking_settings(config) == _settings(None, "low")
+    config.default_enable_thinking = True
+    assert default_chat_thinking_settings(config) == _settings(True, "low")
+    config.default_enable_thinking = False
+    assert default_chat_thinking_settings(config) == _settings(False, "low")
+    config.default_enable_thinking = None
     config.default_reasoning_effort = None
     config.supported_reasoning_efforts = ["high"]
     assert default_chat_thinking_settings(config) == _settings(None, "high")
