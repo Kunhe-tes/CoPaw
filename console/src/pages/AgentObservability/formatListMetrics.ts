@@ -4,8 +4,8 @@ export const formatListDuration = (durationUs: number | null) =>
   durationUs == null ? "—" : formatFixed(durationUs / 1_000_000);
 
 export const formatListTokens = (
-  input: number | null,
-  output: number | null,
+  input: number | string | null,
+  output: number | string | null,
 ) => {
   if (input == null || output == null) return "—";
 
