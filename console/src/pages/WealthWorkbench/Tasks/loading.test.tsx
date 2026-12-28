@@ -658,10 +658,11 @@ it("已有保险分类时复用分组，空态引导跳转保险分类下第一�
 });
 
 it.each([
+  "https://wealth.example/reportView?resultId=plan-1&templateId=1",
   "https://wealth.example/reportView?resultId=plan-1",
   "https://wealth.example/reportView",
   undefined,
-])("保险经营方案复用原预览逻辑，方案地址为 %s", async (link) => {
+])("保险经营方案始终沿用原预览方式，方案地址为 %s", async (link) => {
   vi.mocked(fetchInsuranceTracking).mockResolvedValue({
     customers: [
       {

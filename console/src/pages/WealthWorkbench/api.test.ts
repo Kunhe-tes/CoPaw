@@ -252,11 +252,17 @@ describe("WealthWorkbench api", () => {
         unTouchedCount: 80,
       };
       mockRequest.mockResolvedValueOnce({
-        items: NAME_LIST_FIXTURE,
+        items: [
+          { ...NAME_LIST_FIXTURE[0], hasPlan: false, custLogResultId: "r1" },
+          { ...NAME_LIST_FIXTURE[1], hasPlan: true, custLogResultId: "r2" },
+        ],
         ...counts,
       });
       const result = await api.fetchTodayCustomers([TASK], "10086", view);
-      expect(result.customers).toHaveLength(2);
+      expect(result.customers).toMatchObject([
+        { hasPlan: false, custLogResultId: "r1" },
+        { hasPlan: true, custLogResultId: "r2" },
+      ]);
       expect(result.customers.map((customer) => customer.traced)).toEqual([
         0, 1,
       ]);
@@ -763,7 +769,7 @@ describe("WealthWorkbench api", () => {
     expect(JSON.parse(String(nameListCalls[0]?.[1]?.body)).sapId).toBe("10086");
   });
 
-  it("今日任务经营视角一次查询八个保险技能，名单归属选中的合并场景", async () => {
+  it("经营视角只查询组合主技能，保留客户数和场景归属", async () => {
     const { customers } = await api.fetchTodayCustomers(
       [MERGED_INSURANCE_TASK],
       "10086",
@@ -773,9 +779,9 @@ describe("WealthWorkbench api", () => {
     expect(mockRequest).toHaveBeenCalledTimes(1);
     const body = JSON.parse(String(mockRequest.mock.calls[0]?.[1]?.body));
     expect(body).toMatchObject({ sapId: "10086", touched: 2 });
-    expect(body.skillIds).toEqual(
-      INSURANCE_SKILL_IDS.map((skillId) => ({ skillId })),
-    );
+    expect(body.skillIds).toEqual([
+      { skillId: MERGED_INSURANCE_TASK.skillId, custNum: 50 },
+    ]);
     expect(customers[0]).toMatchObject({
       skillId: MERGED_INSURANCE_TASK.skillId,
       task: MERGED_INSURANCE_TASK.sceneName,
@@ -806,9 +812,9 @@ describe("WealthWorkbench api", () => {
     const body = JSON.parse(String(mockRequest.mock.calls[0]?.[1]?.body));
     expect(body).toMatchObject({ sapId: "10086", touched: 2 });
     expect(body.skillIds).toEqual([
-      { skillId: overlap.skillId, custNum: 12 },
-      ...INSURANCE_SKILL_IDS.slice(1).map((skillId) => ({ skillId })),
+      { skillId: MERGED_INSURANCE_TASK.skillId, custNum: 50 },
       { skillId: TASK.skillId },
+      { skillId: overlap.skillId, custNum: 12 },
     ]);
     expect(customers[0]).toMatchObject({
       skillId: MERGED_INSURANCE_TASK.skillId,

@@ -359,6 +359,8 @@ describe("htmlPreviewClickTracking", () => {
       listKey: "https://example.com/list.html",
       listName: "list.html",
       customerInfo: null,
+      custUid: null,
+      moduleResultList: null,
     });
 
     cleanup();

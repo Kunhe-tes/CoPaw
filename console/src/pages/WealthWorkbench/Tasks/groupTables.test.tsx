@@ -4,11 +4,13 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Customer } from "../types";
+import { dynamicRenderApi } from "@/api/modules/dynamicRender";
 import { htmlPreviewEventsApi } from "@/api/modules/htmlPreviewEvents";
 import * as wealthApi from "../api";
 import * as insuranceApi from "./InsuranceTracking/api";
@@ -988,6 +990,57 @@ describe("移除客户", () => {
   });
 });
 
+describe("普通任务查看经营方案", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["business", "customer", "pending"] as const)(
+    "%s 按命中技能查询，忽略名单行的方案状态、报告 ID 和旧链接",
+    async (view) => {
+      Object.assign(state.customers[0], {
+        hasPlan: false,
+        custLogResultId: "row",
+        link: "https://wealth.example/reportView?resultId=old",
+        skillList: [
+          { skillId: "sub", skillName: "子技能", resultId: "sub-report" },
+          {
+            skillId: "skill",
+            skillName: "当前技能",
+            resultId: "current-report",
+          },
+        ],
+      });
+      state.pendingCustomers = state.customers;
+      const query = vi
+        .spyOn(dynamicRenderApi, "getRecordData")
+        .mockImplementation(() => new Promise(() => {}));
+      const generate = vi
+        .spyOn(htmlPreviewEventsApi, "generateHtml")
+        .mockResolvedValue(null);
+      render(
+        <MemoryRouter>
+          <Tasks page={view === "pending" ? "pending" : "today"} />
+        </MemoryRouter>,
+      );
+      if (view === "customer")
+        fireEvent.click(screen.getByRole("button", { name: "客户视角" }));
+      fireEvent.click(
+        screen.getAllByRole("button", { name: "查看经营方案" })[0],
+      );
+      expect(
+        await screen.findByRole("tab", { name: "子技能" }, { timeout: 4000 }),
+      ).toHaveAttribute("aria-selected", String(view !== "business"));
+      await waitFor(() =>
+        expect(query).toHaveBeenCalledWith(
+          view === "business" ? "current-report" : "sub-report",
+          "337",
+        ),
+      );
+      expect(generate).not.toHaveBeenCalled();
+      expect(state.openDialog).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("客户清单操作埋点", () => {
   afterEach(() => vi.restoreAllMocks());
 
@@ -1010,7 +1063,7 @@ describe("客户清单操作埋点", () => {
         jobId: `job-${index}`,
         filename: `customer-list-${index}.html`,
         traceId: `trace-${index}`,
-        templateId: 128 + index,
+        templateId: index === 0 ? undefined : 128 + index,
         resultId: missingResult ? undefined : `result-${index}`,
       }));
       state.pendingCustomers = state.customers;
@@ -1062,7 +1115,7 @@ describe("客户清单操作埋点", () => {
             skill?.resultId ? "sub" : undefined,
           );
           expect(payload.template_id).toBe(
-            skill?.resultId ? skill.templateId : undefined,
+            skill?.resultId ? (skill.templateId ?? 337) : undefined,
           );
           expect(payload.result_id).toBe(skill?.resultId);
           expect(payload.file_url).toBeUndefined();
