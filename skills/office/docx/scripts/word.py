@@ -13,6 +13,7 @@ from pathlib import Path
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
+from docx.oxml.exceptions import XmlchemyError
 from docx.oxml.ns import qn
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
@@ -829,6 +830,11 @@ def main():  # pylint: disable=too-many-statements
             show_paragraphs(document, args)
         except ValueError as exc:
             parser.error(str(exc))
+        except XmlchemyError as exc:
+            parser.error(
+                f"无法读取 DOCX 文件: {args.input}"
+                f"（文档结构无效: {exc}）",
+            )
         return
     if not args.fields or not args.out:
         parser.error("请同时提供 --fields 和 --out")
@@ -870,6 +876,11 @@ def main():  # pylint: disable=too-many-statements
         save(document, args.out)
     except (ValueError, FileExistsError, OSError) as exc:
         parser.error(str(exc))
+    except XmlchemyError as exc:
+        parser.error(
+            f"无法编辑 DOCX 文件: {args.input}"
+            f"（文档结构无效: {exc}）",
+        )
     print(args.out, counts)
 
 

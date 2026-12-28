@@ -752,6 +752,50 @@ def test_docx_handles_minimal_styles_and_missing_body(tmp_path: Path):
     assert "Traceback" not in rels_proc.stderr
 
 
+def test_docx_malformed_table_attributes_have_no_traceback(
+    tmp_path: Path,
+):
+    from docx import Document
+
+    table_doc = tmp_path / "malformed-table.docx"
+    document = Document()
+    document.add_paragraph("before")
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "A"
+    table.cell(0, 1).text = "B"
+    document.save(table_doc)
+    with zipfile.ZipFile(table_doc) as archive:
+        document_xml = archive.read("word/document.xml").decode("utf-8")
+    assert "<w:tcPr>" in document_xml
+    malformed_xml = document_xml.replace(
+        "<w:tcPr>", "<w:tcPr><w:gridSpan/>", 1
+    )
+    _replace_zip_member(table_doc, "word/document.xml", malformed_xml)
+
+    read_proc = _run(DOCX_SKILL / "scripts/word.py", table_doc)
+    assert read_proc.returncode != 0
+    assert read_proc.stdout == ""
+    assert "文档结构无效" in read_proc.stderr
+    assert "Traceback" not in read_proc.stderr
+
+    fields = tmp_path / "fields.json"
+    fields.write_text(json.dumps({"{{x}}": "y"}), encoding="utf-8")
+    output = tmp_path / "output.docx"
+    edit_proc = _run(
+        DOCX_SKILL / "scripts/word.py",
+        table_doc,
+        "--fields",
+        fields,
+        "--out",
+        output,
+    )
+    assert edit_proc.returncode != 0
+    assert edit_proc.stdout == ""
+    assert "文档结构无效" in edit_proc.stderr
+    assert "Traceback" not in edit_proc.stderr
+    assert not output.exists()
+
+
 def test_xlsx_inspect_errors_emit_no_partial_stdout(tmp_path: Path):
     from openpyxl import Workbook
 
