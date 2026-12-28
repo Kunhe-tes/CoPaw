@@ -1025,10 +1025,23 @@ def contents(deck):
                     NotImplementedError,
                 ):
                     shape_type = None
+                media_type = None
+                element = getattr(shape, "_element", None)
+                if local_name == "pic" and element is not None:
+                    for node in element.iter():
+                        if element_local_name(node) in (
+                            "videoFile",
+                            "audioFile",
+                            "quickTimeFile",
+                            "media",
+                        ):
+                            media_type = "MEDIA"
+                            break
                 is_media = (
                     shape_type
                     in (MSO_SHAPE_TYPE.MEDIA, MSO_SHAPE_TYPE.WEB_VIDEO)
                     or type_name in ("MEDIA", "WEB_VIDEO")
+                    or media_type is not None
                 )
                 if is_media:
                     entry_type = "shape"
@@ -1048,6 +1061,7 @@ def contents(deck):
                 else:
                     shape_type_value = (
                         auto_shape_type_name(shape)
+                        or media_type
                         or type_name
                         or local_name
                         or "UNKNOWN"

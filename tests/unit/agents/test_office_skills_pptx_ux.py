@@ -7,6 +7,7 @@ import stat
 import struct
 import subprocess
 import sys
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -89,6 +90,27 @@ def test_embedded_media_is_reported_as_shape_not_picture(tmp_path: Path):
     assert len(media) == 1
     assert media[0]["type"] == "shape"
     assert media[0]["shape_type"] == "MEDIA"
+
+    audio_path = tmp_path / "audio.pptx"
+    with zipfile.ZipFile(deck_path) as source, zipfile.ZipFile(
+        audio_path, "w", compression=zipfile.ZIP_DEFLATED
+    ) as target:
+        for info in source.infolist():
+            data = source.read(info.filename)
+            if info.filename == "ppt/slides/slide1.xml":
+                xml = data.decode("utf-8")
+                assert "videoFile" in xml
+                data = xml.replace("videoFile", "audioFile").encode("utf-8")
+            target.writestr(info, data)
+    audio_proc = _run(SLIDES_SCRIPT, audio_path)
+    assert audio_proc.returncode == 0, audio_proc.stderr
+    _, audio_entries = _json_lines(audio_proc.stdout)
+    audio = [
+        entry for entry in audio_entries if entry["name"] == "嵌入视频"
+    ]
+    assert len(audio) == 1
+    assert audio[0]["type"] == "shape"
+    assert audio[0]["shape_type"] == "MEDIA"
 
 
 def _make_text_deck(path: Path):

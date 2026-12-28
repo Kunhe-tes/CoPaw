@@ -172,6 +172,14 @@ def test_budget_example_repeat_and_output_conflict_errors(tmp_path: Path):
     assert "Traceback" not in second.stderr
     assert output.read_bytes() == original
 
+    custom_dir = tmp_path / "budget-out"
+    custom_dir.mkdir()
+    custom = _run(
+        BUDGET_SCRIPT, "--out-dir", custom_dir, cwd=tmp_path
+    )
+    assert custom.returncode == 0, custom.stderr
+    assert (custom_dir / "预算.xlsx").exists()
+
     if hasattr(os, "geteuid") and os.geteuid() != 0:
         readonly = tmp_path / "budget-readonly"
         readonly.mkdir()

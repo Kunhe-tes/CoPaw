@@ -49,7 +49,7 @@ python scripts/sheet.py 旧工作簿.xls --sheet 明细 --area A1:F30
 
 安装依赖：在可写虚拟环境或环境中执行 `pip install openpyxl`；只读查看旧 `.xls` 另需 `pip install "xlrd>=2.0.1"`；使用 pandas 分析时安装 pandas（可选）。`read_file` 是宿主提供的读取工具，不是本包脚本依赖，且不能用于 `.xls` 摘要，旧 `.xls` 请用本包 `sheet.py`。不要向技能目录写入产物。
 
-在本技能目录下可直接运行 `python scripts/sheet.py ...`；`python scripts/examples.py` 默认在当前工作目录生成 `台账与月报.xlsx`，已有同名文件不会覆盖，也可用 `--out-dir 目录` 指定可写输出目录；输出已存在或无写权限时会输出简洁中文错误并以非零状态退出，不打印回溯。从其他目录导入 `sheet`、`budget` 等模块时，需将 `scripts` 目录加入 `PYTHONPATH` 或在脚本中设置 `sys.path.insert(0, "<技能目录>/scripts")`。
+在本技能目录下可直接运行 `python scripts/sheet.py ...`；`python scripts/examples.py` 默认在当前工作目录生成 `台账与月报.xlsx`，已有同名文件不会覆盖，也可用 `--out-dir 目录` 指定可写输出目录；`python scripts/budget.py` 默认在当前工作目录生成 `预算.xlsx`，同样支持 `--out-dir 目录` 且不覆盖已有文件；输出已存在或无写权限时会输出简洁中文错误并以非零状态退出，不打印回溯。从其他目录导入 `sheet`、`budget` 等模块时，需将 `scripts` 目录加入 `PYTHONPATH` 或在脚本中设置 `sys.path.insert(0, "<技能目录>/scripts")`。
 
 ## 读取与分析
 
