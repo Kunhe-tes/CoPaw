@@ -520,6 +520,24 @@ class ToolGuardMixin:
             raise
         except Exception as exc:
             if span is not None:
+                from .tool_output_budget_mixin import (
+                    current_tool_result_transform,
+                )
+
+                transform = current_tool_result_transform()
+                if transform is not None:
+                    span.capture_tool_content(
+                        "output",
+                        {
+                            "error_type": type(exc).__name__,
+                            "error": str(exc),
+                            "partial_output": getattr(
+                                transform,
+                                "partial_output",
+                                None,
+                            ),
+                        },
+                    )
                 span.end(
                     status="failed",
                     technical_status="ERROR",
@@ -640,6 +658,22 @@ class ToolGuardMixin:
                         f"{LOCAL_TOOL_EXECUTION_HARD_TIMEOUT:.2f}s "
                         f"(elapsed {elapsed:.2f}s)."
                     )
+                    from .tool_output_budget_mixin import (
+                        current_tool_result_transform,
+                    )
+
+                    transform = current_tool_result_transform()
+                    if transform is not None:
+                        transform.raw_output = {
+                            "isError": True,
+                            "error_type": "tool_timeout",
+                            "error": timeout_text,
+                            "partial_output": getattr(
+                                transform,
+                                "partial_output",
+                                None,
+                            ),
+                        }
                     logger.warning(
                         "Local tool hard timeout: tool_name=%s tool_call_id=%s "
                         "elapsed=%.3fs timeout=%.3fs",

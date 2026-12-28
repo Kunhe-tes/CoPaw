@@ -52,6 +52,14 @@ async def _publish_safe_failure(agent, message):
     await agent.print(message, True)
 
 
+def _capture_raw_chunk(agent, transform, tool_call, output):
+    if transform is not None:
+        transform.partial_output = output
+    capture = getattr(agent, "_capture_tool_control_response", None)
+    if callable(capture):
+        capture(tool_call, output)
+
+
 class ToolOutputBudgetMixin:
     """Apply the recoverable tool-output budget at AgentScope's boundary."""
 
@@ -90,13 +98,7 @@ class ToolOutputBudgetMixin:
                 tool_res = await self.toolkit.call_tool_function(tool_call)
                 async for chunk in tool_res:
                     output: Any = chunk.content
-                    capture = getattr(
-                        self,
-                        "_capture_tool_control_response",
-                        None,
-                    )
-                    if callable(capture):
-                        capture(tool_call, output)
+                    _capture_raw_chunk(self, transform, tool_call, output)
                     # Cancellation during compaction must retain this chunk.
                     tool_res_msg.content[0]["output"] = output
                     if tool_result_compact.enabled and transform is None:
