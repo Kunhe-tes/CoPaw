@@ -342,10 +342,10 @@ export function SkillCard({ skill, onClick, onDistribute, onLookupOwners, onUnpu
               <span>v{skill.version}</span>
             </div>
           )}
-          {skill.creator_name && (
+          {(skill.updater_name || skill.creator_name) && (
             <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
               <Users size={12} />
-              <span>{skill.creator_name}</span>
+              <span>{skill.updater_name || skill.creator_name}</span>
             </div>
           )}
         </div>

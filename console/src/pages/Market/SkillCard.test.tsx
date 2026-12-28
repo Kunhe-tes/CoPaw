@@ -65,4 +65,16 @@ describe("skill card independent statistics", () => {
     expect(screen.getAllByText("—")).toHaveLength(2);
     expect(screen.queryByText("12")).not.toBeInTheDocument();
   });
+
+  it("shows the latest updater when one is available", () => {
+    render(
+      <SkillCard
+        skill={{ ...skill, updater_name: "更新人" }}
+        onClick={() => {}}
+        isManager={false}
+      />,
+    );
+
+    expect(screen.getByText("更新人")).toBeInTheDocument();
+  });
 });

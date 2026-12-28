@@ -68,6 +68,25 @@ class TestMarketSkillRegistry:
         assert "is_unpublished = 0" in sql
         assert "is_deleted = 0" in sql
 
+    async def test_upsert_market_skill_preserves_updater_when_not_provided(
+        self,
+    ):
+        db = MagicMock()
+        db.is_connected = True
+        db.fetch_one = AsyncMock(return_value={"id": 1})
+        db.execute = AsyncMock(return_value=1)
+
+        await MarketSkillRegistry(db).upsert_market_skill(
+            source_id="src",
+            item_id="item",
+            skill_id="skill",
+            skill_name="skill",
+        )
+
+        sql = db.execute.call_args.args[0]
+        assert "updator_id = COALESCE(NULLIF(%s, ''), updator_id)" in sql
+        assert "updator_name = COALESCE(NULLIF(%s, ''), updator_name)" in sql
+
     async def test_update_statistics_config(self):
         """测试更新统计配置."""
         db = MagicMock()

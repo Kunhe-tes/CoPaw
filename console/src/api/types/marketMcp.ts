@@ -44,6 +44,10 @@ export interface MarketMCPItem {
   creator_id?: string;
   /** 创建人名称 */
   creator_name?: string;
+  /** 更新人 ID */
+  updater_id?: string;
+  /** 更新人名称 */
+  updater_name?: string;
   /** 分类 ID */
   category_id?: number | null;
   /** 可见机构 */

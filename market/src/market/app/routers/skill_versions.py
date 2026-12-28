@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -13,7 +14,7 @@ from fastapi import APIRouter, Header, HTTPException, Request, status
 from fastapi.responses import Response
 from pydantic import BaseModel
 
-from ..deps import require_source_id
+from ..deps import decode_user_name, require_source_id
 from ...utils.logging_utils import log_params
 from ...marketplace.zip_download import build_skill_zip
 from ...marketplace.version_models import (
@@ -29,6 +30,21 @@ from ...marketplace.service import load_index, save_index
 
 router = APIRouter()
 logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _acquire_skill_market_lock(db, source_id: str):
+    """Translate a disconnect while acquiring the shared lock into HTTP 503."""
+    try:
+        async with db.named_lock(f"market-source:{source_id}"):
+            yield
+    except Exception as exc:
+        if not db.is_connected:
+            raise HTTPException(
+                status_code=503,
+                detail="Database unavailable",
+            ) from exc
+        raise
 
 
 class VersionInitRequest(BaseModel):
@@ -133,6 +149,35 @@ def _update_skill_index(
             item.creator_name = target.created_by_name or target.created_by
 
     save_index(marketplace.marketplace_root, source_id, items)
+
+
+async def _sync_skill_version_to_market_db(
+    marketplace: object,
+    source_id: str,
+    item_id: str,
+    version_id: str,
+    operator_id: str = "",
+    operator_name: str = "",
+) -> None:
+    """Keep the TDSQL list metadata aligned after a version switch."""
+    db = marketplace.db
+    if not db.is_connected:
+        raise RuntimeError("Database unavailable")
+    await db.execute(
+        """
+        UPDATE swe_marketplace_skills
+        SET version = %s, updator_id = %s, updator_name = %s,
+            updated_at = CURRENT_TIMESTAMP
+        WHERE source_id = %s AND item_id = %s
+        """,
+        (
+            version_id,
+            operator_id,
+            operator_name,
+            source_id,
+            item_id,
+        ),
+    )
 
 
 def _require_manager(x_manager: Optional[str]) -> None:
@@ -309,6 +354,8 @@ async def switch_version(
     version_id: str,
     x_source_id: Optional[str] = Header(default=None, alias="X-Source-Id"),
     x_manager: Optional[str] = Header(default=None, alias="X-Manager"),
+    x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    x_user_name: Optional[str] = Header(default=None, alias="X-User-Name"),
 ):
     """切换到指定版本（管理员）."""
     source_id = require_source_id(x_source_id)
@@ -324,27 +371,91 @@ async def switch_version(
 
     svc = _get_version_service(request)
     marketplace = request.app.state.marketplace
+    db = marketplace.db
+    if not db.is_connected:
+        raise HTTPException(status_code=503, detail="Database unavailable")
+    async with _acquire_skill_market_lock(db, source_id):
+        _validate_item_exists(svc, source_id, item_id)
+        if not db.is_connected:
+            raise HTTPException(status_code=503, detail="Database unavailable")
+        metadata = await db.fetch_one(
+            """
+            SELECT version, updator_id, updator_name FROM swe_marketplace_skills
+            WHERE source_id = %s AND item_id = %s
+              AND COALESCE(is_unpublished, 0) = 0
+              AND COALESCE(is_deleted, 0) = 0
+            """,
+            (source_id, item_id),
+        )
+        if metadata is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Skill metadata not found",
+            )
+        items_before = load_index(marketplace.marketplace_root, source_id)
 
-    _validate_item_exists(svc, source_id, item_id)
-
-    skill_dir = get_skill_dir(
-        marketplace.marketplace_root,
-        source_id,
-        item_id,
-    )
-
-    result = svc.switch_version(source_id, item_id, version_id, skill_dir)
-
-    if not result.success:
-        raise HTTPException(
-            status_code=400,
-            detail=result.message or "Version switch failed",
+        skill_dir = get_skill_dir(
+            marketplace.marketplace_root,
+            source_id,
+            item_id,
         )
 
-    # 更新市场索引中的技能信息
-    _update_skill_index(marketplace, source_id, item_id, skill_dir, version_id)
+        result = svc.switch_version(source_id, item_id, version_id, skill_dir)
+        if not result.success:
+            raise HTTPException(
+                status_code=400,
+                detail=result.message or "Version switch failed",
+            )
 
-    return result
+        # 更新市场索引中的技能信息
+        try:
+            _update_skill_index(
+                marketplace,
+                source_id,
+                item_id,
+                skill_dir,
+                version_id,
+            )
+            await _sync_skill_version_to_market_db(
+                marketplace,
+                source_id,
+                item_id,
+                version_id,
+                x_user_id or metadata.get("updator_id") or "",
+                decode_user_name(x_user_name)
+                or metadata.get("updator_name")
+                or "",
+            )
+        except Exception as exc:
+            previous_version = result.previous_version or metadata["version"]
+            try:
+                if previous_version:
+                    svc.switch_version(
+                        source_id,
+                        item_id,
+                        previous_version,
+                        skill_dir,
+                    )
+                save_index(
+                    marketplace.marketplace_root,
+                    source_id,
+                    items_before,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to compensate skill version switch after TDSQL write failure: item_id=%s",
+                    item_id,
+                )
+            logger.exception(
+                "Failed to sync skill version switch to TDSQL: item_id=%s",
+                item_id,
+            )
+            raise HTTPException(
+                status_code=503,
+                detail="Failed to synchronize skill version with market database",
+            ) from exc
+
+        return result
 
 
 @router.post(
