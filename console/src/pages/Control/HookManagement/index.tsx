@@ -22,6 +22,12 @@ import {
 } from "@/api/modules/hookManagement";
 import { TenantSelector } from "@/components/TenantSelector";
 import { useAppMessage } from "@/hooks/useAppMessage";
+import {
+  buildExecutionModelKey,
+  DEFAULT_EXECUTION_MODEL_KEY,
+  parseExecutionModelKey,
+  useExecutionModelOptions,
+} from "@/hooks/useExecutionModelOptions";
 import { getUserId } from "@/utils/identity";
 
 import {
@@ -248,7 +254,7 @@ function parseJsonRecord(value: string): Record<string, string> | null {
 function validateDraft(config: HookConfigDraft): string | null {
   const groupIds = new Set<string>();
   const handlerIds = new Set<string>();
-  for (const groups of Object.values(config.events)) {
+  for (const [event, groups] of Object.entries(config.events)) {
     for (const group of groups ?? []) {
       if (!group.id.trim()) return "Matcher Group ID 不能为空";
       if (groupIds.has(group.id)) return `Matcher Group ID 重复：${group.id}`;
@@ -281,6 +287,15 @@ function validateDraft(config: HookConfigDraft): string | null {
         }
         if (handler.type === "prompt" && !String(handler.prompt ?? "").trim()) {
           return `Prompt Handler ${handler.id} 需要 Prompt`;
+        }
+        if (
+          event === "PostToolUse" &&
+          handler.type === "prompt" &&
+          handler.outputTransform &&
+          (!handler.modelSlot?.provider_id?.trim() ||
+            !handler.modelSlot?.model?.trim())
+        ) {
+          return `Prompt Handler ${handler.id} 需要选择模型`;
         }
         if (
           handler.type === "command" &&
@@ -369,6 +384,13 @@ function HookManagementPage() {
     () => (draft ? findHandler(draft, selected) : null),
     [draft, selected],
   );
+  const promptRewrite =
+    selected.kind === "handler" &&
+    selected.event === "PostToolUse" &&
+    handler?.type === "prompt" &&
+    Boolean(handler.outputTransform);
+  const { options: modelOptions, loading: modelsLoading } =
+    useExecutionModelOptions(promptRewrite);
   const group = useMemo(
     () => (draft ? findGroup(draft, selected) : null),
     [draft, selected],
@@ -486,6 +508,13 @@ function HookManagementPage() {
 
   const runTest = async () => {
     if (!handler || selected.kind !== "handler") return;
+    if (
+      promptRewrite &&
+      (!handler.modelSlot?.provider_id || !handler.modelSlot?.model)
+    ) {
+      setTestError("请选择改写模型");
+      return;
+    }
     let context: Record<string, unknown>;
     try {
       context = JSON.parse(testContext) as Record<string, unknown>;
@@ -760,7 +789,7 @@ function HookManagementPage() {
                   onHandlerChange(
                     outputTransform
                       ? { outputTransform, outputAppend: false, once: false }
-                      : { outputTransform },
+                      : { outputTransform, modelSlot: undefined },
                   )
                 }
               />
@@ -814,6 +843,37 @@ function HookManagementPage() {
             )}
             {handler.outputTransform && selected.event === "PostToolUse" && (
               <div className={styles.outputTransformDetails}>
+                {handler.type === "prompt" && (
+                  <label>
+                    改写模型
+                    <Select
+                      aria-label="改写模型"
+                      placeholder="请选择模型"
+                      loading={modelsLoading}
+                      disabled={modelsLoading}
+                      value={
+                        handler.modelSlot
+                          ? buildExecutionModelKey(handler.modelSlot)
+                          : undefined
+                      }
+                      options={modelOptions.map((option) => ({
+                        value: option.key,
+                        label: option.label,
+                      }))}
+                      onChange={(value: string) =>
+                        onHandlerChange({
+                          modelSlot:
+                            value === DEFAULT_EXECUTION_MODEL_KEY
+                              ? undefined
+                              : parseExecutionModelKey(value),
+                        })
+                      }
+                      notFoundContent={
+                        modelsLoading ? "加载中" : "没有可用模型"
+                      }
+                    />
+                  </label>
+                )}
                 <p>
                   处理器读取 tool_response，并可用 replacementOutput 替换为任意
                   JSON 值。省略该字段会保留当前值，显式 null 会将结果清空。

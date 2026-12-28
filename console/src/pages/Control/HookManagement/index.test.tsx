@@ -26,6 +26,16 @@ vi.mock("@/hooks/useAppMessage", () => ({
   useAppMessage: () => ({ message: mocks.message }),
 }));
 
+vi.mock("@/hooks/useExecutionModelOptions", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/useExecutionModelOptions")
+  >()),
+  useExecutionModelOptions: () => ({
+    loading: false,
+    options: [{ key: "provider-a::model-a", label: "Provider A / Model A" }],
+  }),
+}));
+
 vi.mock("@/components/TenantSelector", () => ({
   TenantSelector: ({
     onChange,
@@ -406,6 +416,59 @@ describe("HookManagementPage", () => {
       ),
     );
   }, 10_000);
+
+  it("requires and saves the model selected for a Prompt result rewrite", async () => {
+    mocks.getConfiguration.mockResolvedValueOnce({
+      hooks: {
+        enabled: true,
+        events: {
+          PostToolUse: [
+            {
+              id: "group",
+              matcher: { tools: [] },
+              hooks: [
+                { id: "rewrite", type: "prompt", prompt: "Clean output" },
+              ],
+            },
+          ],
+        },
+      },
+      revision: "rev-1",
+    });
+    render(<HookManagementPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "编辑配置 PostToolUse" }),
+    );
+    fireEvent.click(screen.getByRole("switch", { name: "改写工具结果" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "保存并激活 PostToolUse" }),
+    );
+    expect(await screen.findByText(/需要选择模型/)).toBeInTheDocument();
+    expect(mocks.saveConfiguration).not.toHaveBeenCalled();
+    fireEvent.mouseDown(screen.getByRole("combobox", { name: "改写模型" }));
+    fireEvent.click(await screen.findByText("Provider A / Model A"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "保存并激活 PostToolUse" }),
+    );
+    await waitFor(() =>
+      expect(mocks.saveConfiguration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          events: {
+            PostToolUse: [
+              expect.objectContaining({
+                hooks: [
+                  expect.objectContaining({
+                    modelSlot: { provider_id: "provider-a", model: "model-a" },
+                  }),
+                ],
+              }),
+            ],
+          },
+        }),
+        "rev-1",
+      ),
+    );
+  }, 20_000);
 
   it("configures and tests a PostToolUse result rewrite", async () => {
     mocks.getConfiguration.mockResolvedValueOnce({
