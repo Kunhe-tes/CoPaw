@@ -19,6 +19,7 @@ from ...agents.utils.tool_summary import (
     generate_tool_call_summary,
     generate_tool_output_summary,
 )
+from ...agents.tool_result_rewrite import TOOL_RESULT_REWRITTEN_METADATA_FIELD
 from ...agents.tool_failure import (
     TOOL_GOVERNANCE_BLOCK_FIELD,
     TOOL_GOVERNANCE_MESSAGE_METADATA_FIELD,
@@ -88,6 +89,21 @@ def _consume_tool_governance_metadata(
     return governance_status
 
 
+def _consume_rewritten_metadata(event: Message) -> bool:
+    """Read and remove the internal result rewrite marker."""
+    metadata = getattr(event, "metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    rewritten = metadata.get(TOOL_RESULT_REWRITTEN_METADATA_FIELD) is True
+    if TOOL_RESULT_REWRITTEN_METADATA_FIELD in metadata:
+        event.metadata = {
+            key: value
+            for key, value in metadata.items()
+            if key != TOOL_RESULT_REWRITTEN_METADATA_FIELD
+        }
+    return rewritten
+
+
 def _normalize_reasoning_boundary_events(
     events: Iterable[Event],
 ):
@@ -140,8 +156,10 @@ def _tool_failure_content_text(content: Any) -> str:
     )
 
 
-# pylint: disable=too-many-nested-blocks
-async def _enrich_tool_message(event: Message) -> None:
+# pylint: disable=too-many-nested-blocks,too-many-statements
+async def _enrich_tool_message(
+    event: Message,
+) -> None:
     """Attach summaries to tool events."""
     contents = event.content or []
 
@@ -185,8 +203,13 @@ async def _enrich_tool_message(event: Message) -> None:
                 content.data = data
             tool_name = data.get("name", "")
             output = data.get("output", "")
+            rewritten = _consume_rewritten_metadata(event)
             candidate = None
-            if isinstance(output, str) and output.lstrip().startswith("{"):
+            if (
+                not rewritten
+                and isinstance(output, str)
+                and output.lstrip().startswith("{")
+            ):
                 try:
                     parsed = json.loads(output)
                 except ValueError:
@@ -233,7 +256,9 @@ async def _enrich_tool_message(event: Message) -> None:
                         candidate.get("content"),
                     )
                     data["output"] = (
-                        content_text or candidate.get("errorMsg") or "Tool error"
+                        content_text
+                        or candidate.get("errorMsg")
+                        or "Tool error"
                     )
                 output = data.get("output", "")
             arguments = data.get("arguments")
@@ -263,7 +288,7 @@ async def _enrich_tool_message(event: Message) -> None:
                 )
             )
             data["output_summary"] = fallback
-            apply_terminal_tool_status(data)
+            apply_terminal_tool_status(data, rewritten=rewritten)
             apply_governance_tool_status(
                 data,
                 governance_status,
