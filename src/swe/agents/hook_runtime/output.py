@@ -246,6 +246,20 @@ def normalize_prompt_judgment_output(
     output_transform: bool = False,
     output_append: bool = False,
 ) -> HookHandlerResult:
+    if (
+        output_transform
+        and _event_name_value(event_name) == HookEventName.POST_TOOL_USE.value
+    ):
+        raw = json.loads(text)
+        if not isinstance(raw, dict):
+            raise ValueError("Prompt hook output must be a JSON object")
+        return normalize_hook_output(
+            handler_id=handler_id,
+            order=order,
+            raw_output=raw,
+            event_name=event_name,
+            output_transform=True,
+        )
     if output_append:
         return normalize_stop_append_output(
             handler_id=handler_id,

@@ -10,6 +10,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from swe.providers.models import ModelSlotConfig
+
 
 class HookEventName(str, Enum):
     SESSION_START = "SessionStart"
@@ -307,6 +309,7 @@ class PromptHookHandlerConfig(BaseHookHandlerConfig):
 
     type: Literal["prompt"] = "prompt"
     prompt: str = Field(max_length=PROMPT_HANDLER_MAX_PROMPT_LENGTH)
+    model_slot: ModelSlotConfig | None = Field(default=None, alias="modelSlot")
     fail_policy: FailPolicy = Field(
         default=FailPolicy.BLOCK,
         alias="failPolicy",
@@ -399,6 +402,28 @@ def validate_handler_event(
         )
     if handler.output_transform and handler.once:
         raise ValueError("outputTransform handlers cannot use once")
+    if (
+        isinstance(handler, PromptHookHandlerConfig)
+        and handler.model_slot is not None
+        and not (
+            handler.output_transform
+            and event_name == HookEventName.POST_TOOL_USE
+        )
+    ):
+        raise ValueError(
+            "modelSlot is supported on PostToolUse prompt outputTransform only",
+        )
+    if isinstance(handler, PromptHookHandlerConfig) and (
+        handler.output_transform and event_name == HookEventName.POST_TOOL_USE
+    ):
+        if (
+            handler.model_slot is None
+            or not handler.model_slot.provider_id.strip()
+            or not handler.model_slot.model.strip()
+        ):
+            raise ValueError(
+                "PostToolUse prompt outputTransform requires modelSlot",
+            )
 
 
 def skill_hook_handler_definition(

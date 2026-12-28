@@ -1067,9 +1067,17 @@ async def prepare_model_config_async(
 async def create_model_and_formatter_async(
     agent_id: str | None = None,
     trace_context: dict[str, Any] | None = None,
+    *,
+    model_slot_override: Any | None = None,
 ) -> Tuple[ChatModelBase, FormatterBase]:
     """Prepare configuration/TLS in a worker, install SDK clients on the loop."""
-    prepared = await prepare_model_config_async(agent_id=agent_id)
+    if model_slot_override is None:
+        prepared = await prepare_model_config_async(agent_id=agent_id)
+    else:
+        prepared = await prepare_model_config_async(
+            agent_id=agent_id,
+            model_slot_override=model_slot_override,
+        )
     return create_model_and_formatter(
         agent_id=agent_id,
         trace_context=trace_context,
