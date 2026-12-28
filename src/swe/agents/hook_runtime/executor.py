@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import signal
 import shutil
 from pathlib import Path
 from typing import Any
@@ -127,6 +128,7 @@ async def _execute_command_handler(
             stderr=asyncio.subprocess.PIPE,
             cwd=str(cwd),
             env=env,
+            start_new_session=os.name != "nt",
         )
     else:
         _validate_shell_command_boundaries(handler.command, cwd)
@@ -141,6 +143,7 @@ async def _execute_command_handler(
                 cwd=str(cwd),
                 env=env,
                 executable=shell_executable,
+                start_new_session=os.name != "nt",
             )
         else:
             proc = await asyncio.create_subprocess_shell(
@@ -150,12 +153,26 @@ async def _execute_command_handler(
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(cwd),
                 env=env,
+                start_new_session=os.name != "nt",
             )
 
-    stdout, stderr = await asyncio.wait_for(
-        proc.communicate(payload),
-        timeout=handler.timeout,
-    )
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(payload),
+            timeout=handler.timeout,
+        )
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        # Stop the whole command group so shell descendants cannot outlive a
+        # timed-out handler and keep its pipes open.
+        try:
+            if os.name == "nt":
+                proc.kill()
+            else:
+                os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+        raise
     stdout_text = stdout.decode("utf-8", errors="replace").strip()
     stderr_text = stderr.decode("utf-8", errors="replace").strip()
 
