@@ -505,3 +505,34 @@ async def test_cancellation_preserves_received_chunk_during_compaction(
             while not finished.is_set():
                 await asyncio.sleep(0.001)
     assert agent.memory.messages[0].content[0]["output"] == received.content
+
+
+@pytest.mark.asyncio
+async def test_transform_delays_tool_output_until_final_value(tmp_path):
+    from swe.agents.tool_output_budget_mixin import bind_tool_result_transform
+
+    agent = _AgentScopeLikeAgent(
+        config=ToolResultCompactConfig(enabled=False),
+        workspace_dir=tmp_path,
+        chunks=[_chunk("secret"), _chunk("final secret")],
+    )
+    printed = []
+
+    async def capture(msg, is_last):
+        printed.append((deepcopy(msg.content), is_last))
+
+    agent.print = capture
+    seen = []
+
+    async def transform(output):
+        seen.append(output)
+        return {"safe": True}
+
+    with bind_tool_result_transform(transform):
+        await agent._acting({"id": "tool-1", "name": "read_file", "input": {}})
+
+    assert seen == [[{"type": "text", "text": "final secret"}]]
+    assert all("secret" not in str(content) for content, _ in printed)
+    assert printed[-1][0][0]["output"] == {"safe": True}
+    assert printed[-1][1] is True
+    assert agent.memory.messages[0].content[0]["output"] == {"safe": True}

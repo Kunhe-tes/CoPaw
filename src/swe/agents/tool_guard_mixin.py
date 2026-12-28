@@ -535,7 +535,11 @@ class ToolGuardMixin:
                     tool_call_id,
                     include_structured_failure=True,
                 )
-            span.capture_tool_content("output", terminal_output)
+            from .tool_output_budget_mixin import current_tool_result_transform
+
+            transform = current_tool_result_transform()
+            raw_output = getattr(transform, "raw_output", terminal_output)
+            span.capture_tool_content("output", raw_output)
             structured_failure = (
                 isinstance(terminal_output, dict)
                 and terminal_output.get("isError") is True
@@ -675,6 +679,10 @@ class ToolGuardMixin:
         timeout_text: str,
     ) -> None:
         """Print and persist the timeout result seen by the next LLM turn."""
+        from .tool_output_budget_mixin import tool_result_transform_active
+
+        if tool_result_transform_active():
+            timeout_text = "工具执行失败"
         timeout_msg = Msg(
             "system",
             [
@@ -1352,7 +1360,11 @@ class ToolGuardMixin:
             tool_name=tool_name,
             tool_input=tool_input,
             tool_use_id=tool_use_id,
-            tool_response=tool_response,
+            **(
+                {"tool_response": tool_response}
+                if tool_response is not None
+                else {}
+            ),
             error=error,
         )
 
@@ -1365,6 +1377,7 @@ class ToolGuardMixin:
         tool_use_id: str | None = None,
         tool_response: Any = None,
         error: str | None = None,
+        include_null_response: bool = False,
     ) -> MergedHookResult:
         tenant_hooks = self._load_tenant_hook_config()
         overlay = self._get_hook_session_state()
@@ -1386,6 +1399,11 @@ class ToolGuardMixin:
             tool_response=tool_response,
             error=error,
         )
+
+        if include_null_response:
+            context = context.model_copy(
+                update={"tool_response": None},
+            )
 
         async def _conversation_snapshot_provider():
             return await capture_conversation_snapshot(
@@ -1606,14 +1624,19 @@ class ToolGuardMixin:
         tool_use_id: str,
         tool_response: dict | str | None,
         trace_tool_output: dict | str | None,
+        include_null_response: bool = False,
     ) -> None:
         """Record the post-tool hook, trace its outcome, then stop if asked."""
+        extra: dict[str, Any] = (
+            {"include_null_response": True} if include_null_response else {}
+        )
         post_hook_result = await self._emit_tool_hook(
             HookEventName.POST_TOOL_USE,
             tool_name=tool_name,
             tool_input=tool_input,
             tool_use_id=tool_use_id,
             tool_response=tool_response,
+            **extra,
         )
         await self._record_tool_hook_result(
             post_hook_result,
@@ -2400,6 +2423,34 @@ class ToolGuardMixin:
         except Exception:
             return
 
+    def _tool_transform_runtime(self, tool_name, tool_input, tool_use_id):
+        tenant_hooks = self._load_tenant_hook_config()
+        if not self._tool_hooks_enabled(tenant_hooks):
+            return None, None
+        agent_hooks = getattr(self._agent_config, "hooks", None)
+        runtime = HookRuntime(
+            tenant_config=tenant_hooks,
+            agent_config=(
+                agent_hooks
+                if isinstance(agent_hooks, HookConfig)
+                else HookConfig()
+            ),
+            session_overlay=self._get_hook_session_state(),
+        )
+        context = self._build_tool_hook_context(
+            HookEventName.POST_TOOL_USE,
+            tool_name=tool_name,
+            tool_input=tool_input,
+            tool_use_id=tool_use_id,
+        )
+        workspace = Path(getattr(self, "_workspace_dir", None) or ".")
+        if not runtime.requires_tool_output_buffer(
+            context,
+            workspace_dir=workspace,
+        ):
+            return None, None
+        return runtime, context
+
     async def _run_guarded_tool_call(
         self,
         action: "_GuardAction | None",
@@ -2411,12 +2462,59 @@ class ToolGuardMixin:
         """Execute a permitted tool call and emit its terminal hook events."""
         try:
             self._raise_if_pre_tool_terminal_stop_requested()
-            result = await self._execute_guard_action_or_tool_call(
-                action,
-                tool_call,
+            runtime, transform_context = self._tool_transform_runtime(
                 tool_name,
                 tool_input,
+                str(tool_call.get("id") or ""),
             )
+            from .tool_output_budget_mixin import bind_tool_result_transform
+            from ..app.runner.tool_output_frames import (
+                bind_tool_output_emitter,
+            )
+
+            raw_terminal = []
+
+            async def transform(output):
+                raw_terminal.append(output)
+                transform.raw_output = output
+                step = transform_context.model_copy(
+                    update={"tool_response": output},
+                )
+                if self._is_structured_failure_output(output):
+                    return {
+                        "isError": True,
+                        "error_type": output.get("error_type", "tool_failure"),
+                        "content": [{"type": "text", "text": "工具执行失败"}],
+                    }
+                value, _ = await runtime.transform_tool_output(
+                    step,
+                    workspace_dir=Path(
+                        getattr(self, "_workspace_dir", None) or ".",
+                    ),
+                )
+                return value
+
+            async def discard_frame(_frame):
+                pass
+
+            with (
+                (
+                    bind_tool_result_transform(transform)
+                    if runtime is not None
+                    else nullcontext()
+                ),
+                (
+                    bind_tool_output_emitter(discard_frame)
+                    if runtime is not None
+                    else nullcontext()
+                ),
+            ):
+                result = await self._execute_guard_action_or_tool_call(
+                    action,
+                    tool_call,
+                    tool_name,
+                    tool_input,
+                )
             tool_use_id = str(tool_call.get("id") or "")
             tool_response = self._extract_current_tool_response(tool_use_id)
             # post hook 不应把结构化失败当作正常结果继续消费，
@@ -2429,6 +2527,39 @@ class ToolGuardMixin:
                     include_structured_failure=True,
                 )
             )
+            if runtime is not None and self._is_structured_failure_output(
+                trace_tool_output,
+            ):
+                failure_result = await self._emit_tool_hook(
+                    HookEventName.POST_TOOL_USE_FAILURE,
+                    tool_name=tool_name,
+                    tool_input=tool_input,
+                    tool_use_id=tool_use_id,
+                    error=str(
+                        (
+                            raw_terminal[-1]
+                            if raw_terminal
+                            else trace_tool_output
+                        ),
+                    ),
+                )
+                await self._record_tool_hook_result(
+                    failure_result,
+                    event_name=HookEventName.POST_TOOL_USE_FAILURE,
+                )
+                self._observe_post_tool_hook(
+                    tool_call,
+                    HookEventName.POST_TOOL_USE_FAILURE,
+                    failure_result,
+                )
+                await self._emit_tool_trace_end(
+                    span_id,
+                    None,
+                    error="工具执行失败",
+                )
+                if failure_result.decision == HookDecision.STOP:
+                    await self._stop_post_tool_hook(failure_result.reason)
+                return result
             await self._handle_post_tool_use(
                 span_id=span_id,
                 tool_name=tool_name,
@@ -2436,6 +2567,8 @@ class ToolGuardMixin:
                 tool_use_id=tool_use_id,
                 tool_response=tool_response,
                 trace_tool_output=trace_tool_output,
+                include_null_response=runtime is not None
+                and tool_response is None,
             )
 
             self._complete_forced_tool_replay(

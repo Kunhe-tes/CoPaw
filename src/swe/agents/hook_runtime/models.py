@@ -101,7 +101,13 @@ class HookContext(BaseModel):
     conversation_snapshot_meta: dict[str, Any] | None = None
 
     def to_handler_payload(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True)
+        payload = self.model_dump(mode="json", exclude_none=True)
+        if (
+            self.hook_event_name == HookEventName.POST_TOOL_USE
+            and "tool_response" in self.model_fields_set
+        ):
+            payload["tool_response"] = self.tool_response
+        return payload
 
 
 class HookOutput(BaseModel):
@@ -141,6 +147,8 @@ class HookHandlerResult(BaseModel):
     failed: bool = False
     failure_type: str = ""
     replacement_text: str | None = None
+    has_replacement_output: bool = False
+    replacement_output: Any = None
     output_transform: bool = False
     append_text: str | None = None
 
@@ -382,9 +390,12 @@ def validate_handler_event(
         raise ValueError(
             "prompt hook handlers must be configured on blockable events only",
         )
-    if handler.output_transform and event_name != HookEventName.STOP:
+    if handler.output_transform and event_name not in {
+        HookEventName.STOP,
+        HookEventName.POST_TOOL_USE,
+    }:
         raise ValueError(
-            "outputTransform handlers must be configured on Stop only",
+            "outputTransform handlers must be configured on Stop or PostToolUse",
         )
     if handler.output_transform and handler.once:
         raise ValueError("outputTransform handlers cannot use once")

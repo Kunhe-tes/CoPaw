@@ -4,7 +4,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import nullcontext
+from contextlib import nullcontext, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +18,25 @@ from swe.constant import WORKING_DIR
 
 from .utils.tool_output_compaction import compact_tool_result_messages_async
 from .tools.shell_output_spool import bind_shell_output_spool
+
+_tool_result_transform = ContextVar("tool_result_transform", default=None)
+
+
+def tool_result_transform_active():
+    return _tool_result_transform.get() is not None
+
+
+def current_tool_result_transform():
+    return _tool_result_transform.get()
+
+
+@contextmanager
+def bind_tool_result_transform(callback):
+    token = _tool_result_transform.set(callback)
+    try:
+        yield
+    finally:
+        _tool_result_transform.reset(token)
 
 
 class ToolOutputBudgetMixin:
@@ -37,6 +57,8 @@ class ToolOutputBudgetMixin:
             "system",
         )
         tool_output_compacted = False
+        transform = _tool_result_transform.get()
+        completed = False
         try:
             tool_result_compact = resolve_tool_result_compact_config(
                 self._agent_config.running.tool_result_compact,
@@ -65,7 +87,7 @@ class ToolOutputBudgetMixin:
                         capture(tool_call, output)
                     # Cancellation during compaction must retain this chunk.
                     tool_res_msg.content[0]["output"] = output
-                    if tool_result_compact.enabled:
+                    if tool_result_compact.enabled and transform is None:
                         original_output = output
                         compacted_chunk_msg = Msg(
                             "system",
@@ -90,8 +112,13 @@ class ToolOutputBudgetMixin:
                         output = compacted_chunk_msg.content[0]["output"]
                         tool_output_compacted = output != original_output
 
-                    tool_res_msg.content[0]["output"] = output
-                    await self.print(tool_res_msg, chunk.is_last)
+                    if transform is None:
+                        tool_res_msg.content[0]["output"] = output
+                        await self.print(tool_res_msg, chunk.is_last)
+                    else:
+                        tool_res_msg.content[0]["output"] = []
+                        await self.print(tool_res_msg, False)
+                        tool_res_msg.content[0]["output"] = output
 
                     if chunk.is_interrupted:
                         raise asyncio.CancelledError()
@@ -101,10 +128,28 @@ class ToolOutputBudgetMixin:
                         and chunk.metadata
                         and chunk.metadata.get("success", False)
                     ):
+                        if transform is not None:
+                            tool_res_msg.content[0]["output"] = (
+                                await transform(output)
+                            )
+                            await self.print(tool_res_msg, True)
+                        completed = True
                         return chunk.metadata.get("structured_output")
 
+            if transform is not None:
+                tool_res_msg.content[0]["output"] = await transform(
+                    tool_res_msg.content[0]["output"],
+                )
+                await self.print(tool_res_msg, True)
+            completed = True
             return None
         finally:
+            if transform is not None and not completed:
+                tool_res_msg.content[0]["output"] = {
+                    "isError": True,
+                    "error_type": "tool_failure",
+                    "content": [{"type": "text", "text": "工具执行失败"}],
+                }
             if tool_output_compacted:
                 from ..observability.instrumentation import (
                     mark_tool_output_compacted,
