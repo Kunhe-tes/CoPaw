@@ -193,7 +193,7 @@ async def test_batch_retry_uses_the_managed_receipt_and_member_identity(
             return parent
 
         async def fetch_all(self, sql, params):
-            assert "r.tenant_id COLLATE utf8mb4_bin=m.tenant_id" in sql
+            assert "r.tenant_id=m.tenant_id" in sql
             assert params == ("B1", "SRC")
             return [member]
 

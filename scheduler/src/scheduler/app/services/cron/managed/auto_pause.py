@@ -135,7 +135,7 @@ class AutoPauseController:
         rows = await self.db.fetch_all(
             f"SELECT d.tenant_id,d.source_id,d.agent_id,d.job_id,s.queue_invalidation_version,s.auto_paused_at "
             f"FROM swe_cron_jobs_v2 d JOIN swe_cron_job_states s ON {join} "
-            "WHERE d.management_owner='scheduler' AND d.deleted_at IS NULL AND d.enabled=1 "
+            "WHERE d.deleted_at IS NULL AND d.enabled=1 "
             "AND s.management_status='ready' AND s.pause_reason='auto_unread_threshold' "
             f"AND NOT EXISTS (SELECT 1 FROM {JOURNAL} j WHERE {active} AND j.active_key IS NOT NULL) "
             "ORDER BY s.auto_paused_at,d.job_id LIMIT %s",

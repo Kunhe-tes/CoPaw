@@ -74,7 +74,7 @@ async def _operation(request, body):
     state_joins = " AND ".join(f"j.{key}=s.{key}" for key in _KEYS)
     try:
         row = await db.fetch_one(
-            "SELECT j.*, d.management_owner, d.creator_user_id, d.deleted_at AS job_deleted, "
+            "SELECT j.*, d.creator_user_id, d.deleted_at AS job_deleted, "
             "s.job_id AS state_job_id, s.task_chat_id, s.task_session_id, s.last_status "
             f"FROM swe_cron_registration_journal j JOIN swe_cron_jobs_v2 d ON {joins} "
             f"LEFT JOIN swe_cron_job_states s ON {state_joins} "
@@ -88,7 +88,7 @@ async def _operation(request, body):
         "manager",
         "admin",
     }
-    if not row or row["management_owner"] != "scheduler":
+    if not row:
         raise HTTPException(404, "cron_operation_not_found")
     if tuple(row[key] for key in _KEYS) != (
         tenant,

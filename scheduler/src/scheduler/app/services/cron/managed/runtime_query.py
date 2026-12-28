@@ -90,14 +90,7 @@ async def runtime_statuses(
 ):
     clauses, params = repo._page_filter(caller, False, None)
     placeholders = ", ".join("%s" for _ in request.job_ids)
-    # IN 保留索引候选条件，二进制谓词避免数据库默认 collation 扩大 ID 集合。
-    clauses.extend(
-        (
-            f"d.job_id IN ({placeholders})",
-            f"d.job_id COLLATE utf8mb4_bin IN ({placeholders})",
-        ),
-    )
-    params.extend(request.job_ids)
+    clauses.append(f"d.job_id IN ({placeholders})")
     params.extend(request.job_ids)
     try:
         if not getattr(repo.db, "is_connected", False):

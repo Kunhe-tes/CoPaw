@@ -146,25 +146,8 @@ async def test_managed_notification_uses_frozen_snapshot_without_jobs_json(
     client.mark_notification_failed.assert_not_awaited()
     query, params = db.fetch_one.await_args.args
     assert "r.history_execution_id=%s" in query
-    assert "d.management_owner='scheduler'" in query
     assert "d.deleted_at IS NULL" in query
     assert params == ("run-1", 101, "alice", "bank", "research", "job-1")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("owner", [None, "legacy"])
-async def test_legacy_notification_does_not_open_workspace_after_retirement(
-    notification_setup,
-    owner,
-):
-    manager, agents, client, db, row = notification_setup
-    row["meta"] = json.dumps({"management_owner": owner})
-    assert not await _worker(notification_setup)._send_one(row)
-    db.fetch_one.assert_not_awaited()
-    agents.get_agent.assert_not_awaited()
-    manager._push_task_success_notification.assert_not_awaited()
-    client.mark_notification_sent.assert_not_awaited()
-    client.mark_notification_failed.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -264,14 +247,8 @@ async def test_managed_notification_snapshot_reader_with_real_sql(
         match="managed_cron_notification_not_found",
     ):
         await load_notification_spec(db, row, {**meta, "agent_id": "foreign"})
-    db.conn.execute("UPDATE swe_cron_jobs_v2 SET management_owner='legacy'")
-    with pytest.raises(
-        ValueError,
-        match="managed_cron_notification_not_found",
-    ):
-        await load_notification_spec(db, row, meta)
     db.conn.execute(
-        "UPDATE swe_cron_jobs_v2 SET management_owner='scheduler', deleted_at='2026-10-20'",
+        "UPDATE swe_cron_jobs_v2 SET deleted_at='2026-10-20'",
     )
     with pytest.raises(
         ValueError,

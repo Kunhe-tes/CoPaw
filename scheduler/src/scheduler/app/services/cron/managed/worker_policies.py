@@ -36,11 +36,8 @@ STRATEGY_COLUMNS = (
     "stale_execution_seconds",
     "error_rate_rules",
 )
-STRATEGY_KEY = "strategy_id COLLATE utf8mb4_bin=%s"
-POLICY_KEY = (
-    "source_id COLLATE utf8mb4_bin=%s AND provider_id COLLATE utf8mb4_bin=%s "
-    "AND model_id COLLATE utf8mb4_bin=%s"
-)
+STRATEGY_KEY = "strategy_id=%s"
+POLICY_KEY = "source_id=%s AND provider_id=%s " "AND model_id=%s"
 CLOCK = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
 MAX_SQL_INT = 2_147_483_647
 PositiveSqlInt = Annotated[int, Field(strict=True, ge=1, le=MAX_SQL_INT)]
@@ -97,7 +94,7 @@ class WorkerStrategyRule(BaseModel):
         if self.operation in {"multiply", "divide"} and self.value == 0:
             raise ValueError("worker_strategy_rule_factor_invalid")
         if self.operation == "divide" and not math.isfinite(
-            MAX_SQL_INT / self.value
+            MAX_SQL_INT / self.value,
         ):
             raise ValueError("worker_strategy_rule_factor_invalid")
         return self
@@ -141,7 +138,8 @@ def _strategy_values(strategy):
 def _strategy_record(row):
     strategy = _resolved_worker_strategy(row, row["strategy_id"], {})
     strategy.update(
-        description=row["description"], enabled=bool(row["enabled"])
+        description=row["description"],
+        enabled=bool(row["enabled"]),
     )
     if not isinstance(strategy["error_rate_rules"], list):
         strategy["error_rate_rules"] = []
@@ -234,7 +232,8 @@ async def delete_worker_strategy(db, strategy_id, revision):
         if referenced:
             raise PolicyConflict("worker_strategy_in_use")
         await tx.execute(
-            f"DELETE FROM {STRATEGIES} WHERE {STRATEGY_KEY}", (strategy_id,)
+            f"DELETE FROM {STRATEGIES} WHERE {STRATEGY_KEY}",
+            (strategy_id,),
         )
 
 
@@ -255,7 +254,7 @@ async def _policy(db, scope, *, lock=False):
 
 def _digest(value):
     return hashlib.sha256(
-        json.dumps(value, sort_keys=True).encode()
+        json.dumps(value, sort_keys=True).encode(),
     ).hexdigest()
 
 
@@ -282,7 +281,7 @@ def _valid_windows(schedule):
                 "start_time": f"{start // 60:02}:{start % 60:02}",
                 "end_time": f"{end // 60:02}:{end % 60:02}",
                 "strategy_id": strategy,
-            }
+            },
         )
     return windows
 
@@ -307,7 +306,7 @@ async def read_worker_strategy(db, strategy_id):
         "SELECT strategy_id,min_workers,baseline_workers,max_workers,"
         "adjust_interval_seconds,feedback_window_seconds,stale_execution_seconds,"
         f"error_rate_rules FROM {STRATEGIES} "
-        "WHERE strategy_id COLLATE utf8mb4_bin=%s AND enabled=1",
+        "WHERE strategy_id=%s AND enabled=1",
         (strategy_id,),
     )
     if row is None:
@@ -319,7 +318,8 @@ async def save_worker_policy(db, scope, update):
     async with transaction(db) as tx:
         row = await _policy(tx, scope, lock=True)
         if update.revision != _revision(
-            row, _parse_json(row["strategy_schedule"])
+            row,
+            _parse_json(row["strategy_schedule"]),
         ):
             raise PolicyConflict("worker_policy_revision_conflict")
         ids = sorted(

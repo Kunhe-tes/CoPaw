@@ -22,7 +22,11 @@ from ...agents.hook_runtime.skill_loader import (
 from ...constant import WORKING_DIR
 from ...providers.provider_manager import ProviderManager
 from ...runtime_workers import run_runtime_state_work
-from ..b3_headers import B3_TRACE_ID_HEADER, without_b3_trace_id
+from ..b3_headers import (
+    B3_TRACE_ID_HEADER,
+    CRON_FROZEN_B3_META_KEY,
+    without_b3_trace_id,
+)
 from ..source_system_config.runtime import get_system_prompt_injections
 from .query_contracts import (
     _QueryPreflight,
@@ -55,8 +59,7 @@ def build_runtime_mcp_clients(
     mcp_config = agent_config.mcp
     if (
         mcp_config is not None
-        and getattr(request, "cron_dispatch_protocol", None)
-        == "scheduler_managed_v1"
+        and getattr(request, CRON_FROZEN_B3_META_KEY, False) is True
     ):
         # 新版定时任务的 X-B3-Traceid 以受理时捕获的值为准。
         passthrough_headers = without_b3_trace_id(passthrough_headers)

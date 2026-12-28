@@ -112,7 +112,7 @@ def normalized_request(caller, payload):
 async def _children(db, key, targets):
     names = tuple(f"parent_{name}" for name in IDENTITY_FIELDS)
     clauses, params = _identity_terms(names, key)
-    clauses.extend(["d.management_owner='scheduler'", "d.deleted_at IS NULL"])
+    clauses.append("d.deleted_at IS NULL")
     if targets:
         tenants = sorted({target["tenant_id"] for target in targets})
         clauses.append(

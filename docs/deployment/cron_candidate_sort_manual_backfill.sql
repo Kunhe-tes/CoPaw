@@ -27,7 +27,6 @@ JOIN cron_candidate_batch_rank q ON q.batch_id=m.batch_id
 WHERE r.source_id=@cron_sort_source_id
   AND r.kind='batch' AND r.status IN ('queued','dispatching','accepted','dispatch_failed')
   AND r.dispatch_sort_complete=0
-  AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1'
   AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.batch_id'))=m.batch_id
   AND q.received_at IS NOT NULL
   AND (JSON_EXTRACT(r.dispatch_meta_json,'$.batch_created_at') IS NULL

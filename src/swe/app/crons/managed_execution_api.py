@@ -80,7 +80,7 @@ async def _authorized_execution(request, body):
     )
     try:
         row = await db.fetch_one(
-            f"SELECT r.*, {definition_identity}, d.management_owner, d.creator_user_id "
+            f"SELECT r.*, {definition_identity}, d.creator_user_id "
             f"FROM swe_cron_execution_runs r JOIN swe_cron_jobs_v2 d ON {joins} "
             f"WHERE r.execution_id=%s AND {clauses}",
             (body.execution_id, *key),
@@ -99,7 +99,7 @@ async def _authorized_execution(request, body):
 
 
 def _matching_identity(row, key):
-    if row is None or row["management_owner"] != "scheduler":
+    if row is None:
         return False
     return (
         tuple(row[name] for name in KEYS) == key

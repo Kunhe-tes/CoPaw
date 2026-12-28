@@ -56,7 +56,7 @@ async def read_filters(db, call):
         return None
     row = await db.fetch_one(
         f"SELECT details_json FROM {EVENTS} WHERE event_key=%s "
-        "AND source_id COLLATE utf8mb4_bin=%s AND event_type=%s",
+        "AND source_id=%s AND event_type=%s",
         (_scope_key(call["call_id"]), call["source_id"], SCOPE_EVENT),
     )
     if row is None:
@@ -109,10 +109,10 @@ async def decision_items(db, source, call_id, *, after=0, limit=50):
         "r.history_execution_id FROM swe_cron_managed_dispatch_events e "
         "LEFT JOIN swe_cron_execution_runs r ON r.execution_id=e.execution_id "
         "AND r.tenant_id=e.tenant_id AND r.source_id=e.source_id AND r.agent_id=e.agent_id AND r.job_id=e.job_id "
-        "WHERE e.event_key LIKE %s AND e.source_id=%s AND e.source_id COLLATE utf8mb4_bin=%s "
+        "WHERE e.event_key LIKE %s AND e.source_id=%s "
         "AND e.event_type IN ('retry_accepted','retry_skipped') "
         "AND e.event_order>%s ORDER BY e.event_order LIMIT %s",
-        (event_prefix(call_id) + "%", source, source, after, limit + 1),
+        (event_prefix(call_id) + "%", source, after, limit + 1),
     )
     selected = rows[:limit]
     items = []

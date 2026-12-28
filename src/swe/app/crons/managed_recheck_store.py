@@ -213,11 +213,7 @@ class RecheckStore:
             + (" FOR UPDATE" if lock else ""),
             key,
         )
-        if (
-            row is None
-            or identity(row) != key
-            or row["management_owner"] != "scheduler"
-        ):
+        if row is None or identity(row) != key:
             raise RecheckNotFound()
         return row
 

@@ -163,6 +163,8 @@ Worker 容量反馈可通过 `idx_managed_trigger_paused` 筛选已暂停批次�
 }
 ```
 
+升级后的普通和批回调不再校验 `callback_protocol`。注册仍携带该字段，供滚动发布期间的旧 Scheduler 实例使用。
+
 Header 若存在，不允许与 Body 的租户、来源或 Agent 冲突；管理角色不从 Body 读取。缺 external_job_id/jobId 时读取共库当前普通或批入口绑定，仍检查其存在及注册操作引用。缺触发时间时，以接收时间为物理触发时间，加已保存提前量形成逻辑时间，不反推 cron 或虚构平台计划时间。批入口的散列提前量只影响外部提前触发，批内成员统一受理时就绪，不再按成员偏移等待。可选明确时间仍按原排程规则校验；即使同一流水号或时间重复提交，也不会合并成旧执行。
 
 1. 一次普通/批触发返回 202，检查 accepted=true，保存 execution_id 或 batch_id。对同一测试 Body 再发送一次，两个 ID 应不同，reused=false，分别新增回执及执行/成员。新批入口各成员的not_before_at应相同且是受理时刻，入队后只受优先级、容量及实际运行门禁约束，不因散列再次等到各自时间；logical_fire_at/原通知时间仍保留。202 且 accepted=false/status=skipped 表示实际门禁阻止执行，须查看 reason，不是执行已开始。

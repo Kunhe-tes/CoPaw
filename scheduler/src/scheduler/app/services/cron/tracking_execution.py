@@ -10,7 +10,6 @@ from .tracking_common import (
     BEIJING,
     iso_time,
     json_object,
-    new_protocol,
     same_identity,
     select_fields,
     where_identity,
@@ -69,7 +68,7 @@ class TrackingExecution:
         if execution_id not in self.runs:
             rows = await self.reader.rows(
                 RUNS,
-                f"SELECT * FROM {RUNS} WHERE execution_id=%s AND {where_identity()} AND {new_protocol()} LIMIT 1",
+                f"SELECT * FROM {RUNS} WHERE execution_id=%s AND {where_identity()} LIMIT 1",
                 (execution_id, *self.identity.values()),
             )
             self.runs[execution_id] = rows[0] if rows else None
@@ -82,8 +81,8 @@ class TrackingExecution:
         if key not in self.histories:
             rows = await self.reader.rows(
                 HISTORY,
-                f"SELECT * FROM {HISTORY} WHERE id=%s AND tenant_id COLLATE utf8mb4_bin=%s "
-                "AND job_id COLLATE utf8mb4_bin=%s LIMIT 1",
+                f"SELECT * FROM {HISTORY} WHERE id=%s AND tenant_id=%s "
+                "AND job_id=%s LIMIT 1",
                 (key[1], self.identity.tenant_id, self.identity.job_id),
             )
             row = rows[0] if rows else None
@@ -108,7 +107,7 @@ class TrackingExecution:
         if receipt_id not in self.receipts:
             rows = await self.reader.rows(
                 RECEIPTS,
-                f"SELECT * FROM {RECEIPTS} WHERE receipt_id=%s AND source_id COLLATE utf8mb4_bin=%s LIMIT 1",
+                f"SELECT * FROM {RECEIPTS} WHERE receipt_id=%s AND source_id=%s LIMIT 1",
                 (receipt_id, self.identity.source_id),
             )
             self.receipts[receipt_id] = rows[0] if rows else None
@@ -148,7 +147,7 @@ class TrackingExecution:
             rows = await self.reader.rows(
                 CALLS,
                 f"SELECT call_id,business_date,window_start,cutoff_at,status,error_code "
-                f"FROM {CALLS} WHERE call_id=%s AND source_id COLLATE utf8mb4_bin=%s LIMIT 1",
+                f"FROM {CALLS} WHERE call_id=%s AND source_id=%s LIMIT 1",
                 (call_id, self.identity.source_id),
             )
             self.calls[call_id] = rows[0] if rows else None

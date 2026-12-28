@@ -19,10 +19,7 @@ from .calendar_views import render_rows
 from ..workday_calendar import CalendarService, CalendarStore
 
 IDENTITY_FIELDS = ("tenant_id", "source_id", "agent_id", "job_id")
-_JOIN = " AND ".join(
-    f"d.`{key}` = s.`{key}` AND d.`{key}` COLLATE utf8mb4_bin = s.`{key}`"
-    for key in IDENTITY_FIELDS
-)
+_JOIN = " AND ".join(f"d.`{key}` = s.`{key}`" for key in IDENTITY_FIELDS)
 _STATE_SELECT = ", ".join(
     f"s.`{key}` AS `state_{key}`" for key in ("job_id", *STATE_COLUMNS)
 )
@@ -31,8 +28,7 @@ _FROM = (
 )
 _SELECT = f"SELECT d.*, {_STATE_SELECT} {_FROM}"
 _SKIP_IDENTITY = " AND ".join(
-    f"r.`{key}` = d.`{key}` AND r.`{key}` COLLATE utf8mb4_bin = d.`{key}`"
-    for key in IDENTITY_FIELDS
+    f"r.`{key}` = d.`{key}`" for key in IDENTITY_FIELDS
 )
 # 按任务身份、状态和创建时间倒序，使用 idx_managed_execution_job。
 _DISPLAY_SELECT = (
@@ -57,14 +53,7 @@ def _parent_key(row: dict) -> tuple | None:
 
 
 def _identity_terms(names, values):
-    # 保留可命中索引的等值条件，同时显式区分大小写。
-    # 避免 MySQL 默认不区分大小写的排序规则扩大标准 scope 的身份范围。
-    clauses = [
-        f"d.`{name}`=%s AND d.`{name}` COLLATE utf8mb4_bin=%s"
-        for name in names
-    ]
-    params = [part for value in values for part in (value, value)]
-    return clauses, params
+    return [f"d.`{name}`=%s" for name in names], list(values)
 
 
 def _cursor_context(
@@ -160,7 +149,6 @@ class ManagedCronRepository:
         include_dependency_skip: bool = False,
     ) -> dict:
         clauses, params = _identity_terms(IDENTITY_FIELDS, key)
-        clauses.append("d.management_owner = 'scheduler'")
         if not include_deleted:
             clauses.append("d.deleted_at IS NULL")
         rows = await self._rows(
@@ -250,18 +238,14 @@ class ManagedCronRepository:
         matches = []
         if keys:
             fields = ", ".join(f"parent_{key}" for key in IDENTITY_FIELDS)
-            columns = ", ".join(
-                f"parent_{key} COLLATE utf8mb4_bin AS parent_{key}"
-                for key in IDENTITY_FIELDS
-            )
+            columns = ", ".join(f"parent_{key}" for key in IDENTITY_FIELDS)
             markers = ", ".join(["(%s,%s,%s,%s)"] * len(keys))
             try:
                 matches = await self.db.fetch_all(
                     f"SELECT DISTINCT {columns}, "
                     "(deleted_at IS NULL) AS has_undeleted_children "
                     "FROM swe_cron_jobs_v2 "
-                    f"WHERE ({fields}) IN ({markers}) "
-                    "AND management_owner='scheduler'",
+                    f"WHERE ({fields}) IN ({markers})",
                     tuple(value for key in keys for value in key),
                 )
             except Exception as exc:
@@ -351,7 +335,7 @@ class ManagedCronRepository:
         deleted: bool,
         parent: tuple | None,
     ) -> tuple:
-        clauses = ["d.management_owner = 'scheduler'"]
+        clauses = []
         if not deleted:
             clauses.append("d.deleted_at IS NULL")
         if parent:

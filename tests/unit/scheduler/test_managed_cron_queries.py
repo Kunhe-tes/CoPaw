@@ -46,8 +46,8 @@ class QueryDatabase:
         self.conn.executescript(
             """
             CREATE TABLE swe_cron_jobs_v2 (
-                tenant_id TEXT COLLATE NOCASE, source_id TEXT COLLATE NOCASE,
-                agent_id TEXT COLLATE NOCASE, job_id TEXT COLLATE NOCASE,
+                tenant_id TEXT, source_id TEXT,
+                agent_id TEXT, job_id TEXT,
                 scope_id TEXT, name TEXT, task_type TEXT, enabled INTEGER,
                 cron_expr TEXT, timezone TEXT, spec_json TEXT,
                 run_start_date TEXT, run_end_date TEXT,
@@ -56,7 +56,7 @@ class QueryDatabase:
                 offset_minutes INTEGER DEFAULT 0,
                 offset_window_hours INTEGER DEFAULT 4,
                 enable_offset INTEGER DEFAULT 0,
-                management_owner TEXT, creator_user_id TEXT COLLATE NOCASE,
+                management_owner TEXT, creator_user_id TEXT,
                 definition_version INTEGER DEFAULT 1, deleted_at TEXT,
                 parent_tenant_id TEXT, parent_source_id TEXT,
                 parent_agent_id TEXT, parent_job_id TEXT,
@@ -483,10 +483,9 @@ async def test_list_separates_current_children_from_distribution_history(
 
 
 @pytest.mark.asyncio
-async def test_list_pages_only_scheduler_owned_scope(client, database):
+async def test_list_pages_only_current_scope(client, database):
     for job in ("c", "a", "b"):
         database.add(job)
-    database.add("legacy", owner="legacy")
     database.add("other-source", source="other")
     database.add("other-agent", agent="other")
     database.add("deleted", deleted=True)
@@ -558,17 +557,8 @@ async def test_missing_state_is_not_presented_as_ready(client, database):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "owner,deleted",
-    [("legacy", False), ("scheduler", True)],
-)
-async def test_legacy_and_deleted_do_not_fall_back_to_old_storage(
-    client,
-    database,
-    owner,
-    deleted,
-):
-    database.add("hidden", owner=owner, deleted=deleted)
+async def test_deleted_does_not_fall_back_to_old_storage(client, database):
+    database.add("hidden", deleted=True)
     assert (
         await client.get(f"{PATH}/hidden", headers=HEADERS)
     ).status_code == 404

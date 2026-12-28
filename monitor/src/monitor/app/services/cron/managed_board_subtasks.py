@@ -7,9 +7,7 @@ from .managed_board_sql import time_text
 from .skill_names import get_skill_names
 
 TERMINAL_STATUSES = {"SUC", "FAIL", "PART_SUC", "TIMEOUT"}
-LIST_SUBTASK_FILTER = (
-    "trace_id=%s AND trace_id COLLATE utf8mb4_bin=%s AND task_type='list'"
-)
+LIST_SUBTASK_FILTER = "trace_id=%s AND task_type='list'"
 
 
 async def attempt_subtasks(db, run, page, page_size):
@@ -19,13 +17,13 @@ async def attempt_subtasks(db, run, page, page_size):
         return result
     count = await db.fetch_one(
         f"SELECT COUNT(*) AS total FROM swe_cron_subtasks WHERE {LIST_SUBTASK_FILTER}",
-        (trace, trace),
+        (trace,),
     )
     rows = await db.fetch_all(
         "SELECT task_id,status,error_type,error_reason,created_at,updated_at "
         f"FROM swe_cron_subtasks WHERE {LIST_SUBTASK_FILTER} "
         "ORDER BY id LIMIT %s OFFSET %s",
-        (trace, trace, page_size, (page - 1) * page_size),
+        (trace, page_size, (page - 1) * page_size),
     )
     result["total"] = int(count["total"])
     result["items"] = [
@@ -53,8 +51,8 @@ async def attempt_subtask_detail(db, run, task_id):
     row = await db.fetch_one(
         "SELECT id,task_id,cust_nm,custuid,bbk_org_id,factory_trace_id "
         f"FROM swe_cron_subtasks WHERE {LIST_SUBTASK_FILTER} "
-        "AND task_id=%s AND task_id COLLATE utf8mb4_bin=%s",
-        (trace, trace, task_id, task_id),
+        "AND task_id=%s",
+        (trace, task_id),
     )
     if row is None:
         raise LookupError("cron_subtask_not_found")
@@ -76,7 +74,7 @@ async def _skill_ids(db, run, subtask_id):
         rows = await db.fetch_all(
             "SELECT DISTINCT skill_id FROM swe_cron_result_index "
             "WHERE subtask_id=%s AND execution_id=%s "
-            "AND source_id COLLATE utf8mb4_bin=%s ORDER BY skill_id",
+            "AND source_id=%s ORDER BY skill_id",
             (subtask_id, run["history_execution_id"], run["source_id"]),
         )
         skills = [item["skill_id"] for item in rows if item["skill_id"]]

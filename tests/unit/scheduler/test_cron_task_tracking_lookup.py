@@ -72,13 +72,6 @@ async def test_missing_definition_can_expose_verified_new_history_only(db):
 
 
 @pytest.mark.asyncio
-async def test_old_or_malformed_protocol_is_not_new_history_identity(db):
-    db.run(dispatch_meta_json="{broken")
-    db.run("run-2", tenant="bob", dispatch_meta_json='{"protocol":"legacy"}')
-    assert (await service(db).lookup("job-1"))["candidates"] == []
-
-
-@pytest.mark.asyncio
 async def test_overview_keeps_current_schedule_and_removes_credentials(db):
     db.add("job-1")
     db.conn.execute("UPDATE swe_cron_jobs_v2 SET cron_expr='0 10 * * *'")

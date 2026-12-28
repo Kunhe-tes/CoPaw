@@ -12,17 +12,14 @@ from .daily_retry_policy import (
 from .executions import JOB_WHERE, RUN_TABLE
 from .repository import IDENTITY_FIELDS
 
-AUTOMATIC = (
-    "kind IN ('ordinary','batch') AND "
-    "JSON_UNQUOTE(JSON_EXTRACT(dispatch_meta_json,'$.protocol'))='scheduler_managed_v1'"
-)
+AUTOMATIC = "kind IN ('ordinary','batch')"
 
 
 async def candidates(db, call, limit, filters=None):
     # 两种失败时间分别走索引，每支最多取一页，避免 OR 扫描来源的全部历史。
     scoped, selection = scan_filter(filters)
     base = (
-        f"SELECT r.* FROM {RUN_TABLE} r WHERE source_id=%s AND source_id COLLATE utf8mb4_bin=%s "
+        f"SELECT r.* FROM {RUN_TABLE} r WHERE source_id=%s "
         f"AND queue_order>%s AND queue_order<=%s AND {AUTOMATIC}{scoped} AND "
     )
     main = (
@@ -34,7 +31,6 @@ async def candidates(db, call, limit, filters=None):
         + "status='success' AND settled_status='error' AND settled_at>=%s AND settled_at<=%s ORDER BY queue_order LIMIT %s"
     )
     params = (
-        call["source_id"],
         call["source_id"],
         call["queue_cursor"],
         call["max_queue_order"],
@@ -111,7 +107,7 @@ def terminal_reason(row, call):
 
 
 def definition_reason(row):
-    if row is None or row["management_owner"] != "scheduler":
+    if row is None:
         return "cron_daily_retry_definition_missing"
     if (
         row["deleted_at"]

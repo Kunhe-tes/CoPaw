@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
-"""共用模型池统计新旧在途占位，未启用新运行时不触碰新表。"""
+"""共用模型池统计在途占位，未启用新运行时不触碰新表。"""
 
 from datetime import timedelta
 
 import pytest
 
-from tests.unit.scheduler.test_managed_cron_executions import execution_setup  # noqa: F401
+from tests.unit.scheduler.test_managed_cron_executions import (
+    execution_setup,
+)  # noqa: F401
 
 from tests.unit.scheduler.test_managed_cron_executions import (
     enqueue,
@@ -122,10 +124,9 @@ async def test_capacity_counts_only_managed_occupants_under_same_scope_lock(
     db.conn.execute(
         "UPDATE swe_cron_execution_runs SET model_id='tenant-model', dispatch_meta_json='{}'",
     )
-    assert await available() == 2
+    assert await available() == 1
     db.conn.execute(
         "UPDATE swe_cron_execution_runs SET dispatch_meta_json='invalid json'",
     )
-    with pytest.raises(Exception, match="malformed JSON"):
-        await available()
+    assert await available() == 1
     assert row["execution_id"]

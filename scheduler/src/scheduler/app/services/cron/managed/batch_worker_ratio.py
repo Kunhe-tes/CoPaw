@@ -16,8 +16,7 @@ BATCH_LINK = (
     "AND c.source_id=m.source_id AND c.kind='batch' AND c.status='accepted'"
 )
 EXECUTION_LINK = "m.current_execution_id=r.execution_id AND " + " AND ".join(
-    f"m.{name}=r.{name} AND m.{name} COLLATE utf8mb4_bin=r.{name}"
-    for name in IDENTITY_FIELDS
+    f"m.{name}=r.{name}" for name in IDENTITY_FIELDS
 )
 
 
@@ -39,14 +38,13 @@ async def set_worker_ratio(db, caller, ratio, *, job_id=None, batch_id=None):
 
     async with transaction(db) as tx:
         parent = await tx.fetch_one(
-            f"SELECT {','.join(IDENTITY_FIELDS)},management_owner,deleted_at,"
+            f"SELECT {','.join(IDENTITY_FIELDS)},deleted_at,"
             f"parent_job_id FROM swe_cron_jobs_v2 WHERE {JOB_WHERE} FOR UPDATE",
             key,
         )
         if (
             parent is None
             or tuple(parent[name] for name in IDENTITY_FIELDS) != key
-            or parent["management_owner"] != "scheduler"
             or parent["deleted_at"] is not None
             or parent["parent_job_id"]
         ):
@@ -85,8 +83,6 @@ async def occupied_by_parent(cur, scope, parent=None):
         "r.source_id=%s AND r.provider_id=%s AND r.model_id=%s "
         "AND c.origin='cron' "
         f"AND {occupied_run_sql('r')} AND NOT ({text_run_sql('r')}) "
-        "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))="
-        "'scheduler_managed_v1'"
     )
     states = ""
     group = ""
@@ -94,8 +90,7 @@ async def occupied_by_parent(cur, scope, parent=None):
     params = scope
     if parent is None:
         state_link = " AND ".join(
-            f"s.{name}=c.{name} AND s.{name} COLLATE utf8mb4_bin=c.{name}"
-            for name in IDENTITY_FIELDS
+            f"s.{name}=c.{name}" for name in IDENTITY_FIELDS
         )
         states = f"JOIN swe_cron_job_states s ON {state_link} "
         conditions += " AND s.batch_worker_ratio<100"
@@ -105,10 +100,9 @@ async def occupied_by_parent(cur, scope, parent=None):
         group = f" GROUP BY {PARENT_FIELDS}"
     else:
         conditions += " AND " + " AND ".join(
-            f"c.{name}=%s AND c.{name} COLLATE utf8mb4_bin=%s"
-            for name in IDENTITY_FIELDS
+            f"c.{name}=%s" for name in IDENTITY_FIELDS
         )
-        params += tuple(part for value in parent for part in (value, value))
+        params += tuple(parent)
     await cur.execute(
         f"SELECT {fields}COUNT(DISTINCT r.execution_id) AS occupied "
         "FROM swe_cron_execution_runs r "

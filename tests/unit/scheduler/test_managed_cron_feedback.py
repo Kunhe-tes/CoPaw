@@ -301,7 +301,7 @@ async def test_feedback_waits_for_async_and_counts_observed_completion_once(
 
 
 @pytest.mark.asyncio
-async def test_worker_scopes_require_scheduler_job_without_protocol_marker(
+async def test_worker_scopes_read_execution_runs_without_protocol_marker(
     execution_setup,
 ):
     from scheduler.app.services.cron.managed.feedback import (
@@ -344,10 +344,8 @@ async def test_worker_scopes_require_scheduler_job_without_protocol_marker(
     await db.execute("UPDATE swe_cron_jobs_v2 SET task_type='text'")
     assert await feedback.scopes(now_utc=now) == []
     await db.execute("UPDATE swe_cron_jobs_v2 SET task_type='agent'")
-    await db.execute("UPDATE swe_cron_jobs_v2 SET management_owner='legacy'")
-    assert await feedback.scopes(now_utc=now) == []
     await db.execute(
-        "UPDATE swe_cron_jobs_v2 SET management_owner='scheduler', agent_id='different-agent'",
+        "UPDATE swe_cron_jobs_v2 SET agent_id='different-agent'",
     )
     assert await feedback.scopes(now_utc=now) == []
 

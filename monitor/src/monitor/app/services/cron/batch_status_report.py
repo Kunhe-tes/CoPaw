@@ -13,7 +13,7 @@ from .managed_board_occupancy import _MANAGED
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 HISTORY_META = "IF(JSON_VALID(h.meta),h.meta,'{}')"
 HISTORY_IDENTITY = " AND ".join(
-    f"JSON_UNQUOTE(JSON_EXTRACT({HISTORY_META},'$.{key}')) COLLATE utf8mb4_bin={value}"
+    f"JSON_UNQUOTE(JSON_EXTRACT({HISTORY_META},'$.{key}'))={value}"
     for key, value in (
         ("management_owner", "'scheduler'"),
         ("source_id", "r.source_id"),
@@ -57,7 +57,7 @@ def batch_ctes(source, business_date, now):
             + " AND c.logical_fire_at<%s AND c.logical_fire_at<=%s"
             + " AND ps.batch_follow_level>=1"
             + " AND c.origin='cron'"
-            + " AND p.management_owner='scheduler'"
+            + " AND p.job_id IS NOT NULL"
             + " AND p.deleted_at IS NULL",
         ),
         (*params, end, cutoff),
@@ -80,15 +80,15 @@ async def batch_activity(reader, source, batches):
                     CASE WHEN r.status<>'error' AND r.settled_status='error' THEN
                         CASE WHEN r.settled_error_code='cron_async_subtasks_timeout'
                              THEN '超时' ELSE NULLIF(TRIM(h.error_type),'') END
-                    END COLLATE utf8mb4_bin AS subtask_error_type
+                    END AS subtask_error_type
                 FROM {sql.MEMBERS} m
                 JOIN {sql.RUNS} r ON r.execution_id=m.current_execution_id
                     AND {sql.identity_join('m', 'r')}
                 LEFT JOIN swe_cron_executions h ON h.id=r.history_execution_id
-                    AND h.job_id COLLATE utf8mb4_bin=r.job_id
-                    AND h.tenant_id COLLATE utf8mb4_bin=r.tenant_id
+                    AND h.job_id=r.job_id
+                    AND h.tenant_id=r.tenant_id
                     AND {HISTORY_IDENTITY}
-                WHERE m.source_id=%s AND m.source_id COLLATE utf8mb4_bin=%s
+                WHERE m.source_id=%s
                     AND m.batch_id IN ({placeholders})
             ), run_subtasks AS (
                 SELECT r.batch_id,r.execution_id,r.provider_id,r.model_id,
@@ -102,7 +102,6 @@ async def batch_activity(reader, source, batches):
                         AND COUNT(s.id)=0 THEN 1 ELSE 0 END AS incomplete
                 FROM current_runs r
                 LEFT JOIN swe_cron_subtasks s ON s.trace_id=r.trace_id
-                    AND s.trace_id COLLATE utf8mb4_bin=r.trace_id
                     AND s.status IN ('FAIL','PART_SUC','TIMEOUT')
                 GROUP BY r.batch_id,r.execution_id,r.provider_id,r.model_id,
                     r.status,r.settled_status,r.settled_error_code,r.is_text,
@@ -115,7 +114,7 @@ async def batch_activity(reader, source, batches):
             FROM run_subtasks
             GROUP BY batch_id,provider_id,model_id,failure_stage,subtask_error_type
             ORDER BY batch_id,provider_id,model_id""",
-            (source, source, *ids),
+            (source, *ids),
         )
         for row in rows:
             item = details.setdefault(
@@ -160,8 +159,8 @@ async def model_pools(reader, source):
     pools = {}
     policies = await reader.fetch_all(
         "SELECT provider_id,model_id FROM swe_cron_dispatch_model_worker_policy "
-        "WHERE source_id=%s AND source_id COLLATE utf8mb4_bin=%s",
-        (source, source),
+        "WHERE source_id=%s",
+        (source,),
     )
     for row in policies:
         pools[row["provider_id"], row["model_id"]] = pool_item(
@@ -174,10 +173,10 @@ async def model_pools(reader, source):
         """SELECT c.provider_id,c.model_id,c.effective_workers,c.created_at
             FROM swe_cron_dispatch_worker_capacity c JOIN (
                 SELECT MAX(id) AS id FROM swe_cron_dispatch_worker_capacity
-                WHERE source_id=%s AND source_id COLLATE utf8mb4_bin=%s
-                GROUP BY provider_id COLLATE utf8mb4_bin,model_id COLLATE utf8mb4_bin
+                WHERE source_id=%s
+                GROUP BY provider_id,model_id
             ) latest ON c.id=latest.id""",
-        (source, source),
+        (source,),
     )
     for row in capacities:
         pools[row["provider_id"], row["model_id"]] = pool_item(
@@ -189,9 +188,8 @@ async def model_pools(reader, source):
     rows = await reader.fetch_all(
         f"WITH occupants AS ({_MANAGED} AND r.temp_queue_generation IS NULL) "
         "SELECT provider_id,model_id,COUNT(*) AS occupied FROM occupants "
-        "GROUP BY provider_id COLLATE utf8mb4_bin,model_id COLLATE utf8mb4_bin,"
-        "provider_id,model_id",
-        (source,) * 2,
+        "GROUP BY provider_id,model_id",
+        (source,),
     )
     for row in rows:
         pool = pools.setdefault(

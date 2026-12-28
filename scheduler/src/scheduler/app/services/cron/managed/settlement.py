@@ -17,11 +17,7 @@ from .dispatch_events import append_run_event
 from .run_accounting import direct_dispatch_sql
 
 logger = logging.getLogger(__name__)
-PROTOCOL = (
-    "JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))="
-    "'scheduler_managed_v1'"
-)
-WORKER_RUN = f"{PROTOCOL} AND NOT {direct_dispatch_sql('r')}"
+WORKER_RUN = f"NOT {direct_dispatch_sql('r')}"
 SUBTASK_TERMINAL = "('SUC','FAIL','PART_SUC','TIMEOUT')"
 
 
@@ -110,7 +106,7 @@ class ExecutionSettlement:
             "OR (COALESCE(r.started_at,r.accepted_at,r.created_at)<=%s "
             "AND EXISTS (SELECT 1 FROM swe_cron_managed_batch_members m "
             "WHERE m.current_execution_id=r.execution_id))))) "
-            f"AND {PROTOCOL} ORDER BY r.queue_order LIMIT %s",
+            "ORDER BY r.queue_order LIMIT %s",
             (after, self.clock() - self.subtask_timeout, self.limit),
         )
 
@@ -156,7 +152,7 @@ class ExecutionSettlement:
             counts = await tx.fetch_one(
                 "SELECT COUNT(*) AS total, "
                 "COUNT(CASE WHEN status<>'SUC' AND "
-                "INSTR(COALESCE(error_type,'') COLLATE utf8mb4_bin,'Prompt')>0 "
+                "INSTR(COALESCE(error_type,''),'Prompt')>0 "
                 "THEN 1 END) AS failures FROM swe_cron_subtasks "
                 f"WHERE trace_id=%s AND task_type='list' AND status IN {SUBTASK_TERMINAL}",
                 (history["trace_id"],),
@@ -189,7 +185,7 @@ class ExecutionSettlement:
                 # Broken batch links prevent retry, but do not prevent settlement.
                 locked = []
             run = await tx.fetch_one(
-                f"SELECT r.* FROM {RUN_TABLE} r WHERE execution_id=%s AND {PROTOCOL} FOR UPDATE",
+                f"SELECT r.* FROM {RUN_TABLE} r WHERE execution_id=%s FOR UPDATE",
                 (execution_id,),
             )
             if (

@@ -137,7 +137,7 @@ class DispatchStateService:
         )
         spec = copy.deepcopy(json.loads(root["spec_json"]))
         rows = await self.db.fetch_all(
-            "SELECT offset_minutes FROM swe_cron_jobs_v2 WHERE parent_tenant_id=%s AND parent_source_id=%s AND parent_agent_id=%s AND parent_job_id=%s AND management_owner='scheduler' AND deleted_at IS NULL",
+            "SELECT offset_minutes FROM swe_cron_jobs_v2 WHERE parent_tenant_id=%s AND parent_source_id=%s AND parent_agent_id=%s AND parent_job_id=%s AND deleted_at IS NULL",
             key,
         )
         advance = max(

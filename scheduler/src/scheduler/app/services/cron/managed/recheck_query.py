@@ -17,11 +17,7 @@ ACTIVE = "('queued','dispatching','accepted','running')"
 
 
 def identity_join(left, right):
-    return " AND ".join(
-        f"{left}.{key}={right}.{key} AND "
-        f"{left}.{key} COLLATE utf8mb4_bin={right}.{key}"
-        for key in KEYS
-    )
+    return " AND ".join(f"{left}.{key}={right}.{key}" for key in KEYS)
 
 
 def invalidated():
@@ -124,7 +120,6 @@ async def page_rechecks(db, caller, *, view, limit, cursor=None):
         names.append("creator_user_id")
         scope.append(caller.actor_id)
     clauses, params = _identity_terms(names, scope)
-    clauses.append("d.management_owner='scheduler'")
     if history:
         source = EVENTS
         fields = (

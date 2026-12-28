@@ -732,7 +732,7 @@ def test_managed_cron_mcp_uses_captured_upstream_b3_trace_id(
             "input": [],
             "session_id": "session-1",
             "user_id": "user-1",
-            "cron_dispatch_protocol": "scheduler_managed_v1",
+            "cron_use_frozen_b3": True,
             "b3_trace_id": upstream_b3,
         },
     )

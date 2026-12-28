@@ -82,3 +82,9 @@ Status: phase-2-implemented
 | 第二步清理 | 复跑第一步验收。用实际应用路由表、启动注册和依赖引用检查确认已停用的旧实现不再装配，共享能力仍有明确所有者。 | 沿用第一步的生产入口回归，专用旧测试随实现清理。 |
 
 定向测试使用项目虚拟环境。没有直接验证行内网关、调度平台和外部调用流量的能力时，在发布验收记录中明确这些待核实项。
+
+## 数据确认后的过滤清理
+
+2026-12-25 对现库做只读核对：`swe_cron_jobs_v2.management_owner` 全量为 `scheduler`（81,739 条）；`swe_cron_execution_runs.protocol` 全量为 `scheduler_managed_v1`（510,026 条）；`swe_cron_executions` 中非 `scheduler` 且仍满足待通知条件的记录为 0。旧执行历史仍有 18 万余条，未删除。
+
+据此移除版本与归属判断：定义查询不再检查 `management_owner='scheduler'`（父任务存在性仍以主键列判定）；执行查询、Python 执行链路以及人工回填 SQL 不再检查 `scheduler_managed_v1`；Monitor 通知领取移除 `managed_only` 字段及其 SQL/Python 过滤。SWE 由已受理的托管执行上下文启用冻结 B3 追踪值。Scheduler 继续写入 `protocol` 和 `callback_protocol`，供滚动发布期间的旧消费者读取。`swe_cron_executions` 的历史数据、迁移登记和迁入已读补标保留；历史关联中基于 `management_owner` 的额外完整性校验不在本次清理范围内。新库 DDL 的 `management_owner` 默认值改为 `scheduler`，存量部署需单独修改列默认值。

@@ -145,7 +145,6 @@ async def test_batch_uses_page_scope_and_exact_identity(
         parent=("alice", "bank", "default", "owned"),
     )
     database.add("deleted", deleted=True)
-    database.add("legacy", owner="legacy")
     database.add("Case")
     ids = [
         "owned",
@@ -155,7 +154,6 @@ async def test_batch_uses_page_scope_and_exact_identity(
         "tenant-case",
         "foreign",
         "deleted",
-        "legacy",
         "case",
         "Case",
     ]

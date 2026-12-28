@@ -18,7 +18,6 @@ from .tracking_common import (
     RECEIPTS,
     RUNS,
     json_field,
-    new_protocol,
     where_identity,
 )
 
@@ -34,9 +33,7 @@ class TrackingSource:
 
 
 def joins(left, right):
-    return " AND ".join(
-        f"{left}.{name} COLLATE utf8mb4_bin={right}.{name}" for name in KEYS
-    )
+    return " AND ".join(f"{left}.{name}={right}.{name}" for name in KEYS)
 
 
 FACT_CATEGORIES = {
@@ -150,7 +147,7 @@ class TrackingSources:
             "mi.sync_operation_id,j.created_at AS _time,"
             "CONCAT(mi.operation_id,':',mi.index_no) AS _key,mi.index_no AS _seq "
             f"FROM {MODES} mi JOIN {JOURNAL} j ON mi.operation_id=j.operation_id "
-            f"WHERE {where_identity('mi')} AND j.source_id COLLATE utf8mb4_bin=%s "
+            f"WHERE {where_identity('mi')} AND j.source_id=%s "
             f"AND j.action='dispatch_state' AND NOT ({joins('mi', 'j')})",
             (*self.key, self.identity.source_id),
         )
@@ -163,7 +160,7 @@ class TrackingSources:
             "SELECT bi.*,bt.actor_id,bi.created_at AS _time,"
             "CONCAT(bi.task_id,':',bi.index_no) AS _key,bi.index_no AS _seq "
             f"FROM {ITEMS} bi JOIN {BROADCASTS} bt ON bi.task_id=bt.task_id "
-            f"WHERE {where_identity('bi')} AND bt.source_id COLLATE utf8mb4_bin=%s",
+            f"WHERE {where_identity('bi')} AND bt.source_id=%s",
             (*self.key, self.identity.source_id),
         )
 
@@ -173,7 +170,7 @@ class TrackingSources:
         if self.usable(RUNS):
             conditions.append(
                 f"EXISTS (SELECT 1 FROM {RUNS} r WHERE {where_identity('r')} "
-                f"AND {new_protocol('r')} AND {json_field('r.dispatch_meta_json', 'trigger_receipt_id')}=t.receipt_id)",
+                f"AND {json_field('r.dispatch_meta_json', 'trigger_receipt_id')}=t.receipt_id)",
             )
             params.extend(self.key)
         if self.usable(MEMBERS):
@@ -203,7 +200,7 @@ class TrackingSources:
                 )
             )
             + ",t.created_at AS _time,t.receipt_id AS _key,0 AS _seq "
-            f"FROM {RECEIPTS} t WHERE t.source_id COLLATE utf8mb4_bin=%s AND ("
+            f"FROM {RECEIPTS} t WHERE t.source_id=%s AND ("
             + " OR ".join(conditions)
             + ")",
             (self.identity.source_id, *params),
@@ -237,7 +234,7 @@ class TrackingSources:
                 40 + index,
                 field,
                 f"SELECT r.execution_id,r.kind,r.status,r.settled_status,r.settled_at,r.{field} AS _time,r.execution_id AS _key,r.queue_order AS _seq "
-                f"FROM {RUNS} r WHERE {where_identity('r')} AND {new_protocol('r')} "
+                f"FROM {RUNS} r WHERE {where_identity('r')} "
                 f"AND r.{field} IS NOT NULL"
                 + extra
                 + self.absent_events(events),
@@ -251,7 +248,7 @@ class TrackingSources:
             "SELECT h.id,r.execution_id AS linked_execution_id,"
             "{stamp} AS _time,CAST(h.id AS CHAR) AS _key,h.id AS _seq "
             f"FROM {HISTORY} h JOIN {RUNS} r ON r.history_execution_id=h.id "
-            f"WHERE {where_identity('r')} AND {new_protocol('r')} AND {{condition}}"
+            f"WHERE {where_identity('r')} AND {{condition}}"
         )
         facts = (
             (

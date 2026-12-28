@@ -155,7 +155,7 @@ async def test_ordinary_and_batch_same_period_share_one_frozen_execution(
 
 
 @pytest.mark.asyncio
-async def test_enqueue_rejects_legacy_or_foreign_task(execution_setup):
+async def test_enqueue_rejects_foreign_task(execution_setup):
     from scheduler.app.services.cron.managed.contracts import (
         ManagedCronNotFound,
     )
@@ -165,10 +165,7 @@ async def test_enqueue_rejects_legacy_or_foreign_task(execution_setup):
     )
 
     db, caller, _ = execution_setup
-    db.add("legacy", owner="legacy")
     command = ExecutionRequest("manual", "request-1")
-    with pytest.raises(ManagedCronNotFound):
-        await ExecutionStore(db).enqueue(caller, "legacy", command)
     db.add("foreign", actor="bob")
     with pytest.raises(ManagedCronNotFound):
         await ExecutionStore(db).enqueue(caller, "foreign", command)

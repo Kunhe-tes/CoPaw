@@ -47,8 +47,8 @@ def cleanup_setup():
         lambda left, right: (left > right) - (left < right),
     )
     db.conn.executescript("""
-        CREATE TABLE swe_cron_jobs_v2 (tenant_id TEXT COLLATE NOCASE,source_id TEXT COLLATE NOCASE,agent_id TEXT COLLATE NOCASE,job_id TEXT COLLATE NOCASE,creator_user_id TEXT,management_owner TEXT,deleted_at TEXT);
-        CREATE TABLE swe_cron_job_states (tenant_id TEXT COLLATE NOCASE,source_id TEXT COLLATE NOCASE,agent_id TEXT COLLATE NOCASE,job_id TEXT COLLATE NOCASE,task_session_id TEXT,has_scheduled_result INTEGER,latest_scheduled_preview TEXT,last_scheduled_run_at TEXT,unread_execution_count INTEGER,state_version INTEGER,updated_at TEXT);
+        CREATE TABLE swe_cron_jobs_v2 (tenant_id TEXT,source_id TEXT,agent_id TEXT,job_id TEXT,creator_user_id TEXT,management_owner TEXT,deleted_at TEXT);
+        CREATE TABLE swe_cron_job_states (tenant_id TEXT,source_id TEXT,agent_id TEXT,job_id TEXT,task_session_id TEXT,has_scheduled_result INTEGER,latest_scheduled_preview TEXT,last_scheduled_run_at TEXT,unread_execution_count INTEGER,state_version INTEGER,updated_at TEXT);
     """)
     session = Session()
     workspace = SimpleNamespace(

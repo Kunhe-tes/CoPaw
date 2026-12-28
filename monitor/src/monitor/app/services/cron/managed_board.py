@@ -280,13 +280,13 @@ class ManagedBoardQuery:
         table = "swe_cron_dependency_checks"
         total_row = await self.db.fetch_one(
             f"SELECT COUNT(*) AS total FROM {table} "
-            "WHERE batch_id=%s AND source_id COLLATE utf8mb4_bin=%s",
+            "WHERE batch_id=%s AND source_id=%s",
             (batch_id, source),
         )
         rows = await self.db.fetch_all(
             "SELECT check_id,dependency_id,checked_at,ready,http_status,"
             "latency_ms,reason,response_digest "
-            f"FROM {table} WHERE batch_id=%s AND source_id COLLATE utf8mb4_bin=%s "
+            f"FROM {table} WHERE batch_id=%s AND source_id=%s "
             "ORDER BY check_id DESC LIMIT %s OFFSET %s",
             (batch_id, source, page_size, (page - 1) * page_size),
         )
@@ -351,7 +351,7 @@ class ManagedBoardQuery:
     async def _skipped_members(self, receipt_id, source):
         row = await self.db.fetch_one(
             f"SELECT response_json FROM {sql.RECEIPTS} "
-            "WHERE receipt_id=%s AND source_id COLLATE utf8mb4_bin=%s",
+            "WHERE receipt_id=%s AND source_id=%s",
             (receipt_id, source),
         )
         if row is None:
@@ -368,7 +368,7 @@ class ManagedBoardQuery:
         return skipped if isinstance(skipped, list) else None
 
     async def _members(self, source, batch_id, query: BoardDetailQuery):
-        clauses = ["m.batch_id=%s", "m.source_id COLLATE utf8mb4_bin=%s"]
+        clauses = ["m.batch_id=%s", "m.source_id=%s"]
         params = [batch_id, source]
         for name, value in (
             ("r.status", query.member_status),
@@ -398,7 +398,7 @@ class ManagedBoardQuery:
             "h.error_type AS history_error_type,h.error_message AS history_error_message,m.member_id,m.business_attempt,m.member_role,m.dispatch_order AS member_order,d.definition_version AS current_definition_version,s.management_status,s.dispatch_state "
             + sql.MEMBER_FROM
             + f"LEFT JOIN {sql.RUNS} i ON m.initial_execution_id=i.execution_id AND {sql.identity_join('m', 'i')} "
-            + "LEFT JOIN swe_cron_executions h ON h.id=r.history_execution_id AND h.tenant_id=r.tenant_id AND h.tenant_id COLLATE utf8mb4_bin=r.tenant_id AND h.job_id=r.job_id AND h.job_id COLLATE utf8mb4_bin=r.job_id "
+            + "LEFT JOIN swe_cron_executions h ON h.id=r.history_execution_id AND h.tenant_id=r.tenant_id AND h.job_id=r.job_id "
             + f" WHERE {where} ORDER BY m.dispatch_order,m.member_id LIMIT %s OFFSET %s",
             (
                 *params,
@@ -425,8 +425,8 @@ class ManagedBoardQuery:
             where += " AND e.event_type=%s"
             params += (event_type,)
         if execution_id:
-            where += " AND e.execution_id=%s AND e.execution_id COLLATE utf8mb4_bin=%s"
-            params += (execution_id, execution_id)
+            where += " AND e.execution_id=%s"
+            params += (execution_id,)
         count = await self.db.fetch_one(
             f"SELECT COUNT(*) AS total {joined} WHERE {where}",
             params,

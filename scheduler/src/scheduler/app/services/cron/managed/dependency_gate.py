@@ -29,8 +29,8 @@ REFERENCE_UNAVAILABLE = "cron_dependency_reference_unavailable"
 DEPENDENCY_BLOCKED_SQL = (
     "EXISTS (SELECT 1 FROM swe_cron_managed_batch_members dm "
     "JOIN swe_cron_batch_dependencies bd "
-    "ON bd.batch_id COLLATE utf8mb4_bin=dm.batch_id "
-    "AND bd.source_id COLLATE utf8mb4_bin=dm.source_id "
+    "ON bd.batch_id=dm.batch_id "
+    "AND bd.source_id=dm.source_id "
     "WHERE dm.current_execution_id=r.execution_id "
     "AND dm.source_id=r.source_id AND bd.status<>'ready')"
 )
@@ -115,8 +115,8 @@ async def _load_rows(
     placeholders = ",".join(["%s"] * len(dependency_ids))
     rows = await db.fetch_all(
         f"SELECT {SELECT_COLUMNS} FROM {DEPENDENCIES} "
-        f"WHERE `tenant_id` COLLATE utf8mb4_bin=%s "
-        f"AND `source_id` COLLATE utf8mb4_bin=%s AND `enabled`=1 "
+        f"WHERE `tenant_id`=%s "
+        f"AND `source_id`=%s AND `enabled`=1 "
         f"AND `dependency_id` IN ({placeholders})"
         + (" FOR UPDATE" if lock else ""),
         tuple([tenant_id, source_id, *dependency_ids]),

@@ -39,7 +39,6 @@ async def test_scan_once_passes_configured_source_ids(monkeypatch):
 
     await worker.scan_once()
 
-    assert monitor_client.claim_payload["managed_only"] is True
     assert monitor_client.claim_payload["source_ids"] == [
         "source-a",
         "source-b",

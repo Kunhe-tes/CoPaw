@@ -152,11 +152,7 @@ class ExecutionDispatcher:
             f"SELECT * FROM {RUN_TABLE} WHERE execution_id=%s",
             (identity_value(execution_id),),
         )
-        if (
-            row is None
-            or json.loads(row["dispatch_meta_json"]).get("protocol")
-            != "scheduler_managed_v1"
-        ):
+        if row is None:
             return None
         key = tuple(row[name] for name in IDENTITY_FIELDS)
         try:

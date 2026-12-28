@@ -106,7 +106,6 @@ class CronNotificationWorker:
             now_utc=now_utc,
             limit=self._batch_size,
             source_ids=self._source_ids,
-            managed_only=True,
         )
         results = await asyncio.gather(
             *(self._send_one_with_limit(row) for row in rows),
@@ -146,11 +145,6 @@ class CronNotificationWorker:
     async def _send_one(self, row: dict[str, Any]) -> bool:
         execution_id = int(row["id"])
         try:
-            if (
-                notification_metadata(row).get("management_owner")
-                != "scheduler"
-            ):
-                return False
             await self._send_notification(row)
             await self._monitor_client.mark_notification_sent(
                 execution_id=execution_id,

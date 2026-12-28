@@ -43,8 +43,7 @@ _MANAGED = f"""
            END AS execution_type
     FROM {sql.RUNS} r
     LEFT JOIN swe_cron_jobs_v2 d ON {sql.identity_join('r', 'd')}
-    WHERE r.source_id=%s AND r.source_id COLLATE utf8mb4_bin=%s
-      AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1'
+    WHERE r.source_id=%s
       AND NOT {sql.TEXT_RUN}
       AND (r.kind NOT IN ('ordinary','manual') OR EXISTS (
           SELECT 1 FROM {sql.MEMBERS} m WHERE m.source_id=r.source_id
@@ -58,11 +57,11 @@ _MANAGED = f"""
 
 
 async def worker_occupants(db, source, filters: BoardOccupancyQuery):
-    conditions, params = [], [source] * 2
+    conditions, params = [], [source]
     for column in ("provider_id", "model_id"):
         value = getattr(filters, column)
         if value is not None:
-            conditions.append(f"{column} COLLATE utf8mb4_bin=%s")
+            conditions.append(f"{column}=%s")
             params.append(value)
     where = " WHERE " + " AND ".join(conditions) if conditions else ""
     sampled_at = datetime.now(timezone.utc)
@@ -114,14 +113,14 @@ async def occupant_subtask_run(
         raise LookupError("cron_worker_occupant_not_found")
     row = await db.fetch_one(
         f"SELECT id,origin,trace_id,history_execution_id,subtask_attempt_id FROM ({query}) occupants "
-        "WHERE id COLLATE utf8mb4_bin=%s AND subtask_attempt_id COLLATE utf8mb4_bin=%s",
-        (source, source, occupant_id, attempt_id),
+        "WHERE id=%s AND subtask_attempt_id=%s",
+        (source, occupant_id, attempt_id),
     )
     if row is None:
         raise LookupError("cron_worker_occupant_not_found")
     if detail and kind == "managed":
         run = await db.fetch_one(
-            f"SELECT spec_json FROM {sql.RUNS} WHERE execution_id=%s AND source_id COLLATE utf8mb4_bin=%s",
+            f"SELECT spec_json FROM {sql.RUNS} WHERE execution_id=%s AND source_id=%s",
             (attempt_id, source),
         )
         row["spec_json"] = (run or {}).get("spec_json")

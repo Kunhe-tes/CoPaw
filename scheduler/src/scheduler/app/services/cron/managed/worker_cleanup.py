@@ -15,14 +15,11 @@ from .dispatch_events import (
 from .operations import utc_now
 from .repository import IDENTITY_FIELDS
 from .run_accounting import direct_dispatch_sql, occupied_run_sql
-from .settlement import PROTOCOL
 from .storage import transaction, update
 
 RUNS = "swe_cron_execution_runs"
-JOB_KEY = " AND ".join(
-    f"{name}=%s AND {name} COLLATE utf8mb4_bin=%s" for name in IDENTITY_FIELDS
-)
-MANAGED_ACTIVE = f"{PROTOCOL} AND {occupied_run_sql('r')} AND NOT {direct_dispatch_sql('r')}"
+JOB_KEY = " AND ".join(f"{name}=%s" for name in IDENTITY_FIELDS)
+MANAGED_ACTIVE = f"{occupied_run_sql('r')} AND NOT {direct_dispatch_sql('r')}"
 
 
 class LegacyWorkerTarget(BaseModel):
@@ -45,7 +42,7 @@ def _pool_filter(provider_id, model_id):
         (provider_id, model_id),
     ):
         if value is not None:
-            conditions.append(f"{column} COLLATE utf8mb4_bin=%s")
+            conditions.append(f"{column}=%s")
             params.append(value)
     return "".join(f" AND {condition}" for condition in conditions), tuple(
         params,
@@ -54,12 +51,12 @@ def _pool_filter(provider_id, model_id):
 
 async def worker_cleanup_targets(db, caller, provider_id, model_id):
     require_manager(caller)
-    scope = (caller.source_id, caller.source_id)
+    scope = (caller.source_id,)
     pool, params = _pool_filter(provider_id, model_id)
     async with transaction(db) as tx:
         managed = await tx.fetch_all(
             f"SELECT r.execution_id FROM {RUNS} r "
-            "WHERE r.source_id=%s AND r.source_id COLLATE utf8mb4_bin=%s "
+            "WHERE r.source_id=%s "
             f"AND {MANAGED_ACTIVE}{pool} ORDER BY r.execution_id",
             (*scope, *params),
         )
@@ -86,15 +83,15 @@ async def cleanup_workers(db, caller, targets):
 
 
 async def _clear_managed(tx, caller, execution_id, now):
-    scope = (execution_id, caller.source_id, caller.source_id)
+    scope = (execution_id, caller.source_id)
     registered = await tx.fetch_one(
         f"SELECT {','.join(IDENTITY_FIELDS)} FROM {RUNS} "
-        "WHERE execution_id=%s AND source_id=%s AND source_id COLLATE utf8mb4_bin=%s",
+        "WHERE execution_id=%s AND source_id=%s",
         scope,
     )
     if registered is None:
         return False
-    key = tuple(registered[name] for name in IDENTITY_FIELDS for _ in range(2))
+    key = tuple(registered[name] for name in IDENTITY_FIELDS)
     # SWE 开始或提交结果时也先锁定义，再锁执行和任务状态。
     await tx.fetch_one(
         f"SELECT job_id FROM swe_cron_jobs_v2 WHERE {JOB_KEY} FOR UPDATE",
@@ -102,7 +99,7 @@ async def _clear_managed(tx, caller, execution_id, now):
     )
     row = await tx.fetch_one(
         f"SELECT r.* FROM {RUNS} r WHERE r.execution_id=%s "
-        "AND r.source_id=%s AND r.source_id COLLATE utf8mb4_bin=%s "
+        "AND r.source_id=%s "
         f"AND {MANAGED_ACTIVE} FOR UPDATE",
         scope,
     )

@@ -29,9 +29,7 @@ async def _managed_occupants(cur, scope, exclude_execution_id=None):
         "SELECT COUNT(*) AS count FROM swe_cron_execution_runs r "
         "WHERE r.source_id=%s AND r.provider_id=%s AND r.model_id=%s "
         f"AND {occupied_run_sql('r')} AND NOT {direct_dispatch_sql('r')} "
-        "AND r.execution_id<>%s "
-        "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))="
-        "'scheduler_managed_v1'",
+        "AND r.execution_id<>%s ",
         (*scope, exclude_execution_id or ""),
     )
     rows = await cur.fetchall()

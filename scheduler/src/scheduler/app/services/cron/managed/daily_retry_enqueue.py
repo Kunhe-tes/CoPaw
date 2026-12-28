@@ -9,7 +9,6 @@ from .batch_follow import followed_batch_reason, read_batch_follow_level
 from .batch_members import MEMBERS, RECEIPTS
 from .daily_retry_policy import (
     MARKER,
-    PROTOCOL,
     json_object,
     notification_target,
     retry_marker,
@@ -181,11 +180,10 @@ async def eligible_reason(
     max_attempts,
     followed_only=False,
 ):
-    if (
-        row["source_id"] != call["source_id"]
-        or row["kind"] not in {"ordinary", "batch"}
-        or json_object(row["dispatch_meta_json"]).get("protocol") != PROTOCOL
-    ):
+    if row["source_id"] != call["source_id"] or row["kind"] not in {
+        "ordinary",
+        "batch",
+    }:
         return "cron_daily_retry_candidate_identity_invalid"
     if receipt and receipt["batch_paused"]:
         return "cron_daily_retry_batch_paused"

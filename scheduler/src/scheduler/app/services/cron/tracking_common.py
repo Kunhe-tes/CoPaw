@@ -70,24 +70,11 @@ class TaskIdentity:
 
 def where_identity(alias="", names=KEYS):
     prefix = alias + "." if alias else ""
-    return " AND ".join(
-        f"{prefix}{name} COLLATE utf8mb4_bin=%s" for name in names
-    )
+    return " AND ".join(f"{prefix}{name}=%s" for name in names)
 
 
 def same_identity(row, identity):
     return all(row.get(name) == getattr(identity, name) for name in KEYS)
-
-
-def new_protocol(alias=""):
-    field = (alias + "." if alias else "") + "dispatch_meta_json"
-    return (
-        "JSON_UNQUOTE(JSON_EXTRACT(CASE WHEN JSON_VALID("
-        + field
-        + ") THEN "
-        + field
-        + " ELSE '{}' END,'$.protocol'))='scheduler_managed_v1'"
-    )
 
 
 def json_field(column, path):

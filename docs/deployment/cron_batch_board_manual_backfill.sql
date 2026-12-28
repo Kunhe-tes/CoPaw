@@ -11,11 +11,10 @@ SELECT c.batch_id, c.tenant_id AS root_tenant_id, c.source_id AS root_source_id,
        c.agent_id AS root_agent_id, c.job_id AS root_job_id,
        j.member_order - 1 AS dispatch_order, j.tenant_id, j.source_id, j.agent_id, j.job_id,
        j.execution_id, c.created_at,
-       CASE WHEN r.execution_id IS NULL OR d.management_owner <> 'scheduler'
+       CASE WHEN r.execution_id IS NULL
          OR d.job_id IS NULL OR s.job_id IS NULL OR r.kind NOT IN ('ordinary','batch')
-         OR p.job_id IS NULL OR p.management_owner <> 'scheduler'
+         OR p.job_id IS NULL
          OR r.scheduled_fire_at IS NULL
-         OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json, '$.protocol')), '') <> 'scheduler_managed_v1'
          OR JSON_LENGTH(JSON_EXTRACT(c.members_json,CONCAT('$[',j.member_order-1,'].identity')))<>4
          OR BINARY j.source_id <> BINARY c.source_id
          THEN 1 ELSE 0 END AS invalid_relation

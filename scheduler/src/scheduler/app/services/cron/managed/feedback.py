@@ -37,7 +37,7 @@ POOL_RUN_SQL = (
 JOB_JOIN = " AND ".join(f"r.{name}=d.{name}" for name in IDENTITY_FIELDS)
 MODEL_RUNS = (
     f"FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {JOB_JOIN} "
-    "WHERE d.management_owner='scheduler' AND d.task_type <> 'text' "
+    "WHERE d.task_type <> 'text' "
     "AND r.kind='batch' "
 )
 

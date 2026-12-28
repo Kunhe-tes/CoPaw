@@ -15,7 +15,6 @@ JOIN swe_cron_managed_trigger_receipts p
   ON p.batch_id = m.batch_id AND p.source_id = m.source_id
 WHERE m.source_id = ? AND p.kind = 'batch' AND p.status = 'accepted'
   AND r.settled_status = 'error' AND m.business_attempt < ?
-  AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol')) = 'scheduler_managed_v1'
   AND COALESCE(IF(r.status = 'error', r.finished_at, r.settled_at), r.settled_at) >= ?
   AND COALESCE(IF(r.status = 'error', r.finished_at, r.settled_at), r.settled_at) < ?
 ORDER BY m.batch_id, m.member_id;

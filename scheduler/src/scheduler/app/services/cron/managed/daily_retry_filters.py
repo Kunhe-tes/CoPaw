@@ -39,7 +39,7 @@ class DailyRetryContext(DailyRetryFilters):
 
 
 _MEMBER_MATCH = "m.current_execution_id=r.execution_id AND " + " AND ".join(
-    f"m.{field} COLLATE utf8mb4_bin=r.{field}" for field in IDENTITY_FIELDS
+    f"m.{field}=r.{field}" for field in IDENTITY_FIELDS
 )
 _HAS_MEMBER = f"EXISTS (SELECT 1 FROM {MEMBERS} m WHERE {_MEMBER_MATCH})"
 _PARENT_STATE_MATCH = " AND ".join(
@@ -47,7 +47,7 @@ _PARENT_STATE_MATCH = " AND ".join(
 )
 _HAS_FOLLOWED_BATCH = (
     f"EXISTS (SELECT 1 FROM {MEMBERS} m JOIN {RECEIPTS} b "
-    "ON b.batch_id=m.batch_id AND b.source_id COLLATE utf8mb4_bin=m.source_id "
+    "ON b.batch_id=m.batch_id AND b.source_id=m.source_id "
     f"JOIN swe_cron_job_states s ON {_PARENT_STATE_MATCH} "
     f"JOIN swe_cron_jobs_v2 p ON {PARENT_DEFINITION_JOIN} "
     f"WHERE {_MEMBER_MATCH} AND b.kind='batch' AND b.status='accepted' AND b.origin='cron' "
@@ -76,14 +76,14 @@ def scan_filter(filters):
 def _job_ids_filter(filters):
     ids = tuple(filters.job_ids)
     marks = ",".join(["%s"] * len(ids))
-    direct = f"r.job_id COLLATE utf8mb4_bin IN ({marks})"
+    direct = f"r.job_id IN ({marks})"
     if filters.task_scope == "ordinary":
         return direct, ids
     parent = (
         f"EXISTS (SELECT 1 FROM {MEMBERS} m JOIN {RECEIPTS} b "
-        "ON b.batch_id=m.batch_id AND b.source_id COLLATE utf8mb4_bin=m.source_id "
+        "ON b.batch_id=m.batch_id AND b.source_id=m.source_id "
         f"WHERE {_MEMBER_MATCH} AND b.kind='batch' AND b.status='accepted' "
-        f"AND b.job_id COLLATE utf8mb4_bin IN ({marks}))"
+        f"AND b.job_id IN ({marks}))"
     )
     return f"({direct} OR {parent})", (*ids, *ids)
 

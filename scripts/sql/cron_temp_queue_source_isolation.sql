@@ -9,7 +9,7 @@ ALTER TABLE swe_cron_temp_queue_control
 INSERT INTO swe_cron_temp_queue_control (source_id, paused, generation, cleared_by, cleared_at)
 SELECT sources.source_id, legacy.paused, legacy.generation, legacy.cleared_by, legacy.cleared_at
 FROM (
-  SELECT source_id FROM swe_cron_jobs_v2 WHERE management_owner='scheduler'
+  SELECT source_id FROM swe_cron_jobs_v2
   UNION SELECT source_id FROM swe_cron_temp_queue_request_items
   UNION SELECT source_id FROM swe_cron_execution_runs WHERE temp_queue_generation IS NOT NULL
 ) AS sources

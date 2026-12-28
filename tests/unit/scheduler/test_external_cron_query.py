@@ -58,7 +58,6 @@ async def test_default_agent_is_selected_without_swe_or_viewer(query_api):
     db.add("other-source", source="portal")
     db.add("case-distinct", source="BANK")
     db.add("deleted", deleted=True)
-    db.add("legacy-owner", owner="swe")
     response = await client.get(URL, headers=HEADERS)
     assert response.status_code == 200
     items = response.json()

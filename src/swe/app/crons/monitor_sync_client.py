@@ -809,7 +809,6 @@ class MonitorSyncClient:
         limit: int,
         stale_lock_seconds: int = 600,
         source_ids: Optional[list[str]] = None,
-        managed_only: bool = False,
     ) -> list[Dict[str, Any]]:
         """Claim cron execution records that are ready for notification."""
         if not self._enabled:
@@ -821,8 +820,6 @@ class MonitorSyncClient:
             "limit": limit,
             "stale_lock_seconds": stale_lock_seconds,
         }
-        if managed_only:
-            payload["managed_only"] = True
         if source_ids:
             payload["source_ids"] = source_ids
         response = await client.post(

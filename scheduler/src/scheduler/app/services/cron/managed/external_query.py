@@ -215,21 +215,16 @@ class ExternalManagedJobs:
     async def _page(self, scope, after):
         if self.db is None or not getattr(self.db, "is_connected", False):
             raise RuntimeError("cron_database_unavailable")
-        joins = " AND ".join(
-            f"d.`{key}`=s.`{key}` AND d.`{key}` COLLATE utf8mb4_bin=s.`{key}`"
-            for key in KEYS
-        )
+        joins = " AND ".join(f"d.`{key}`=s.`{key}`" for key in KEYS)
         select = ",".join(
             f"s.`{key}` AS `state_{key}`" for key in ("job_id", *STATE_FIELDS)
         )
-        clauses = " AND ".join(
-            f"d.`{key}`=%s AND d.`{key}` COLLATE utf8mb4_bin=%s"
-            for key in KEYS[:3]
-        )
-        params = tuple(value for value in scope for _ in range(2))
+        clauses = " AND ".join(f"d.`{key}`=%s" for key in KEYS[:3])
         return await self.db.fetch_all(
-            f"SELECT d.*,{select} FROM swe_cron_jobs_v2 d LEFT JOIN swe_cron_job_states s ON {joins} WHERE {clauses} AND d.management_owner='scheduler' AND d.deleted_at IS NULL AND d.job_id COLLATE utf8mb4_bin>%s ORDER BY d.job_id COLLATE utf8mb4_bin LIMIT %s",
-            (*params, after, PAGE_SIZE),
+            f"SELECT d.*,{select} FROM swe_cron_jobs_v2 d "
+            f"LEFT JOIN swe_cron_job_states s ON {joins} WHERE {clauses} "
+            "AND d.deleted_at IS NULL AND d.job_id>%s ORDER BY d.job_id LIMIT %s",
+            (*scope, after, PAGE_SIZE),
         )
 
     async def list(self, tenant, source, agent, viewer=None):
