@@ -13,6 +13,11 @@ from pathlib import Path
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from ...config.context import (
+    get_current_effective_tenant_id,
+    get_current_user_id,
+)
+from ..mcp.lazy_client import mcp_tool_discovery_error_type
 from .service import ScenarioPresetCatalogService
 
 logger = logging.getLogger(__name__)
@@ -187,18 +192,14 @@ async def _freeze_persistent_mcp_tools(
             resource.update(
                 {
                     "status": "unavailable",
-                    "unavailable_reason": getattr(
-                        exc,
-                        "original_error_type",
-                        type(exc).__name__,
-                    ),
+                    "unavailable_reason": mcp_tool_discovery_error_type(exc),
                 },
             )
             logger.warning(
                 "scenario_persistent_mcp_discovery_failed resource_id=%s "
                 "error_type=%s",
                 resource.get("id"),
-                type(exc).__name__,
+                mcp_tool_discovery_error_type(exc),
             )
 
 
@@ -219,7 +220,7 @@ async def _resolve_temporary_mcp_resources(
     for resource in resources:
         if resource.get("type") != "mcp_service":
             continue
-        if resource.get("status") == "persistent":
+        if resource.get("status") != "unresolved":
             continue
         try:
             detail = await client.get_mcp_detail(
@@ -273,17 +274,13 @@ async def _resolve_temporary_mcp_resources(
             resource.update(
                 {
                     "status": "unavailable",
-                    "unavailable_reason": getattr(
-                        exc,
-                        "original_error_type",
-                        type(exc).__name__,
-                    ),
+                    "unavailable_reason": mcp_tool_discovery_error_type(exc),
                 },
             )
             logger.warning(
                 "scenario_mcp_resolution_failed resource_id=%s error_type=%s",
                 resource.get("id"),
-                type(exc).__name__,
+                mcp_tool_discovery_error_type(exc),
             )
 
 
@@ -302,8 +299,8 @@ async def _discover_snapshot_mcp_tools(
     )
     lazy_clients = _build_lazy_mcp_clients(
         MCPConfig(clients={resource_id: client_config}),
-        tenant_id=None,
-        user_id=None,
+        tenant_id=get_current_effective_tenant_id(),
+        user_id=get_current_user_id(),
     )
     if not lazy_clients:
         return []
@@ -323,8 +320,8 @@ async def _discover_persistent_mcp_tools(
 
     clients = _build_lazy_mcp_clients(
         MCPConfig(clients={client_key: client_config}),
-        tenant_id=None,
-        user_id=None,
+        tenant_id=get_current_effective_tenant_id(),
+        user_id=get_current_user_id(),
     )
     if not clients:
         return []

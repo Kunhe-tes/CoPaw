@@ -15,6 +15,7 @@
 - [05 · XLSX generation and formula delivery](issues/05-xlsx-create-analyze-recalculate.md) resolved with typed ledger/monthly summary, formula/cache separation, and open-time recalculation.
 - [06 · XLSX append and totals](issues/06-xlsx-append-preserve-totals.md) resolved for simple contiguous ranges and simple `SUM` totals, including auto-filter extension and preflight rejection of workbook objects with potentially stale references. Ambiguous layouts stop before output publication.
 - [07 · Cross-format release acceptance](issues/07-office-cross-format-release.md) resolved for package import and script workflows. Live SWE chat delivery and Office-client checks remain recorded for client acceptance.
+- 08 · Legacy `.doc` / `.xls` read-only support resolved with pure-Python `olefile`/`xlrd` readers, read-only legacy input, `.docx`/`.xlsx` only outputs, and acceptance tests in `tests/unit/agents/test_office_skills_legacy.py`. Local design and ticket notes live under `.scratch/office-skills/` (gitignored).
 
 ## Fog
 

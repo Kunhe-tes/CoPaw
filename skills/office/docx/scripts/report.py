@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """A4 report template. Import from a task script or adapt a copy."""
 
+import sys
 from datetime import datetime, timezone
 
 from docx import Document
@@ -262,11 +263,24 @@ def notice(title, context, audience, body, effective_date):
     return doc
 
 
-if __name__ == "__main__":
+def main(output="会议纪要.docx"):
     doc = minutes(
         "产品评审会议纪要",
         "项目组 / 2026年12月18日",
         ["先在三个网点试运行。", "每周复核办结时长和未完成事项。"],
         [("汇总反馈", "王明", "12月25日"), ("确认扩大条件", None, None)],
     )
-    save(doc, "会议纪要.docx")
+    save(doc, output)
+    return output
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2:
+        print("用法: python report.py [输出.docx]", file=sys.stderr)
+        sys.exit(2)
+    target = sys.argv[1] if len(sys.argv) == 2 else "会议纪要.docx"
+    try:
+        main(target)
+    except (ValueError, OSError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        sys.exit(1)

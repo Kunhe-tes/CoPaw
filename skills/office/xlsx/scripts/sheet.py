@@ -7,12 +7,13 @@ import math
 import os
 import re
 import tempfile
+import zlib
 from copy import copy
 from datetime import date, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
+from zipfile import BadZipFile, LargeZipFile
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
@@ -26,6 +27,8 @@ from openpyxl.utils import (
 from openpyxl.utils.datetime import to_excel
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.cell_range import CellRange, MultiCellRange
+
+import legacy_xls
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(
@@ -1468,6 +1471,10 @@ def _validate_defined_names(book, target_sheet, insertion_row):
 _LOAD_ERRORS = (
     InvalidFileException,
     BadZipFile,
+    LargeZipFile,
+    zlib.error,
+    NotImplementedError,
+    RuntimeError,
     ParseError,
     SyntaxError,
     KeyError,
@@ -2908,14 +2915,14 @@ def _resolve_inspect_area(sheet, area):
 def inspect(path, book, sheet, area=None):
     _require_worksheet(book, sheet, "读取")
     cached = _load_workbook(path, data_only=True)[sheet.title]
-    print(
+    lines: list[str] = [
         json.dumps(
             {s.title: s.dimensions for s in book.worksheets},
             ensure_ascii=False,
-        ),
-    )
+        )
+    ]
     calculation = book.calculation
-    print(
+    lines.append(
         json.dumps(
             {
                 "calculation": {
@@ -2933,11 +2940,11 @@ def inspect(path, book, sheet, area=None):
                 },
             },
             ensure_ascii=False,
-        ),
+        )
     )
     area, bounds = _resolve_inspect_area(sheet, area)
     left, top, right, bottom = bounds
-    print(sheet.title, area)
+    lines.append(f"{sheet.title} {area}")
     formula_entries = _formula_cell_entries(sheet, bounds)
     cached_cells = cached._cells
     for row_number in range(top, bottom + 1):
@@ -2971,7 +2978,9 @@ def inspect(path, book, sheet, area=None):
                 item["saved_cache"] = (
                     cached_cell.value if cached_cell is not None else None
                 )
-                print(json.dumps(item, default=str, ensure_ascii=False))
+                lines.append(
+                    json.dumps(item, default=str, ensure_ascii=False),
+                )
                 continue
             if cell is None or cell.value is None:
                 continue
@@ -2994,7 +3003,9 @@ def inspect(path, book, sheet, area=None):
                 item["saved_cache"] = (
                     cached_cell.value if cached_cell is not None else None
                 )
-                print(json.dumps(item, default=str, ensure_ascii=False))
+                lines.append(
+                    json.dumps(item, default=str, ensure_ascii=False),
+                )
                 continue
             item = {
                 "cell": cell.coordinate,
@@ -3007,7 +3018,10 @@ def inspect(path, book, sheet, area=None):
                 item["saved_cache"] = (
                     cached_cell.value if cached_cell is not None else None
                 )
-            print(json.dumps(item, default=str, ensure_ascii=False))
+            lines.append(
+                json.dumps(item, default=str, ensure_ascii=False),
+            )
+    print("\n".join(lines))
 
 
 def save(book, output, changes):
@@ -3045,27 +3059,38 @@ def save(book, output, changes):
     umask = os.umask(0)
     os.umask(umask)
     file_mode = 0o666 & ~umask
+    write_message = (
+        f"无法写入输出文件: {output}（目录不可写或权限不足）"
+    )
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=parent,
-            prefix=f".{output.name}.",
-            delete=False,
-        ) as target:
-            temporary = Path(target.name)
-            target.write(data.getvalue())
-            target.flush()
-            os.fsync(target.fileno())
-        os.chmod(temporary, file_mode)
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=parent,
+                prefix=f".{output.name}.",
+                delete=False,
+            ) as target:
+                temporary = Path(target.name)
+                target.write(data.getvalue())
+                target.flush()
+                os.fsync(target.fileno())
+            os.chmod(temporary, file_mode)
+        except OSError:
+            raise ValueError(write_message) from None
         try:
             os.link(temporary, output)
         except FileExistsError as exc:
             raise FileExistsError(
                 f"输出文件已存在，不会覆盖: {output}",
             ) from exc
+        except OSError:
+            raise ValueError(write_message) from None
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
     print(output, "打开时重算", {k: list(v) for k, v in changes.items()})
 
 
@@ -3658,6 +3683,32 @@ def _check_append_capacity(sheet, insertion_row, amount, shifts_rows):
         )
 
 
+def _load_edit_values(path, append):
+    option = "--append" if append else "--set"
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError as exc:
+        raise ValueError(f"{option} 文件不存在: {path}") from exc
+    except IsADirectoryError as exc:
+        raise ValueError(f"{option} 路径不是文件: {path}") from exc
+    except PermissionError as exc:
+        raise ValueError(f"{option} 文件无法读取（权限不足）: {path}") from exc
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            f"{option} JSON 文件不是有效的 UTF-8: {path}",
+        ) from exc
+    except OSError as exc:
+        raise ValueError(f"{option} 文件无法读取: {path}（{exc}）") from exc
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(
+            f"{option} JSON 无效: {path}（第 {exc.lineno} 行第 {exc.colno} 列）",
+        ) from exc
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{option} JSON 无效: {path}") from exc
+
+
 def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
     book,
     sheet,
@@ -3665,7 +3716,7 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
     append,
 ):
     _require_worksheet(book, sheet, "编辑")
-    values = json.loads(path.read_text(encoding="utf-8"))
+    values = _load_edit_values(path, append)
     if append:
         if (
             not isinstance(values, list)
@@ -3674,7 +3725,13 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
         ):
             raise ValueError("需要非空的二维数组")
         if sheet.tables:
-            raise ValueError("工作表包含结构化表格，请先确认表范围和公式引用")
+            tables = "、".join(
+                f"{name} ({ref})" for name, ref in sheet.tables.items()
+            )
+            raise ValueError(
+                f"工作表包含结构化表格 {tables}，不支持 --append；"
+                "可改用 --set 逐格修改",
+            )
         append_width = max(len(row) for row in values)
         table_width = _sheet_table_width(sheet)
         if table_width is not None and append_width > table_width:
@@ -3929,6 +3986,10 @@ def edit(  # pylint: disable=too-many-statements,too-many-nested-blocks
                 f"目标 {sheet.title}!{key} 是公式单元格，--set 不会覆盖"
                 '公式；如需替换请使用 {"formula": "=..."}',
             )
+        if append and value is None and cell.data_type == "f":
+            # A null in an appended row keeps the formula inherited from the
+            # template row; an explicit empty string clears it.
+            continue
         changes[cell.coordinate] = apply_cell_value(cell, value)
     return changes
 
@@ -3966,12 +4027,34 @@ def main():
         )
         if input_suffix == ".xlsm" or resolved_suffix == ".xlsm":
             raise ValueError(
-                f"仅支持 .xlsx 工作簿，不支持 .xlsm（宏文件）: "
+                f"仅支持 .xlsx 或 .xls 工作簿，不支持 .xlsm（宏文件）: "
                 f"{args.input}{input_target}",
             )
-        if input_suffix != ".xlsx" or resolved_suffix != ".xlsx":
+        if input_suffix not in (".xlsx", ".xls") or resolved_suffix not in (
+            ".xlsx",
+            ".xls",
+        ):
             raise ValueError(
-                f"仅支持 .xlsx 工作簿: {args.input}{input_target}",
+                f"仅支持 .xlsx 或 .xls 工作簿: {args.input}{input_target}",
+            )
+        if input_suffix != resolved_suffix:
+            raise ValueError(
+                f"输入文件后缀与实际目标不一致: "
+                f"{args.input}{input_target}",
+            )
+        if input_suffix == ".xls":
+            if args.set or args.append or args.out:
+                legacy_xls.validate_legacy_xls(input_resolved)
+                raise ValueError(
+                    "旧版 .xls 仅支持读取，不支持编辑、追加或另存；"
+                    "请另存为 .xlsx 后重试",
+                )
+            legacy_xls.inspect_legacy(input_resolved, args.sheet, args.area)
+            return
+        if legacy_xls.detect_container(input_resolved) == "ole2":
+            raise ValueError(
+                "输入文件实际为 OLE2 二进制文档（可能是旧版 .xls 或"
+                f"加密文件），无法作为 .xlsx 读取: {args.input}{input_target}",
             )
         # Bind loading to the already validated resolved target rather than
         # reopening args.input, which could have been swapped after validation.

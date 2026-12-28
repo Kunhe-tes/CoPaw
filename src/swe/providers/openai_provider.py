@@ -28,6 +28,25 @@ CODING_DASHSCOPE_BASE_URL = "https://coding.dashscope.aliyuncs.com/v1"
 class OpenAIProvider(Provider):
     """Provider implementation for OpenAI API and compatible endpoints."""
 
+    def _map_chat_template_kwargs(
+        self,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        chat_template_kwargs: dict[str, Any] = {}
+        if "enable_thinking" in result:
+            chat_template_kwargs["enable_thinking"] = result.pop(
+                "enable_thinking",
+            )
+        if "reasoning_effort" in result:
+            chat_template_kwargs["reasoning_effort"] = result.pop(
+                "reasoning_effort",
+            )
+        if chat_template_kwargs:
+            result["extra_body"] = {
+                "chat_template_kwargs": chat_template_kwargs,
+            }
+        return result
+
     def build_generation_kwargs(
         self,
         model_config: ModelRuntimeConfig,
@@ -38,26 +57,24 @@ class OpenAIProvider(Provider):
             model_config,
             model_id=model_id,
         )
-        result.pop("enable_thinking", None)
-        effort = result.pop("reasoning_effort", None)
+        return self._map_chat_template_kwargs(result)
 
-        chat_template_kwargs: dict[str, Any] = {}
-        if model_config.supports_enable_thinking:
-            chat_template_kwargs["enable_thinking"] = (
-                model_config.enable_thinking
+    def build_chat_generation_kwargs(
+        self,
+        model_config: ModelRuntimeConfig,
+        model_id: str = "",
+        thinking_settings: Any | None = None,
+    ) -> dict[str, Any]:
+        if thinking_settings is None:
+            return self.build_generation_kwargs(
+                model_config,
+                model_id=model_id,
             )
-
-        if (
-            effort is not None
-            and effort in model_config.supported_reasoning_efforts
-        ):
-            chat_template_kwargs["reasoning_effort"] = effort
-
-        if chat_template_kwargs:
-            result["extra_body"] = {
-                "chat_template_kwargs": chat_template_kwargs,
-            }
-        return result
+        result = model_config.chat_generation_kwargs(
+            self._output_length_key,
+            thinking_settings,
+        )
+        return self._map_chat_template_kwargs(result)
 
     def update_config(self, config: dict) -> None:
         """Allow OpenAI-compatible providers to switch local chat model."""

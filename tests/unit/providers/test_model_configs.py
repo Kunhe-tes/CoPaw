@@ -3,9 +3,14 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
+from swe.app.runner.chat_thinking_settings import (
+    default_chat_thinking_settings,
+)
 from swe.providers.openai_provider import OpenAIProvider
 from swe.providers.provider import ModelRuntimeConfig
 
@@ -91,21 +96,108 @@ def test_provider_disabling_thinking_preserves_reasoning_effort() -> None:
     )
 
     assert updated.enable_thinking is False
+    assert updated.default_enable_thinking is False
     assert updated.reasoning_effort == "high"
 
 
-def test_default_reasoning_effort_is_used_when_chat_has_no_override() -> None:
+def test_model_default_effort_takes_precedence_and_can_be_cleared() -> None:
+    provider = _provider()
+    provider.model_configs["gpt-5"] = ModelRuntimeConfig(
+        supported_reasoning_efforts=["low", "high"],
+        reasoning_effort="low",
+    )
+
+    for updates, expected in (
+        ({"temperature": 0.2}, "low"),
+        ({"default_reasoning_effort": "high"}, "high"),
+        ({"default_reasoning_effort": None}, None),
+    ):
+        updated = provider.update_model_config("gpt-5", updates)
+        restored = ModelRuntimeConfig.model_validate_json(
+            updated.model_dump_json(),
+        )
+        expected_args: dict[str, Any] = {"temperature": 0.2}
+        if expected is not None:
+            expected_args["extra_body"] = {
+                "chat_template_kwargs": {"reasoning_effort": expected},
+            }
+        assert provider.build_generation_kwargs(restored) == expected_args
+        chat = default_chat_thinking_settings(restored)
+        assert (
+            provider.build_chat_generation_kwargs(
+                restored,
+                thinking_settings=chat,
+            )
+            == expected_args
+        )
+
+
+@pytest.mark.parametrize(
+    ("updates", "expected"),
+    [
+        ({"reasoning_effort": "low"}, "low"),
+        ({"supported_reasoning_efforts": ["low"]}, None),
+    ],
+)
+def test_updates_resolve_conflicting_defaults(
+    updates: dict,
+    expected: str | None,
+):
+    provider = _provider()
+    provider.model_configs["gpt-5"] = ModelRuntimeConfig(
+        supported_reasoning_efforts=["low", "high"],
+        default_reasoning_effort="high",
+        reasoning_effort="low",
+    )
+
+    updated = provider.update_model_config("gpt-5", updates)
+
+    assert updated.effective_reasoning_effort == expected
+
+
+@pytest.mark.parametrize(
+    ("default", "expected"),
+    [
+        (None, {"reasoning_effort": "high"}),
+        (True, {"enable_thinking": True, "reasoning_effort": "high"}),
+        (False, {"enable_thinking": False}),
+    ],
+)
+def test_default_thinking_applies_without_toggle_capability(
+    default: bool | None,
+    expected: dict,
+) -> None:
     config = ModelRuntimeConfig(
-        supported_reasoning_efforts=["low", "medium", "high", "max"],
-        default_reasoning_effort="medium",
+        default_enable_thinking=default,
+        supported_reasoning_efforts=["high"],
+        default_reasoning_effort="high",
     )
 
-    assert (
-        config.generation_kwargs("max_tokens")["reasoning_effort"] == "medium"
-    )
+    assert _provider().build_generation_kwargs(config) == {
+        "extra_body": {"chat_template_kwargs": expected},
+    }
 
-    config.reasoning_effort = "high"
-    assert config.generation_kwargs("max_tokens")["reasoning_effort"] == "high"
+
+@pytest.mark.parametrize("original_support", [False, True])
+def test_toggle_capability_change_preserves_legacy_default(
+    original_support: bool,
+) -> None:
+    provider = _provider()
+    provider.model_configs["gpt-5"] = ModelRuntimeConfig.model_validate(
+        {
+            "supports_enable_thinking": original_support,
+            "enable_thinking": True,
+        },
+    )
+    updated = provider.update_model_config(
+        "gpt-5",
+        {"supports_enable_thinking": not original_support},
+    )
+    restored = ModelRuntimeConfig.model_validate(updated.model_dump())
+
+    assert restored.default_enable_thinking is (
+        True if original_support else None
+    )
 
 
 def test_supported_effort_changes_clear_default_and_chat_overrides() -> None:

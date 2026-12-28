@@ -158,11 +158,15 @@ class ProviderCatalogService:
         """Persist a partial update for one model without replacing siblings."""
         manager = self._manager
         provider = self._require_provider_model(provider_id, model_id)
-        config = provider.update_model_config(model_id, updates)
+        candidate = provider.model_copy(
+            update={"model_configs": provider.model_configs.copy()},
+        )
+        config = candidate.update_model_config(model_id, updates)
         manager._save_provider(
-            provider,
+            candidate,
             is_builtin=provider_id in manager.builtin_providers,
         )
+        provider.model_configs = candidate.model_configs
         self._invalidate_after_write()
         return config
 

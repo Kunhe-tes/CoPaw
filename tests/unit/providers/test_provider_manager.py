@@ -679,6 +679,29 @@ def test_save_provider_skip_if_exists_does_not_overwrite(
     assert loaded.api_key == "sk-original"
 
 
+def test_model_config_save_publishes_when_freshness_tracking_fails(
+    isolated_secret_dir,
+    monkeypatch,
+) -> None:
+    manager = ProviderManager()
+    _seed_builtins(manager, _openai_provider())
+
+    def fail_stat(_path):
+        raise OSError("stat failed after save")
+
+    monkeypatch.setattr(manager, "_update_mtime", fail_stat)
+    updated = manager.update_model_config(
+        "openai",
+        "gpt-5",
+        {"temperature": 0.2},
+    )
+
+    assert manager.get_model_config("openai", "gpt-5") == updated
+    persisted = manager.load_provider("openai", is_builtin=True)
+    assert persisted is not None
+    assert persisted.get_model_config("gpt-5") == updated
+
+
 def test_load_provider_missing_returns_none(isolated_secret_dir) -> None:
     manager = ProviderManager()
 

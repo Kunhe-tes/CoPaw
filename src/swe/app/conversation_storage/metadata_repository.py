@@ -15,7 +15,18 @@ from ..runner.expert_binding import (
     read_expert_binding,
 )
 from ..runner.chat_summary import display_metadata
-from ..runner.models import MANUAL_CHAT_TITLE_META_KEY
+from ..runner.chat_thinking_settings import (
+    entry_from_settings,
+    merge_chat_thinking_settings,
+    settings_from_entry,
+    upsert_chat_thinking_settings_entry,
+)
+from ..runner.models import (
+    CHAT_MODEL_SELECTION_META_KEY,
+    CHAT_MODEL_THINKING_SETTINGS_META_KEY,
+    ChatModelThinkingSettingsEntry,
+    MANUAL_CHAT_TITLE_META_KEY,
+)
 from ..runner.session import session_filename
 from .chat_mutations import (
     ChatMetadataInstall,
@@ -320,7 +331,15 @@ class MySQLMetadataRepository(MetadataCatalog):
                 create_if_absent=create_if_absent,
             )
 
-    async def _install(self, spec, session, row, *, create_if_absent=False):
+    async def _install(
+        self,
+        spec,
+        session,
+        row,
+        *,
+        create_if_absent=False,
+        preserve_model_thinking_settings=True,
+    ):
         target_id = session["id"]
         source_id = row["session_id"] if row else target_id
         rebind = target_id != source_id
@@ -343,6 +362,48 @@ class MySQLMetadataRepository(MetadataCatalog):
                 ):
                     raise IntegrityError("Draft Chat scope mismatch")
         meta = dict(spec.meta)
+        meta.pop(CHAT_MODEL_SELECTION_META_KEY, None)
+        if row is not None and current is not None:
+            current_selection = self._spec(current).model_selection
+            if current_selection is not None:
+                meta[CHAT_MODEL_SELECTION_META_KEY] = (
+                    current_selection.model_dump()
+                )
+            elif spec.model_selection is not None:
+                meta[CHAT_MODEL_SELECTION_META_KEY] = (
+                    spec.model_selection.model_dump()
+                )
+            else:
+                current_extended = self._extended_metadata_for_write(current)
+                if CHAT_MODEL_SELECTION_META_KEY in current_extended:
+                    meta[CHAT_MODEL_SELECTION_META_KEY] = current_extended[
+                        CHAT_MODEL_SELECTION_META_KEY
+                    ]
+        elif spec.model_selection is not None:
+            meta[CHAT_MODEL_SELECTION_META_KEY] = (
+                spec.model_selection.model_dump()
+            )
+        legacy_thinking_raw = meta.pop(
+            CHAT_MODEL_THINKING_SETTINGS_META_KEY,
+            None,
+        )
+        current_thinking = (
+            self._spec(current).model_thinking_settings
+            if current is not None
+            else []
+        )
+        incoming_thinking = list(spec.model_thinking_settings)
+        chosen_thinking = (
+            current_thinking
+            if (preserve_model_thinking_settings and current is not None)
+            else incoming_thinking
+        )
+        if chosen_thinking:
+            meta[CHAT_MODEL_THINKING_SETTINGS_META_KEY] = [
+                entry.model_dump() for entry in chosen_thinking
+            ]
+        elif legacy_thinking_raw is not None:
+            meta[CHAT_MODEL_THINKING_SETTINGS_META_KEY] = legacy_thinking_raw
         if row is not None and current is not None:
             mode_key = "multi_agent_mode_enabled"
             current_meta = self._spec(current).meta
@@ -393,8 +454,166 @@ class MySQLMetadataRepository(MetadataCatalog):
                     },
                 )
             session = await self._session_for(spec)
-            await self._install(spec, session, row)
+            await self._install(
+                spec,
+                session,
+                row,
+                preserve_model_thinking_settings=expected_chat is None,
+            )
             return await self.get_chat(spec.id)
+
+    @staticmethod
+    def _extended_metadata_for_write(row):
+        try:
+            extended = load_metadata_json(
+                row["extended_metadata_text"] or "{}",
+            )
+            if not isinstance(extended, dict):
+                raise ValueError("Extended Chat metadata must be an object")
+        except (ValueError, TypeError) as error:
+            raise IntegrityError(
+                "Extended Chat metadata is invalid",
+            ) from error
+        return extended
+
+    async def _save_extended_metadata(self, row, extended):
+        payload = _json(extended)
+        if len(payload.encode()) > 16_777_215:
+            raise ValueError(
+                "Extended Chat metadata exceeds the SQL column size",
+            )
+        await self.db.execute(
+            "UPDATE swe_conversation_chats SET extended_metadata_text=%s,"
+            "metadata_revision=metadata_revision+1,updated_at=%s "
+            "WHERE id=%s AND service_unit_key=%s AND deleted_at IS NULL",
+            (
+                payload,
+                datetime.now(timezone.utc).replace(tzinfo=None),
+                row["id"],
+                self.scope.sql_values[0],
+            ),
+        )
+
+    @staticmethod
+    def _thinking_entries_from_extended(extended):
+        raw = extended.get(CHAT_MODEL_THINKING_SETTINGS_META_KEY)
+        if raw is None:
+            return []
+        if not isinstance(raw, list):
+            raise IntegrityError("Chat thinking settings must be a list")
+        try:
+            return [
+                ChatModelThinkingSettingsEntry.model_validate(item)
+                for item in raw
+            ]
+        except (ValueError, TypeError):
+            raise IntegrityError(
+                "Chat thinking settings are invalid",
+            ) from None
+
+    async def set_chat_model_selection(self, chat_id, selection):
+        async with self.db.transaction():
+            await self._assert_writes_allowed()
+            try:
+                _, row = await self._locked_chat(chat_id)
+            except KeyError:
+                return None
+            extended = self._extended_metadata_for_write(row)
+            extended[CHAT_MODEL_SELECTION_META_KEY] = selection.model_dump()
+            await self._save_extended_metadata(row, extended)
+            return await self.get_chat(chat_id)
+
+    async def set_chat_model_thinking_settings(
+        self,
+        chat_id,
+        provider_id,
+        model,
+        settings,
+    ):
+        async with self.db.transaction():
+            await self._assert_writes_allowed()
+            try:
+                _, row = await self._locked_chat(chat_id)
+            except KeyError:
+                return None
+            extended = self._extended_metadata_for_write(row)
+            entries = self._thinking_entries_from_extended(extended)
+            updated = upsert_chat_thinking_settings_entry(
+                entries,
+                provider_id,
+                model,
+                settings,
+            )
+            extended[CHAT_MODEL_THINKING_SETTINGS_META_KEY] = [
+                entry.model_dump() for entry in updated
+            ]
+            await self._save_extended_metadata(row, extended)
+            return await self.get_chat(chat_id)
+
+    async def update_chat_model_thinking_settings(
+        self,
+        chat_id,
+        provider_id,
+        model,
+        updates,
+        defaults,
+    ):
+        async with self.db.transaction():
+            await self._assert_writes_allowed()
+            try:
+                _, row = await self._locked_chat(chat_id)
+            except KeyError:
+                return None
+            extended = self._extended_metadata_for_write(row)
+            entries = self._thinking_entries_from_extended(extended)
+            existing = next(
+                (
+                    entry
+                    for entry in entries
+                    if entry.provider_id == provider_id
+                    and entry.model == model
+                ),
+                None,
+            )
+            base = settings_from_entry(existing) or defaults
+            settings = merge_chat_thinking_settings(base, updates)
+            updated = upsert_chat_thinking_settings_entry(
+                entries,
+                provider_id,
+                model,
+                settings,
+            )
+            extended[CHAT_MODEL_THINKING_SETTINGS_META_KEY] = [
+                entry.model_dump() for entry in updated
+            ]
+            await self._save_extended_metadata(row, extended)
+            return await self.get_chat(chat_id)
+
+    async def ensure_chat_model_thinking_settings(
+        self,
+        chat_id,
+        provider_id,
+        model,
+        defaults,
+    ):
+        async with self.db.transaction():
+            await self._assert_writes_allowed()
+            try:
+                _, row = await self._locked_chat(chat_id)
+            except KeyError:
+                return None
+            extended = self._extended_metadata_for_write(row)
+            entries = self._thinking_entries_from_extended(extended)
+            for entry in entries:
+                if entry.provider_id == provider_id and entry.model == model:
+                    return entry.model_copy(deep=True)
+            entry = entry_from_settings(provider_id, model, defaults)
+            entries.append(entry)
+            extended[CHAT_MODEL_THINKING_SETTINGS_META_KEY] = [
+                item.model_dump() for item in entries
+            ]
+            await self._save_extended_metadata(row, extended)
+            return entry.model_copy(deep=True)
 
     async def _write_expert_binding(self, row, updated):
         if updated.expert_id is None:
@@ -425,14 +644,15 @@ class MySQLMetadataRepository(MetadataCatalog):
             binding = read_expert_binding(spec)
             if binding.revision != expected_revision:
                 raise ExpertBindingConflict(binding)
-            spec.meta["multi_agent_mode_enabled"] = enabled
-            _, extended = metadata_fields(spec.meta)
+            extended_metadata = self._extended_metadata_for_write(row)
+            extended_metadata["multi_agent_mode_enabled"] = enabled
+            _, extended_text = metadata_fields(extended_metadata)
             await self.db.execute(
                 "UPDATE swe_conversation_chats SET extended_metadata_text=%s,"
                 "expert_id=IF(%s,NULL,expert_id),expert_binding_revision=expert_binding_revision+1,"
                 "metadata_revision=metadata_revision+1,updated_at=%s WHERE id=%s",
                 (
-                    extended,
+                    extended_text,
                     enabled,
                     datetime.now(timezone.utc).replace(tzinfo=None),
                     row["id"],
