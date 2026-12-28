@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class ReportPoolScope:
-    """批量操作作用域。失败重试还支持按渠道和入队时间范围查询。"""
+    """批量操作作用域；技能、主任务及渠道级失败重试与取消可带入队时间范围。"""
 
     source_id: str
     scope: str

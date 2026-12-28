@@ -54,7 +54,8 @@ def test_callback_settles_only_matching_plans_and_replays_saved_terminal():
             CREATE TABLE swe_cron_subtasks (
                 id INTEGER PRIMARY KEY, business_id, has_main_task, trace_id,
                 task_id, task_type, status, factory_trace_id, updated_at,
-                custuid, skill_id, error_type, error_reason
+                custuid, skill_id, error_type, error_reason, filename,
+                cust_nm, bbk_org_id, template_id, result_id
             );
             CREATE TABLE swe_cron_report_pool_tasks (
                 id INTEGER PRIMARY KEY, trace_id, task_id, custuid, skill_id,

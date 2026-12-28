@@ -150,6 +150,37 @@ async def test_late_config_fetch_releases_lease_without_using_stale_snapshot(
 
 
 @pytest.mark.asyncio
+async def test_running_sync_keeps_route_identity_until_operation_settles(
+    system_setup,
+):
+    _, store, _ = system_setup
+    row = await store.refresh(ADMIN, "task_session_cleanup", "save-a")
+    claimed = await store.claim(row["job_id"], "worker")
+    other = CallerIdentity("bob", "bank", "research", "bob", is_manager=True)
+
+    updated = await store.refresh(other, "cleanup", "save-b")
+    assert updated["generation"] == 2 and updated["sync_status"] == "running"
+    assert (
+        updated["route_tenant_id"],
+        updated["route_agent_id"],
+    ) == ("alice", "default")
+
+    assert not await store.prepare(claimed, CONFIG)
+    current = await store.get(row["job_id"])
+    assert current["sync_status"] == "pending"
+    assert (
+        current["route_tenant_id"],
+        current["route_agent_id"],
+    ) == ("alice", "default")
+
+    after = await store.refresh(other, "cleanup", "save-c")
+    assert (
+        after["route_tenant_id"],
+        after["route_agent_id"],
+    ) == ("bob", "research")
+
+
+@pytest.mark.asyncio
 async def test_expired_registration_without_id_requires_manual_retry(
     system_setup,
 ):
