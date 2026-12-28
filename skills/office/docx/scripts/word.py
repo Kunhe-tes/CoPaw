@@ -50,6 +50,8 @@ def _iter_blocks(container):
             parent = body
         else:
             element = element.body
+    if element is None:
+        return
     yield from _iter_sdt_blocks(element, parent)
 
 
@@ -278,7 +280,10 @@ def _effective_page_break_before(paragraph):
             p_style.get(qn("w:val")),
         )
     elif styles is not None:
-        default_style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
+        try:
+            default_style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            default_style = None
         if default_style is not None:
             style_elm = getattr(default_style, "_element", None)
     value = _style_page_break_before(style_elm, set())
@@ -591,6 +596,16 @@ def target_paragraphs(
             yield from paragraphs(cell)
 
 
+def _paragraph_style_name(paragraph):
+    try:
+        style = paragraph.style
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return "Normal"
+    if style is None:
+        return "Normal"
+    return style.name
+
+
 def show_paragraphs(document, args):
     """Print read-mode paragraphs, optionally scoped to a table."""
     if isinstance(document, LegacyDocument):
@@ -635,7 +650,7 @@ def show_paragraphs(document, args):
             print("下一段", index)
             break
         if index >= args.start:
-            fields = [index, p.style.name]
+            fields = [index, _paragraph_style_name(p)]
             if path:
                 fields.append(f"[{' > '.join(path)}]")
             fields.append(
@@ -689,7 +704,7 @@ def load_document(input_name, legacy_rejection=None):
             f"无法作为 .docx 读取: {input_name}",
         )
     try:
-        return Document(input_resolved)
+        document = Document(input_resolved)
     except (
         PackageNotFoundError,
         zipfile.BadZipFile,
@@ -703,6 +718,11 @@ def load_document(input_name, legacy_rejection=None):
         SyntaxError,
     ) as exc:
         raise ValueError(f"无法读取 DOCX 文件: {input_name} ({exc})") from exc
+    if getattr(document._element, "body", None) is None:
+        raise ValueError(
+            f"无法读取 DOCX 文件: {input_name}（缺少 w:body 正文）",
+        )
+    return document
 
 
 def load_fields(fields_path):

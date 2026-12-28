@@ -2915,14 +2915,14 @@ def _resolve_inspect_area(sheet, area):
 def inspect(path, book, sheet, area=None):
     _require_worksheet(book, sheet, "读取")
     cached = _load_workbook(path, data_only=True)[sheet.title]
-    print(
+    lines: list[str] = [
         json.dumps(
             {s.title: s.dimensions for s in book.worksheets},
             ensure_ascii=False,
-        ),
-    )
+        )
+    ]
     calculation = book.calculation
-    print(
+    lines.append(
         json.dumps(
             {
                 "calculation": {
@@ -2940,11 +2940,11 @@ def inspect(path, book, sheet, area=None):
                 },
             },
             ensure_ascii=False,
-        ),
+        )
     )
     area, bounds = _resolve_inspect_area(sheet, area)
     left, top, right, bottom = bounds
-    print(sheet.title, area)
+    lines.append(f"{sheet.title} {area}")
     formula_entries = _formula_cell_entries(sheet, bounds)
     cached_cells = cached._cells
     for row_number in range(top, bottom + 1):
@@ -2978,7 +2978,9 @@ def inspect(path, book, sheet, area=None):
                 item["saved_cache"] = (
                     cached_cell.value if cached_cell is not None else None
                 )
-                print(json.dumps(item, default=str, ensure_ascii=False))
+                lines.append(
+                    json.dumps(item, default=str, ensure_ascii=False),
+                )
                 continue
             if cell is None or cell.value is None:
                 continue
@@ -3001,7 +3003,9 @@ def inspect(path, book, sheet, area=None):
                 item["saved_cache"] = (
                     cached_cell.value if cached_cell is not None else None
                 )
-                print(json.dumps(item, default=str, ensure_ascii=False))
+                lines.append(
+                    json.dumps(item, default=str, ensure_ascii=False),
+                )
                 continue
             item = {
                 "cell": cell.coordinate,
@@ -3014,7 +3018,10 @@ def inspect(path, book, sheet, area=None):
                 item["saved_cache"] = (
                     cached_cell.value if cached_cell is not None else None
                 )
-            print(json.dumps(item, default=str, ensure_ascii=False))
+            lines.append(
+                json.dumps(item, default=str, ensure_ascii=False),
+            )
+    print("\n".join(lines))
 
 
 def save(book, output, changes):

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 import struct
 import subprocess
 import sys
@@ -33,22 +34,35 @@ def _run(script: Path, *args, cwd: Path | None = None):
     )
 
 
-def _corrupt_zip_member(path: Path, member: str):
+def _corrupt_zip_member(
+    path: Path, member: str, fraction: float = 0.5
+):
+    with zipfile.ZipFile(path) as archive:
+        info = archive.getinfo(member)
     raw = bytearray(path.read_bytes())
-    name_position = raw.find(member.encode("utf-8"))
-    assert name_position >= 0
-    header_position = raw.rfind(b"PK\x03\x04", 0, name_position)
-    assert header_position >= 0
     name_length, extra_length = struct.unpack_from(
-        "<HH", raw, header_position + 26
+        "<HH", raw, info.header_offset + 26
     )
-    compressed_size = struct.unpack_from(
-        "<I", raw, header_position + 18
-    )[0]
-    assert compressed_size > 8
-    data_start = header_position + 30 + name_length + extra_length
-    raw[data_start + compressed_size // 2] ^= 0xFF
+    data_start = info.header_offset + 30 + name_length + extra_length
+    assert info.compress_size > 8
+    raw[data_start + int(info.compress_size * fraction)] ^= 0xFF
     path.write_bytes(raw)
+
+
+def _replace_zip_member(path: Path, member: str, content: str):
+    with zipfile.ZipFile(path) as archive:
+        entries = [
+            (info.filename, archive.read(info.filename))
+            for info in archive.infolist()
+        ]
+    with zipfile.ZipFile(
+        path, "w", compression=zipfile.ZIP_DEFLATED
+    ) as archive:
+        for name, data in entries:
+            if name == member:
+                archive.writestr(name, content)
+            else:
+                archive.writestr(name, data)
 
 
 def _mark_zip_entries_encrypted(path: Path):
@@ -590,9 +604,11 @@ def test_corrupt_zip_payload_and_encrypted_entry_have_no_traceback(
     for index in range(40):
         document.add_paragraph(f"paragraph {index} " + "content " * 30)
     document.save(docx_path)
-    _corrupt_zip_member(docx_path, "word/document.xml")
+    _corrupt_zip_member(docx_path, "word/document.xml", 0.3)
     docx_proc = _run(DOCX_SKILL / "scripts/word.py", docx_path)
     assert docx_proc.returncode != 0
+    assert docx_proc.stdout == ""
+    assert "无法读取 DOCX 文件" in docx_proc.stderr
     assert "Traceback" not in docx_proc.stderr
 
     xlsx_path = tmp_path / "corrupt.xlsx"
@@ -602,9 +618,11 @@ def test_corrupt_zip_payload_and_encrypted_entry_have_no_traceback(
     for index in range(1, 81):
         sheet.cell(index, 1, f"row {index} " + "content " * 30)
     workbook.save(xlsx_path)
-    _corrupt_zip_member(xlsx_path, "xl/worksheets/sheet1.xml")
+    _corrupt_zip_member(xlsx_path, "xl/worksheets/sheet1.xml", 0.3)
     xlsx_proc = _run(XLSX_SKILL / "scripts/sheet.py", xlsx_path)
     assert xlsx_proc.returncode != 0
+    assert xlsx_proc.stdout == ""
+    assert "无法读取工作簿" in xlsx_proc.stderr
     assert "Traceback" not in xlsx_proc.stderr
 
     encrypted_docx = tmp_path / "encrypted.docx"
@@ -614,6 +632,8 @@ def test_corrupt_zip_payload_and_encrypted_entry_have_no_traceback(
         DOCX_SKILL / "scripts/word.py", encrypted_docx
     )
     assert encrypted_docx_proc.returncode != 0
+    assert encrypted_docx_proc.stdout == ""
+    assert "无法读取 DOCX 文件" in encrypted_docx_proc.stderr
     assert "Traceback" not in encrypted_docx_proc.stderr
 
     encrypted_xlsx = tmp_path / "encrypted.xlsx"
@@ -623,7 +643,78 @@ def test_corrupt_zip_payload_and_encrypted_entry_have_no_traceback(
         XLSX_SKILL / "scripts/sheet.py", encrypted_xlsx
     )
     assert encrypted_xlsx_proc.returncode != 0
+    assert encrypted_xlsx_proc.stdout == ""
+    assert "无法读取工作簿" in encrypted_xlsx_proc.stderr
     assert "Traceback" not in encrypted_xlsx_proc.stderr
+
+
+def test_docx_handles_minimal_styles_and_missing_body(tmp_path: Path):
+    from docx import Document
+
+    base = tmp_path / "base.docx"
+    document = Document()
+    document.add_paragraph("hello")
+    document.save(base)
+
+    minimal_styles = tmp_path / "minimal-styles.docx"
+    shutil.copy(base, minimal_styles)
+    _replace_zip_member(
+        minimal_styles,
+        "word/styles.xml",
+        '<w:styles xmlns:w="http://schemas.openxmlformats.org/'
+        'wordprocessingml/2006/main"/>',
+    )
+    minimal_proc = _run(
+        DOCX_SKILL / "scripts/word.py", minimal_styles
+    )
+    assert minimal_proc.returncode == 0, minimal_proc.stderr
+    assert "hello" in minimal_proc.stdout
+
+    odd_styles = tmp_path / "odd-styles.docx"
+    shutil.copy(base, odd_styles)
+    _replace_zip_member(odd_styles, "word/styles.xml", "<foo/>")
+    odd_proc = _run(DOCX_SKILL / "scripts/word.py", odd_styles)
+    assert odd_proc.returncode == 0, odd_proc.stderr
+    assert "hello" in odd_proc.stdout
+    assert "Traceback" not in odd_proc.stderr
+
+    missing_body = tmp_path / "missing-body.docx"
+    shutil.copy(base, missing_body)
+    _replace_zip_member(
+        missing_body,
+        "word/document.xml",
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/'
+        'wordprocessingml/2006/main"/>',
+    )
+    body_proc = _run(DOCX_SKILL / "scripts/word.py", missing_body)
+    assert body_proc.returncode != 0
+    assert body_proc.stdout == ""
+    assert "缺少 w:body" in body_proc.stderr
+    assert "Traceback" not in body_proc.stderr
+
+
+def test_xlsx_inspect_errors_emit_no_partial_stdout(tmp_path: Path):
+    from openpyxl import Workbook
+
+    path = tmp_path / "sample.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["A1"] = "value"
+    workbook.save(path)
+
+    bad = _run(
+        XLSX_SKILL / "scripts/sheet.py", path, "--area", "bad"
+    )
+    assert bad.returncode != 0
+    assert bad.stdout == ""
+    assert "无效区域" in bad.stderr
+
+    ok = _run(
+        XLSX_SKILL / "scripts/sheet.py", path, "--area", "A1:A1"
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert len(ok.stdout.strip().splitlines()) == 4
 
 
 def test_xls_rejects_edits_limits_and_bad_inputs(tmp_path: Path):
