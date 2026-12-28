@@ -21,6 +21,9 @@ XLS_FIXTURE = ROOT / "tests" / "fixtures" / "office_legacy" / "sample.xls"
 SPARSE_XLS_FIXTURE = (
     ROOT / "tests" / "fixtures" / "office_legacy" / "sparse.xls"
 )
+EXTRAS_XLS_FIXTURE = (
+    ROOT / "tests" / "fixtures" / "office_legacy" / "extras.xls"
+)
 OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
@@ -87,6 +90,8 @@ def _build_legacy_doc(
     encrypted: bool = False,
     n_fib: int = 0x00C1,
     w_ident: int = 0xA5EC,
+    ccp_text_override: int | None = None,
+    with_prc: bool = False,
 ) -> None:
     encoded = []
     for text, compressed in pieces:
@@ -106,6 +111,8 @@ def _build_legacy_doc(
     struct.pack_into("<H", worddoc, position, 22)
     position += 2
     ccp_text = sum(len(text) for text, _, _ in encoded)
+    if ccp_text_override is not None:
+        ccp_text = ccp_text_override
     struct.pack_into("<I", worddoc, position + 3 * 4, ccp_text)
     position += 22 * 4
     struct.pack_into("<H", worddoc, position, 93)
@@ -128,7 +135,12 @@ def _build_legacy_doc(
         offset += (len(raw) + 15) // 16 * 16
     cp_bytes = struct.pack(f"<{len(cps)}I", *cps)
     pcdt = cp_bytes + bytes(pcds)
-    clx = b"\x02" + struct.pack("<I", len(pcdt)) + pcdt
+    prc = (
+        b"\x01" + struct.pack("<H", 4) + b"\x00\x00\x00\x00"
+        if with_prc
+        else b""
+    )
+    clx = prc + b"\x02" + struct.pack("<I", len(pcdt)) + pcdt
     struct.pack_into("<II", worddoc, clx_offset, 0, len(clx))
 
     table = bytearray(4096)
@@ -211,7 +223,9 @@ def test_doc_reads_legacy_paragraphs_and_ranges(tmp_path: Path):
         [
             ('Hello \x13 HYPERLINK "x" \x14link\x15 world café — €\r', True),
             ("第二段\x0c第三段\r第四段\r", False),
+            ("甲\x07乙\x07\r", False),
         ],
+        with_prc=True,
     )
     proc = _run(DOCX_SKILL / "scripts/word.py", path)
     assert proc.returncode == 0, proc.stderr
@@ -219,6 +233,7 @@ def test_doc_reads_legacy_paragraphs_and_ranges(tmp_path: Path):
         (1, "Hello link world café — €"),
         (2, "第二段\n[分页]\n第三段"),
         (3, "第四段"),
+        (4, "甲\t乙\t"),
     ]
 
     ranged = _run(
@@ -233,7 +248,19 @@ def test_doc_reads_legacy_paragraphs_and_ranges(tmp_path: Path):
     tail = _run(DOCX_SKILL / "scripts/word.py", path, "--start", "99")
     assert tail.returncode == 0
     assert tail.stdout == ""
-    assert "已到末尾（共 3 段）" in tail.stderr
+    assert "已到末尾（共 4 段）" in tail.stderr
+
+
+def test_doc_respects_ccp_text_limit(tmp_path: Path):
+    path = tmp_path / "limited.doc"
+    _build_legacy_doc(
+        path,
+        [("保留\r丢弃\r", False)],
+        ccp_text_override=3,
+    )
+    proc = _run(DOCX_SKILL / "scripts/word.py", path)
+    assert proc.returncode == 0, proc.stderr
+    assert _parse_legacy_lines(proc.stdout) == [(1, "保留")]
 
 
 def test_doc_rejects_edit_table_ranges_and_bad_inputs(tmp_path: Path):
@@ -515,6 +542,26 @@ def test_xls_date_conversion_errors_are_wrapped():
     assert "B2" in str(exc_info.value)
 
 
+def test_xls_reads_1904_dates_errors_and_hidden_columns():
+    proc = _run(XLSX_SKILL / "scripts/sheet.py", EXTRAS_XLS_FIXTURE)
+    lines = proc.stdout.strip().splitlines()
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(lines[0]) == {"特性": "A1:D1"}
+    cells = {
+        item["cell"]: item
+        for item in (json.loads(line) for line in lines[3:])
+    }
+    assert cells["B1"]["value"] == "2026-11-03 00:00:00"
+    assert cells["B1"]["data_type"] == "d"
+    assert cells["C1"] == {
+        "cell": "C1",
+        "value": "#DIV/0!",
+        "data_type": "e",
+        "number_format": "General",
+    }
+    assert cells["D1"]["value"] == "隐藏"
+
+
 def test_xls_unexpected_value_errors_are_wrapped(tmp_path, monkeypatch):
     module = _load_legacy_xls_module()
     dummy = tmp_path / "dummy.xls"
@@ -794,6 +841,23 @@ def test_docx_malformed_table_attributes_have_no_traceback(
     assert "文档结构无效" in edit_proc.stderr
     assert "Traceback" not in edit_proc.stderr
     assert not output.exists()
+
+    bad_value_doc = tmp_path / "bad-gridspan-value.docx"
+    document = Document()
+    table = document.add_table(rows=1, cols=2)
+    table.cell(0, 0).text = "A"
+    document.save(bad_value_doc)
+    with zipfile.ZipFile(bad_value_doc) as archive:
+        xml = archive.read("word/document.xml").decode("utf-8")
+    bad_value_xml = xml.replace(
+        "<w:tcPr>", '<w:tcPr><w:gridSpan w:val="abc"/>', 1
+    )
+    _replace_zip_member(bad_value_doc, "word/document.xml", bad_value_xml)
+    bad_value_proc = _run(DOCX_SKILL / "scripts/word.py", bad_value_doc)
+    assert bad_value_proc.returncode != 0
+    assert bad_value_proc.stdout == ""
+    assert "表格结构无效" in bad_value_proc.stderr
+    assert "Traceback" not in bad_value_proc.stderr
 
 
 def test_xlsx_inspect_errors_emit_no_partial_stdout(tmp_path: Path):

@@ -71,29 +71,59 @@ def _row_tcs(tr):
     return list(_iter_wrapped_children(tr, qn("w:tc")))
 
 
+def _table_structure_error(name, exc):
+    return ValueError(
+        f"DOCX 表格结构无效: {name} 属性无法解析 ({exc})",
+    )
+
+
+def _row_grid_before(tr):
+    try:
+        return tr.grid_before
+    except ValueError as exc:
+        raise _table_structure_error("gridBefore", exc) from exc
+
+
+def _cell_grid_span(tc):
+    try:
+        return tc.grid_span
+    except ValueError as exc:
+        raise _table_structure_error("gridSpan", exc) from exc
+
+
+def _cell_vmerge(tc):
+    try:
+        return tc.vMerge
+    except ValueError as exc:
+        raise _table_structure_error("vMerge", exc) from exc
+
+
 def _tc_grid_offset(tcs, tc):
     offset = 0
     for item in tcs:
         if item is tc:
             return offset
-        offset += item.grid_span
+        offset += _cell_grid_span(item)
     return offset
 
 
 def _row_tc_at_grid_offset(tr, tcs, grid_offset):
-    remaining = grid_offset - tr.grid_before
+    remaining = grid_offset - _row_grid_before(tr)
     for tc in tcs:
         if remaining < 0:
             break
         if remaining == 0:
             return tc
-        remaining -= tc.grid_span
+        remaining -= _cell_grid_span(tc)
     return None
 
 
 def _anchor_tc(rows, row_index, tc, tcs):
-    while tc.vMerge == "continue":
-        grid_offset = rows[row_index].grid_before + _tc_grid_offset(tcs, tc)
+    while _cell_vmerge(tc) == "continue":
+        grid_offset = (
+            _row_grid_before(rows[row_index])
+            + _tc_grid_offset(tcs, tc)
+        )
         row_index -= 1
         if row_index < 0:
             break
@@ -109,11 +139,11 @@ def _anchor_tc(rows, row_index, tc, tcs):
 def _row_cells(table, rows, row_index):
     tr = rows[row_index]
     tcs = _row_tcs(tr)
-    cells = [None] * tr.grid_before
+    cells = [None] * _row_grid_before(tr)
     for tc in tcs:
         anchor = _anchor_tc(rows, row_index, tc, tcs)
         cell = _Cell(anchor, table)
-        for _ in range(anchor.grid_span):
+        for _ in range(_cell_grid_span(anchor)):
             cells.append(cell)
     return cells
 
