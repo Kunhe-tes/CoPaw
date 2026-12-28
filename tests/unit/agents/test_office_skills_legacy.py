@@ -692,6 +692,65 @@ def test_docx_handles_minimal_styles_and_missing_body(tmp_path: Path):
     assert "缺少 w:body" in body_proc.stderr
     assert "Traceback" not in body_proc.stderr
 
+    from docx.enum.style import WD_STYLE_TYPE
+
+    broken_style_doc = tmp_path / "broken-style.docx"
+    document = Document()
+    document.styles.add_style("Broken", WD_STYLE_TYPE.PARAGRAPH)
+    document.add_paragraph("first ok")
+    document.add_paragraph("second broken", style="Broken")
+    document.save(broken_style_doc)
+    _replace_zip_member(
+        broken_style_doc,
+        "word/styles.xml",
+        '<w:styles xmlns:w="http://schemas.openxmlformats.org/'
+        'wordprocessingml/2006/main">'
+        '<w:style w:type="paragraph" w:styleId="Normal" w:default="1">'
+        '<w:name w:val="Normal"/></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Broken">'
+        "<w:name/><w:basedOn/></w:style></w:styles>",
+    )
+    broken_style_proc = _run(
+        DOCX_SKILL / "scripts/word.py", broken_style_doc
+    )
+    assert broken_style_proc.returncode == 0, broken_style_proc.stderr
+    assert "first ok" in broken_style_proc.stdout
+    assert "second broken" in broken_style_proc.stdout
+    assert "Traceback" not in broken_style_proc.stderr
+
+    broken_default_doc = tmp_path / "broken-default.docx"
+    document = Document()
+    document.add_paragraph("content")
+    document.save(broken_default_doc)
+    _replace_zip_member(
+        broken_default_doc,
+        "word/styles.xml",
+        '<w:styles xmlns:w="http://schemas.openxmlformats.org/'
+        'wordprocessingml/2006/main">'
+        '<w:style w:type="paragraph" w:styleId="Normal" w:default="1">'
+        '<w:name w:val="Normal"/><w:basedOn/></w:style></w:styles>',
+    )
+    broken_default_proc = _run(
+        DOCX_SKILL / "scripts/word.py", broken_default_doc
+    )
+    assert broken_default_proc.returncode == 0, broken_default_proc.stderr
+    assert "content" in broken_default_proc.stdout
+    assert "Traceback" not in broken_default_proc.stderr
+
+    malformed_rels = tmp_path / "malformed-rels.docx"
+    shutil.copy(base, malformed_rels)
+    with zipfile.ZipFile(malformed_rels) as archive:
+        rels = archive.read("_rels/.rels").decode("utf-8")
+    broken_rels = rels.replace('Target="', 'TargetBroken="', 1)
+    _replace_zip_member(malformed_rels, "_rels/.rels", broken_rels)
+    rels_proc = _run(
+        DOCX_SKILL / "scripts/word.py", malformed_rels
+    )
+    assert rels_proc.returncode != 0
+    assert rels_proc.stdout == ""
+    assert "无法读取 DOCX 文件" in rels_proc.stderr
+    assert "Traceback" not in rels_proc.stderr
+
 
 def test_xlsx_inspect_errors_emit_no_partial_stdout(tmp_path: Path):
     from openpyxl import Workbook

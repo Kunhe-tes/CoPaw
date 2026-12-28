@@ -7,15 +7,12 @@ import re
 import os
 import sys
 import tempfile
-import zipfile
-import zlib
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
-from docx.opc.exceptions import PackageNotFoundError
 from docx.oxml.ns import qn
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
@@ -270,26 +267,35 @@ def _effective_page_break_before(paragraph):
     value = _ppr_page_break_before(p_pr)
     if value is not None:
         return value
-    styles = getattr(paragraph.part, "styles", None)
-    styles_elm = styles.element if styles is not None else None
+    try:
+        styles = getattr(paragraph.part, "styles", None)
+        styles_elm = styles.element if styles is not None else None
+    except Exception:
+        return False
     p_style = p_pr.find(qn("w:pStyle")) if p_pr is not None else None
     style_elm = None
-    if p_style is not None:
-        style_elm = _style_by_id(
-            styles_elm,
-            p_style.get(qn("w:val")),
-        )
-    elif styles is not None:
-        try:
+    try:
+        if p_style is not None:
+            style_elm = _style_by_id(
+                styles_elm,
+                p_style.get(qn("w:val")),
+            )
+        elif styles is not None:
             default_style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
-        except (AttributeError, KeyError, TypeError, ValueError):
-            default_style = None
-        if default_style is not None:
-            style_elm = getattr(default_style, "_element", None)
-    value = _style_page_break_before(style_elm, set())
+            if default_style is not None:
+                style_elm = getattr(default_style, "_element", None)
+    except Exception:
+        style_elm = None
+    try:
+        value = _style_page_break_before(style_elm, set())
+    except Exception:
+        value = None
     if value is not None:
         return value
-    value = _doc_defaults_page_break_before(styles_elm)
+    try:
+        value = _doc_defaults_page_break_before(styles_elm)
+    except Exception:
+        value = None
     if value is not None:
         return value
     return False
@@ -599,11 +605,12 @@ def target_paragraphs(
 def _paragraph_style_name(paragraph):
     try:
         style = paragraph.style
-    except (AttributeError, KeyError, TypeError, ValueError):
+        if style is None:
+            return "Normal"
+        name = style.name
+    except Exception:
         return "Normal"
-    if style is None:
-        return "Normal"
-    return style.name
+    return name if isinstance(name, str) else "Normal"
 
 
 def show_paragraphs(document, args):
@@ -619,12 +626,17 @@ def show_paragraphs(document, args):
         if args.start > len(paragraphs):
             print(f"已到末尾（共 {len(paragraphs)} 段）", file=sys.stderr)
             return
+        lines = []
         for index, text in enumerate(paragraphs, 1):
             if index >= args.start + args.limit:
-                print("下一段", index)
+                lines.append(f"下一段 {index}")
                 break
             if index >= args.start:
-                print(index, "legacy", json.dumps(text, ensure_ascii=False))
+                lines.append(
+                    f"{index} legacy {json.dumps(text, ensure_ascii=False)}"
+                )
+        if lines:
+            print("\n".join(lines))
         return
     allowed = None
     if args.table is not None:
@@ -645,18 +657,21 @@ def show_paragraphs(document, args):
     if args.start > len(located):
         print(f"已到末尾（共 {len(located)} 段）", file=sys.stderr)
         return
+    lines = []
     for index, (p, path) in enumerate(located, 1):
         if index >= args.start + args.limit:
-            print("下一段", index)
+            lines.append(f"下一段 {index}")
             break
         if index >= args.start:
-            fields = [index, _paragraph_style_name(p)]
+            fields = [str(index), _paragraph_style_name(p)]
             if path:
                 fields.append(f"[{' > '.join(path)}]")
             fields.append(
                 json.dumps(display_text(p), ensure_ascii=False),
             )
-            print(*fields)
+            lines.append(" ".join(fields))
+    if lines:
+        print("\n".join(lines))
 
 
 def load_document(input_name, legacy_rejection=None):
@@ -705,20 +720,10 @@ def load_document(input_name, legacy_rejection=None):
         )
     try:
         document = Document(input_resolved)
-    except (
-        PackageNotFoundError,
-        zipfile.BadZipFile,
-        zipfile.LargeZipFile,
-        zlib.error,
-        NotImplementedError,
-        RuntimeError,
-        EOFError,
-        OSError,
-        KeyError,
-        SyntaxError,
-    ) as exc:
+        body = getattr(document._element, "body", None)
+    except Exception as exc:
         raise ValueError(f"无法读取 DOCX 文件: {input_name} ({exc})") from exc
-    if getattr(document._element, "body", None) is None:
+    if body is None:
         raise ValueError(
             f"无法读取 DOCX 文件: {input_name}（缺少 w:body 正文）",
         )
