@@ -407,6 +407,68 @@ describe("HookManagementPage", () => {
     );
   }, 10_000);
 
+  it("configures and tests a PostToolUse result rewrite", async () => {
+    mocks.getConfiguration.mockResolvedValueOnce({
+      hooks: {
+        enabled: true,
+        events: { PostToolUse: hooks.events.PreToolUse },
+      },
+      revision: "rev-1",
+    });
+    mocks.manualTest.mockResolvedValueOnce({
+      redacted_summary: {
+        output_transform: true,
+        replacement_applied: true,
+        status: "completed",
+      },
+    });
+    render(<HookManagementPage />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "编辑配置 PostToolUse" }),
+    );
+    fireEvent.click(screen.getByRole("switch", { name: "改写工具结果" }));
+    expect(screen.getByText(/"replacementOutput"/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "测试与发布" }));
+    fireEvent.click(screen.getByRole("button", { name: "执行人工测试" }));
+    const input = screen.getByLabelText("Hook Context（JSON）");
+    const context = JSON.parse((input as HTMLTextAreaElement).value);
+    fireEvent.change(input, {
+      target: { value: JSON.stringify({ ...context, tool_response: null }) },
+    });
+    fireEvent.click(screen.getByLabelText(/确认将执行真实/i));
+    fireEvent.click(screen.getByRole("button", { name: "执行测试" }));
+    await waitFor(() =>
+      expect(mocks.manualTest).toHaveBeenCalledWith(
+        expect.objectContaining({ outputTransform: true }),
+        expect.objectContaining({
+          hook_event_name: "PostToolUse",
+          tool_response: null,
+        }),
+      ),
+    );
+    expect(
+      await screen.findAllByText("replacement_applied: true"),
+    ).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "保存并激活 PostToolUse" }),
+    );
+    await waitFor(() =>
+      expect(mocks.saveConfiguration).toHaveBeenCalledWith(
+        expect.objectContaining({
+          events: {
+            PostToolUse: [
+              expect.objectContaining({
+                hooks: [expect.objectContaining({ outputTransform: true })],
+              }),
+            ],
+          },
+        }),
+        "rev-1",
+      ),
+    );
+  }, 20_000);
+
   it("requires a non-empty assistant response for transformed Stop manual tests", async () => {
     mocks.getConfiguration.mockResolvedValueOnce({
       hooks: {

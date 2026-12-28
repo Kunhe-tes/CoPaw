@@ -22,6 +22,7 @@ from ..agents.hook_runtime.executor import execute_handler
 from ..agents.hook_runtime.models import (
     HookConfig,
     HookContext,
+    HookEventName,
     HookHandlerConfig,
     HookHandlerResult,
     validate_handler_event,
@@ -336,6 +337,14 @@ class HookManagementService:
             ):
                 raise HookManagementValidationError(
                     "outputAppend requires nonempty context.assistant_response",
+                )
+            if (
+                normalized_handler.output_transform
+                and context.hook_event_name == HookEventName.POST_TOOL_USE
+                and "tool_response" not in context.model_fields_set
+            ):
+                raise HookManagementValidationError(
+                    "outputTransform requires context.tool_response",
                 )
             normalized_context = context.model_copy(
                 update={
@@ -1200,7 +1209,10 @@ class HookManagementService:
             "failure_type": result.failure_type,
             "status": "failed" if result.failed else "completed",
             "output_transform": result.output_transform,
-            "replacement_applied": result.replacement_text is not None,
+            "replacement_applied": (
+                result.replacement_text is not None
+                or result.has_replacement_output
+            ),
             "replacement_length": (
                 len(result.replacement_text)
                 if result.replacement_text is not None

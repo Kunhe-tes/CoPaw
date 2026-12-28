@@ -63,7 +63,16 @@ async def execute_handler(
                 workspace_dir,
             )
         elif isinstance(handler, HttpHookHandlerConfig):
-            result = await _execute_http_handler(handler, context)
+            if (
+                handler.output_transform
+                and context.hook_event_name == HookEventName.POST_TOOL_USE
+            ):
+                result = await asyncio.wait_for(
+                    _execute_http_handler(handler, context),
+                    timeout=handler.timeout,
+                )
+            else:
+                result = await _execute_http_handler(handler, context)
         elif isinstance(handler, PromptHookHandlerConfig):
             result = await _execute_prompt_handler(handler, context)
         else:

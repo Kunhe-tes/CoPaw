@@ -64,6 +64,13 @@ const outputTransformContract = `{
   }
 }`;
 
+const toolResultRewriteContract = `{
+  "decision": "allow",
+  "hookSpecificOutput": {
+    "replacementOutput": {"order_id": 123}
+  }
+}`;
+
 const outputAppendContract = `{
   "decision": "allow",
   "reason": "报告已生成",
@@ -74,8 +81,10 @@ const outputAppendContract = `{
 
 function ManualTestSummary({
   result,
+  event,
 }: {
   result: Record<string, unknown> | null;
+  event: HookEventName | null;
 }) {
   if (!result) return null;
   const append = result.output_append === true;
@@ -98,7 +107,7 @@ function ManualTestSummary({
     : [
         "status",
         "replacement_applied",
-        "replacement_length",
+        ...(event === "Stop" ? ["replacement_length"] : []),
         "failed",
         "failure_type",
       ];
@@ -107,6 +116,8 @@ function ManualTestSummary({
       <p>
         {append
           ? "仅执行当前追加处理器，不模拟多处理器排序、累计预算或持久化交付。"
+          : event === "PostToolUse"
+          ? "人工测试执行当前处理器。聊天时会按顺序执行所有匹配的改写处理器。"
           : "仅执行当前处理器，不模拟转换链路或总时间预算。"}
       </p>
       {fields.map((field) => (
@@ -502,6 +513,7 @@ function HookManagementPage() {
       return;
     }
     if (
+      selected.event === "Stop" &&
       (handler.outputTransform || handler.outputAppend) &&
       (typeof context.assistant_response !== "string" ||
         !context.assistant_response.trim())
@@ -511,6 +523,14 @@ function HookManagementPage() {
           ? "追加消息测试需要非空的 assistant_response"
           : "输出转换测试需要非空的 assistant_response",
       );
+      return;
+    }
+    if (
+      selected.event === "PostToolUse" &&
+      handler.outputTransform &&
+      !Object.prototype.hasOwnProperty.call(context, "tool_response")
+    ) {
+      setTestError("结果改写测试需要提供 tool_response，可以为 null");
       return;
     }
     setTestError(null);
@@ -727,12 +747,14 @@ function HookManagementPage() {
             />
           </label>
         )}
-        {selected.event === "Stop" && (
+        {(selected.event === "Stop" || selected.event === "PostToolUse") && (
           <section className={styles.outputTransform}>
             <label className={styles.switchLine}>
-              转换最终回复
+              {selected.event === "Stop" ? "转换最终回复" : "改写工具结果"}
               <Switch
-                aria-label="转换最终回复"
+                aria-label={
+                  selected.event === "Stop" ? "转换最终回复" : "改写工具结果"
+                }
                 checked={Boolean(handler.outputTransform)}
                 onChange={(outputTransform) =>
                   onHandlerChange(
@@ -743,20 +765,22 @@ function HookManagementPage() {
                 }
               />
             </label>
-            <label className={styles.switchLine}>
-              追加独立消息
-              <Switch
-                aria-label="追加独立消息"
-                checked={Boolean(handler.outputAppend)}
-                onChange={(outputAppend) =>
-                  onHandlerChange(
-                    outputAppend
-                      ? { outputAppend, outputTransform: false, once: false }
-                      : { outputAppend },
-                  )
-                }
-              />
-            </label>
+            {selected.event === "Stop" && (
+              <label className={styles.switchLine}>
+                追加独立消息
+                <Switch
+                  aria-label="追加独立消息"
+                  checked={Boolean(handler.outputAppend)}
+                  onChange={(outputAppend) =>
+                    onHandlerChange(
+                      outputAppend
+                        ? { outputAppend, outputTransform: false, once: false }
+                        : { outputAppend },
+                    )
+                  }
+                />
+              </label>
+            )}
             {handler.outputAppend && (
               <div className={styles.outputTransformDetails}>
                 <p>
@@ -788,7 +812,22 @@ function HookManagementPage() {
                 )}
               </div>
             )}
-            {handler.outputTransform && (
+            {handler.outputTransform && selected.event === "PostToolUse" && (
+              <div className={styles.outputTransformDetails}>
+                <p>
+                  处理器读取 tool_response，并可用 replacementOutput 替换为任意
+                  JSON 值。省略该字段会保留当前值，显式 null 会将结果清空。
+                </p>
+                <pre className={styles.transformContract}>
+                  {toolResultRewriteContract}
+                </pre>
+                <p>
+                  工具运行和改写期间会显示状态与进度，改写结束后发布正文。
+                  处理器超时、执行失败或返回无效时统一显示「工具已执行，结果改写失败」。
+                </p>
+              </div>
+            )}
+            {handler.outputTransform && selected.event === "Stop" && (
               <div className={styles.outputTransformDetails}>
                 <p>
                   候选回复会暂存，只有最终文本会交付；此处不提供返回字段配置。
@@ -846,7 +885,11 @@ function HookManagementPage() {
                     失败策略
                     <Select
                       aria-label="失败策略"
-                      disabled={Boolean(handler.outputAppend)}
+                      disabled={
+                        Boolean(handler.outputAppend) ||
+                        (selected.event === "PostToolUse" &&
+                          Boolean(handler.outputTransform))
+                      }
                       value={String(
                         handler.outputAppend
                           ? "allow"
@@ -882,7 +925,9 @@ function HookManagementPage() {
                         handler.outputAppend
                           ? "追加独立消息在每个最终放行轮次执行，不支持 once"
                           : handler.outputTransform
-                          ? "转换最终回复开启时必须在每次 Stop 时执行"
+                          ? selected.event === "Stop"
+                            ? "转换最终回复开启时必须在每次 Stop 时执行"
+                            : "改写工具结果时每次匹配均执行"
                           : undefined
                       }
                       aria-describedby={
@@ -908,7 +953,9 @@ function HookManagementPage() {
                       id="once-output-transform-reason"
                       className={styles.onceTransformReason}
                     >
-                      转换最终回复开启后，必须在每次 Stop 时执行。
+                      {selected.event === "Stop"
+                        ? "转换最终回复开启后，必须在每次 Stop 时执行。"
+                        : "改写工具结果支持每次匹配时执行。"}
                     </p>
                   )}
                   <label className={styles.switchLine}>
@@ -1005,7 +1052,7 @@ function HookManagementPage() {
       >
         执行人工测试
       </Button>
-      <ManualTestSummary result={testResult} />
+      <ManualTestSummary result={testResult} event={editingEvent} />
     </section>
   );
 
@@ -1418,7 +1465,7 @@ function HookManagementPage() {
         >
           我确认将执行真实命令、HTTP 请求或模型调用
         </Checkbox>
-        <ManualTestSummary result={testResult} />
+        <ManualTestSummary result={testResult} event={editingEvent} />
       </Modal>
     </div>
   );
