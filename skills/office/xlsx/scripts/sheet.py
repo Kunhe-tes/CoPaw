@@ -27,6 +27,8 @@ from openpyxl.utils.datetime import to_excel
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.cell_range import CellRange, MultiCellRange
 
+import legacy_xls
+
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$",
@@ -3966,12 +3968,33 @@ def main():
         )
         if input_suffix == ".xlsm" or resolved_suffix == ".xlsm":
             raise ValueError(
-                f"仅支持 .xlsx 工作簿，不支持 .xlsm（宏文件）: "
+                f"仅支持 .xlsx 或 .xls 工作簿，不支持 .xlsm（宏文件）: "
                 f"{args.input}{input_target}",
             )
-        if input_suffix != ".xlsx" or resolved_suffix != ".xlsx":
+        if input_suffix not in (".xlsx", ".xls") or resolved_suffix not in (
+            ".xlsx",
+            ".xls",
+        ):
             raise ValueError(
-                f"仅支持 .xlsx 工作簿: {args.input}{input_target}",
+                f"仅支持 .xlsx 或 .xls 工作簿: {args.input}{input_target}",
+            )
+        if input_suffix != resolved_suffix:
+            raise ValueError(
+                f"输入文件后缀与实际目标不一致: "
+                f"{args.input}{input_target}",
+            )
+        if input_suffix == ".xls":
+            if args.set or args.append or args.out:
+                raise ValueError(
+                    "旧版 .xls 仅支持读取，不支持编辑、追加或另存；"
+                    "请另存为 .xlsx 后重试",
+                )
+            legacy_xls.inspect_legacy(input_resolved, args.sheet, args.area)
+            return
+        if legacy_xls.detect_container(input_resolved) == "ole2":
+            raise ValueError(
+                "输入文件实际为 OLE2 二进制文档（可能是旧版 .xls 或"
+                f"加密文件），无法作为 .xlsx 读取: {args.input}{input_target}",
             )
         # Bind loading to the already validated resolved target rather than
         # reopening args.input, which could have been swapped after validation.

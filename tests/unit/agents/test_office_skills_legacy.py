@@ -1,0 +1,488 @@
+# -*- coding: utf-8 -*-
+from __future__ import annotations
+
+import json
+import struct
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+DOCX_SKILL = ROOT / "skills" / "office" / "docx"
+XLSX_SKILL = ROOT / "skills" / "office" / "xlsx"
+# Generated once for tests with xlwt: 明细 (text/date/boolean/number/formula)
+# and 汇总 (merged cell/formula) sheets.
+XLS_FIXTURE = ROOT / "tests" / "fixtures" / "office_legacy" / "sample.xls"
+OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _run(script: Path, *args, cwd: Path | None = None):
+    return subprocess.run(
+        [sys.executable, str(script), *map(str, args)],
+        cwd=str(cwd or script.parent),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _build_legacy_doc(
+    path: Path,
+    pieces: list[tuple[str, bool]],
+    *,
+    encrypted: bool = False,
+    n_fib: int = 0x00C1,
+) -> None:
+    encoded = []
+    for text, compressed in pieces:
+        if compressed:
+            raw = text.encode("cp1252")
+        else:
+            raw = text.encode("utf-16-le")
+        encoded.append((text, compressed, raw))
+    worddoc = bytearray(4096)
+    struct.pack_into("<HHHHH", worddoc, 0, 0xA5EC, n_fib, 0, 0, 0)
+    flags = 0x0200 | (0x0100 if encrypted else 0)
+    struct.pack_into("<H", worddoc, 10, flags)
+    struct.pack_into("<H", worddoc, 12, 0x00BF)
+    position = 32
+    struct.pack_into("<H", worddoc, position, 14)
+    position += 2 + 14 * 2
+    struct.pack_into("<H", worddoc, position, 22)
+    position += 2
+    ccp_text = sum(len(text) for text, _, _ in encoded)
+    struct.pack_into("<I", worddoc, position + 3 * 4, ccp_text)
+    position += 22 * 4
+    struct.pack_into("<H", worddoc, position, 93)
+    position += 2
+    clx_offset = position + 33 * 8
+
+    pcds = bytearray()
+    cps = [0]
+    offset = 1024
+    for text, compressed, raw in encoded:
+        if offset + len(raw) > len(worddoc):
+            raise AssertionError("test fixture stream too small")
+        worddoc[offset : offset + len(raw)] = raw
+        if compressed:
+            fc_raw = (offset * 2) | 0x40000000
+        else:
+            fc_raw = offset
+        pcds += struct.pack("<HIH", 0, fc_raw, 0)
+        cps.append(cps[-1] + len(text))
+        offset += (len(raw) + 15) // 16 * 16
+    cp_bytes = struct.pack(f"<{len(cps)}I", *cps)
+    pcdt = cp_bytes + bytes(pcds)
+    clx = b"\x02" + struct.pack("<I", len(pcdt)) + pcdt
+    struct.pack_into("<II", worddoc, clx_offset, 0, len(clx))
+
+    table = bytearray(4096)
+    table[: len(clx)] = clx
+
+    def dirent(
+        name: str,
+        entry_type: int,
+        *,
+        color: int = 1,
+        left: int = 0xFFFFFFFF,
+        right: int = 0xFFFFFFFF,
+        child: int = 0xFFFFFFFF,
+        start: int = 0xFFFFFFFE,
+        size: int = 0,
+    ) -> bytes:
+        encoded_name = (name + "\0").encode("utf-16-le")
+        entry = bytearray(128)
+        entry[: len(encoded_name)] = encoded_name
+        struct.pack_into("<H", entry, 64, len(encoded_name))
+        entry[66] = entry_type
+        entry[67] = color
+        struct.pack_into("<III", entry, 68, left, right, child)
+        struct.pack_into("<I", entry, 116, start)
+        struct.pack_into("<Q", entry, 120, size)
+        return bytes(entry)
+
+    directory = bytearray(512)
+    directory[0:128] = dirent("Root Entry", 5, child=1)
+    directory[128:256] = dirent(
+        "1Table", 2, right=2, start=10, size=len(table)
+    )
+    directory[256:384] = dirent(
+        "WordDocument", 2, start=2, size=len(worddoc)
+    )
+
+    header = bytearray(512)
+    header[0:8] = OLE2_MAGIC
+    struct.pack_into("<HHHHH", header, 24, 0x003E, 0x0003, 0xFFFE, 9, 6)
+    struct.pack_into("<I", header, 44, 1)
+    struct.pack_into("<I", header, 48, 1)
+    struct.pack_into("<I", header, 56, 4096)
+    struct.pack_into("<I", header, 60, 0xFFFFFFFE)
+    struct.pack_into("<I", header, 68, 0xFFFFFFFE)
+    struct.pack_into(
+        "<109I",
+        header,
+        76,
+        0,
+        *([0xFFFFFFFF] * 108),
+    )
+    fat_entries = [0xFFFFFFFF] * 128
+    fat_entries[0] = 0xFFFFFFFD
+    fat_entries[1] = 0xFFFFFFFE
+    for index in range(2, 10):
+        fat_entries[index] = index + 1 if index < 9 else 0xFFFFFFFE
+    for index in range(10, 18):
+        fat_entries[index] = index + 1 if index < 17 else 0xFFFFFFFE
+    fat = struct.pack("<128I", *fat_entries)
+    path.write_bytes(
+        bytes(header) + fat + bytes(directory) + bytes(worddoc) + bytes(table)
+    )
+
+
+def _parse_legacy_lines(output: str):
+    parsed = []
+    for line in output.strip().splitlines():
+        if line.startswith("下一段 "):
+            continue
+        index, kind, payload = line.split(" ", 2)
+        assert kind == "legacy"
+        parsed.append((int(index), json.loads(payload)))
+    return parsed
+
+
+def test_doc_reads_legacy_paragraphs_and_ranges(tmp_path: Path):
+    path = tmp_path / "old.doc"
+    _build_legacy_doc(
+        path,
+        [
+            ('Hello \x13 HYPERLINK "x" \x14link\x15 world\r', True),
+            ("第二段\x0c第三段\r第四段\r", False),
+        ],
+    )
+    proc = _run(DOCX_SKILL / "scripts/word.py", path)
+    assert proc.returncode == 0, proc.stderr
+    assert _parse_legacy_lines(proc.stdout) == [
+        (1, "Hello link world"),
+        (2, "第二段\n[分页]\n第三段"),
+        (3, "第四段"),
+    ]
+
+    ranged = _run(
+        DOCX_SKILL / "scripts/word.py", path, "--start", "2", "--limit", "1"
+    )
+    assert ranged.returncode == 0, ranged.stderr
+    assert _parse_legacy_lines(ranged.stdout) == [
+        (2, "第二段\n[分页]\n第三段"),
+    ]
+    assert ranged.stdout.strip().splitlines()[-1] == "下一段 3"
+
+    tail = _run(DOCX_SKILL / "scripts/word.py", path, "--start", "99")
+    assert tail.returncode == 0
+    assert tail.stdout == ""
+    assert "已到末尾（共 3 段）" in tail.stderr
+
+
+def test_doc_rejects_edit_table_ranges_and_bad_inputs(tmp_path: Path):
+    path = tmp_path / "old.doc"
+    _build_legacy_doc(path, [("正文\r", False)])
+    fields = tmp_path / "fields.json"
+    fields.write_text(json.dumps({"{{x}}": "y"}), encoding="utf-8")
+    output = tmp_path / "out.docx"
+
+    edit = _run(
+        DOCX_SKILL / "scripts/word.py",
+        path,
+        "--fields",
+        fields,
+        "--out",
+        output,
+    )
+    assert edit.returncode != 0
+    assert "旧版 .doc 仅支持读取" in edit.stderr
+    assert "Traceback" not in edit.stderr
+    assert not output.exists()
+
+    table = _run(
+        DOCX_SKILL / "scripts/word.py", path, "--table", "1"
+    )
+    assert table.returncode != 0
+    assert "旧版 .doc 不支持表格范围定位" in table.stderr
+
+    rtf = tmp_path / "fake_rtf.doc"
+    rtf.write_text(r"{\rtf1\ansi hello}", encoding="utf-8")
+    rtf_proc = _run(DOCX_SKILL / "scripts/word.py", rtf)
+    assert rtf_proc.returncode != 0
+    assert "RTF" in rtf_proc.stderr
+    assert "Traceback" not in rtf_proc.stderr
+
+    html = tmp_path / "fake_html.doc"
+    html.write_text("<html><body>hello</body></html>", encoding="utf-8")
+    html_proc = _run(DOCX_SKILL / "scripts/word.py", html)
+    assert html_proc.returncode != 0
+    assert "HTML/XML" in html_proc.stderr
+
+    disguised_docx = tmp_path / "disguised.doc"
+    with zipfile.ZipFile(disguised_docx, "w") as archive:
+        archive.writestr("word/document.xml", "<w:document/>")
+    disguised_proc = _run(DOCX_SKILL / "scripts/word.py", disguised_docx)
+    assert disguised_proc.returncode != 0
+    assert "实际为 .docx" in disguised_proc.stderr
+
+    encrypted = tmp_path / "encrypted.doc"
+    _build_legacy_doc(encrypted, [("secret\r", False)], encrypted=True)
+    encrypted_proc = _run(DOCX_SKILL / "scripts/word.py", encrypted)
+    assert encrypted_proc.returncode != 0
+    assert "加密" in encrypted_proc.stderr
+
+    old_version = tmp_path / "word6.doc"
+    _build_legacy_doc(old_version, [("old\r", False)], n_fib=0x0065)
+    old_proc = _run(DOCX_SKILL / "scripts/word.py", old_version)
+    assert old_proc.returncode != 0
+    assert "Word 6.0/95" in old_proc.stderr
+
+    corrupt = tmp_path / "corrupt.doc"
+    corrupt.write_bytes(OLE2_MAGIC + b"\0" * 100)
+    corrupt_proc = _run(DOCX_SKILL / "scripts/word.py", corrupt)
+    assert corrupt_proc.returncode != 0
+    assert "Traceback" not in corrupt_proc.stderr
+
+    ole_as_docx = tmp_path / "renamed.docx"
+    _build_legacy_doc(ole_as_docx, [("正文\r", False)])
+    renamed_proc = _run(DOCX_SKILL / "scripts/word.py", ole_as_docx)
+    assert renamed_proc.returncode != 0
+    assert "OLE2" in renamed_proc.stderr
+
+
+def test_docx_output_extension_is_enforced(tmp_path: Path):
+    from docx import Document
+
+    source = tmp_path / "input.docx"
+    document = Document()
+    document.add_paragraph("{{负责人}}")
+    document.save(source)
+    fields = tmp_path / "fields.json"
+    fields.write_text(json.dumps({"{{负责人}}": "王明"}), encoding="utf-8")
+    wrong_output = tmp_path / "output.doc"
+    proc = _run(
+        DOCX_SKILL / "scripts/word.py",
+        source,
+        "--fields",
+        fields,
+        "--out",
+        wrong_output,
+    )
+    assert proc.returncode != 0
+    assert "输出文件必须使用 .docx 扩展名" in proc.stderr
+    assert not wrong_output.exists()
+
+    correct_output = tmp_path / "output.docx"
+    ok = _run(
+        DOCX_SKILL / "scripts/word.py",
+        source,
+        "--fields",
+        fields,
+        "--out",
+        correct_output,
+    )
+    assert ok.returncode == 0, ok.stderr
+    assert correct_output.exists()
+
+
+def _xls_lines(proc):
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.strip().splitlines()
+    return [
+        json.loads(lines[0]),
+        json.loads(lines[1]),
+        lines[2],
+        *[json.loads(line) for line in lines[3:]],
+    ]
+
+
+def test_xls_reads_values_and_metadata():
+    proc = _run(XLSX_SKILL / "scripts/sheet.py", XLS_FIXTURE)
+    lines = proc.stdout.strip().splitlines()
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(lines[0]) == {
+        "明细": "A1:D4",
+        "汇总": "A1:B3",
+    }
+    assert json.loads(lines[1]) == {
+        "calculation": {"available": False},
+        "source_format": "xls",
+        "formula_text_available": False,
+    }
+    assert lines[2] == "明细 A1:D4"
+    cells = {
+        item["cell"]: item
+        for item in (json.loads(line) for line in lines[3:])
+    }
+    assert cells["A2"] == {
+        "cell": "A2",
+        "value": "00123",
+        "data_type": "s",
+        "number_format": "General",
+    }
+    assert cells["B2"] == {
+        "cell": "B2",
+        "value": "2026-11-03 00:00:00",
+        "data_type": "d",
+        "number_format": "yyyy-mm-dd",
+    }
+    assert cells["C2"]["value"] == 1200.5
+    assert cells["C2"]["data_type"] == "n"
+    assert cells["C2"]["number_format"] == "#,##0.00"
+    assert cells["D2"]["value"] is True
+    assert cells["D2"]["data_type"] == "b"
+    assert cells["A4"]["value"] == 0
+    assert cells["A4"]["data_type"] == "n"
+
+    scoped = _run(
+        XLSX_SKILL / "scripts/sheet.py",
+        XLS_FIXTURE,
+        "--sheet",
+        "汇总",
+        "--area",
+        "A1:B2",
+    )
+    scoped_cells = {
+        item["cell"]: item
+        for item in _xls_lines(scoped)[3:]
+    }
+    assert set(scoped_cells) == {"A1", "B1"}
+    assert scoped_cells["A1"]["value"] == "合计"
+
+    merged = _run(
+        XLSX_SKILL / "scripts/sheet.py",
+        XLS_FIXTURE,
+        "--sheet",
+        "汇总",
+        "--area",
+        "A3:B3",
+    )
+    merged_cells = {
+        item["cell"]: item for item in _xls_lines(merged)[3:]
+    }
+    assert merged_cells["A3"]["value"] == "合并标题"
+    assert "B3" not in merged_cells
+
+
+def test_xls_rejects_edits_limits_and_bad_inputs(tmp_path: Path):
+    cells = tmp_path / "cells.json"
+    cells.write_text("{}", encoding="utf-8")
+    output = tmp_path / "out.xlsx"
+    edit = _run(
+        XLSX_SKILL / "scripts/sheet.py",
+        XLS_FIXTURE,
+        "--sheet",
+        "明细",
+        "--set",
+        cells,
+        "--out",
+        output,
+    )
+    assert edit.returncode != 0
+    assert "旧版 .xls 仅支持读取" in edit.stderr
+    assert "Traceback" not in edit.stderr
+    assert not output.exists()
+
+    append = _run(
+        XLSX_SKILL / "scripts/sheet.py",
+        XLS_FIXTURE,
+        "--sheet",
+        "明细",
+        "--append",
+        cells,
+        "--out",
+        output,
+    )
+    assert append.returncode != 0
+    assert "旧版 .xls 仅支持读取" in append.stderr
+    assert not output.exists()
+
+    missing = _run(
+        XLSX_SKILL / "scripts/sheet.py",
+        XLS_FIXTURE,
+        "--sheet",
+        "不存在",
+    )
+    assert missing.returncode != 0
+    assert "工作表不存在" in missing.stderr
+
+    too_large = _run(
+        XLSX_SKILL / "scripts/sheet.py",
+        XLS_FIXTURE,
+        "--sheet",
+        "明细",
+        "--area",
+        "A1:Z30",
+    )
+    assert too_large.returncode != 0
+    assert "超过单次最多 500 格" in too_large.stderr
+
+    bad_area = _run(
+        XLSX_SKILL / "scripts/sheet.py",
+        XLS_FIXTURE,
+        "--area",
+        "bad",
+    )
+    assert bad_area.returncode != 0
+    assert "无效区域" in bad_area.stderr
+
+    rtf = tmp_path / "fake.xls"
+    rtf.write_text(r"{\rtf1\ansi hello}", encoding="utf-8")
+    rtf_proc = _run(XLSX_SKILL / "scripts/sheet.py", rtf)
+    assert rtf_proc.returncode != 0
+    assert "RTF" in rtf_proc.stderr
+
+    disguised_xlsx = tmp_path / "disguised.xls"
+    with zipfile.ZipFile(disguised_xlsx, "w") as archive:
+        archive.writestr("xl/workbook.xml", "<workbook/>")
+    disguised_proc = _run(XLSX_SKILL / "scripts/sheet.py", disguised_xlsx)
+    assert disguised_proc.returncode != 0
+    assert "实际为 .xlsx" in disguised_proc.stderr
+
+    corrupt = tmp_path / "corrupt.xls"
+    corrupt.write_bytes(OLE2_MAGIC + b"\0" * 100)
+    corrupt_proc = _run(XLSX_SKILL / "scripts/sheet.py", corrupt)
+    assert corrupt_proc.returncode != 0
+    assert "Traceback" not in corrupt_proc.stderr
+
+    xlsm = tmp_path / "macro.xlsm"
+    xlsm.write_bytes(XLS_FIXTURE.read_bytes())
+    xlsm_proc = _run(XLSX_SKILL / "scripts/sheet.py", xlsm)
+    assert xlsm_proc.returncode != 0
+    assert ".xlsm" in xlsm_proc.stderr
+
+    from openpyxl import Workbook
+
+    xlsx = tmp_path / "real.xlsx"
+    Workbook().save(xlsx)
+    link = tmp_path / "link.xls"
+    link.symlink_to(xlsx)
+    link_proc = _run(XLSX_SKILL / "scripts/sheet.py", link)
+    assert link_proc.returncode != 0
+    assert "后缀与实际目标不一致" in link_proc.stderr
+
+    old_as_xlsx = tmp_path / "old.xlsx"
+    old_as_xlsx.write_bytes(XLS_FIXTURE.read_bytes())
+    old_as_xlsx_proc = _run(XLSX_SKILL / "scripts/sheet.py", old_as_xlsx)
+    assert old_as_xlsx_proc.returncode != 0
+    assert "OLE2" in old_as_xlsx_proc.stderr
+
+
+def test_existing_examples_still_run(tmp_path: Path):
+    docx_dir = tmp_path / "docx"
+    xlsx_dir = tmp_path / "xlsx"
+    docx_dir.mkdir()
+    xlsx_dir.mkdir()
+    docx_proc = _run(
+        DOCX_SKILL / "scripts/examples.py", cwd=docx_dir
+    )
+    assert docx_proc.returncode == 0, docx_proc.stderr
+    assert (docx_dir / "会议纪要示例.docx").exists()
+    xlsx_proc = _run(
+        XLSX_SKILL / "scripts/examples.py", cwd=xlsx_dir
+    )
+    assert xlsx_proc.returncode == 0, xlsx_proc.stderr
+    assert (xlsx_dir / "台账与月报.xlsx").exists()

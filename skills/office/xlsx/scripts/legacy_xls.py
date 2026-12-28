@@ -1,0 +1,249 @@
+# -*- coding: utf-8 -*-
+"""Read legacy Excel 97-2003 binary .xls workbooks in read-only mode.
+
+Cell values come from xlrd's saved results. xlrd does not expose formula
+text in .xls files, so formula cells cannot be distinguished from literal
+values here.
+"""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+from typing import cast
+
+from openpyxl.utils import get_column_letter, range_boundaries
+
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+_MAX_LEGACY_ROWS = 65536
+_MAX_LEGACY_COLUMNS = 256
+
+
+def detect_container(path) -> str:
+    """Classify the leading bytes of a file for legacy-format diagnostics."""
+    try:
+        with Path(path).open("rb") as handle:
+            head = handle.read(512)
+    except OSError as exc:
+        raise ValueError(f"无法读取输入文件: {path} ({exc})") from exc
+    if head.startswith(_OLE2_MAGIC):
+        return "ole2"
+    if any(head.startswith(magic) for magic in _ZIP_MAGICS):
+        return "zip"
+    stripped = head.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if stripped[:5].lower() == b"{\\rtf":
+        return "rtf"
+    lower = stripped.lower()
+    if (
+        lower.startswith((b"<html", b"<!doctype html"))
+        or b"<html" in lower[:256]
+        or b"mime-version:" in lower[:256]
+    ):
+        return "html"
+    if lower.startswith((b"<?xml", b"<workbook")):
+        return "xml"
+    return "unknown"
+
+
+def _non_ole_reason(path: Path, container: str) -> str:
+    if container == "zip":
+        try:
+            with zipfile.ZipFile(path) as archive:
+                names = archive.namelist()
+                if "xl/workbook.xml" in names:
+                    return (
+                        f"输入文件实际为 .xlsx（ZIP 格式），请改名为 .xlsx "
+                        f"后重试: {path}"
+                    )
+        except (zipfile.BadZipFile, OSError):
+            pass
+        return f"文件是 ZIP 压缩包，不是二进制 .xls 工作簿: {path}"
+    if container == "rtf":
+        return (
+            f"文件实际为 RTF 格式，不是二进制 .xls 工作簿；"
+            f"请另存为 .xlsx 后重试: {path}"
+        )
+    if container in ("html", "xml"):
+        return (
+            f"文件实际为 HTML/XML 文本，不是二进制 .xls 工作簿；"
+            f"请另存为 .xlsx 后重试: {path}"
+        )
+    return f"不是有效的 OLE2 二进制 .xls 工作簿: {path}"
+
+
+def _sheet_dimension(sheet) -> str:
+    if sheet.nrows == 0 or sheet.ncols == 0:
+        return "A1:A1"
+    return f"A1:{get_column_letter(sheet.ncols)}{sheet.nrows}"
+
+
+def _resolve_area(sheet, area):
+    explicit = area is not None
+    if explicit:
+        if not isinstance(area, str) or not area.strip():
+            raise ValueError("无效区域，需要 A1:F30 形式的矩形区域")
+        area = area.strip()
+    else:
+        area = _sheet_dimension(sheet)
+    try:
+        bounds = range_boundaries(area)
+    except (ValueError, TypeError) as exc:
+        raise ValueError(
+            f"无效区域 {area!r}，需要 A1:F30 形式的矩形区域",
+        ) from exc
+    if not all(isinstance(value, int) for value in bounds):
+        raise ValueError(
+            f"无效区域 {area!r}，需要 A1:F30 形式的矩形区域",
+        )
+    left, top, right, bottom = cast(tuple[int, int, int, int], bounds)
+    if left > right or top > bottom:
+        raise ValueError(
+            f"区域 {area} 行列起止顺序颠倒，应为 A1:F30 形式",
+        )
+    if not (
+        1 <= left <= right <= _MAX_LEGACY_COLUMNS
+        and 1 <= top <= bottom <= _MAX_LEGACY_ROWS
+    ):
+        raise ValueError(f"区域 {area} 超出工作表范围")
+    count = (right - left + 1) * (bottom - top + 1)
+    if count > 500:
+        if explicit:
+            raise ValueError(
+                f"区域 {area} 共 {count} 格，超过单次最多 500 格，"
+                "请缩小 --area",
+            )
+        raise ValueError(
+            f"工作表 {sheet.name} 已用区域 {area} 共 {count} 格，"
+            "超过单次最多 500 格；请使用 --area 指定不超过 500 格的"
+            "矩形区域（如 --area A1:J20）",
+        )
+    return area, (left, top, right, bottom)
+
+
+def _number_format(book, cell) -> str:
+    xf_index = getattr(cell, "xf_index", None)
+    if xf_index is None:
+        return "General"
+    try:
+        xf = book.xf_list[xf_index]
+        fmt = book.format_map.get(xf.format_key)
+        if fmt is not None and getattr(fmt, "format_str", None):
+            return fmt.format_str
+    except (AttributeError, IndexError, KeyError, TypeError):
+        pass
+    return "General"
+
+
+def _cell_value(xlrd, book, cell):
+    value = cell.value
+    if cell.ctype == xlrd.XL_CELL_TEXT:
+        return value, "s"
+    if cell.ctype == xlrd.XL_CELL_NUMBER:
+        if (
+            isinstance(value, float)
+            and value.is_integer()
+            and abs(value) < 1e16
+        ):
+            value = int(value)
+        return value, "n"
+    if cell.ctype == xlrd.XL_CELL_DATE:
+        return xlrd.xldate_as_datetime(value, book.datemode), "d"
+    if cell.ctype == xlrd.XL_CELL_BOOLEAN:
+        return bool(value), "b"
+    if cell.ctype == xlrd.XL_CELL_ERROR:
+        return xlrd.error_text_from_code.get(value, f"#ERROR({value})"), "e"
+    return value, "s"
+
+
+def _load_legacy_book(path: Path):
+    try:
+        import xlrd
+    except ImportError as exc:
+        raise ValueError(
+            "读取旧版 .xls 需要安装纯 Python 依赖 xlrd",
+        ) from exc
+    try:
+        try:
+            book = xlrd.open_workbook(
+                str(path),
+                on_demand=True,
+                formatting_info=True,
+            )
+        except NotImplementedError:
+            book = xlrd.open_workbook(str(path), on_demand=True)
+    except Exception as exc:
+        message = str(exc)
+        lowered = message.lower()
+        if "encrypt" in lowered or "password" in lowered:
+            raise ValueError(
+                f"不支持加密的 .xls 文件，请解密后另存为 .xlsx: {path}",
+            ) from exc
+        raise ValueError(f"无法读取 XLS 文件: {path} ({message})") from exc
+    return xlrd, book
+
+
+def inspect_legacy(path, sheet_name=None, area=None) -> None:
+    """Print worksheet metadata and cell values in the xlsx inspect format."""
+    input_path = Path(path)
+    container = detect_container(input_path)
+    if container != "ole2":
+        raise ValueError(_non_ole_reason(input_path, container))
+    xlrd, book = _load_legacy_book(input_path)
+    try:
+        sheets = book.sheets()
+        print(
+            json.dumps(
+                {sheet.name: _sheet_dimension(sheet) for sheet in sheets},
+                ensure_ascii=False,
+            ),
+        )
+        print(
+            json.dumps(
+                {
+                    "calculation": {"available": False},
+                    "source_format": "xls",
+                    "formula_text_available": False,
+                },
+                ensure_ascii=False,
+            ),
+        )
+        if sheet_name is None:
+            if not sheets:
+                raise ValueError("工作簿中没有普通工作表，无法读取")
+            sheet = sheets[0]
+        else:
+            names = [sheet.name for sheet in sheets]
+            if sheet_name not in names:
+                raise ValueError(f"工作表不存在: {sheet_name}")
+            sheet = book.sheet_by_name(sheet_name)
+        area, (left, top, right, bottom) = _resolve_area(sheet, area)
+        print(sheet.name, area)
+        for row_number in range(top, bottom + 1):
+            if row_number > sheet.nrows:
+                continue
+            for column_number in range(left, right + 1):
+                if column_number > sheet.ncols:
+                    continue
+                cell = sheet.cell(row_number - 1, column_number - 1)
+                if cell.ctype in (
+                    xlrd.XL_CELL_EMPTY,
+                    xlrd.XL_CELL_BLANK,
+                ):
+                    continue
+                value, data_type = _cell_value(xlrd, book, cell)
+                item = {
+                    "cell": (
+                        f"{get_column_letter(column_number)}{row_number}"
+                    ),
+                    "value": value,
+                    "data_type": data_type,
+                    "number_format": _number_format(book, cell),
+                }
+                print(json.dumps(item, default=str, ensure_ascii=False))
+    finally:
+        try:
+            book.release_resources()
+        except Exception:
+            pass

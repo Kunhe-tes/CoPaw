@@ -20,6 +20,9 @@ from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
 
+import legacy_doc
+from legacy_doc import LegacyDocument
+
 PAGE_BREAK_MARKER = "[分页]"
 PLACEHOLDER_TOKEN = re.compile(r"\{\{.*?\}\}", re.DOTALL)
 
@@ -508,6 +511,8 @@ def fill(paragraph, pattern, values, counts):
 
 
 def save(document, output):
+    if Path(output).suffix.lower() != ".docx":
+        raise ValueError(f"输出文件必须使用 .docx 扩展名: {output}")
     data = BytesIO()
     document.save(data)
     if [_paragraph_content_text(p) for p in paragraphs(Document(data))] != [
@@ -587,6 +592,24 @@ def target_paragraphs(
 
 def show_paragraphs(document, args):
     """Print read-mode paragraphs, optionally scoped to a table."""
+    if isinstance(document, LegacyDocument):
+        if (
+            args.table is not None
+            or args.row is not None
+            or args.column is not None
+        ):
+            raise ValueError("旧版 .doc 不支持表格范围定位")
+        paragraphs = document.paragraphs
+        if args.start > len(paragraphs):
+            print(f"已到末尾（共 {len(paragraphs)} 段）", file=sys.stderr)
+            return
+        for index, text in enumerate(paragraphs, 1):
+            if index >= args.start + args.limit:
+                print("下一段", index)
+                break
+            if index >= args.start:
+                print(index, "legacy", json.dumps(text, ensure_ascii=False))
+        return
     allowed = None
     if args.table is not None:
         allowed = {
@@ -624,12 +647,20 @@ def load_document(input_name):
     input_path = Path(input_name)
     if input_path.is_dir():
         raise ValueError(
-            f"输入路径是目录，仅支持 .docx 文件: {input_name}",
+            f"输入路径是目录，仅支持 .docx 或 .doc 文件: {input_name}",
         )
     if not input_path.is_file():
         raise ValueError(f"输入文件不存在: {input_name}")
-    if input_path.suffix.lower() != ".docx":
-        raise ValueError(f"仅支持 .docx 文件: {input_name}")
+    suffix = input_path.suffix.lower()
+    if suffix == ".doc":
+        return legacy_doc.load_legacy_document(input_path)
+    if suffix != ".docx":
+        raise ValueError(f"仅支持 .docx 或 .doc 文件: {input_name}")
+    if legacy_doc.detect_container(input_path) == "ole2":
+        raise ValueError(
+            f"输入文件实际为 OLE2 二进制文档（可能是旧版 .doc 或加密文件），"
+            f"无法作为 .docx 读取: {input_name}",
+        )
     try:
         return Document(input_path)
     except (
@@ -709,6 +740,18 @@ def main():  # pylint: disable=too-many-statements
         document = load_document(args.input)
     except ValueError as exc:
         parser.error(str(exc))
+    if isinstance(document, LegacyDocument):
+        if (
+            args.table is not None
+            or args.row is not None
+            or args.column is not None
+        ):
+            parser.error("旧版 .doc 不支持表格范围定位")
+        if args.fields or args.out:
+            parser.error(
+                "旧版 .doc 仅支持读取，不支持编辑或另存；"
+                "请另存为 .docx 后重试",
+            )
     if not args.fields and not args.out:
         try:
             show_paragraphs(document, args)
