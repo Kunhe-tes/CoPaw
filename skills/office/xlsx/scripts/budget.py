@@ -1,6 +1,8 @@
 # -*- coding: utf-8 -*-
 """Example of a formatted Excel plan with editable inputs."""
 
+import sys
+
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from sheet import save
@@ -57,9 +59,18 @@ def budget(items, period=None):
     return book
 
 
+def main():
+    try:
+        book = budget(
+            [("现场培训", 3, 800), ("资料印制", 50, 12)],
+            period="2026 年度",
+        )
+        save(book, "预算.xlsx", {"预算": {"D6": "=SUM(D4:D5)"}})
+    except (ValueError, OSError) as exc:
+        print(f"生成预算示例失败: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
 if __name__ == "__main__":
-    book = budget(
-        [("现场培训", 3, 800), ("资料印制", 50, 12)],
-        period="2026 年度",
-    )
-    save(book, "预算.xlsx", {"预算": {"D6": "=SUM(D4:D5)"}})
+    raise SystemExit(main())

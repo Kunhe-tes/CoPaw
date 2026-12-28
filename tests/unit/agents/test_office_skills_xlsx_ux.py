@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[3]
 XLSX_SKILL = ROOT / "skills" / "office" / "xlsx"
 SHEET_SCRIPT = XLSX_SKILL / "scripts" / "sheet.py"
 EXAMPLES_SCRIPT = XLSX_SKILL / "scripts" / "examples.py"
+BUDGET_SCRIPT = XLSX_SKILL / "scripts" / "budget.py"
 
 
 def _run(script: Path, *args, cwd: Path | None = None):
@@ -152,6 +153,112 @@ def test_examples_output_errors_and_out_dir(tmp_path: Path):
         assert "无法写入输出文件" in denied.stderr
         assert "Permission denied" not in denied.stderr
         assert ".台账与月报.xlsx." not in denied.stderr
+
+
+def test_budget_example_repeat_and_output_conflict_errors(tmp_path: Path):
+    work = tmp_path / "budget"
+    work.mkdir()
+    first = _run(BUDGET_SCRIPT, cwd=work)
+    assert first.returncode == 0, first.stderr
+    output = work / "预算.xlsx"
+    assert output.exists()
+    original = output.read_bytes()
+
+    second = _run(BUDGET_SCRIPT, cwd=work)
+    assert second.returncode != 0
+    assert second.stdout == ""
+    assert "生成预算示例失败" in second.stderr
+    assert "输出文件已存在" in second.stderr
+    assert "Traceback" not in second.stderr
+    assert output.read_bytes() == original
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        readonly = tmp_path / "budget-readonly"
+        readonly.mkdir()
+        readonly.chmod(0o500)
+        try:
+            denied = _run(BUDGET_SCRIPT, cwd=readonly)
+        finally:
+            readonly.chmod(0o700)
+        assert denied.returncode != 0
+        assert denied.stdout == ""
+        assert "生成预算示例失败" in denied.stderr
+        assert "无法写入输出文件" in denied.stderr
+        assert "Permission denied" not in denied.stderr
+        assert "Traceback" not in denied.stderr
+
+
+def test_set_output_conflicts_and_write_errors_are_clean(tmp_path: Path):
+    source = tmp_path / "source.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.title = "明细"
+    sheet["A1"] = "值"
+    workbook.save(source)
+    cells = tmp_path / "cells.json"
+    cells.write_text(json.dumps({"A1": "新值"}), encoding="utf-8")
+
+    existing = tmp_path / "existing.xlsx"
+    existing.write_bytes(b"original")
+    conflict = _run(
+        SHEET_SCRIPT,
+        source,
+        "--sheet",
+        "明细",
+        "--set",
+        cells,
+        "--out",
+        existing,
+    )
+    assert conflict.returncode != 0
+    assert conflict.stdout == ""
+    assert "输出文件已存在" in conflict.stderr
+    assert "Traceback" not in conflict.stderr
+    assert existing.read_bytes() == b"original"
+
+    link = tmp_path / "dangling.xlsx"
+    link.symlink_to(tmp_path / "missing.xlsx")
+    dangling = _run(
+        SHEET_SCRIPT,
+        source,
+        "--sheet",
+        "明细",
+        "--set",
+        cells,
+        "--out",
+        link,
+    )
+    assert dangling.returncode != 0
+    assert dangling.stdout == ""
+    assert "输出文件已存在" in dangling.stderr
+    assert "Traceback" not in dangling.stderr
+    assert link.is_symlink()
+    assert not (tmp_path / "missing.xlsx").exists()
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        readonly = tmp_path / "readonly"
+        readonly.mkdir()
+        readonly.chmod(0o500)
+        try:
+            denied = _run(
+                SHEET_SCRIPT,
+                source,
+                "--sheet",
+                "明细",
+                "--set",
+                cells,
+                "--out",
+                readonly / "out.xlsx",
+            )
+        finally:
+            readonly.chmod(0o700)
+        assert denied.returncode != 0
+        assert denied.stdout == ""
+        assert "无法写入输出文件" in denied.stderr
+        assert "Permission denied" not in denied.stderr
+        assert ".out.xlsx." not in denied.stderr
+        assert "Traceback" not in denied.stderr
 
 
 def test_append_rejects_structured_tables_with_names_and_refs(
