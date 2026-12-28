@@ -541,13 +541,11 @@ class ToolGuardMixin:
             raw_output = getattr(transform, "raw_output", terminal_output)
             span.capture_tool_content("output", raw_output)
             structured_failure = (
-                isinstance(terminal_output, dict)
-                and terminal_output.get("isError") is True
+                isinstance(raw_output, dict)
+                and raw_output.get("isError") is True
             )
             failure_type = (
-                terminal_output.get("error_type")
-                if structured_failure
-                else None
+                raw_output.get("error_type") if structured_failure else None
             )
             if structured_failure and failure_type not in _TOOL_FAILURE_TYPES:
                 failure_type = "tool_failure"
@@ -604,10 +602,37 @@ class ToolGuardMixin:
                             ),
                             timeout=LOCAL_TOOL_EXECUTION_HARD_TIMEOUT,
                         )
-                    return await asyncio.wait_for(
-                        super()._acting(tool_call),  # type: ignore[misc]
-                        timeout=LOCAL_TOOL_EXECUTION_HARD_TIMEOUT,
+                    from .tool_output_budget_mixin import (
+                        current_tool_result_transform,
                     )
+
+                    transform = current_tool_result_transform()
+                    if transform is None:
+                        return await asyncio.wait_for(
+                            super()._acting(tool_call),  # type: ignore[misc]
+                            timeout=LOCAL_TOOL_EXECUTION_HARD_TIMEOUT,
+                        )
+                    task = asyncio.create_task(super()._acting(tool_call))  # type: ignore[misc]
+                    started = asyncio.create_task(transform.started.wait())
+                    try:
+                        done, _ = await asyncio.wait(
+                            (task, started),
+                            timeout=LOCAL_TOOL_EXECUTION_HARD_TIMEOUT,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if not done:
+                            raise asyncio.TimeoutError()
+                        return await task
+                    finally:
+                        if not started.done():
+                            started.cancel()
+                        if not task.done():
+                            task.cancel()
+                        await asyncio.gather(
+                            task,
+                            started,
+                            return_exceptions=True,
+                        )
                 except asyncio.TimeoutError:
                     elapsed = time.monotonic() - started_at
                     timeout_text = (
@@ -2472,27 +2497,33 @@ class ToolGuardMixin:
                 bind_tool_output_emitter,
             )
 
-            raw_terminal = []
+            raw_terminal, transformed_terminal = [], []
 
             async def transform(output):
+                transform.started.set()
                 raw_terminal.append(output)
                 transform.raw_output = output
                 step = transform_context.model_copy(
                     update={"tool_response": output},
                 )
                 if self._is_structured_failure_output(output):
-                    return {
+                    failure_output = {
                         "isError": True,
                         "error_type": output.get("error_type", "tool_failure"),
                         "content": [{"type": "text", "text": "工具执行失败"}],
                     }
+                    transformed_terminal.append(failure_output)
+                    return failure_output
                 value, _ = await runtime.transform_tool_output(
                     step,
                     workspace_dir=Path(
                         getattr(self, "_workspace_dir", None) or ".",
                     ),
                 )
+                transformed_terminal.append(value)
                 return value
+
+            transform.started = asyncio.Event()
 
             async def discard_frame(_frame):
                 pass
@@ -2516,7 +2547,11 @@ class ToolGuardMixin:
                     tool_input,
                 )
             tool_use_id = str(tool_call.get("id") or "")
-            tool_response = self._extract_current_tool_response(tool_use_id)
+            tool_response = (
+                transformed_terminal[-1]
+                if runtime is not None and transformed_terminal
+                else self._extract_current_tool_response(tool_use_id)
+            )
             # post hook 不应把结构化失败当作正常结果继续消费，
             # 但 tracing 仍需要读取原始失败 payload 来提取 error。
             trace_tool_output = (
@@ -2528,7 +2563,7 @@ class ToolGuardMixin:
                 )
             )
             if runtime is not None and self._is_structured_failure_output(
-                trace_tool_output,
+                raw_terminal[-1] if raw_terminal else trace_tool_output,
             ):
                 failure_result = await self._emit_tool_hook(
                     HookEventName.POST_TOOL_USE_FAILURE,
