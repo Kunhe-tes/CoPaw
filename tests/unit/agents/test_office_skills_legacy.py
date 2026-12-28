@@ -162,14 +162,14 @@ def test_doc_reads_legacy_paragraphs_and_ranges(tmp_path: Path):
     _build_legacy_doc(
         path,
         [
-            ('Hello \x13 HYPERLINK "x" \x14link\x15 world\r', True),
+            ('Hello \x13 HYPERLINK "x" \x14link\x15 world café — €\r', True),
             ("第二段\x0c第三段\r第四段\r", False),
         ],
     )
     proc = _run(DOCX_SKILL / "scripts/word.py", path)
     assert proc.returncode == 0, proc.stderr
     assert _parse_legacy_lines(proc.stdout) == [
-        (1, "Hello link world"),
+        (1, "Hello link world café — €"),
         (2, "第二段\n[分页]\n第三段"),
         (3, "第四段"),
     ]
@@ -533,6 +533,15 @@ def test_xls_rejects_edits_limits_and_bad_inputs(tmp_path: Path):
     assert corrupt_sheet_proc.stdout == ""
     assert "无法读取 XLS 文件" in corrupt_sheet_proc.stderr
     assert "Traceback" not in corrupt_sheet_proc.stderr
+
+    oversized = tmp_path / "oversized.xls"
+    with oversized.open("wb") as handle:
+        handle.write(OLE2_MAGIC)
+        handle.truncate(64 * 1024 * 1024 + 1)
+    oversized_proc = _run(XLSX_SKILL / "scripts/sheet.py", oversized)
+    assert oversized_proc.returncode != 0
+    assert "文件大小超过上限" in oversized_proc.stderr
+    assert "Traceback" not in oversized_proc.stderr
 
     xlsm = tmp_path / "macro.xlsm"
     xlsm.write_bytes(XLS_FIXTURE.read_bytes())

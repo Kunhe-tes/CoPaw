@@ -19,6 +19,7 @@ _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
 _MAX_LEGACY_ROWS = 65536
 _MAX_LEGACY_COLUMNS = 256
+_MAX_XLS_BYTES = 64 * 1024 * 1024
 
 
 def detect_container(path) -> str:
@@ -73,6 +74,29 @@ def _non_ole_reason(path: Path, container: str) -> str:
     return f"不是有效的 OLE2 二进制 .xls 工作簿: {path}"
 
 
+def _row_nonempty_bounds(row_types, empty_type: int):
+    """Return first/last non-empty column index in a row, or None."""
+    if hasattr(row_types, "tobytes"):
+        raw = row_types.tobytes()
+        empty = bytes((empty_type,))
+        if not raw.strip(empty):
+            return None
+        first = len(raw) - len(raw.lstrip(empty))
+        last = len(raw.rstrip(empty)) - 1
+        return first, last
+    first = -1
+    last = -1
+    for index, cell_type in enumerate(row_types):
+        if cell_type == empty_type:
+            continue
+        if first < 0:
+            first = index
+        last = index
+    if first < 0:
+        return None
+    return first, last
+
+
 def _sheet_bounds(xlrd, sheet):
     """Return the bounding box of non-empty cells as 1-based coordinates."""
     min_row = -1
@@ -80,16 +104,12 @@ def _sheet_bounds(xlrd, sheet):
     max_row = -1
     max_col = -1
     for row_index, row_types in enumerate(sheet._cell_types):
-        first_col = -1
-        last_col = -1
-        for col_index, cell_type in enumerate(row_types):
-            if cell_type == xlrd.XL_CELL_EMPTY:
-                continue
-            if first_col < 0:
-                first_col = col_index
-            last_col = col_index
-        if first_col < 0:
+        row_bounds = _row_nonempty_bounds(
+            row_types, xlrd.XL_CELL_EMPTY
+        )
+        if row_bounds is None:
             continue
+        first_col, last_col = row_bounds
         if min_row < 0:
             min_row = row_index
         max_row = row_index
@@ -103,10 +123,7 @@ def _sheet_bounds(xlrd, sheet):
 
 
 def _sheet_dimension(xlrd, sheet) -> str:
-    try:
-        bounds = _sheet_bounds(xlrd, sheet)
-    except Exception:
-        bounds = None
+    bounds = _sheet_bounds(xlrd, sheet)
     if bounds is None:
         return "A1:A1"
     top, left, bottom, right = bounds
@@ -234,6 +251,18 @@ def inspect_legacy(path, sheet_name=None, area=None) -> None:
     container = detect_container(input_path)
     if container != "ole2":
         raise ValueError(_non_ole_reason(input_path, container))
+    try:
+        size = input_path.stat().st_size
+    except OSError as exc:
+        raise ValueError(
+            f"无法读取 XLS 文件: {input_path} ({exc})",
+        ) from exc
+    if size > _MAX_XLS_BYTES:
+        limit_mb = _MAX_XLS_BYTES // (1024 * 1024)
+        raise ValueError(
+            f"无法读取 XLS 文件: {input_path}"
+            f"（文件大小超过上限 {limit_mb} MB）",
+        )
     xlrd, book = _load_legacy_book(input_path)
     try:
         lines: list[str] = []

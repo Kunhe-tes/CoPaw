@@ -225,7 +225,7 @@ def _parse_piece_table(
             raise _corrupt(path, "分片偏移超出 WordDocument 流范围")
         raw = document_stream[fc : fc + byte_length]
         if compressed:
-            text = raw.decode("cp1252", errors="replace")
+            text = _decode_compressed_piece(raw)
         else:
             text = raw.decode("utf-16-le", errors="replace")
         total_chars += len(text)
@@ -235,6 +235,11 @@ def _parse_piece_table(
             )
         pieces.append(text)
     return "".join(pieces)
+
+
+def _decode_compressed_piece(raw: bytes) -> str:
+    """Decode a compressed piece (MS-DOC specifies code page 1252)."""
+    return raw.decode("cp1252", errors="replace")
 
 
 def _strip_fields(text: str) -> str:
