@@ -1,4 +1,5 @@
 import { request } from "../request";
+import type { ModelSlotConfig } from "../types";
 
 export type HookConfig = {
   enabled: boolean;
@@ -16,6 +17,7 @@ export type HookHandler = {
   type: "command" | "http" | "prompt";
   outputAppend?: boolean;
   outputTransform?: boolean;
+  modelSlot?: ModelSlotConfig;
   once?: boolean;
   [key: string]: unknown;
 };
