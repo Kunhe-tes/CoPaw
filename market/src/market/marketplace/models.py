@@ -22,6 +22,8 @@ class MarketItem(BaseModel):
     version: str = "1.0.0"
     creator_id: str
     creator_name: str = ""
+    updater_id: str = ""
+    updater_name: str = ""
     category_id: Optional[int] = None
     bbk_ids: list[str] = Field(default_factory=list)
     client_key: str = ""  # MCP 专用，业务唯一键

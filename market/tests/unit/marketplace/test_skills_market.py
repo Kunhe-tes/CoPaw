@@ -417,6 +417,92 @@ def test_update_skill_metadata_updates_category_and_branch_without_recall(
     svc.get_distributions.assert_awaited_once()
 
 
+def test_update_skill_metadata_decodes_operator_name(tmp_path):
+    """管理员编辑元数据时，编码后的姓名能传入服务而不触发 NameError."""
+    from market.marketplace.fs import save_index
+    from market.marketplace.models import MarketItem
+
+    app = _make_app(tmp_path)
+    svc = app.state.marketplace
+    save_index(
+        svc.marketplace_root,
+        "src_a",
+        [MarketItem(item_id="item-1", name="skill", creator_id="creator")],
+    )
+    svc.update_skill_metadata = AsyncMock(
+        return_value={
+            "success": True,
+            "market_updated": True,
+            "synced_users": 0,
+            "skipped_users": 0,
+            "errors": [],
+            "synced_category_users": 0,
+        },
+    )
+
+    response = TestClient(app).patch(
+        "/api/market/skills/item-1",
+        headers={
+            "X-Source-Id": "src_a",
+            "X-Manager": "true",
+            "X-User-Id": "admin-1",
+            "X-User-Name": "%E7%AE%A1%E7%90%86%E5%91%98",
+        },
+        json={"skill_id": "skill-1", "chinese_name": "技能"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert (
+        svc.update_skill_metadata.await_args.kwargs["operator_name"]
+        == "管理员"
+    )
+
+
+@pytest.mark.asyncio
+async def test_skill_version_sync_writes_operator_as_updater(tmp_path):
+    from market.app.routers.skill_versions import (
+        _sync_skill_version_to_market_db,
+    )
+
+    app = _make_app(tmp_path)
+    db = app.state.marketplace.db
+
+    await _sync_skill_version_to_market_db(
+        app.state.marketplace,
+        "src_a",
+        "item-1",
+        "2.0.0",
+        "admin-1",
+        "管理员",
+    )
+
+    sql, params = db.execute.call_args.args
+    assert "version = %s, updator_id = %s, updator_name = %s" in sql
+    assert params == ("2.0.0", "admin-1", "管理员", "src_a", "item-1")
+
+
+@pytest.mark.asyncio
+async def test_skill_version_sync_rejects_unavailable_database(tmp_path):
+    from market.app.routers.skill_versions import (
+        _sync_skill_version_to_market_db,
+    )
+
+    app = _make_app(tmp_path)
+    app.state.marketplace.db.is_connected = False
+
+    with pytest.raises(RuntimeError, match="Database unavailable"):
+        await _sync_skill_version_to_market_db(
+            app.state.marketplace,
+            "src_a",
+            "item-1",
+            "2.0.0",
+            "admin-1",
+            "管理员",
+        )
+
+    app.state.marketplace.db.execute.assert_not_awaited()
+
+
 def test_update_skill_metadata_does_not_write_index_when_tdsql_sync_fails(
     tmp_path,
 ):

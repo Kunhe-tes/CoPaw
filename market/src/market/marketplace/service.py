@@ -1460,6 +1460,31 @@ class MarketplaceService:
         operator_id: str = "",
         operator_name: str = "",
     ) -> tuple[MarketItem, bool]:
+        """Publish a skill while serializing writes to its source index."""
+        if not self.db.is_connected:
+            raise MarketplaceMetadataSyncError("Database unavailable")
+        try:
+            async with self.db.named_lock(f"market-source:{source_id}"):
+                return await self._publish_skill_locked(
+                    source_id,
+                    req,
+                    operator_id,
+                    operator_name,
+                )
+        except Exception as exc:
+            if not self.db.is_connected:
+                raise MarketplaceMetadataSyncError(
+                    "Database unavailable",
+                ) from exc
+            raise
+
+    async def _publish_skill_locked(
+        self,
+        source_id: str,
+        req: PublishSkillRequest,
+        operator_id: str = "",
+        operator_name: str = "",
+    ) -> tuple[MarketItem, bool]:
         """上架技能。同名 → 续接到现有 MarketItem（R4）.
 
         Args:
@@ -1776,6 +1801,8 @@ class MarketplaceService:
             version=item.version,
             creator_id=item.creator_id,
             creator_name=_decode_creator_name(item.creator_name),
+            updater_id=item.updater_id,
+            updater_name=_decode_creator_name(item.updater_name),
             category_id=item.category_id,
             bbk_ids=item.bbk_ids,
             status=item.status,
@@ -3167,6 +3194,8 @@ class MarketplaceService:
                     version=item.version,
                     creator_id=item.creator_id,
                     creator_name=_decode_creator_name(item.creator_name),
+                    updater_id=item.updater_id,
+                    updater_name=_decode_creator_name(item.updater_name),
                     category_id=item.category_id,
                     bbk_ids=item.bbk_ids,
                     status=item.status,
@@ -3275,6 +3304,8 @@ class MarketplaceService:
             version=item.version,
             creator_id=item.creator_id,
             creator_name=_decode_creator_name(item.creator_name),
+            updater_id=item.updater_id,
+            updater_name=_decode_creator_name(item.updater_name),
             category_id=item.category_id,
             bbk_ids=item.bbk_ids,
             status=item.status,
@@ -4915,7 +4946,7 @@ class MarketplaceService:
         if not self.db.is_connected:
             raise MarketplaceMetadataSyncError("Database unavailable")
         # 同一来源共用 index.json；来源锁同时保护键检查、索引和最终登记。
-        async with self.db.named_lock(f"market-mcp:{source_id}"):
+        async with self.db.named_lock(f"market-source:{source_id}"):
             return await self._publish_mcp_locked(source_id, req)
 
     async def _publish_mcp_locked(
@@ -5097,6 +5128,8 @@ class MarketplaceService:
                     version=item.version,
                     creator_id=item.creator_id,
                     creator_name=_decode_creator_name(item.creator_name),
+                    updater_id=item.updater_id,
+                    updater_name=_decode_creator_name(item.updater_name),
                     category_id=item.category_id,
                     bbk_ids=item.bbk_ids,
                     created_at=item.created_at,
@@ -5260,6 +5293,8 @@ class MarketplaceService:
             version=item.version,
             creator_id=item.creator_id,
             creator_name=_decode_creator_name(item.creator_name),
+            updater_id=item.updater_id,
+            updater_name=_decode_creator_name(item.updater_name),
             category_id=item.category_id,
             bbk_ids=item.bbk_ids,
             created_at=item.created_at,
@@ -5645,6 +5680,8 @@ class MarketplaceService:
         description: str | None,
         guidance: str | None,
         bbk_ids: list[str],
+        operator_id: str = "",
+        operator_name: str = "",
     ) -> MarketItem:
         """更新 MCP 市场条目的展示元数据，并同步更新数据库中所有已分发用户的 cn_name。"""
         item = self.update_mcp_metadata(
@@ -5668,6 +5705,8 @@ class MarketplaceService:
                     / item.item_id
                     / "mcp.json",
                 ),
+                updator_id=operator_id,
+                updator_name=operator_name,
             )
         except Exception as exc:
             logger.warning("Failed to sync market MCP metadata: %s", exc)
@@ -5992,6 +6031,8 @@ class MarketplaceService:
         bbk_ids: list[str],
         sync_to_users: bool = False,
         target_user_ids: list[str] | None = None,
+        operator_id: str = "",
+        operator_name: str = "",
     ) -> dict:
         """更新技能市场元数据，并按需同步已分发用户。"""
         items = load_index(self.marketplace_root, source_id)
@@ -6034,6 +6075,8 @@ class MarketplaceService:
                 include_in_statistics=item.include_in_statistics,
                 creator_id=item.creator_id,
                 creator_name=item.creator_name,
+                updator_id=operator_id,
+                updator_name=operator_name,
             )
         except Exception as exc:
             logger.warning("Failed to sync market skill metadata: %s", exc)

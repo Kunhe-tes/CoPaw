@@ -401,6 +401,8 @@ async def publish_mcp(
         version=item.version,
         creator_id=item.creator_id,
         creator_name=item.creator_name,
+        updater_id=item.updater_id,
+        updater_name=item.updater_name,
         category_id=item.category_id,
         bbk_ids=item.bbk_ids,
         created_at=item.created_at,
@@ -700,6 +702,8 @@ async def update_market_mcp_metadata(
     x_source_id: Optional[str] = Header(default=None, alias="X-Source-Id"),
     x_bbk_id: Optional[str] = Header(default=None, alias="X-Bbk-Id"),
     x_manager: Optional[str] = Header(default=None, alias="X-Manager"),
+    x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    x_user_name: Optional[str] = Header(default=None, alias="X-User-Name"),
 ):
     """更新 MCP 市场条目的展示元数据。"""
     source_id = require_source_id(x_source_id)
@@ -719,18 +723,30 @@ async def update_market_mcp_metadata(
     )
 
     try:
-        await svc.update_mcp_metadata_and_sync_db(
-            source_id=source_id,
-            item_id=item_id,
-            chinese_name=payload.chinese_name,
-            description=payload.description,
-            guidance=payload.guidance,
-            bbk_ids=payload.bbk_ids,
-        )
+        if not svc.db.is_connected:
+            raise HTTPException(status_code=503, detail="Database unavailable")
+        async with svc.db.named_lock(f"market-source:{source_id}"):
+            await svc.update_mcp_metadata_and_sync_db(
+                source_id=source_id,
+                item_id=item_id,
+                chinese_name=payload.chinese_name,
+                description=payload.description,
+                guidance=payload.guidance,
+                bbk_ids=payload.bbk_ids,
+                operator_id=x_user_id or "",
+                operator_name=unquote(x_user_name or ""),
+            )
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except MarketplaceMetadataSyncError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        if not svc.db.is_connected:
+            raise HTTPException(
+                status_code=503,
+                detail="Database unavailable",
+            ) from exc
+        raise
 
     detail = await svc.get_mcp_detail(source_id, item_id, user_bbk_id)
     if detail is None:

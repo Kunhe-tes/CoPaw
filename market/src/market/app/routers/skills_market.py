@@ -789,12 +789,24 @@ async def _sync_skill_to_market_db(
         return
     if not (svc.db and svc.db.is_connected):
         raise MarketplaceMetadataSyncError("Database unavailable")
+    market_item = None
+    marketplace_root = getattr(svc, "marketplace_root", None)
+    if marketplace_root is not None:
+        market_item = next(
+            (
+                item
+                for item in load_index(marketplace_root, source_id)
+                if item.item_id == item_id
+            ),
+            None,
+        )
     success = await svc.market_skill_registry.upsert_market_skill(
         source_id=source_id,
         item_id=item_id,
         skill_id=skill_id,
         skill_name=imported_name,
         cn_name=resolved_cn_name,
+        version=market_item.version if market_item else "1.0.0",
         category_id=category_id,
         bbk_ids=bbk_ids,
         include_in_statistics=include_in_statistics,
@@ -1911,6 +1923,8 @@ async def update_skill_cn_name(
     request: Request,
     x_source_id: Optional[str] = Header(default=None, alias="X-Source-Id"),
     x_manager: Optional[str] = Header(default=None, alias="X-Manager"),
+    x_user_id: Optional[str] = Header(default=None, alias="X-User-Id"),
+    x_user_name: Optional[str] = Header(default=None, alias="X-User-Name"),
 ):
     """更新市场技能元数据，可选同步用户空间名称和分类."""
     source_id = require_source_id(x_source_id)
@@ -1926,24 +1940,38 @@ async def update_skill_cn_name(
     if item is None:
         raise HTTPException(status_code=404, detail="Skill not found")
 
+    if not svc.db.is_connected:
+        raise HTTPException(status_code=503, detail="Database unavailable")
     try:
-        result = await svc.update_skill_metadata(
-            source_id=source_id,
-            item_id=item_id,
-            skill_id=req.skill_id,
-            skill_name=item.name,
-            chinese_name=req.chinese_name,
-            category_id=(
-                req.category_id
-                if req.category_id is not None
-                else item.category_id
-            ),
-            bbk_ids=req.bbk_ids if req.bbk_ids is not None else item.bbk_ids,
-            sync_to_users=req.sync_to_users,
-            target_user_ids=req.target_user_ids,
-        )
+        async with svc.db.named_lock(f"market-source:{source_id}"):
+            result = await svc.update_skill_metadata(
+                source_id=source_id,
+                item_id=item_id,
+                skill_id=req.skill_id,
+                skill_name=item.name,
+                chinese_name=req.chinese_name,
+                category_id=(
+                    req.category_id
+                    if req.category_id is not None
+                    else item.category_id
+                ),
+                bbk_ids=(
+                    req.bbk_ids if req.bbk_ids is not None else item.bbk_ids
+                ),
+                sync_to_users=req.sync_to_users,
+                target_user_ids=req.target_user_ids,
+                operator_id=x_user_id or "",
+                operator_name=decode_user_name(x_user_name) or "",
+            )
     except MarketplaceMetadataSyncError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        if not svc.db.is_connected:
+            raise HTTPException(
+                status_code=503,
+                detail="Database unavailable",
+            ) from exc
+        raise
 
     return _UpdateSkillResponse(**result)
 

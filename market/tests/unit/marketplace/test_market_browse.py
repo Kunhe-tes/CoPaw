@@ -924,6 +924,32 @@ def test_skill_stats_keep_same_name_ids_separate(tmp_path):
     assert "COALESCE(NULLIF(skill_id, '')," in sql
 
 
+def test_browse_skill_uses_current_version_and_updater(tmp_path):
+    from market.app.routers.market_browse import _browse_item_dict
+    from market.marketplace.models import MarketItem
+
+    item = MarketItem(
+        item_id="skill-item",
+        name="skill-name",
+        version="1.0.0",
+        creator_id="creator-id",
+        creator_name="创建人",
+        updater_id="updater-id",
+        updater_name="更新人",
+    )
+
+    result = _browse_item_dict(
+        item,
+        "skill",
+        {},
+    )
+
+    assert result["version"] == "1.0.0"
+    assert result["creator_name"] == "创建人"
+    assert result["updater_id"] == "updater-id"
+    assert result["updater_name"] == "更新人"
+
+
 def test_mcp_browse_stats_use_name_and_completed_calls(tmp_path):
     from market.app.routers.market_browse import (
         _browse_item_dict,

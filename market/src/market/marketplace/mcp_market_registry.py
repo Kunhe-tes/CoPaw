@@ -45,6 +45,8 @@ def market_mcp_from_row(row: dict[str, Any]) -> MarketItem:
         version=str(row.get("version") or "1.0.0"),
         creator_id=str(row.get("creator_id") or ""),
         creator_name=str(row.get("creator_name") or ""),
+        updater_id=str(row.get("updator_id") or ""),
+        updater_name=str(row.get("updator_name") or ""),
         category_id=row.get("category_id"),
         bbk_ids=_as_bbk_ids(row.get("bbk_ids")),
         status=str(row.get("status") or "active"),
@@ -129,7 +131,9 @@ class MCPMarketRegistry:
                     client_key = %s, name = %s, chinese_name = %s,
                     description = %s, guidance = %s, version = %s,
                     category_id = %s, bbk_ids = %s, content_path = %s,
-                    status = %s, updator_id = %s, updator_name = %s,
+                    status = %s,
+                    updator_id = COALESCE(NULLIF(%s, ''), updator_id),
+                    updator_name = COALESCE(NULLIF(%s, ''), updator_name),
                     updated_at = CURRENT_TIMESTAMP
                 WHERE source_id = %s AND item_id = %s
                 """,
@@ -141,8 +145,10 @@ class MCPMarketRegistry:
                 INSERT INTO swe_marketplace_mcps
                     (source_id, item_id, client_key, name, chinese_name,
                      description, guidance, version, creator_id, creator_name,
-                     category_id, bbk_ids, content_path, status)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                     category_id, bbk_ids, content_path, status,
+                     updator_id, updator_name)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s)
                 """,
                 (
                     source_id,
@@ -159,6 +165,8 @@ class MCPMarketRegistry:
                     json.dumps(item.bbk_ids),
                     content_path,
                     item.status,
+                    updator_id,
+                    updator_name,
                 ),
             )
         return True
@@ -211,7 +219,8 @@ class MCPMarketRegistry:
         rows = await self.db.fetch_all(
             """
             SELECT item_id, client_key, name, chinese_name, description,
-                   guidance, version, creator_id, creator_name, category_id,
+                   guidance, version, creator_id, creator_name,
+                   updator_id, updator_name, category_id,
                    bbk_ids, content_path, status, created_at, updated_at
             FROM swe_marketplace_mcps
             WHERE """
@@ -232,7 +241,8 @@ class MCPMarketRegistry:
         row = await self.db.fetch_one(
             """
             SELECT item_id, client_key, name, chinese_name, description,
-                   guidance, version, creator_id, creator_name, category_id,
+                   guidance, version, creator_id, creator_name,
+                   updator_id, updator_name, category_id,
                    bbk_ids, content_path, status, created_at, updated_at
             FROM swe_marketplace_mcps
             WHERE source_id = %s

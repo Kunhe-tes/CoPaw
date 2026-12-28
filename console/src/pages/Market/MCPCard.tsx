@@ -221,7 +221,7 @@ export function MCPCard({
             <GitBranch size={12} />
             <span>v{mcp.version || "1.0.0"}</span>
           </div>
-          {mcp.creator_name && (
+          {(mcp.updater_name || mcp.creator_name) && (
             <div
               style={{
                 display: "inline-flex",
@@ -231,7 +231,7 @@ export function MCPCard({
               }}
             >
               <Users size={12} />
-              <span>{mcp.creator_name}</span>
+              <span>{mcp.updater_name || mcp.creator_name}</span>
             </div>
           )}
         </div>
