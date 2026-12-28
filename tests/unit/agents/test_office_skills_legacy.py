@@ -267,6 +267,18 @@ def test_doc_rejects_edit_table_ranges_and_bad_inputs(tmp_path: Path):
     assert corrupt_proc.returncode != 0
     assert "Traceback" not in corrupt_proc.stderr
 
+    corrupt_edit = _run(
+        DOCX_SKILL / "scripts/word.py",
+        corrupt,
+        "--fields",
+        fields,
+        "--out",
+        tmp_path / "unused.docx",
+    )
+    assert corrupt_edit.returncode != 0
+    assert "旧版 .doc 仅支持读取" in corrupt_edit.stderr
+    assert "Traceback" not in corrupt_edit.stderr
+
     ole_as_docx = tmp_path / "renamed.docx"
     _build_legacy_doc(ole_as_docx, [("正文\r", False)])
     renamed_proc = _run(DOCX_SKILL / "scripts/word.py", ole_as_docx)
@@ -405,7 +417,7 @@ def test_xls_uses_sparse_cell_bounds():
     ]
 
 
-def test_xls_date_conversion_errors_are_wrapped():
+def _load_legacy_xls_module():
     spec = importlib.util.spec_from_file_location(
         "legacy_xls_under_test",
         XLSX_SKILL / "scripts" / "legacy_xls.py",
@@ -413,6 +425,11 @@ def test_xls_date_conversion_errors_are_wrapped():
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    return module
+
+
+def test_xls_date_conversion_errors_are_wrapped():
+    module = _load_legacy_xls_module()
 
     class FakeXlrd:
         XL_CELL_TEXT = 1
@@ -438,6 +455,84 @@ def test_xls_date_conversion_errors_are_wrapped():
         module._cell_value(FakeXlrd, Book(), Cell(), "明细", "B2")
     assert "明细" in str(exc_info.value)
     assert "B2" in str(exc_info.value)
+
+
+def test_xls_unexpected_value_errors_are_wrapped(tmp_path, monkeypatch):
+    module = _load_legacy_xls_module()
+    dummy = tmp_path / "dummy.xls"
+    dummy.write_bytes(OLE2_MAGIC)
+
+    class FakeBook:
+        def sheets(self):
+            raise UnicodeDecodeError(
+                "utf-16-le", b"A", 0, 1, "truncated data"
+            )
+
+        def release_resources(self):
+            pass
+
+    monkeypatch.setattr(
+        module,
+        "_load_legacy_book",
+        lambda path: (object(), FakeBook()),
+    )
+    with pytest.raises(ValueError, match="无法读取 XLS 文件") as exc_info:
+        module.inspect_legacy(dummy)
+    assert "truncated data" in str(exc_info.value)
+
+
+def test_xls_discards_xlrd_stdout_diagnostics(tmp_path: Path):
+    raw = bytearray(XLS_FIXTURE.read_bytes())
+    assert raw[2649:2653] == b"\xe5\x00\x0a\x00"
+    raw[2661:2663] = (300).to_bytes(2, "little")
+    path = tmp_path / "merged-warning.xls"
+    path.write_bytes(raw)
+    proc = _run(
+        XLSX_SKILL / "scripts/sheet.py", path, "--sheet", "汇总"
+    )
+    lines = proc.stdout.strip().splitlines()
+    assert proc.returncode == 0, proc.stderr
+    assert "WARNING" not in proc.stdout
+    assert json.loads(lines[0]) == {"明细": "A1:D4", "汇总": "A1:B3"}
+
+
+def test_xls_ignores_far_formatted_blank_cells(tmp_path: Path):
+    raw = bytearray(XLS_FIXTURE.read_bytes())
+    assert raw[2637:2641] == b"\xbe\x00\x08\x00"
+    assert raw[2641:2649] == b"\x02\x00\x01\x00\x11\x00\x01\x00"
+    raw[2641:2649] = bytes.fromhex("e7 03 19 00 11 00 19 00")
+    path = tmp_path / "blank-far.xls"
+    path.write_bytes(raw)
+    proc = _run(
+        XLSX_SKILL / "scripts/sheet.py", path, "--sheet", "汇总"
+    )
+    assert proc.returncode == 0, proc.stderr
+    lines = proc.stdout.strip().splitlines()
+    assert json.loads(lines[0]) == {"明细": "A1:D4", "汇总": "A1:B3"}
+
+
+def test_malformed_zip_version_has_no_traceback(tmp_path: Path):
+    path = tmp_path / "bad.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("word/document.xml", "<w:document/>")
+        archive.writestr("xl/workbook.xml", "<workbook/>")
+    raw = bytearray(path.read_bytes())
+    central = raw.find(b"PK\x01\x02")
+    assert central >= 0
+    raw[central + 6 : central + 8] = (64).to_bytes(2, "little")
+    path.write_bytes(raw)
+
+    for suffix, script, skill in (
+        (".doc", "scripts/word.py", DOCX_SKILL),
+        (".docx", "scripts/word.py", DOCX_SKILL),
+        (".xls", "scripts/sheet.py", XLSX_SKILL),
+        (".xlsx", "scripts/sheet.py", XLSX_SKILL),
+    ):
+        target = tmp_path / f"bad{suffix}"
+        target.write_bytes(raw)
+        proc = _run(skill / script, target)
+        assert proc.returncode != 0
+        assert "Traceback" not in proc.stderr
 
 
 def test_xls_rejects_edits_limits_and_bad_inputs(tmp_path: Path):

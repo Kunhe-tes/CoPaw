@@ -70,7 +70,7 @@ def _non_ole_reason(path: Path, container: str) -> str:
                         f"输入文件实际为 .docx（ZIP 格式），请改名为 .docx "
                         f"后重试: {path}"
                     )
-        except (zipfile.BadZipFile, OSError):
+        except Exception:
             pass
         return f"文件是 ZIP 压缩包，不是二进制 .doc 文档: {path}"
     if container == "rtf":

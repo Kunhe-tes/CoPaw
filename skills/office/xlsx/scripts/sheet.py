@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta
 from io import BytesIO
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
-from zipfile import BadZipFile
+from zipfile import BadZipFile, LargeZipFile
 
 from openpyxl import load_workbook
 from openpyxl.cell.cell import MergedCell
@@ -1470,6 +1470,8 @@ def _validate_defined_names(book, target_sheet, insertion_row):
 _LOAD_ERRORS = (
     InvalidFileException,
     BadZipFile,
+    LargeZipFile,
+    NotImplementedError,
     ParseError,
     SyntaxError,
     KeyError,

@@ -8,8 +8,10 @@ values here.
 
 from __future__ import annotations
 
+import io
 import json
 import zipfile
+from functools import lru_cache
 from pathlib import Path
 from typing import cast
 
@@ -22,13 +24,17 @@ _MAX_LEGACY_COLUMNS = 256
 _MAX_XLS_BYTES = 64 * 1024 * 1024
 
 
+class _LegacyXlsError(ValueError):
+    """Expected user-facing error raised while reading legacy .xls."""
+
+
 def detect_container(path) -> str:
     """Classify the leading bytes of a file for legacy-format diagnostics."""
     try:
         with Path(path).open("rb") as handle:
             head = handle.read(512)
     except OSError as exc:
-        raise ValueError(f"无法读取输入文件: {path} ({exc})") from exc
+        raise _LegacyXlsError(f"无法读取输入文件: {path} ({exc})") from exc
     if head.startswith(_OLE2_MAGIC):
         return "ole2"
     if any(head.startswith(magic) for magic in _ZIP_MAGICS):
@@ -58,7 +64,7 @@ def _non_ole_reason(path: Path, container: str) -> str:
                         f"输入文件实际为 .xlsx（ZIP 格式），请改名为 .xlsx "
                         f"后重试: {path}"
                     )
-        except (zipfile.BadZipFile, OSError):
+        except Exception:
             pass
         return f"文件是 ZIP 压缩包，不是二进制 .xls 工作簿: {path}"
     if container == "rtf":
@@ -74,20 +80,28 @@ def _non_ole_reason(path: Path, container: str) -> str:
     return f"不是有效的 OLE2 二进制 .xls 工作簿: {path}"
 
 
-def _row_nonempty_bounds(row_types, empty_type: int):
+@lru_cache(maxsize=4)
+def _nonempty_mask_table(skip_types: tuple[int, ...]) -> bytes:
+    skipped = set(skip_types)
+    return bytes(0 if value in skipped else 1 for value in range(256))
+
+
+def _row_nonempty_bounds(row_types, skip_types: tuple[int, ...]):
     """Return first/last non-empty column index in a row, or None."""
     if hasattr(row_types, "tobytes"):
-        raw = row_types.tobytes()
-        empty = bytes((empty_type,))
-        if not raw.strip(empty):
+        mask = row_types.tobytes().translate(
+            _nonempty_mask_table(skip_types)
+        )
+        if not mask.strip(b"\x00"):
             return None
-        first = len(raw) - len(raw.lstrip(empty))
-        last = len(raw.rstrip(empty)) - 1
+        first = len(mask) - len(mask.lstrip(b"\x00"))
+        last = len(mask.rstrip(b"\x00")) - 1
         return first, last
+    skipped = set(skip_types)
     first = -1
     last = -1
     for index, cell_type in enumerate(row_types):
-        if cell_type == empty_type:
+        if cell_type in skipped:
             continue
         if first < 0:
             first = index
@@ -103,10 +117,9 @@ def _sheet_bounds(xlrd, sheet):
     min_col = -1
     max_row = -1
     max_col = -1
+    skip_types = (xlrd.XL_CELL_EMPTY, xlrd.XL_CELL_BLANK)
     for row_index, row_types in enumerate(sheet._cell_types):
-        row_bounds = _row_nonempty_bounds(
-            row_types, xlrd.XL_CELL_EMPTY
-        )
+        row_bounds = _row_nonempty_bounds(row_types, skip_types)
         if row_bounds is None:
             continue
         first_col, last_col = row_bounds
@@ -137,38 +150,38 @@ def _resolve_area(xlrd, sheet, area):
     explicit = area is not None
     if explicit:
         if not isinstance(area, str) or not area.strip():
-            raise ValueError("无效区域，需要 A1:F30 形式的矩形区域")
+            raise _LegacyXlsError("无效区域，需要 A1:F30 形式的矩形区域")
         area = area.strip()
     else:
         area = _sheet_dimension(xlrd, sheet)
     try:
         bounds = range_boundaries(area)
     except (ValueError, TypeError) as exc:
-        raise ValueError(
+        raise _LegacyXlsError(
             f"无效区域 {area!r}，需要 A1:F30 形式的矩形区域",
         ) from exc
     if not all(isinstance(value, int) for value in bounds):
-        raise ValueError(
+        raise _LegacyXlsError(
             f"无效区域 {area!r}，需要 A1:F30 形式的矩形区域",
         )
     left, top, right, bottom = cast(tuple[int, int, int, int], bounds)
     if left > right or top > bottom:
-        raise ValueError(
+        raise _LegacyXlsError(
             f"区域 {area} 行列起止顺序颠倒，应为 A1:F30 形式",
         )
     if not (
         1 <= left <= right <= _MAX_LEGACY_COLUMNS
         and 1 <= top <= bottom <= _MAX_LEGACY_ROWS
     ):
-        raise ValueError(f"区域 {area} 超出工作表范围")
+        raise _LegacyXlsError(f"区域 {area} 超出工作表范围")
     count = (right - left + 1) * (bottom - top + 1)
     if count > 500:
         if explicit:
-            raise ValueError(
+            raise _LegacyXlsError(
                 f"区域 {area} 共 {count} 格，超过单次最多 500 格，"
                 "请缩小 --area",
             )
-        raise ValueError(
+        raise _LegacyXlsError(
             f"工作表 {sheet.name} 已用区域 {area} 共 {count} 格，"
             "超过单次最多 500 格；请使用 --area 指定不超过 500 格的"
             "矩形区域（如 --area A1:J20）",
@@ -206,7 +219,7 @@ def _cell_value(xlrd, book, cell, sheet_name, coordinate):
         try:
             converted = xlrd.xldate_as_datetime(value, book.datemode)
         except Exception as exc:
-            raise ValueError(
+            raise _LegacyXlsError(
                 f"工作表 {sheet_name} 单元格 {coordinate} 的日期值无效: "
                 f"{exc}",
             ) from exc
@@ -222,26 +235,36 @@ def _load_legacy_book(path: Path):
     try:
         import xlrd
     except ImportError as exc:
-        raise ValueError(
+        raise _LegacyXlsError(
             "读取旧版 .xls 需要安装纯 Python 依赖 xlrd",
         ) from exc
+    log_stream = io.StringIO()
     try:
         try:
             book = xlrd.open_workbook(
                 str(path),
+                logfile=log_stream,
+                verbosity=0,
                 on_demand=True,
                 formatting_info=True,
+                ragged_rows=True,
             )
         except NotImplementedError:
-            book = xlrd.open_workbook(str(path), on_demand=True)
+            book = xlrd.open_workbook(
+                str(path),
+                logfile=log_stream,
+                verbosity=0,
+                on_demand=True,
+                ragged_rows=True,
+            )
     except Exception as exc:
         message = str(exc)
         lowered = message.lower()
         if "encrypt" in lowered or "password" in lowered:
-            raise ValueError(
+            raise _LegacyXlsError(
                 f"不支持加密的 .xls 文件，请解密后另存为 .xlsx: {path}",
             ) from exc
-        raise ValueError(f"无法读取 XLS 文件: {path} ({message})") from exc
+        raise _LegacyXlsError(f"无法读取 XLS 文件: {path} ({message})") from exc
     return xlrd, book
 
 
@@ -250,16 +273,16 @@ def inspect_legacy(path, sheet_name=None, area=None) -> None:
     input_path = Path(path)
     container = detect_container(input_path)
     if container != "ole2":
-        raise ValueError(_non_ole_reason(input_path, container))
+        raise _LegacyXlsError(_non_ole_reason(input_path, container))
     try:
         size = input_path.stat().st_size
     except OSError as exc:
-        raise ValueError(
+        raise _LegacyXlsError(
             f"无法读取 XLS 文件: {input_path} ({exc})",
         ) from exc
     if size > _MAX_XLS_BYTES:
         limit_mb = _MAX_XLS_BYTES // (1024 * 1024)
-        raise ValueError(
+        raise _LegacyXlsError(
             f"无法读取 XLS 文件: {input_path}"
             f"（文件大小超过上限 {limit_mb} MB）",
         )
@@ -288,20 +311,21 @@ def inspect_legacy(path, sheet_name=None, area=None) -> None:
         )
         if sheet_name is None:
             if not sheets:
-                raise ValueError("工作簿中没有普通工作表，无法读取")
+                raise _LegacyXlsError("工作簿中没有普通工作表，无法读取")
             sheet = sheets[0]
         else:
             names = [sheet.name for sheet in sheets]
             if sheet_name not in names:
-                raise ValueError(f"工作表不存在: {sheet_name}")
+                raise _LegacyXlsError(f"工作表不存在: {sheet_name}")
             sheet = sheets[names.index(sheet_name)]
         area, (left, top, right, bottom) = _resolve_area(xlrd, sheet, area)
         lines.append(f"{sheet.name} {area}")
         for row_number in range(top, bottom + 1):
             if row_number > sheet.nrows:
                 continue
+            row_length = sheet.row_len(row_number - 1)
             for column_number in range(left, right + 1):
-                if column_number > sheet.ncols:
+                if column_number > row_length:
                     continue
                 cell = sheet.cell(row_number - 1, column_number - 1)
                 if cell.ctype in (
@@ -329,10 +353,10 @@ def inspect_legacy(path, sheet_name=None, area=None) -> None:
                     json.dumps(item, default=str, ensure_ascii=False),
                 )
         print("\n".join(lines))
-    except ValueError:
+    except _LegacyXlsError:
         raise
     except Exception as exc:
-        raise ValueError(
+        raise _LegacyXlsError(
             f"无法读取 XLS 文件: {input_path} ({exc})",
         ) from exc
     finally:

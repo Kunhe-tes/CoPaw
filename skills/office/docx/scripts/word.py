@@ -643,7 +643,7 @@ def show_paragraphs(document, args):
             print(*fields)
 
 
-def load_document(input_name):
+def load_document(input_name, legacy_rejection=None):
     input_path = Path(input_name)
     if input_path.is_dir():
         raise ValueError(
@@ -678,6 +678,8 @@ def load_document(input_name):
             f"输入文件后缀与实际目标不一致: {input_name}{input_target}",
         )
     if resolved_suffix == ".doc":
+        if legacy_rejection:
+            raise ValueError(legacy_rejection)
         return legacy_doc.load_legacy_document(input_resolved)
     if legacy_doc.detect_container(input_resolved) == "ole2":
         raise ValueError(
@@ -689,6 +691,8 @@ def load_document(input_name):
     except (
         PackageNotFoundError,
         zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        NotImplementedError,
         OSError,
         KeyError,
         SyntaxError,
@@ -759,8 +763,23 @@ def main():  # pylint: disable=too-many-statements
         args.row is not None or args.column is not None
     ) and args.table is None:
         parser.error("--row 和 --column 需要同时指定 --table")
+    legacy_rejection = None
+    if (
+        args.table is not None
+        or args.row is not None
+        or args.column is not None
+    ):
+        legacy_rejection = "旧版 .doc 不支持表格范围定位"
+    elif args.fields or args.out:
+        legacy_rejection = (
+            "旧版 .doc 仅支持读取，不支持编辑或另存；"
+            "请另存为 .docx 后重试"
+        )
     try:
-        document = load_document(args.input)
+        document = load_document(
+            args.input,
+            legacy_rejection=legacy_rejection,
+        )
     except ValueError as exc:
         parser.error(str(exc))
     if isinstance(document, LegacyDocument):
