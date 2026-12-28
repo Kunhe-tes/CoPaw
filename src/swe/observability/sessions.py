@@ -638,14 +638,24 @@ async def _attach_session_metrics(
             (
                 by_identity.get((tenant, item.agent_id, item.chat_id))
                 for tenant in tenant_scope_aliases(
-                    item.tenant_id, item.source_id
+                    item.tenant_id,
+                    item.source_id,
                 )
                 if (tenant, item.agent_id, item.chat_id) in by_identity
             ),
             None,
         )
+        # SUM() returns Decimal from MySQL; Int fields must be normalized
+        # before model_copy, which bypasses Pydantic validation.
         updates = (
-            {name: summary.get(name) for name in metric_fields}
+            {
+                name: (
+                    int(value)
+                    if (value := summary.get(name)) is not None
+                    else None
+                )
+                for name in metric_fields
+            }
             if summary is not None
             else {}
         )

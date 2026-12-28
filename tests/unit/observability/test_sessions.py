@@ -3,6 +3,7 @@
 
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock
 
@@ -623,11 +624,11 @@ async def test_list_sessions_uses_scoped_summaries(monkeypatch):
                 "tenant_key": b"tenant-a",
                 "agent_key": b"agent-a",
                 "chat_key": chat.id.encode(),
-                "duration_us": 1_250_000,
+                "duration_us": Decimal("1250000"),
                 "llm_calls": 3,
                 "tool_calls": 2,
-                "input_tokens": 1_234,
-                "output_tokens": 567,
+                "input_tokens": Decimal("1234"),
+                "output_tokens": Decimal("567"),
             },
         ],
     )
@@ -642,11 +643,15 @@ async def test_list_sessions_uses_scoped_summaries(monkeypatch):
     assert page.items[0].chat_id == chat.id
     assert page.items[0].source_id == "source-a"
     assert page.items[0].agent_id == "agent-a"
+    assert type(page.items[0].duration_us) is int
     assert page.items[0].duration_us == 1_250_000
     assert page.items[0].llm_calls == 3
     assert page.items[0].tool_calls == 2
+    assert type(page.items[0].input_tokens) is int
+    assert type(page.items[0].output_tokens) is int
     assert page.items[0].input_tokens == 1_234
     assert page.items[0].output_tokens == 567
+    assert '"input_tokens":1234' in page.model_dump_json()
     store.session_summaries.assert_awaited_once_with(
         service_unit_id=ANY,
         source_id="source-a",
