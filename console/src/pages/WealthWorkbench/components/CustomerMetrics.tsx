@@ -1,11 +1,27 @@
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Tooltip } from "antd";
 import type { CustomerField } from "../types";
 import styles from "../index.module.less";
 
 const PREVIEW_ROWS = 3;
 
-export function CustomerMetrics({ fields = [] }: { fields?: CustomerField[] }) {
+// 仅隐藏与固定列重复的指标，保留下次接触时间、客户名单来源等独立信息。
+const duplicateMetric =
+  /^(?:客户(?:姓名|名称|名)|(?:最近(?:一次)?|上次|最后一次)?接触(?:日期|时间))$/;
+
+export function CustomerMetrics({
+  fields: source,
+}: {
+  fields?: CustomerField[];
+}) {
+  const fields = useMemo(
+    () =>
+      source?.filter(
+        ({ label }) =>
+          !duplicateMetric.test(label.trim().replace(/\s+|[：:]$/g, "")),
+      ) ?? [],
+    [source],
+  );
   const [expanded, setExpanded] = useState(false);
   const id = useId();
   const gridRef = useRef<HTMLDListElement>(null);

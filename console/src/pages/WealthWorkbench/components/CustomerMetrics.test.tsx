@@ -83,6 +83,33 @@ describe("客户指标", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
   });
 
+  it("过滤固定列的别名，保留含义不同的指标和指标值", () => {
+    const duplicates = [
+      "客户名",
+      "客户姓名",
+      "客户名称",
+      "接触日期",
+      "接触时间",
+      "最近一次接触时间",
+      " 上次接触 日期： ",
+    ].map((label) => ({ name: label, label, value: "重复值" }));
+    const { rerender } = render(<CustomerMetrics fields={duplicates} />);
+    expect(screen.getByText("暂无指标")).toBeInTheDocument();
+    rerender(
+      <CustomerMetrics
+        fields={[
+          ...duplicates,
+          { name: "source", label: "客户名单来源", value: "客户名" },
+          { name: "next", label: "下次接触时间", value: "明天" },
+        ]}
+      />,
+    );
+    expect(screen.getAllByRole("term")).toHaveLength(2);
+    expect(screen.getByText("客户名")).toBeInTheDocument();
+    expect(screen.getByText("下次接触时间：")).toBeInTheDocument();
+    expect(screen.queryByText("重复值")).not.toBeInTheDocument();
+  });
+
   it("空指标不渲染无关字段", () => {
     render(<CustomerMetrics />);
     expect(screen.getByText("暂无指标")).toBeInTheDocument();

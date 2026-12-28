@@ -16,7 +16,12 @@ import {
 } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
 import { Spin, Tooltip } from "antd";
-import { ArrowRight, ChevronDown, RotateCw } from "lucide-react";
+import {
+  ArrowRight,
+  ChevronDown,
+  RotateCw,
+  UserRoundMinus,
+} from "lucide-react";
 import cx from "classnames";
 import DOMPurify from "dompurify";
 import styles from "../index.module.less";
@@ -36,7 +41,6 @@ import { SceneFilter } from "./SceneFilter";
 import { RemoveCustomerForm, type RemoveReason } from "./RemoveCustomerForm";
 import { InsuranceTracking } from "./InsuranceTracking";
 import { JoinTracking } from "./InsuranceTracking/JoinTracking";
-import joinStyles from "./InsuranceTracking/JoinTracking.module.less";
 import {
   contactStatusOf,
   type ContactStatusFilterValue,
@@ -1076,6 +1080,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                             ? styles.completedTable
                             : styles.opportunityTable,
                           styles.metricsTable,
+                          showJoinTracking && styles.trackingTable,
                           showScenes && styles.sceneTable,
                           page === "today" &&
                             !isBiz &&
@@ -1272,12 +1277,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                   {doneView ? (
                                     c.time
                                   ) : (
-                                    <div
-                                      className={cx(
-                                        styles.contactActions,
-                                        showJoinTracking && joinStyles.actions,
-                                      )}
-                                    >
+                                    <div className={styles.contactActions}>
                                       <button
                                         className={`${styles.btn} ${styles.primary}`}
                                         onClick={() =>
@@ -1309,6 +1309,11 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                         )}
                                         onClick={() => showRemoveCustomer(c)}
                                       >
+                                        <UserRoundMinus
+                                          className={styles.removeIcon}
+                                          size={14}
+                                          aria-hidden="true"
+                                        />
                                         移除
                                       </button>
                                       {showJoinTracking && (
