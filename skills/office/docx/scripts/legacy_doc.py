@@ -109,13 +109,15 @@ def _parse_fib(data: bytes, path: Path) -> tuple[str, int, int, int]:
     if len(data) < _FIB_BASE_SIZE:
         raise _corrupt(path, "FIB 长度不足")
     w_ident, n_fib = struct.unpack_from("<HH", data, 0)
-    if w_ident != _WIDENT:
-        raise _corrupt(path, "FIB 标识不符，不是 Word 二进制文档")
-    if n_fib < _MIN_SUPPORTED_NFIB:
+    if w_ident == 0xA5DC or (
+        w_ident == _WIDENT and n_fib < _MIN_SUPPORTED_NFIB
+    ):
         raise ValueError(
             f"不支持 Word 6.0/95 等更早版本的 .doc 文件，"
             f"请另存为 .docx 后重试: {path}",
         )
+    if w_ident != _WIDENT:
+        raise _corrupt(path, "FIB 标识不符，不是 Word 二进制文档")
     flags = struct.unpack_from("<H", data, 10)[0]
     if flags & _FLAG_ENCRYPTED:
         raise ValueError(

@@ -73,20 +73,57 @@ def _non_ole_reason(path: Path, container: str) -> str:
     return f"不是有效的 OLE2 二进制 .xls 工作簿: {path}"
 
 
-def _sheet_dimension(sheet) -> str:
-    if sheet.nrows == 0 or sheet.ncols == 0:
+def _sheet_bounds(xlrd, sheet):
+    """Return the bounding box of non-empty cells as 1-based coordinates."""
+    min_row = -1
+    min_col = -1
+    max_row = -1
+    max_col = -1
+    for row_index, row_types in enumerate(sheet._cell_types):
+        first_col = -1
+        last_col = -1
+        for col_index, cell_type in enumerate(row_types):
+            if cell_type == xlrd.XL_CELL_EMPTY:
+                continue
+            if first_col < 0:
+                first_col = col_index
+            last_col = col_index
+        if first_col < 0:
+            continue
+        if min_row < 0:
+            min_row = row_index
+        max_row = row_index
+        if min_col < 0 or first_col < min_col:
+            min_col = first_col
+        if max_col < 0 or last_col > max_col:
+            max_col = last_col
+    if min_row < 0 or min_col < 0:
+        return None
+    return (min_row + 1, min_col + 1, max_row + 1, max_col + 1)
+
+
+def _sheet_dimension(xlrd, sheet) -> str:
+    try:
+        bounds = _sheet_bounds(xlrd, sheet)
+    except Exception:
+        bounds = None
+    if bounds is None:
         return "A1:A1"
-    return f"A1:{get_column_letter(sheet.ncols)}{sheet.nrows}"
+    top, left, bottom, right = bounds
+    return (
+        f"{get_column_letter(left)}{top}:"
+        f"{get_column_letter(right)}{bottom}"
+    )
 
 
-def _resolve_area(sheet, area):
+def _resolve_area(xlrd, sheet, area):
     explicit = area is not None
     if explicit:
         if not isinstance(area, str) or not area.strip():
             raise ValueError("无效区域，需要 A1:F30 形式的矩形区域")
         area = area.strip()
     else:
-        area = _sheet_dimension(sheet)
+        area = _sheet_dimension(xlrd, sheet)
     try:
         bounds = range_boundaries(area)
     except (ValueError, TypeError) as exc:
@@ -136,7 +173,7 @@ def _number_format(book, cell) -> str:
     return "General"
 
 
-def _cell_value(xlrd, book, cell):
+def _cell_value(xlrd, book, cell, sheet_name, coordinate):
     value = cell.value
     if cell.ctype == xlrd.XL_CELL_TEXT:
         return value, "s"
@@ -149,7 +186,14 @@ def _cell_value(xlrd, book, cell):
             value = int(value)
         return value, "n"
     if cell.ctype == xlrd.XL_CELL_DATE:
-        return xlrd.xldate_as_datetime(value, book.datemode), "d"
+        try:
+            converted = xlrd.xldate_as_datetime(value, book.datemode)
+        except Exception as exc:
+            raise ValueError(
+                f"工作表 {sheet_name} 单元格 {coordinate} 的日期值无效: "
+                f"{exc}",
+            ) from exc
+        return converted, "d"
     if cell.ctype == xlrd.XL_CELL_BOOLEAN:
         return bool(value), "b"
     if cell.ctype == xlrd.XL_CELL_ERROR:
@@ -192,14 +236,18 @@ def inspect_legacy(path, sheet_name=None, area=None) -> None:
         raise ValueError(_non_ole_reason(input_path, container))
     xlrd, book = _load_legacy_book(input_path)
     try:
+        lines: list[str] = []
         sheets = book.sheets()
-        print(
+        lines.append(
             json.dumps(
-                {sheet.name: _sheet_dimension(sheet) for sheet in sheets},
+                {
+                    sheet.name: _sheet_dimension(xlrd, sheet)
+                    for sheet in sheets
+                },
                 ensure_ascii=False,
             ),
         )
-        print(
+        lines.append(
             json.dumps(
                 {
                     "calculation": {"available": False},
@@ -217,9 +265,9 @@ def inspect_legacy(path, sheet_name=None, area=None) -> None:
             names = [sheet.name for sheet in sheets]
             if sheet_name not in names:
                 raise ValueError(f"工作表不存在: {sheet_name}")
-            sheet = book.sheet_by_name(sheet_name)
-        area, (left, top, right, bottom) = _resolve_area(sheet, area)
-        print(sheet.name, area)
+            sheet = sheets[names.index(sheet_name)]
+        area, (left, top, right, bottom) = _resolve_area(xlrd, sheet, area)
+        lines.append(f"{sheet.name} {area}")
         for row_number in range(top, bottom + 1):
             if row_number > sheet.nrows:
                 continue
@@ -232,16 +280,32 @@ def inspect_legacy(path, sheet_name=None, area=None) -> None:
                     xlrd.XL_CELL_BLANK,
                 ):
                     continue
-                value, data_type = _cell_value(xlrd, book, cell)
+                coordinate = (
+                    f"{get_column_letter(column_number)}{row_number}"
+                )
+                value, data_type = _cell_value(
+                    xlrd,
+                    book,
+                    cell,
+                    sheet.name,
+                    coordinate,
+                )
                 item = {
-                    "cell": (
-                        f"{get_column_letter(column_number)}{row_number}"
-                    ),
+                    "cell": coordinate,
                     "value": value,
                     "data_type": data_type,
                     "number_format": _number_format(book, cell),
                 }
-                print(json.dumps(item, default=str, ensure_ascii=False))
+                lines.append(
+                    json.dumps(item, default=str, ensure_ascii=False),
+                )
+        print("\n".join(lines))
+    except ValueError:
+        raise
+    except Exception as exc:
+        raise ValueError(
+            f"无法读取 XLS 文件: {input_path} ({exc})",
+        ) from exc
     finally:
         try:
             book.release_resources()

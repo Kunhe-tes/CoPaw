@@ -649,20 +649,43 @@ def load_document(input_name):
         raise ValueError(
             f"输入路径是目录，仅支持 .docx 或 .doc 文件: {input_name}",
         )
-    if not input_path.is_file():
-        raise ValueError(f"输入文件不存在: {input_name}")
-    suffix = input_path.suffix.lower()
-    if suffix == ".doc":
-        return legacy_doc.load_legacy_document(input_path)
-    if suffix != ".docx":
+    try:
+        input_resolved = input_path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        if input_path.is_symlink():
+            raise ValueError(
+                f"输入文件符号链接无法解析（可能已损坏或循环）: "
+                f"{input_name}",
+            ) from exc
+        raise ValueError(f"输入文件不存在: {input_name}") from exc
+    if not input_resolved.is_file():
+        raise ValueError(f"输入路径不是文件: {input_name}")
+    input_suffix = input_path.suffix.lower()
+    resolved_suffix = input_resolved.suffix.lower()
+    if input_suffix not in (".docx", ".doc") or resolved_suffix not in (
+        ".docx",
+        ".doc",
+    ):
         raise ValueError(f"仅支持 .docx 或 .doc 文件: {input_name}")
-    if legacy_doc.detect_container(input_path) == "ole2":
+    if input_suffix != resolved_suffix:
+        input_abspath = Path(os.path.abspath(input_name))
+        input_target = (
+            f"（实际文件 {input_resolved}）"
+            if input_resolved != input_abspath
+            else ""
+        )
+        raise ValueError(
+            f"输入文件后缀与实际目标不一致: {input_name}{input_target}",
+        )
+    if resolved_suffix == ".doc":
+        return legacy_doc.load_legacy_document(input_resolved)
+    if legacy_doc.detect_container(input_resolved) == "ole2":
         raise ValueError(
             f"输入文件实际为 OLE2 二进制文档（可能是旧版 .doc 或加密文件），"
             f"无法作为 .docx 读取: {input_name}",
         )
     try:
-        return Document(input_path)
+        return Document(input_resolved)
     except (
         PackageNotFoundError,
         zipfile.BadZipFile,

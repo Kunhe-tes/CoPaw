@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import importlib.util
 import json
 import struct
 import subprocess
@@ -8,12 +9,17 @@ import sys
 import zipfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 DOCX_SKILL = ROOT / "skills" / "office" / "docx"
 XLSX_SKILL = ROOT / "skills" / "office" / "xlsx"
 # Generated once for tests with xlwt: 明细 (text/date/boolean/number/formula)
 # and 汇总 (merged cell/formula) sheets.
 XLS_FIXTURE = ROOT / "tests" / "fixtures" / "office_legacy" / "sample.xls"
+SPARSE_XLS_FIXTURE = (
+    ROOT / "tests" / "fixtures" / "office_legacy" / "sparse.xls"
+)
 OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 
 
@@ -33,6 +39,7 @@ def _build_legacy_doc(
     *,
     encrypted: bool = False,
     n_fib: int = 0x00C1,
+    w_ident: int = 0xA5EC,
 ) -> None:
     encoded = []
     for text, compressed in pieces:
@@ -42,7 +49,7 @@ def _build_legacy_doc(
             raw = text.encode("utf-16-le")
         encoded.append((text, compressed, raw))
     worddoc = bytearray(4096)
-    struct.pack_into("<HHHHH", worddoc, 0, 0xA5EC, n_fib, 0, 0, 0)
+    struct.pack_into("<HHHHH", worddoc, 0, w_ident, n_fib, 0, 0, 0)
     flags = 0x0200 | (0x0100 if encrypted else 0)
     struct.pack_into("<H", worddoc, 10, flags)
     struct.pack_into("<H", worddoc, 12, 0x00BF)
@@ -235,10 +242,24 @@ def test_doc_rejects_edit_table_ranges_and_bad_inputs(tmp_path: Path):
     assert "加密" in encrypted_proc.stderr
 
     old_version = tmp_path / "word6.doc"
-    _build_legacy_doc(old_version, [("old\r", False)], n_fib=0x0065)
+    _build_legacy_doc(
+        old_version, [("old\r", False)], n_fib=0x0065, w_ident=0xA5DC
+    )
     old_proc = _run(DOCX_SKILL / "scripts/word.py", old_version)
     assert old_proc.returncode != 0
     assert "Word 6.0/95" in old_proc.stderr
+
+    broken_link = tmp_path / "broken.doc"
+    broken_link.symlink_to(tmp_path / "missing.doc")
+    broken_proc = _run(DOCX_SKILL / "scripts/word.py", broken_link)
+    assert broken_proc.returncode != 0
+    assert "符号链接无法解析" in broken_proc.stderr
+
+    mismatch_link = tmp_path / "mismatch.docx"
+    mismatch_link.symlink_to(path)
+    mismatch_proc = _run(DOCX_SKILL / "scripts/word.py", mismatch_link)
+    assert mismatch_proc.returncode != 0
+    assert "后缀与实际目标不一致" in mismatch_proc.stderr
 
     corrupt = tmp_path / "corrupt.doc"
     corrupt.write_bytes(OLE2_MAGIC + b"\0" * 100)
@@ -367,6 +388,58 @@ def test_xls_reads_values_and_metadata():
     assert "B3" not in merged_cells
 
 
+def test_xls_uses_sparse_cell_bounds():
+    proc = _run(XLSX_SKILL / "scripts/sheet.py", SPARSE_XLS_FIXTURE)
+    lines = proc.stdout.strip().splitlines()
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(lines[0]) == {"稀疏": "Z1000:Z1000"}
+    assert lines[2] == "稀疏 Z1000:Z1000"
+    cells = [json.loads(line) for line in lines[3:]]
+    assert cells == [
+        {
+            "cell": "Z1000",
+            "value": "角落",
+            "data_type": "s",
+            "number_format": "General",
+        }
+    ]
+
+
+def test_xls_date_conversion_errors_are_wrapped():
+    spec = importlib.util.spec_from_file_location(
+        "legacy_xls_under_test",
+        XLSX_SKILL / "scripts" / "legacy_xls.py",
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    class FakeXlrd:
+        XL_CELL_TEXT = 1
+        XL_CELL_NUMBER = 2
+        XL_CELL_DATE = 3
+        XL_CELL_BOOLEAN = 4
+        XL_CELL_ERROR = 5
+        XL_CELL_EMPTY = 0
+        XL_CELL_BLANK = 6
+
+        @staticmethod
+        def xldate_as_datetime(value, datemode):
+            raise OverflowError("date value out of range")
+
+    class Cell:
+        ctype = FakeXlrd.XL_CELL_DATE
+        value = 999999999.0
+
+    class Book:
+        datemode = 0
+
+    with pytest.raises(ValueError, match="日期值无效") as exc_info:
+        module._cell_value(FakeXlrd, Book(), Cell(), "明细", "B2")
+    assert "明细" in str(exc_info.value)
+    assert "B2" in str(exc_info.value)
+
+
 def test_xls_rejects_edits_limits_and_bad_inputs(tmp_path: Path):
     cells = tmp_path / "cells.json"
     cells.write_text("{}", encoding="utf-8")
@@ -447,6 +520,19 @@ def test_xls_rejects_edits_limits_and_bad_inputs(tmp_path: Path):
     corrupt_proc = _run(XLSX_SKILL / "scripts/sheet.py", corrupt)
     assert corrupt_proc.returncode != 0
     assert "Traceback" not in corrupt_proc.stderr
+
+    corrupt_sheet = tmp_path / "corrupt-sheet.xls"
+    raw = bytearray(XLS_FIXTURE.read_bytes())
+    assert raw[2246:2248] == b"\x09\x08"
+    raw[2246:2248] = b"\xff\xff"
+    corrupt_sheet.write_bytes(raw)
+    corrupt_sheet_proc = _run(
+        XLSX_SKILL / "scripts/sheet.py", corrupt_sheet
+    )
+    assert corrupt_sheet_proc.returncode != 0
+    assert corrupt_sheet_proc.stdout == ""
+    assert "无法读取 XLS 文件" in corrupt_sheet_proc.stderr
+    assert "Traceback" not in corrupt_sheet_proc.stderr
 
     xlsm = tmp_path / "macro.xlsm"
     xlsm.write_bytes(XLS_FIXTURE.read_bytes())
