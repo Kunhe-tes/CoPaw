@@ -78,7 +78,10 @@ def test_runtime_cache_uses_injected_model_cache_reset() -> None:
     assert invalidated_scopes == ["tenant-a"]
 
 
-def test_updating_model_config_invalidates_tenant_model_caches() -> None:
+@pytest.mark.parametrize("write_fails", [False, True])
+def test_updating_model_config_publishes_only_after_save(
+    write_fails: bool,
+) -> None:
     from swe.providers.provider_catalog_service import ProviderCatalogService
 
     provider = OpenAIProvider(
@@ -105,7 +108,10 @@ def test_updating_model_config_invalidates_tenant_model_caches() -> None:
             is_builtin: bool,
         ) -> None:
             assert is_builtin is True
+            assert provider.model_configs == {}
             self.saved.append(saved_provider)
+            if write_fails:
+                raise OSError("write failed")
 
     class FakeRuntimeCache:
         def __init__(self) -> None:
@@ -122,15 +128,26 @@ def test_updating_model_config_invalidates_tenant_model_caches() -> None:
         runtime_cache=runtime_cache,
     )
 
-    config = catalog.update_model_config(
-        "openai",
-        "gpt-5",
-        {"temperature": 0.2},
-    )
+    if write_fails:
+        with pytest.raises(OSError, match="write failed"):
+            catalog.update_model_config(
+                "openai",
+                "gpt-5",
+                {"temperature": 0.2},
+            )
+        assert provider.model_configs == {}
+        assert runtime_cache.invalidated_scopes == []
+    else:
+        config = catalog.update_model_config(
+            "openai",
+            "gpt-5",
+            {"temperature": 0.2},
+        )
+        assert provider.model_configs["gpt-5"] == config
+        assert runtime_cache.invalidated_scopes == ["tenant-a"]
 
-    assert config.temperature == 0.2
-    assert manager.saved == [provider]
-    assert runtime_cache.invalidated_scopes == ["tenant-a"]
+    assert len(manager.saved) == 1
+    assert manager.saved[0].model_configs["gpt-5"].temperature == 0.2
 
 
 def test_catalog_deletes_custom_provider_through_repository_seam() -> None:

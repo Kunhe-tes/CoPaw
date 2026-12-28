@@ -20,11 +20,7 @@ def default_chat_thinking_settings(
     """Derive first-use Chat thinking values from one tenant model config."""
     if model_config is None:
         return ChatModelThinkingSettings()
-    effort = model_config.default_reasoning_effort
-    if effort is None:
-        # Older tenant model configs stored this value under the active
-        # reasoning_effort field before Chat-scoped snapshots existed.
-        effort = model_config.reasoning_effort
+    effort = model_config.effective_reasoning_effort
     if effort not in model_config.supported_reasoning_efforts:
         effort = None
     return ChatModelThinkingSettings(

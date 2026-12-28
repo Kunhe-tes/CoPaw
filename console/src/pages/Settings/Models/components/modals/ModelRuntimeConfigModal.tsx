@@ -71,6 +71,8 @@ export function ModelRuntimeConfigModal({
         form.setFieldsValue({
           ...config,
           default_enable_thinking: config.default_enable_thinking ?? null,
+          default_reasoning_effort:
+            config.default_reasoning_effort ?? config.reasoning_effort ?? null,
           supported_reasoning_efforts: config.supported_reasoning_efforts ?? [],
         }),
       )

@@ -232,6 +232,38 @@ describe("ModelRuntimeConfigModal", () => {
     expect(onBack).toHaveBeenCalledOnce();
   });
 
+  it("loads a legacy effort as the default so saving other settings preserves it", async () => {
+    mocks.getModelRuntimeConfig.mockResolvedValue({
+      supports_enable_thinking: false,
+      supported_reasoning_efforts: ["low"],
+      enable_thinking: false,
+      default_reasoning_effort: null,
+      reasoning_effort: "low",
+    });
+    mocks.updateModelRuntimeConfig.mockResolvedValue({});
+
+    render(
+      <ModelRuntimeConfigModal
+        provider={provider}
+        modelId="gpt-5"
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(mocks.formValues.default_reasoning_effort).toBe("low"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+    await waitFor(() =>
+      expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
+        "openai",
+        "gpt-5",
+        expect.objectContaining({ default_reasoning_effort: "low" }),
+      ),
+    );
+  });
+
   it("filters default effort options and submits null when the selection is cleared", async () => {
     mocks.formValues.supported_reasoning_efforts = ["low", "high"];
     mocks.form.validateFields.mockResolvedValue({
