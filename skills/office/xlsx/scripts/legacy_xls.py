@@ -268,12 +268,18 @@ def _load_legacy_book(path: Path):
     return xlrd, book
 
 
-def inspect_legacy(path, sheet_name=None, area=None) -> None:
-    """Print worksheet metadata and cell values in the xlsx inspect format."""
+def validate_legacy_xls(path) -> Path:
+    """Validate that path is an OLE2 legacy .xls before reading it."""
     input_path = Path(path)
     container = detect_container(input_path)
     if container != "ole2":
         raise _LegacyXlsError(_non_ole_reason(input_path, container))
+    return input_path
+
+
+def inspect_legacy(path, sheet_name=None, area=None) -> None:
+    """Print worksheet metadata and cell values in the xlsx inspect format."""
+    input_path = validate_legacy_xls(path)
     try:
         size = input_path.stat().st_size
     except OSError as exc:

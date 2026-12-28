@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import zipfile
+import zlib
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
@@ -679,6 +680,7 @@ def load_document(input_name, legacy_rejection=None):
         )
     if resolved_suffix == ".doc":
         if legacy_rejection:
+            legacy_doc.require_legacy_doc(input_resolved)
             raise ValueError(legacy_rejection)
         return legacy_doc.load_legacy_document(input_resolved)
     if legacy_doc.detect_container(input_resolved) == "ole2":
@@ -692,7 +694,10 @@ def load_document(input_name, legacy_rejection=None):
         PackageNotFoundError,
         zipfile.BadZipFile,
         zipfile.LargeZipFile,
+        zlib.error,
         NotImplementedError,
+        RuntimeError,
+        EOFError,
         OSError,
         KeyError,
         SyntaxError,

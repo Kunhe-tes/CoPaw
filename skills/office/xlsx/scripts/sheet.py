@@ -7,6 +7,7 @@ import math
 import os
 import re
 import tempfile
+import zlib
 from copy import copy
 from datetime import date, datetime, time, timedelta
 from io import BytesIO
@@ -1471,7 +1472,9 @@ _LOAD_ERRORS = (
     InvalidFileException,
     BadZipFile,
     LargeZipFile,
+    zlib.error,
     NotImplementedError,
+    RuntimeError,
     ParseError,
     SyntaxError,
     KeyError,
@@ -3987,6 +3990,7 @@ def main():
             )
         if input_suffix == ".xls":
             if args.set or args.append or args.out:
+                legacy_xls.validate_legacy_xls(input_resolved)
                 raise ValueError(
                     "旧版 .xls 仅支持读取，不支持编辑、追加或另存；"
                     "请另存为 .xlsx 后重试",

@@ -33,6 +33,39 @@ def _run(script: Path, *args, cwd: Path | None = None):
     )
 
 
+def _corrupt_zip_member(path: Path, member: str):
+    raw = bytearray(path.read_bytes())
+    name_position = raw.find(member.encode("utf-8"))
+    assert name_position >= 0
+    header_position = raw.rfind(b"PK\x03\x04", 0, name_position)
+    assert header_position >= 0
+    name_length, extra_length = struct.unpack_from(
+        "<HH", raw, header_position + 26
+    )
+    compressed_size = struct.unpack_from(
+        "<I", raw, header_position + 18
+    )[0]
+    assert compressed_size > 8
+    data_start = header_position + 30 + name_length + extra_length
+    raw[data_start + compressed_size // 2] ^= 0xFF
+    path.write_bytes(raw)
+
+
+def _mark_zip_entries_encrypted(path: Path):
+    raw = bytearray(path.read_bytes())
+    index = 0
+    found = 0
+    while True:
+        position = raw.find(b"PK\x01\x02", index)
+        if position < 0:
+            break
+        raw[position + 8] |= 1
+        found += 1
+        index = position + 4
+    assert found > 0
+    path.write_bytes(raw)
+
+
 def _build_legacy_doc(
     path: Path,
     pieces: list[tuple[str, bool]],
@@ -234,6 +267,17 @@ def test_doc_rejects_edit_table_ranges_and_bad_inputs(tmp_path: Path):
     disguised_proc = _run(DOCX_SKILL / "scripts/word.py", disguised_docx)
     assert disguised_proc.returncode != 0
     assert "实际为 .docx" in disguised_proc.stderr
+
+    disguised_edit = _run(
+        DOCX_SKILL / "scripts/word.py",
+        disguised_docx,
+        "--fields",
+        fields,
+        "--out",
+        tmp_path / "unused-disguised.docx",
+    )
+    assert disguised_edit.returncode != 0
+    assert "实际为 .docx" in disguised_edit.stderr
 
     encrypted = tmp_path / "encrypted.doc"
     _build_legacy_doc(encrypted, [("secret\r", False)], encrypted=True)
@@ -535,6 +579,53 @@ def test_malformed_zip_version_has_no_traceback(tmp_path: Path):
         assert "Traceback" not in proc.stderr
 
 
+def test_corrupt_zip_payload_and_encrypted_entry_have_no_traceback(
+    tmp_path: Path,
+):
+    from docx import Document
+    from openpyxl import Workbook
+
+    docx_path = tmp_path / "corrupt.docx"
+    document = Document()
+    for index in range(40):
+        document.add_paragraph(f"paragraph {index} " + "content " * 30)
+    document.save(docx_path)
+    _corrupt_zip_member(docx_path, "word/document.xml")
+    docx_proc = _run(DOCX_SKILL / "scripts/word.py", docx_path)
+    assert docx_proc.returncode != 0
+    assert "Traceback" not in docx_proc.stderr
+
+    xlsx_path = tmp_path / "corrupt.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    for index in range(1, 81):
+        sheet.cell(index, 1, f"row {index} " + "content " * 30)
+    workbook.save(xlsx_path)
+    _corrupt_zip_member(xlsx_path, "xl/worksheets/sheet1.xml")
+    xlsx_proc = _run(XLSX_SKILL / "scripts/sheet.py", xlsx_path)
+    assert xlsx_proc.returncode != 0
+    assert "Traceback" not in xlsx_proc.stderr
+
+    encrypted_docx = tmp_path / "encrypted.docx"
+    document.save(encrypted_docx)
+    _mark_zip_entries_encrypted(encrypted_docx)
+    encrypted_docx_proc = _run(
+        DOCX_SKILL / "scripts/word.py", encrypted_docx
+    )
+    assert encrypted_docx_proc.returncode != 0
+    assert "Traceback" not in encrypted_docx_proc.stderr
+
+    encrypted_xlsx = tmp_path / "encrypted.xlsx"
+    workbook.save(encrypted_xlsx)
+    _mark_zip_entries_encrypted(encrypted_xlsx)
+    encrypted_xlsx_proc = _run(
+        XLSX_SKILL / "scripts/sheet.py", encrypted_xlsx
+    )
+    assert encrypted_xlsx_proc.returncode != 0
+    assert "Traceback" not in encrypted_xlsx_proc.stderr
+
+
 def test_xls_rejects_edits_limits_and_bad_inputs(tmp_path: Path):
     cells = tmp_path / "cells.json"
     cells.write_text("{}", encoding="utf-8")
@@ -609,6 +700,18 @@ def test_xls_rejects_edits_limits_and_bad_inputs(tmp_path: Path):
     disguised_proc = _run(XLSX_SKILL / "scripts/sheet.py", disguised_xlsx)
     assert disguised_proc.returncode != 0
     assert "实际为 .xlsx" in disguised_proc.stderr
+
+    disguised_edit = _run(
+        XLSX_SKILL / "scripts/sheet.py",
+        disguised_xlsx,
+        "--set",
+        cells,
+        "--out",
+        output,
+    )
+    assert disguised_edit.returncode != 0
+    assert "实际为 .xlsx" in disguised_edit.stderr
+    assert not output.exists()
 
     corrupt = tmp_path / "corrupt.xls"
     corrupt.write_bytes(OLE2_MAGIC + b"\0" * 100)

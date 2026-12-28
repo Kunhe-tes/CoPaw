@@ -291,12 +291,18 @@ def _paragraphs_from_text(text: str) -> list[str]:
     return normalized.split("\r")
 
 
-def load_legacy_document(path) -> LegacyDocument:
-    """Parse a Word 97-2003 binary .doc file into plain text paragraphs."""
+def require_legacy_doc(path) -> Path:
+    """Validate that path is an OLE2 legacy .doc before parsing it."""
     input_path = Path(path)
     container = detect_container(input_path)
     if container != "ole2":
         raise ValueError(_non_ole_reason(input_path, container))
+    return input_path
+
+
+def load_legacy_document(path) -> LegacyDocument:
+    """Parse a Word 97-2003 binary .doc file into plain text paragraphs."""
+    input_path = require_legacy_doc(path)
     try:
         import olefile
     except ImportError as exc:
