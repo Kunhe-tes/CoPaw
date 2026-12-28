@@ -66,6 +66,31 @@ def _json_lines(stdout: str):
     return lines[0], entries
 
 
+def test_embedded_media_is_reported_as_shape_not_picture(tmp_path: Path):
+    media_path = tmp_path / "clip.mp4"
+    media_path.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"\x00" * 32)
+    deck_path = tmp_path / "media.pptx"
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    movie = slide.shapes.add_movie(
+        str(media_path),
+        Inches(1),
+        Inches(1),
+        Inches(2),
+        Inches(1.5),
+    )
+    movie.name = "嵌入视频"
+    deck.save(deck_path)
+
+    proc = _run(SLIDES_SCRIPT, deck_path)
+    assert proc.returncode == 0, proc.stderr
+    _, entries = _json_lines(proc.stdout)
+    media = [entry for entry in entries if entry["name"] == "嵌入视频"]
+    assert len(media) == 1
+    assert media[0]["type"] == "shape"
+    assert media[0]["shape_type"] == "MEDIA"
+
+
 def _make_text_deck(path: Path):
     deck = Presentation()
     slide = deck.slides.add_slide(deck.slide_layouts[6])

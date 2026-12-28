@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -242,6 +243,48 @@ def test_examples_are_repeatable_with_clean_errors(tmp_path: Path):
     assert missing.returncode != 0
     assert "输出目录不存在" in missing.stderr
     assert "Traceback" not in missing.stderr
+
+    dangling_dir = tmp_path / "dangling"
+    dangling_dir.mkdir()
+    (dangling_dir / "通知示例.docx").symlink_to(tmp_path / "missing.docx")
+    dangling = _run(EXAMPLES, dangling_dir, cwd=tmp_path)
+    assert dangling.returncode != 0
+    assert "输出文件已存在" in dangling.stderr
+    assert "Traceback" not in dangling.stderr
+    for name in EXAMPLE_NAMES:
+        if name != "通知示例.docx":
+            assert not (dangling_dir / name).exists()
+
+    if hasattr(os, "geteuid") and os.geteuid() != 0:
+        readonly = tmp_path / "readonly"
+        readonly.mkdir()
+        readonly.chmod(0o500)
+        try:
+            denied = _run(EXAMPLES, readonly, cwd=tmp_path)
+            source = tmp_path / "source.docx"
+            _write_doc(source, body="{{字段}}")
+            fields = tmp_path / "fields.json"
+            fields.write_text(
+                json.dumps({"{{字段}}": "值"}), encoding="utf-8"
+            )
+            denied_write = _run(
+                WORD,
+                source,
+                "--fields",
+                fields,
+                "--out",
+                readonly / "输出.docx",
+                cwd=tmp_path,
+            )
+        finally:
+            readonly.chmod(0o700)
+        for proc in (denied, denied_write):
+            assert proc.returncode != 0
+            assert proc.stdout == ""
+            assert "无法写入输出文件" in proc.stderr
+            assert "Permission denied" not in proc.stderr
+            assert ".docx." not in proc.stderr
+            assert "Traceback" not in proc.stderr
 
 
 def test_report_main_refuses_overwrite_without_traceback(tmp_path: Path):

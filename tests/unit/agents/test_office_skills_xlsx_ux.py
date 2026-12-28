@@ -149,6 +149,9 @@ def test_examples_output_errors_and_out_dir(tmp_path: Path):
         assert denied.stdout == ""
         assert "Traceback" not in denied.stderr
         assert "生成示例失败" in denied.stderr
+        assert "无法写入输出文件" in denied.stderr
+        assert "Permission denied" not in denied.stderr
+        assert ".台账与月报.xlsx." not in denied.stderr
 
 
 def test_append_rejects_structured_tables_with_names_and_refs(

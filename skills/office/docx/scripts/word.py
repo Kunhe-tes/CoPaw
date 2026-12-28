@@ -577,25 +577,36 @@ def publish_new_file(output, content):
     parent = output.parent
     if not parent.is_dir():
         raise ValueError(f"输出目录不存在: {parent}")
+    write_message = (
+        f"无法写入输出文件: {output}（目录不可写或权限不足）"
+    )
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=parent,
-            prefix=f".{output.name}.",
-            delete=False,
-        ) as target:
-            temporary = Path(target.name)
-            target.write(content)
-            target.flush()
-            os.fsync(target.fileno())
-        os.chmod(temporary, 0o666 & ~_current_umask())
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=parent,
+                prefix=f".{output.name}.",
+                delete=False,
+            ) as target:
+                temporary = Path(target.name)
+                target.write(content)
+                target.flush()
+                os.fsync(target.fileno())
+            os.chmod(temporary, 0o666 & ~_current_umask())
+        except OSError:
+            raise ValueError(write_message) from None
         try:
             os.link(temporary, output)
         except FileExistsError:
             raise ValueError(f"输出文件已存在: {output}") from None
+        except OSError:
+            raise ValueError(write_message) from None
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def target_paragraphs(

@@ -3059,27 +3059,38 @@ def save(book, output, changes):
     umask = os.umask(0)
     os.umask(umask)
     file_mode = 0o666 & ~umask
+    write_message = (
+        f"无法写入输出文件: {output}（目录不可写或权限不足）"
+    )
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=parent,
-            prefix=f".{output.name}.",
-            delete=False,
-        ) as target:
-            temporary = Path(target.name)
-            target.write(data.getvalue())
-            target.flush()
-            os.fsync(target.fileno())
-        os.chmod(temporary, file_mode)
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=parent,
+                prefix=f".{output.name}.",
+                delete=False,
+            ) as target:
+                temporary = Path(target.name)
+                target.write(data.getvalue())
+                target.flush()
+                os.fsync(target.fileno())
+            os.chmod(temporary, file_mode)
+        except OSError:
+            raise ValueError(write_message) from None
         try:
             os.link(temporary, output)
         except FileExistsError as exc:
             raise FileExistsError(
                 f"输出文件已存在，不会覆盖: {output}",
             ) from exc
+        except OSError:
+            raise ValueError(write_message) from None
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
     print(output, "打开时重算", {k: list(v) for k, v in changes.items()})
 
 

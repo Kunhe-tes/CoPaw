@@ -1025,10 +1025,17 @@ def contents(deck):
                     NotImplementedError,
                 ):
                     shape_type = None
-                if local_name == "pic" or shape_type in (
+                is_media = (
+                    shape_type
+                    in (MSO_SHAPE_TYPE.MEDIA, MSO_SHAPE_TYPE.WEB_VIDEO)
+                    or type_name in ("MEDIA", "WEB_VIDEO")
+                )
+                if is_media:
+                    entry_type = "shape"
+                elif shape_type in (
                     MSO_SHAPE_TYPE.PICTURE,
                     MSO_SHAPE_TYPE.LINKED_PICTURE,
-                ):
+                ) or local_name == "pic":
                     entry_type = "picture"
                 elif (
                     local_name == "cxnSp" or shape_type == MSO_SHAPE_TYPE.LINE

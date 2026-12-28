@@ -60,6 +60,7 @@ def main(output_dir="."):
         str(target_dir / name)
         for name in EXAMPLE_FILES
         if (target_dir / name).exists()
+        or (target_dir / name).is_symlink()
     ]
     if existing:
         raise ValueError(
