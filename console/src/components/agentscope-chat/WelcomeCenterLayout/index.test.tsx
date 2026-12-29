@@ -9,6 +9,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WelcomeCenterLayout from "./index";
+import { DESIGN_TOKENS } from "@/config/designTokens";
 import { chatApi } from "@/api/modules/chat";
 import { scenarioPresetApi } from "@/api/modules/scenarioPreset";
 import {
@@ -739,14 +740,17 @@ describe("WelcomeCenterLayout", () => {
       "#2957DC",
     );
     expect(selectorStyle.getPropertyValue("--chip-active-bg").trim()).toBe(
-      "#E7EFFF",
+      "#EEF3FF",
     );
     expect(selectorStyle.getPropertyValue("--chip-active-text").trim()).toBe(
-      "#224FC9",
+      "#2854DB",
     );
     expect(selectorStyle.getPropertyValue("--chip-active-border").trim()).toBe(
-      "#83A6FF",
+      DESIGN_TOKENS.colorPrimary,
     );
+    expect(
+      selectorStyle.getPropertyValue("--chip-active-hover-bg").trim(),
+    ).toBe("#DFE9FF");
     expect(selectorStyle.getPropertyValue("--chip-bg").trim()).toBe("#FFFFFF");
   });
 
@@ -780,7 +784,9 @@ describe("WelcomeCenterLayout", () => {
 
     const row = getComputedStyle(screen.getByRole("group", { name: "能力" }));
     expect(row.justifyContent).toBe("flex-start");
-    expect(row.getPropertyValue("--chip-active-bg").trim()).toBe("#3261EC");
+    expect(row.getPropertyValue("--chip-active-bg").trim()).toBe(
+      DESIGN_TOKENS.colorPrimary,
+    );
     expect(row.getPropertyValue("--chip-active-text").trim()).toBe("#FFFFFF");
     expect(capability.querySelector("svg")).toBeNull();
     for (const button of [capability, scene]) {

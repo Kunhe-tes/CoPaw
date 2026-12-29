@@ -149,10 +149,10 @@ export default createGlobalStyle`
   --chip-hover-bg: #F1F6FF;
   --chip-hover-text: #2957DC;
   --chip-hover-border: #BBCEFF;
-  --chip-active-bg: #E7EFFF;
-  --chip-active-text: #224FC9;
-  --chip-active-border: #83A6FF;
-  --chip-active-hover-bg: #D6E5FF;
+  --chip-active-bg: #EEF3FF;
+  --chip-active-text: #2854DB;
+  --chip-active-border: ${DESIGN_TOKENS.colorPrimary};
+  --chip-active-hover-bg: #DFE9FF;
   --chip-pressed-bg: #DBE6FF;
   box-sizing: border-box;
   width: ${DESIGN_TOKENS.inputCardWidth + 40}px;
@@ -262,7 +262,7 @@ export default createGlobalStyle`
   --chip-border: #DCE1EB;
   --chip-hover-bg: #EDF2FF;
   --chip-hover-border: #BCCDFD;
-  --chip-active-bg: #3261EC;
+  --chip-active-bg: ${DESIGN_TOKENS.colorPrimary};
   --chip-active-text: #FFFFFF;
   --chip-active-border: var(--chip-active-bg);
   --chip-active-hover-bg: #2854DB;

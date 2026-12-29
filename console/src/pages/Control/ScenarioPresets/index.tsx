@@ -15,11 +15,13 @@ import {
   AppstoreOutlined,
   DeleteOutlined,
   DownOutlined,
+  ExpandOutlined,
   FileTextOutlined,
   FolderOutlined,
   MoreOutlined,
   PlusOutlined,
   RightOutlined,
+  SettingOutlined,
   SwapOutlined,
   UpOutlined,
 } from "@ant-design/icons";
@@ -135,6 +137,7 @@ export default function ScenarioPresetsPage() {
   const [selected, setSelected] = useState<ScenarioPresetNode | null>(null);
   const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set());
   const [nodeName, setNodeName] = useState("");
+  const [promptExpanded, setPromptExpanded] = useState(false);
   const [promptDraft, setPromptDraft] = useState("");
   const [active, setActive] = useState(true);
   const [bindings, setBindings] = useState<ScenarioPresetBinding[]>([]);
@@ -449,28 +452,49 @@ export default function ScenarioPresetsPage() {
     });
   };
 
-  if (loading) return <Spin />;
+  const updatePrompt = (value: string) => {
+    setPromptDraft(value);
+    setDirty(true);
+  };
+
+  const breadcrumb = (
+    <nav className={styles.breadcrumb} aria-label="面包屑">
+      <SettingOutlined className={styles.settingsIcon} aria-hidden="true" />
+      <span>系统设置</span>
+      <RightOutlined className={styles.chevron} aria-hidden="true" />
+      <h1 aria-current="page">场景预设管理</h1>
+    </nav>
+  );
+
+  if (loading)
+    return (
+      <div className={styles.page}>
+        {breadcrumb}
+        <Spin />
+      </div>
+    );
   if (!nodes.length) {
     return (
-      <Empty description="暂未配置能力域、能力和场景">
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => createChild(null)}
-        >
-          新建能力域
-        </Button>
-      </Empty>
+      <div className={styles.page}>
+        {breadcrumb}
+        <Empty description="暂未配置能力域、能力和场景">
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => createChild(null)}
+          >
+            新建能力域
+          </Button>
+        </Empty>
+      </div>
     );
   }
 
   return (
     <div className={styles.page}>
+      {breadcrumb}
       <header className={styles.header}>
-        <div>
-          <h1>场景预设管理</h1>
-          <p>按能力域、能力、场景维护新会话入口。</p>
-        </div>
+        <p>按能力域、能力、场景维护新会话入口。</p>
         <Button
           type="primary"
           icon={<PlusOutlined />}
@@ -672,17 +696,49 @@ export default function ScenarioPresetsPage() {
 
                 {selected.kind === "scenario" && (
                   <>
-                    <label htmlFor="scenario-preset-prompt">提示草稿</label>
+                    <div className={styles.promptHeader}>
+                      <label htmlFor="scenario-preset-prompt">提示草稿</label>
+                      <Button
+                        type="link"
+                        size="small"
+                        icon={<ExpandOutlined />}
+                        aria-haspopup="dialog"
+                        onClick={() => setPromptExpanded(true)}
+                      >
+                        展开编辑
+                      </Button>
+                    </div>
                     <Input.TextArea
                       id="scenario-preset-prompt"
-                      aria-label="提示草稿"
-                      autoSize={{ minRows: 5 }}
+                      autoSize={{ minRows: 5, maxRows: 6 }}
                       value={promptDraft}
-                      onChange={(event) => {
-                        setPromptDraft(event.target.value);
-                        setDirty(true);
-                      }}
+                      onChange={(event) => updatePrompt(event.target.value)}
                     />
+                    <Modal
+                      title="编辑提示草稿"
+                      open={promptExpanded}
+                      width={840}
+                      centered
+                      onCancel={() => setPromptExpanded(false)}
+                      footer={
+                        <div className={styles.promptFooter}>
+                          <span>收起后请点击「保存更改」保存草稿</span>
+                          <Button
+                            type="primary"
+                            onClick={() => setPromptExpanded(false)}
+                          >
+                            完成编辑
+                          </Button>
+                        </div>
+                      }
+                    >
+                      <Input.TextArea
+                        aria-label="展开的提示草稿"
+                        className={styles.expandedPrompt}
+                        value={promptDraft}
+                        onChange={(event) => updatePrompt(event.target.value)}
+                      />
+                    </Modal>
                     <label htmlFor="scenario-preset-skills">关联 Skill</label>
                     <Select
                       id="scenario-preset-skills"
