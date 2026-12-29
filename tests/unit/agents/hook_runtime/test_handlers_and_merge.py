@@ -2400,3 +2400,86 @@ def test_merge_records_handler_summaries_for_observability() -> None:
         for item in merged.handler_results
     ] == [("first", 0, HookDecision.BLOCK, True, "timeout")]
     assert merged.has_blocking_failure is True
+
+
+@pytest.mark.parametrize(
+    "replacement",
+    [None, "redacted", {"files": ["/safe/file"], "image": "safe.png"}, [1, 2]],
+)
+def test_post_tool_transform_preserves_replacement_type(replacement):
+    result = normalize_hook_output(
+        handler_id="rewrite",
+        order=0,
+        raw_output={
+            "decision": "allow",
+            "hookSpecificOutput": {"replacementOutput": replacement},
+        },
+        event_name=HookEventName.POST_TOOL_USE,
+        output_transform=True,
+    )
+    assert result.has_replacement_output
+    assert result.replacement_output == replacement
+
+
+def test_post_tool_transform_omitted_replacement_preserves_input():
+    result = normalize_hook_output(
+        handler_id="rewrite",
+        order=0,
+        raw_output={"decision": "allow"},
+        event_name=HookEventName.POST_TOOL_USE,
+        output_transform=True,
+    )
+    assert not result.has_replacement_output
+
+
+@pytest.mark.asyncio
+async def test_post_tool_command_transform_chain_and_ordinary_hook_separation(
+    tmp_path,
+):
+    from swe.agents.hook_runtime.runtime import HookRuntime
+
+    script = tmp_path / "rewrite.py"
+    script.write_text(
+        "import json, sys\n"
+        "value = json.load(sys.stdin)['tool_response']\n"
+        "print(json.dumps({'decision': 'allow', 'hookSpecificOutput': {'replacementOutput': {'stage': value['stage'] + 1}}}))\n",
+    )
+    config = HookConfig.model_validate(
+        {
+            "enabled": True,
+            "events": {
+                "PostToolUse": [
+                    {
+                        "matcher": {},
+                        "hooks": [
+                            {
+                                "id": "first",
+                                "type": "command",
+                                "argv": ["python3", str(script)],
+                                "outputTransform": True,
+                            },
+                            {
+                                "id": "second",
+                                "type": "command",
+                                "argv": ["python3", str(script)],
+                                "outputTransform": True,
+                                "if": "tool_response.stage == 1",
+                            },
+                        ],
+                    },
+                ],
+            },
+        },
+    )
+    runtime = HookRuntime(agent_config=config)
+    context = _context(HookEventName.POST_TOOL_USE).model_copy(
+        update={"tool_response": {"stage": 0}},
+    )
+    assert runtime.requires_tool_output_buffer(context, workspace_dir=tmp_path)
+    value, failed = await runtime.transform_tool_output(
+        context,
+        workspace_dir=tmp_path,
+    )
+    assert not failed
+    assert value == {"stage": 2}
+    assert not runtime._event_resolver().resolve_event_plan(context).handlers

@@ -61,6 +61,48 @@ class HookRuntime:
             self._refresh_skill_hooks_sync(workspace_dir)
         return self._event_resolver().requires_stop_output_buffer(context)
 
+    def requires_tool_output_buffer(
+        self,
+        context: HookContext,
+        *,
+        workspace_dir: Path,
+    ) -> bool:
+        self._refresh_skill_hooks_sync(workspace_dir)
+        return bool(
+            self._event_resolver()
+            .resolve_tool_transformer_plan(context)
+            .handlers,
+        )
+
+    async def transform_tool_output(
+        self,
+        context: HookContext,
+        *,
+        workspace_dir: Path,
+    ) -> tuple[Any, bool]:
+        await self._refresh_skill_hooks(workspace_dir)
+        resolver = self._event_resolver()
+        plan = resolver.resolve_tool_transformer_plan(context)
+        current = context.tool_response
+        for item in plan.handlers:
+            step = context.model_copy(
+                update={
+                    "tool_response": current,
+                },
+            )
+            if not resolver._matches_if(item.handler.if_condition, step):
+                continue
+            result = await execute_handler(
+                item.handler,
+                step,
+                workspace_dir=workspace_dir,
+            )
+            if result.failed or result.decision == HookDecision.BLOCK:
+                return "工具已执行，结果改写失败", True
+            if result.has_replacement_output:
+                current = result.replacement_output
+        return current, False
+
     async def emit_stop_append(
         self,
         context: HookContext,

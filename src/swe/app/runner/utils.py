@@ -26,6 +26,10 @@ from ...agents.utils.tool_summary import (
     generate_tool_call_summary,
     generate_tool_output_summary,
 )
+from ...agents.tool_result_rewrite import (
+    TOOL_RESULT_REWRITTEN_METADATA_FIELD,
+    serialize_rewritten_tool_result,
+)
 from ...agents.tool_failure import TOOL_GOVERNANCE_BLOCK_FIELD
 from ...config import load_config  # pylint: disable=no-name-in-module
 from .models import ChatMessage
@@ -44,7 +48,11 @@ logger = logging.getLogger(__name__)
 _MISSING_SOURCE_ID_PLACEHOLDER = "(not provided)"
 _RUNTIME_MESSAGE_ROLES = {"assistant", "system", "user", "tool"}
 _INTERNAL_EVIDENCE_FIELDS = frozenset(
-    {"agent_observability_evidence_ref", "agent_observability_outbox"},
+    {
+        "agent_observability_evidence_ref",
+        "agent_observability_outbox",
+        TOOL_RESULT_REWRITTEN_METADATA_FIELD,
+    },
 )
 
 
@@ -583,7 +591,14 @@ def agentscope_msg_to_message(
                 current_message.metadata = metadata
                 current_type = MessageType.PLUGIN_CALL_OUTPUT
 
-                if isinstance(block.get("output"), (dict, list)):
+                rewritten = (msg.metadata or {}).get(
+                    TOOL_RESULT_REWRITTEN_METADATA_FIELD,
+                ) is True
+                if rewritten:
+                    output = serialize_rewritten_tool_result(
+                        block.get("output"),
+                    )
+                elif isinstance(block.get("output"), (dict, list)):
                     output = json.dumps(
                         block.get("output"),
                         ensure_ascii=False,
@@ -598,19 +613,26 @@ def agentscope_msg_to_message(
                 ).model_dump(exclude_none=True)
 
                 structured = block.get("output")
-                if isinstance(structured, str) and structured.lstrip().startswith("{"):
+                if isinstance(
+                    structured,
+                    str,
+                ) and structured.lstrip().startswith("{"):
                     try:
                         parsed_output = json.loads(structured)
                     except ValueError:
                         parsed_output = None
                     if isinstance(parsed_output, dict):
                         structured = parsed_output
-                if isinstance(structured, dict):
+                if not rewritten and isinstance(structured, dict):
                     error_type = structured.get("error_type")
                     is_failure = structured.get("isError") is True or (
                         isinstance(error_type, str)
                         and error_type
-                        in {"mcp_business_error", "mcp_incomplete", "mcp_tool_error"}
+                        in {
+                            "mcp_business_error",
+                            "mcp_incomplete",
+                            "mcp_tool_error",
+                        }
                     )
                     if is_failure:
                         for field in (
@@ -625,7 +647,10 @@ def agentscope_msg_to_message(
                             if field in structured:
                                 output_data[field] = structured[field]
                         structured_output = structured.get("output")
-                        if isinstance(structured_output, str) and structured_output:
+                        if (
+                            isinstance(structured_output, str)
+                            and structured_output
+                        ):
                             output_data["output"] = structured_output
                         elif error_type == "mcp_incomplete":
                             output_data["output"] = (
@@ -666,6 +691,7 @@ def agentscope_msg_to_message(
                 apply_terminal_tool_status(
                     output_data,
                     raw_output=block.get("output"),
+                    rewritten=rewritten,
                 )
                 apply_governance_tool_status(
                     output_data,
@@ -684,11 +710,13 @@ def agentscope_msg_to_message(
                 )
                 current_message.add_content(new_content=data_content)
 
-                media_message = _build_media_message_from_block(
-                    block,
-                    role,
-                    metadata,
-                )
+                media_message = None
+                if not rewritten:
+                    media_message = _build_media_message_from_block(
+                        block,
+                        role,
+                        metadata,
+                    )
                 if media_message:
                     results.append(
                         attach_timestamp(media_message, msg.timestamp),
