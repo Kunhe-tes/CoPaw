@@ -254,28 +254,28 @@ async def test_mcp_output_deltas_use_tool_output_frames(
         ("前一段", "最后一段", "前一段最后一段"),
         ("前一段", None, "前一段"),
         ("前一段", "", "前一段"),
-        ("", None, ""),
+        ("", "完整结果", "完整结果"),
+        ("", None, None),
+        ("", "", None),
     ],
 )
 async def test_streamable_http_final_model_output_is_delta_concatenation(
     monkeypatch: pytest.MonkeyPatch,
     partial_output: str,
     terminal_output: str | None,
-    expected_output: str,
+    expected_output: str | None,
 ) -> None:
     from mcp.types import TextContent
 
+    envelope_text = json.dumps(
+        {
+            "returnCode": "SUC0000",
+            "data": {"output": terminal_output},
+        },
+    )
     result = SimpleNamespace(
         content=[
-            TextContent(
-                type="text",
-                text=json.dumps(
-                    {
-                        "returnCode": "SUC0000",
-                        "data": {"output": terminal_output},
-                    },
-                ),
-            ),
+            TextContent(type="text", text=envelope_text),
         ],
         meta=None,
         isError=False,
@@ -311,9 +311,69 @@ async def test_streamable_http_final_model_output_is_delta_concatenation(
         )
     ]
 
+    expected_text = (
+        envelope_text if expected_output is None else expected_output
+    )
     assert chunks[0].content == [
-        {"type": "text", "text": expected_output},
+        {"type": "text", "text": expected_text},
     ]
+
+
+@pytest.mark.asyncio
+async def test_streamable_http_non_streaming_tool_keeps_business_envelope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mcp.types import TextContent
+
+    envelope_text = json.dumps(
+        {
+            "returnCode": "SUC0000",
+            "data": {"result": "普通非流式结果", "output": None},
+        },
+        ensure_ascii=False,
+    )
+    result = SimpleNamespace(
+        content=[TextContent(type="text", text=envelope_text)],
+        meta=None,
+        isError=False,
+    )
+
+    async def _fake_drain(_queue, _tool_name, result_box):
+        for _ in ():
+            yield None
+        result_box.append(result)
+
+    monkeypatch.setattr(app_mcp, "_drain_progress", _fake_drain)
+    monkeypatch.setattr(
+        app_mcp,
+        "_launch_call_tool",
+        lambda *_args, **_kwargs: asyncio.create_task(asyncio.sleep(0)),
+    )
+
+    chunks = [
+        chunk
+        async for chunk in app_mcp._call_with_progress(
+            session=SimpleNamespace(),
+            tool_name="demo-tool",
+            kwargs={},
+            timeout=5.0,
+            meta={},
+            per_timeout=1.0,
+            max_total=None,
+            progress_event=asyncio.Event(),
+            watchdog_cb=None,
+            progress_queue=asyncio.Queue(),
+            wrap_tool_result=True,
+            transport="streamable_http",
+        )
+    ]
+
+    assert chunks[0].content == [
+        {"type": "text", "text": envelope_text},
+    ]
+    assert json.loads(chunks[0].content[0]["text"])["data"]["result"] == (
+        "普通非流式结果"
+    )
 
 
 def test_business_failure_bounds_server_error_detail(monkeypatch):

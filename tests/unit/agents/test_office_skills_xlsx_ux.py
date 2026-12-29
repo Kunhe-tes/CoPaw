@@ -178,7 +178,22 @@ def test_budget_example_repeat_and_output_conflict_errors(tmp_path: Path):
         BUDGET_SCRIPT, "--out-dir", custom_dir, cwd=tmp_path
     )
     assert custom.returncode == 0, custom.stderr
-    assert (custom_dir / "预算.xlsx").exists()
+    custom_output = custom_dir / "预算.xlsx"
+    assert custom_output.exists()
+    workbook = load_workbook(custom_output)
+    budget_sheet = workbook["预算"]
+    assert budget_sheet["B4"].value == 3
+    assert budget_sheet["D6"].value == "=SUM(D4:D5)"
+    custom_snapshot = custom_output.read_bytes()
+
+    custom_again = _run(
+        BUDGET_SCRIPT, "--out-dir", custom_dir, cwd=tmp_path
+    )
+    assert custom_again.returncode != 0
+    assert custom_again.stdout == ""
+    assert "输出文件已存在" in custom_again.stderr
+    assert "Traceback" not in custom_again.stderr
+    assert custom_output.read_bytes() == custom_snapshot
 
     if hasattr(os, "geteuid") and os.geteuid() != 0:
         readonly = tmp_path / "budget-readonly"
