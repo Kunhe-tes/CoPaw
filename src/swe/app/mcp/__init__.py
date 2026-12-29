@@ -318,7 +318,7 @@ async def _call_with_progress(
                 content = business_failure
             else:
                 is_business_result, terminal = _business_output(as_content)
-                if is_business_result:
+                if is_business_result and (accumulated or terminal):
                     merged = _bounded_stream_output(
                         _merge_stream_output(accumulated, terminal),
                     )
