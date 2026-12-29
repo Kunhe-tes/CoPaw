@@ -1,6 +1,22 @@
 .modal {
   max-width: calc(100vw - 24px);
 }
+.modal .fullscreenButton {
+  position: absolute;
+  top: 12px;
+  right: 48px;
+  z-index: 1;
+  color: var(--swe-color-text-secondary, #737f92);
+  font-size: 16px;
+}
+.modal .exitFullscreen {
+  position: absolute;
+  top: 12px;
+  right: 20px;
+  z-index: 1;
+  font-size: 16px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 12%);
+}
 .panel {
   display: flex;
   flex-direction: column;
@@ -24,4 +40,35 @@
   align-items: center;
   gap: 12px;
   color: #53617a;
+}
+.schemeStatus {
+  overflow-wrap: anywhere;
+  margin: auto;
+  text-align: center;
+
+  img {
+    display: block;
+    margin: 0 auto;
+  }
+
+  h2 {
+    margin: 17px 0 7px;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--swe-color-text, #202939);
+  }
+
+  p {
+    margin: 0 0 22px;
+    font-size: 14px;
+    line-height: 22px;
+    color: var(--swe-color-text-secondary, #737f92);
+  }
+
+  button {
+    height: 36px;
+    padding-inline: 18px;
+    border-radius: 6px;
+  }
 }
