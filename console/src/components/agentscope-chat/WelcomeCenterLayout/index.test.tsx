@@ -156,6 +156,19 @@ describe("WelcomeCenterLayout", () => {
     });
   });
 
+  it("keeps the greeting at the scroll origin when a draft outgrows the welcome page", async () => {
+    render(<WelcomeCenterLayout greeting="你好" onSubmit={vi.fn()} />);
+    const input = screen.getByRole("textbox");
+    fireEvent.change(input, { target: { value: "长草稿\n".repeat(40) } });
+
+    const layout = screen.getByText("你好").closest(".welcome-center-layout");
+    expect(layout).toHaveStyle({
+      justifyContent: "flex-start",
+      overflow: "auto",
+    });
+    await waitFor(() => expect(screen.queryByLabelText("加载场景")).toBeNull());
+  });
+
   it("temporarily hides dictation from the welcome input", () => {
     render(<WelcomeCenterLayout greeting="你好" onSubmit={vi.fn()} />);
 
@@ -172,7 +185,7 @@ describe("WelcomeCenterLayout", () => {
         capabilities: Array<{
           id: string;
           name: string;
-          scenarios: [];
+          scenarios: Array<{ id: string; name: string; prompt_draft: string }>;
         }>;
       }>;
     }) => void;
@@ -192,7 +205,11 @@ describe("WelcomeCenterLayout", () => {
           id: "domain-a",
           name: "文档处理",
           capabilities: [
-            { id: "capability-a", name: "信息提取", scenarios: [] },
+            {
+              id: "capability-a",
+              name: "信息提取",
+              scenarios: [{ id: "s", name: "提取", prompt_draft: "提取" }],
+            },
           ],
         },
       ],
@@ -390,6 +407,128 @@ describe("WelcomeCenterLayout", () => {
     });
   });
 
+  async function selectDraftScene() {
+    getEffectiveCatalog.mockResolvedValueOnce({
+      domains: [
+        {
+          id: "d",
+          name: "文档",
+          capabilities: [
+            {
+              id: "c",
+              name: "提取",
+              scenarios: [
+                { id: "s", name: "字段", prompt_draft: "提取字段" },
+                { id: "other", name: "摘要", prompt_draft: "提取摘要" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    const onSubmit = vi.fn();
+    const preset = vi.fn();
+    render(
+      <WelcomeCenterLayout
+        greeting="你好"
+        onSubmit={onSubmit}
+        onScenarioPresetSubmit={preset}
+      />,
+    );
+    const capability = await screen.findByRole("button", { name: "提取" });
+    const scene = screen.getByRole("button", { name: "字段" });
+    fireEvent.click(scene);
+    const editor = screen.getByRole("textbox");
+    function edit(text: string) {
+      editor.childNodes[1].textContent = text;
+      fireEvent.input(editor);
+    }
+    return { capability, scene, editor, edit, onSubmit, preset };
+  }
+
+  it.each(["scene", "capability", "undo"])(
+    "clears an unchanged template on %s cancellation",
+    async (action) => {
+      const { scene, capability, edit } = await selectDraftScene();
+      if (action === "undo") {
+        edit("修改过");
+        edit("提取字段");
+      }
+      fireEvent.click(action === "capability" ? capability : scene);
+      expect(screen.queryByText("@提取")).toBeNull();
+      expect(screen.getByRole("textbox")).toHaveValue("");
+      expect(screen.getByRole("button", { name: "发送" })).toBeDisabled();
+    },
+  );
+
+  it.each(["用户补充内容", " ", "\n"])(
+    "keeps the capability and preset on scene deselection after adding %j",
+    async (addition) => {
+      const { scene, capability, edit, editor, onSubmit, preset } =
+        await selectDraftScene();
+      const draft = "提取字段" + addition;
+      edit(draft);
+      fireEvent.click(scene);
+      expect(scene).toHaveAttribute("aria-pressed", "false");
+      expect(capability).toHaveAttribute("aria-expanded", "true");
+      expect(editor.textContent).toBe("@提取" + draft);
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() =>
+        expect(onSubmit).toHaveBeenCalledWith(
+          expect.objectContaining({ query: "@提取 " + draft.trim() }),
+        ),
+      );
+      expect(preset).toHaveBeenCalledWith("s");
+    },
+  );
+
+  it.each(["collapse", "remove marker", "remove original marker"])(
+    "releases resources but preserves text on %s",
+    async (action) => {
+      const { scene, capability, editor, edit, onSubmit, preset } =
+        await selectDraftScene();
+      const draft =
+        action === "remove original marker" ? "提取字段" : "编辑内容";
+      if (action !== "remove original marker") {
+        edit(draft);
+        fireEvent.click(scene);
+      }
+      if (action === "collapse") {
+        fireEvent.click(capability);
+        expect(screen.queryByLabelText("推荐场景")).toBeNull();
+      } else {
+        const range = document.createRange();
+        range.setStart(editor.childNodes[1], 0);
+        range.collapse(true);
+        window.getSelection()?.removeAllRanges();
+        window.getSelection()?.addRange(range);
+        fireEvent.keyDown(editor, { key: "Backspace" });
+      }
+      expect(screen.getByRole("textbox")).toHaveValue(draft);
+      fireEvent.click(screen.getByRole("button", { name: "发送" }));
+      await waitFor(() =>
+        expect(onSubmit).toHaveBeenCalledWith(
+          expect.objectContaining({ query: draft }),
+        ),
+      );
+      expect(preset).toHaveBeenCalledWith(null);
+    },
+  );
+
+  it("restores the highlight without overwriting edits and replaces the binding for another scene", async () => {
+    const { scene, editor, edit, preset } = await selectDraftScene();
+    edit("自定义草稿");
+    fireEvent.click(scene);
+    fireEvent.click(scene);
+    expect(scene).toHaveAttribute("aria-pressed", "true");
+    expect(editor.textContent).toBe("@提取自定义草稿");
+    fireEvent.click(scene);
+    fireEvent.click(screen.getByRole("button", { name: "摘要" }));
+    expect(editor.textContent).toBe("@提取提取摘要");
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+    await waitFor(() => expect(preset).toHaveBeenCalledWith("other"));
+  });
+
   it("uses the compact recommendation strip treatment in the three-level composer", async () => {
     getEffectiveCatalog.mockResolvedValueOnce({
       domains: [
@@ -415,7 +554,7 @@ describe("WelcomeCenterLayout", () => {
 
     render(<WelcomeCenterLayout greeting="你好" onSubmit={vi.fn()} />);
 
-    const capabilityRow = await screen.findByRole("tablist", { name: "能力" });
+    const capabilityRow = await screen.findByRole("group", { name: "能力" });
     const sceneStrip = screen.getByLabelText("推荐场景");
     const capabilityStyle = getComputedStyle(capabilityRow);
     const sceneStyle = getComputedStyle(sceneStrip);
@@ -430,7 +569,7 @@ describe("WelcomeCenterLayout", () => {
     expect(sceneStyle.borderTopRightRadius).toBe("12px");
   });
 
-  it("renders centered domain segments and pill-shaped capability and scene controls", async () => {
+  it("keeps domain segments rounded and uses 16px corners on both preset levels", async () => {
     getEffectiveCatalog.mockResolvedValueOnce({
       domains: [
         {
@@ -453,7 +592,13 @@ describe("WelcomeCenterLayout", () => {
         {
           id: "domain-b",
           name: "数据分析",
-          capabilities: [],
+          capabilities: [
+            {
+              id: "b",
+              name: "统计",
+              scenarios: [{ id: "s", name: "计数", prompt_draft: "计数" }],
+            },
+          ],
         },
       ],
     });
@@ -467,7 +612,7 @@ describe("WelcomeCenterLayout", () => {
       ".scenario-preset-domain-track",
     );
     const activeDomain = screen.getByRole("tab", { name: "文档处理" });
-    const capability = screen.getByRole("tab", { name: "信息提取" });
+    const capability = screen.getByRole("button", { name: "信息提取" });
     const scene = screen.getByRole("button", { name: "提取字段" });
 
     expect(domainSelector).toHaveClass("scenario-preset-domain-selector");
@@ -476,9 +621,15 @@ describe("WelcomeCenterLayout", () => {
     expect(getComputedStyle(domainTrack as Element).borderTopLeftRadius).toBe(
       "999px",
     );
+    expect(getComputedStyle(activeDomain).height).toBe("32px");
     expect(getComputedStyle(activeDomain).borderTopLeftRadius).toBe("999px");
-    expect(getComputedStyle(capability).borderTopLeftRadius).toBe("999px");
-    expect(getComputedStyle(scene).borderTopLeftRadius).toBe("999px");
+    for (const button of [capability, scene]) {
+      const style = getComputedStyle(button);
+      expect(style.borderTopLeftRadius).toBe("16px");
+      expect(style.borderTopRightRadius).toBe("16px");
+      expect(style.borderBottomLeftRadius).toBe("16px");
+      expect(style.borderBottomRightRadius).toBe("16px");
+    }
   });
 
   it("collapses after selection and capability changes, and hides the toggle when scenes fit", async () => {
@@ -512,13 +663,13 @@ describe("WelcomeCenterLayout", () => {
       "true",
     );
     fireEvent.click(toggle);
-    fireEvent.click(screen.getByRole("tab", { name: "撰写" }));
+    fireEvent.click(screen.getByRole("button", { name: "撰写" }));
     expect(screen.getByRole("button", { name: "更多" })).toHaveAttribute(
       "aria-expanded",
       "false",
     );
     height.mockReturnValue(0);
-    fireEvent.click(screen.getByRole("tab", { name: "总结" }));
+    fireEvent.click(screen.getByRole("button", { name: "总结" }));
     expect(screen.queryByRole("button", { name: "更多" })).toBeNull();
   });
 
@@ -541,7 +692,8 @@ describe("WelcomeCenterLayout", () => {
 
     render(<WelcomeCenterLayout greeting="你好" onSubmit={vi.fn()} />);
 
-    await screen.findByRole("tab", { name: "信息提取" });
+    await waitFor(() => expect(screen.queryByLabelText("加载场景")).toBeNull());
+    expect(screen.queryByText("信息提取")).toBeNull();
     expect(screen.queryByLabelText("推荐场景")).not.toBeInTheDocument();
   });
 
@@ -570,17 +722,11 @@ describe("WelcomeCenterLayout", () => {
 
     render(<WelcomeCenterLayout greeting="你好" onSubmit={vi.fn()} />);
 
-    const domain = await screen.findByRole("tab", { name: "文档处理" });
-    const capability = screen.getByRole("tab", { name: "信息提取" });
+    const capability = await screen.findByRole("button", { name: "信息提取" });
     const scene = screen.getByRole("button", { name: "提取字段" });
-
-    const selector = domain.closest(".scenario-preset-selector");
+    const selector = capability.closest(".scenario-preset-selector");
     const selectorStyle = getComputedStyle(selector as Element);
-
-    expect(domain).toHaveClass("is-active");
-    expect(domain.closest(".scenario-preset-domain-selector")).toHaveClass(
-      "is-single",
-    );
+    expect(screen.queryByLabelText("能力域")).toBeNull();
     expect(capability).toHaveClass("is-active");
     expect(scene).not.toHaveClass("is-active");
     expect(selectorStyle.getPropertyValue("--segment-track-bg").trim()).toBe(
@@ -593,18 +739,18 @@ describe("WelcomeCenterLayout", () => {
       "#2957DC",
     );
     expect(selectorStyle.getPropertyValue("--chip-active-bg").trim()).toBe(
-      "#EEF4FF",
+      "#E7EFFF",
     );
     expect(selectorStyle.getPropertyValue("--chip-active-text").trim()).toBe(
-      "#2957DC",
+      "#224FC9",
     );
     expect(selectorStyle.getPropertyValue("--chip-active-border").trim()).toBe(
-      "#C7D6FF",
+      "#83A6FF",
     );
-    expect(getComputedStyle(scene).backgroundColor).toBe("rgb(233, 237, 244)");
+    expect(selectorStyle.getPropertyValue("--chip-bg").trim()).toBe("#FFFFFF");
   });
 
-  it("renders secondary capsules with a slim height", async () => {
+  it("left-aligns capability pills and matches scene button sizing", async () => {
     getEffectiveCatalog.mockResolvedValueOnce({
       domains: [
         {
@@ -629,13 +775,21 @@ describe("WelcomeCenterLayout", () => {
 
     render(<WelcomeCenterLayout greeting="你好" onSubmit={vi.fn()} />);
 
-    const capability = await screen.findByRole("tab", { name: "信息提取" });
-    const domain = screen.getByRole("tab", { name: "文档处理" });
+    const capability = await screen.findByRole("button", { name: "信息提取" });
     const scene = screen.getByRole("button", { name: "提取字段" });
 
-    expect(getComputedStyle(domain).height).toBe("32px");
-    expect(getComputedStyle(capability).height).toBe("30px");
-    expect(getComputedStyle(scene).height).toBe("26px");
+    const row = getComputedStyle(screen.getByRole("group", { name: "能力" }));
+    expect(row.justifyContent).toBe("flex-start");
+    expect(row.getPropertyValue("--chip-active-bg").trim()).toBe("#3261EC");
+    expect(row.getPropertyValue("--chip-active-text").trim()).toBe("#FFFFFF");
+    expect(capability.querySelector("svg")).toBeNull();
+    for (const button of [capability, scene]) {
+      const style = getComputedStyle(button);
+      expect(style.height).toBe("28px");
+      expect(style.fontSize).toBe("13px");
+      expect(style.paddingLeft).toBe("12px");
+      expect(style.paddingRight).toBe("12px");
+    }
   });
 
   it("opens the shared labelled skill menu and selects a matching skill by click", () => {
