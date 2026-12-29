@@ -10,6 +10,8 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from swe.providers.models import ModelSlotConfig
+
 
 class HookEventName(str, Enum):
     SESSION_START = "SessionStart"
@@ -101,7 +103,13 @@ class HookContext(BaseModel):
     conversation_snapshot_meta: dict[str, Any] | None = None
 
     def to_handler_payload(self) -> dict[str, Any]:
-        return self.model_dump(mode="json", exclude_none=True)
+        payload = self.model_dump(mode="json", exclude_none=True)
+        if (
+            self.hook_event_name == HookEventName.POST_TOOL_USE
+            and "tool_response" in self.model_fields_set
+        ):
+            payload["tool_response"] = self.tool_response
+        return payload
 
 
 class HookOutput(BaseModel):
@@ -141,6 +149,8 @@ class HookHandlerResult(BaseModel):
     failed: bool = False
     failure_type: str = ""
     replacement_text: str | None = None
+    has_replacement_output: bool = False
+    replacement_output: Any = None
     output_transform: bool = False
     append_text: str | None = None
 
@@ -299,6 +309,7 @@ class PromptHookHandlerConfig(BaseHookHandlerConfig):
 
     type: Literal["prompt"] = "prompt"
     prompt: str = Field(max_length=PROMPT_HANDLER_MAX_PROMPT_LENGTH)
+    model_slot: ModelSlotConfig | None = Field(default=None, alias="modelSlot")
     fail_policy: FailPolicy = Field(
         default=FailPolicy.BLOCK,
         alias="failPolicy",
@@ -382,12 +393,37 @@ def validate_handler_event(
         raise ValueError(
             "prompt hook handlers must be configured on blockable events only",
         )
-    if handler.output_transform and event_name != HookEventName.STOP:
+    if handler.output_transform and event_name not in {
+        HookEventName.STOP,
+        HookEventName.POST_TOOL_USE,
+    }:
         raise ValueError(
-            "outputTransform handlers must be configured on Stop only",
+            "outputTransform handlers must be configured on Stop or PostToolUse",
         )
     if handler.output_transform and handler.once:
         raise ValueError("outputTransform handlers cannot use once")
+    if (
+        isinstance(handler, PromptHookHandlerConfig)
+        and handler.model_slot is not None
+        and not (
+            handler.output_transform
+            and event_name == HookEventName.POST_TOOL_USE
+        )
+    ):
+        raise ValueError(
+            "modelSlot is supported on PostToolUse prompt outputTransform only",
+        )
+    if isinstance(handler, PromptHookHandlerConfig) and (
+        handler.output_transform and event_name == HookEventName.POST_TOOL_USE
+    ):
+        if (
+            handler.model_slot is None
+            or not handler.model_slot.provider_id.strip()
+            or not handler.model_slot.model.strip()
+        ):
+            raise ValueError(
+                "PostToolUse prompt outputTransform requires modelSlot",
+            )
 
 
 def skill_hook_handler_definition(
