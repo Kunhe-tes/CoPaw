@@ -97,6 +97,11 @@ def _log_context_payload(
     payload = redact_hook_payload(context.to_handler_payload())
     if (
         handler.output_transform
+        and context.hook_event_name == HookEventName.POST_TOOL_USE
+    ):
+        payload.pop("tool_response", None)
+    if (
+        handler.output_transform
         and context.hook_event_name == HookEventName.STOP
     ):
         response = context.assistant_response or ""

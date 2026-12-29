@@ -109,6 +109,11 @@ def _validate_tool_transform_output(output: HookOutput) -> None:
         raise ValueError(
             "PostToolUse outputTransform has unsupported hookSpecificOutput",
         )
+    if "replacementOutput" in output.hook_specific_output:
+        json.dumps(
+            output.hook_specific_output["replacementOutput"],
+            allow_nan=False,
+        )
 
 
 def _parse_prompt_judgment_json(text: str) -> Any:

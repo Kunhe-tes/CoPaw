@@ -18,6 +18,7 @@ from swe.constant import WORKING_DIR
 
 from .utils.tool_output_compaction import compact_tool_result_messages_async
 from .tools.shell_output_spool import bind_shell_output_spool
+from .tool_result_rewrite import TOOL_RESULT_REWRITTEN_METADATA_FIELD
 
 _tool_result_transform = ContextVar("tool_result_transform", default=None)
 
@@ -39,21 +40,35 @@ def bind_tool_result_transform(callback):
         _tool_result_transform.reset(token)
 
 
-def _safe_tool_failure():
+TOOL_EXECUTION_FAILURE_TEXT = "工具执行失败"
+
+
+def safe_tool_failure(error_type: str = "tool_failure") -> dict[str, Any]:
     return {
         "isError": True,
-        "error_type": "tool_failure",
-        "content": [{"type": "text", "text": "工具执行失败"}],
+        "error_type": error_type,
+        "content": [{"type": "text", "text": TOOL_EXECUTION_FAILURE_TEXT}],
     }
 
 
-async def _publish_safe_failure(agent, message):
-    message.content[0]["output"] = _safe_tool_failure()
+async def publish_safe_tool_failure(agent, message, transform):
+    message.content[0]["output"] = safe_tool_failure()
+    await agent.print(message, True)
+    transform.tool_failed = True
+
+
+async def publish_buffered_tool_result(agent, message, transform):
+    block = message.content[0]
+    block["output"] = await transform(block["output"])
+    if getattr(transform, "rewritten", False):
+        message.metadata[TOOL_RESULT_REWRITTEN_METADATA_FIELD] = True
     await agent.print(message, True)
 
 
 def _capture_raw_chunk(agent, transform, tool_call, output):
-    if transform is not None:
+    if transform is not None and not (
+        isinstance(output, dict) and output.get("isError") is True
+    ):
         transform.partial_output = output
     capture = getattr(agent, "_capture_tool_control_response", None)
     if callable(capture):
@@ -91,7 +106,7 @@ class ToolOutputBudgetMixin:
                         workspace_dir,
                         tool_result_compact.recent_max_bytes,
                     )
-                    if tool_result_compact.enabled
+                    if tool_result_compact.enabled and transform is None
                     else nullcontext()
                 ),
             ):
@@ -143,27 +158,29 @@ class ToolOutputBudgetMixin:
                         and chunk.metadata.get("success", False)
                     ):
                         if transform is not None:
-                            tool_res_msg.content[0]["output"] = (
-                                await transform(output)
+                            await publish_buffered_tool_result(
+                                self,
+                                tool_res_msg,
+                                transform,
                             )
-                            await self.print(tool_res_msg, True)
                         completed = True
                         return chunk.metadata.get("structured_output")
 
             if transform is not None:
-                tool_res_msg.content[0]["output"] = await transform(
-                    tool_res_msg.content[0]["output"],
+                await publish_buffered_tool_result(
+                    self,
+                    tool_res_msg,
+                    transform,
                 )
-                await self.print(tool_res_msg, True)
             completed = True
             return None
         except Exception:
             if transform is not None:
-                await _publish_safe_failure(self, tool_res_msg)
+                await publish_safe_tool_failure(self, tool_res_msg, transform)
             raise
         finally:
             if transform is not None and not completed:
-                tool_res_msg.content[0]["output"] = _safe_tool_failure()
+                tool_res_msg.content[0]["output"] = safe_tool_failure()
             if tool_output_compacted:
                 from ..observability.instrumentation import (
                     mark_tool_output_compacted,

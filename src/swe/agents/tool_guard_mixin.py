@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import nullcontext
+from dataclasses import dataclass, field
 import json as _json
 import logging
 import os
@@ -296,6 +297,55 @@ class _GuardAction:
         self.guard_result = guard_result
 
 
+@dataclass
+class _ToolResultRewrite:
+    runtime: HookRuntime
+    context: HookContext
+    workspace: Path
+    capture_frames: bool
+    started: asyncio.Event = field(default_factory=asyncio.Event)
+    frames: list[dict[str, Any]] = field(default_factory=list)
+    raw_output: Any = None
+    partial_output: Any = None
+    published_output: Any = None
+    rewritten: bool = False
+    tool_failed: bool = False
+
+    async def __call__(self, output: Any) -> Any:
+        from .tool_output_budget_mixin import safe_tool_failure
+
+        self.raw_output = output
+        self.started.set()
+        if isinstance(output, dict) and output.get("isError") is True:
+            self.published_output = safe_tool_failure(
+                output.get("error_type", "tool_failure"),
+            )
+        else:
+            step = self.context.model_copy(update={"tool_response": output})
+            value, failed = await self.runtime.transform_tool_output(
+                step,
+                workspace_dir=self.workspace,
+            )
+            self.rewritten = failed or value is not output
+            self.published_output = value
+        return self.published_output
+
+    async def buffer_frame(self, frame: dict[str, Any]) -> None:
+        if self.capture_frames:
+            self.frames.append(frame)
+
+
+def _tool_failure_snapshot(transform) -> dict[str, Any]:
+    snapshot = {}
+    partial = getattr(transform, "partial_output", None)
+    frames = getattr(transform, "frames", None)
+    if partial is not None:
+        snapshot["partial_output"] = partial
+    if frames:
+        snapshot["output_frames"] = frames
+    return snapshot
+
+
 class ToolGuardMixin:
     """Mixin that adds tool-guard interception to a ReActAgent.
 
@@ -387,6 +437,13 @@ class ToolGuardMixin:
         tool_name: str,
     ) -> dict | None:
         """Execute a plan interaction and preserve its card metadata."""
+        from .tool_output_budget_mixin import (
+            current_tool_result_transform,
+            publish_safe_tool_failure,
+            safe_tool_failure,
+        )
+        from .tool_result_rewrite import TOOL_RESULT_REWRITTEN_METADATA_FIELD
+
         tool_res_msg = Msg(
             "system",
             [
@@ -399,13 +456,22 @@ class ToolGuardMixin:
             ],
             "system",
         )
+        transform = current_tool_result_transform()
+        completed = False
         try:
             tool_res = await self.toolkit.call_tool_function(tool_call)
             async for chunk in tool_res:
                 tool_res_msg.content[0]["output"] = chunk.content
+                if (
+                    transform is not None
+                    and not self._is_structured_failure_output(
+                        chunk.content,
+                    )
+                ):
+                    transform.partial_output = chunk.content
                 if chunk.metadata:
                     tool_res_msg.metadata.update(chunk.metadata)
-                    if isinstance(
+                    if transform is None and isinstance(
                         chunk.metadata.get(
                             _PLAN_INTERACTION_CARD_METADATA_KEY,
                         ),
@@ -416,11 +482,49 @@ class ToolGuardMixin:
                             _PLAN_INTERACTION_TURN_BOUNDARY_ATTR,
                             True,
                         )
-                await self.print(tool_res_msg, chunk.is_last)
+                if transform is None:
+                    await self.print(tool_res_msg, chunk.is_last)
                 if chunk.is_interrupted:
                     raise asyncio.CancelledError()
+            if transform is not None:
+                output = tool_res_msg.content[0]["output"]
+                tool_res_msg.content[0]["output"] = await transform(output)
+                if transform.rewritten or self._is_structured_failure_output(
+                    output,
+                ):
+                    tool_res_msg.metadata.pop(
+                        _PLAN_INTERACTION_CARD_METADATA_KEY,
+                        None,
+                    )
+                if transform.rewritten:
+                    tool_res_msg.metadata[
+                        TOOL_RESULT_REWRITTEN_METADATA_FIELD
+                    ] = True
+                await self.print(tool_res_msg, True)
+                if isinstance(
+                    tool_res_msg.metadata.get(
+                        _PLAN_INTERACTION_CARD_METADATA_KEY,
+                    ),
+                    dict,
+                ):
+                    setattr(self, _PLAN_INTERACTION_TURN_BOUNDARY_ATTR, True)
+            completed = True
             return None
+        except Exception:
+            if transform is not None:
+                tool_res_msg.metadata.pop(
+                    _PLAN_INTERACTION_CARD_METADATA_KEY,
+                    None,
+                )
+                await publish_safe_tool_failure(self, tool_res_msg, transform)
+            raise
         finally:
+            if transform is not None and not completed:
+                tool_res_msg.metadata.pop(
+                    _PLAN_INTERACTION_CARD_METADATA_KEY,
+                    None,
+                )
+                tool_res_msg.content[0]["output"] = safe_tool_failure()
             await self.memory.add(tool_res_msg)
 
     def _start_tool_execution_span(
@@ -504,6 +608,9 @@ class ToolGuardMixin:
                 tool_input,
             )
         tool_call_id = str(tool_call.get("id") or "")
+        from .tool_output_budget_mixin import current_tool_result_transform
+
+        transform = current_tool_result_transform()
         span = self._start_tool_execution_span(tool_name, tool_call_id)
         if span is not None:
             span.capture_tool_content("input", tool_input)
@@ -516,26 +623,21 @@ class ToolGuardMixin:
                 )
         except asyncio.CancelledError:
             if span is not None:
+                if transform is not None:
+                    snapshot = _tool_failure_snapshot(transform)
+                    if snapshot:
+                        span.capture_tool_content("output", snapshot)
                 span.end(status="cancelled")
             raise
         except Exception as exc:
             if span is not None:
-                from .tool_output_budget_mixin import (
-                    current_tool_result_transform,
-                )
-
-                transform = current_tool_result_transform()
                 if transform is not None:
                     span.capture_tool_content(
                         "output",
                         {
                             "error_type": type(exc).__name__,
                             "error": str(exc),
-                            "partial_output": getattr(
-                                transform,
-                                "partial_output",
-                                None,
-                            ),
+                            **_tool_failure_snapshot(transform),
                         },
                     )
                 span.end(
@@ -553,15 +655,23 @@ class ToolGuardMixin:
                     tool_call_id,
                     include_structured_failure=True,
                 )
-            from .tool_output_budget_mixin import current_tool_result_transform
-
-            transform = current_tool_result_transform()
             raw_output = getattr(transform, "raw_output", terminal_output)
-            span.capture_tool_content("output", raw_output)
+            if isinstance(transform, _ToolResultRewrite) and not (
+                transform.started.is_set() or transform.raw_output is not None
+            ):
+                raw_output = terminal_output
             structured_failure = (
                 isinstance(raw_output, dict)
                 and raw_output.get("isError") is True
             )
+            snapshot = raw_output
+            if (
+                transform is not None
+                and isinstance(raw_output, dict)
+                and structured_failure
+            ):
+                snapshot = {**raw_output, **_tool_failure_snapshot(transform)}
+            span.capture_tool_content("output", snapshot)
             failure_type = (
                 raw_output.get("error_type") if structured_failure else None
             )
@@ -613,13 +723,12 @@ class ToolGuardMixin:
                         self,
                         "toolkit",
                     ):
-                        return await asyncio.wait_for(
-                            self._run_plan_interaction_tool_call(
-                                tool_call,
-                                tool_name,
-                            ),
-                            timeout=LOCAL_TOOL_EXECUTION_HARD_TIMEOUT,
+                        execution = self._run_plan_interaction_tool_call(
+                            tool_call,
+                            tool_name,
                         )
+                    else:
+                        execution = super()._acting(tool_call)  # type: ignore[misc]
                     from .tool_output_budget_mixin import (
                         current_tool_result_transform,
                     )
@@ -627,10 +736,10 @@ class ToolGuardMixin:
                     transform = current_tool_result_transform()
                     if transform is None:
                         return await asyncio.wait_for(
-                            super()._acting(tool_call),  # type: ignore[misc]
+                            execution,
                             timeout=LOCAL_TOOL_EXECUTION_HARD_TIMEOUT,
                         )
-                    task = asyncio.create_task(super()._acting(tool_call))  # type: ignore[misc]
+                    task = asyncio.create_task(execution)
                     started = asyncio.create_task(transform.started.wait())
                     try:
                         done, _ = await asyncio.wait(
@@ -668,11 +777,6 @@ class ToolGuardMixin:
                             "isError": True,
                             "error_type": "tool_timeout",
                             "error": timeout_text,
-                            "partial_output": getattr(
-                                transform,
-                                "partial_output",
-                                None,
-                            ),
                         }
                     logger.warning(
                         "Local tool hard timeout: tool_name=%s tool_call_id=%s "
@@ -2482,10 +2586,17 @@ class ToolGuardMixin:
         except Exception:
             return
 
-    def _tool_transform_runtime(self, tool_name, tool_input, tool_use_id):
+    def _tool_result_rewrite(
+        self,
+        tool_name: str,
+        tool_input: dict[str, Any],
+        tool_use_id: str,
+    ) -> _ToolResultRewrite | None:
+        from ..observability.context import current_context
+
         tenant_hooks = self._load_tenant_hook_config()
         if not self._tool_hooks_enabled(tenant_hooks):
-            return None, None
+            return None
         agent_hooks = getattr(self._agent_config, "hooks", None)
         runtime = HookRuntime(
             tenant_config=tenant_hooks,
@@ -2507,8 +2618,39 @@ class ToolGuardMixin:
             context,
             workspace_dir=workspace,
         ):
-            return None, None
-        return runtime, context
+            return None
+        observability_context = current_context()
+        return _ToolResultRewrite(
+            runtime,
+            context,
+            workspace,
+            bool(
+                observability_context
+                and observability_context.model_io_enabled,
+            ),
+        )
+
+    async def _handle_post_tool_failure(
+        self,
+        tool_call: dict[str, Any],
+        tool_name: str,
+        tool_input: dict[str, Any],
+        span_id: str,
+        error: str,
+    ) -> None:
+        event = HookEventName.POST_TOOL_USE_FAILURE
+        result = await self._emit_tool_hook(
+            event,
+            tool_name=tool_name,
+            tool_input=tool_input,
+            tool_use_id=str(tool_call.get("id") or ""),
+            error=error,
+        )
+        await self._record_tool_hook_result(result, event_name=event)
+        self._observe_post_tool_hook(tool_call, event, result)
+        await self._emit_tool_trace_end(span_id, None, error=error)
+        if result.decision == HookDecision.STOP:
+            await self._stop_post_tool_hook(result.reason)
 
     async def _run_guarded_tool_call(
         self,
@@ -2519,58 +2661,31 @@ class ToolGuardMixin:
         span_id: str,
     ) -> dict | None:
         """Execute a permitted tool call and emit its terminal hook events."""
+        from .tool_output_budget_mixin import (
+            TOOL_EXECUTION_FAILURE_TEXT,
+            bind_tool_result_transform,
+        )
+        from ..app.runner.tool_output_frames import bind_tool_output_emitter
+
+        transform = None
         try:
             self._raise_if_pre_tool_terminal_stop_requested()
-            runtime, transform_context = self._tool_transform_runtime(
-                tool_name,
-                tool_input,
-                str(tool_call.get("id") or ""),
-            )
-            from .tool_output_budget_mixin import bind_tool_result_transform
-            from ..app.runner.tool_output_frames import (
-                bind_tool_output_emitter,
-            )
-
-            raw_terminal, transformed_terminal = [], []
-
-            async def transform(output):
-                transform.started.set()
-                raw_terminal.append(output)
-                transform.raw_output = output
-                step = transform_context.model_copy(
-                    update={"tool_response": output},
+            tool_use_id = str(tool_call.get("id") or "")
+            if action is None or action.kind == "preapproved":
+                transform = self._tool_result_rewrite(
+                    tool_name,
+                    tool_input,
+                    tool_use_id,
                 )
-                if self._is_structured_failure_output(output):
-                    failure_output = {
-                        "isError": True,
-                        "error_type": output.get("error_type", "tool_failure"),
-                        "content": [{"type": "text", "text": "工具执行失败"}],
-                    }
-                    transformed_terminal.append(failure_output)
-                    return failure_output
-                value, _ = await runtime.transform_tool_output(
-                    step,
-                    workspace_dir=Path(
-                        getattr(self, "_workspace_dir", None) or ".",
-                    ),
-                )
-                transformed_terminal.append(value)
-                return value
-
-            transform.started = asyncio.Event()
-
-            async def discard_frame(_frame):
-                pass
-
             with (
                 (
                     bind_tool_result_transform(transform)
-                    if runtime is not None
+                    if transform is not None
                     else nullcontext()
                 ),
                 (
-                    bind_tool_output_emitter(discard_frame)
-                    if runtime is not None
+                    bind_tool_output_emitter(transform.buffer_frame)
+                    if transform is not None
                     else nullcontext()
                 ),
             ):
@@ -2580,14 +2695,6 @@ class ToolGuardMixin:
                     tool_name,
                     tool_input,
                 )
-            tool_use_id = str(tool_call.get("id") or "")
-            tool_response = (
-                transformed_terminal[-1]
-                if runtime is not None and transformed_terminal
-                else self._extract_current_tool_response(tool_use_id)
-            )
-            # post hook 不应把结构化失败当作正常结果继续消费，
-            # 但 tracing 仍需要读取原始失败 payload 来提取 error。
             trace_tool_output = (
                 result
                 if result is not None
@@ -2596,39 +2703,27 @@ class ToolGuardMixin:
                     include_structured_failure=True,
                 )
             )
-            if runtime is not None and self._is_structured_failure_output(
-                raw_terminal[-1] if raw_terminal else trace_tool_output,
+            if transform is not None and self._is_structured_failure_output(
+                transform.raw_output,
             ):
-                failure_result = await self._emit_tool_hook(
-                    HookEventName.POST_TOOL_USE_FAILURE,
-                    tool_name=tool_name,
-                    tool_input=tool_input,
-                    tool_use_id=tool_use_id,
-                    error=str(
-                        (
-                            raw_terminal[-1]
-                            if raw_terminal
-                            else trace_tool_output
-                        ),
-                    ),
-                )
-                await self._record_tool_hook_result(
-                    failure_result,
-                    event_name=HookEventName.POST_TOOL_USE_FAILURE,
-                )
-                self._observe_post_tool_hook(
+                await self._handle_post_tool_failure(
                     tool_call,
-                    HookEventName.POST_TOOL_USE_FAILURE,
-                    failure_result,
-                )
-                await self._emit_tool_trace_end(
+                    tool_name,
+                    tool_input,
                     span_id,
-                    None,
-                    error="工具执行失败",
+                    TOOL_EXECUTION_FAILURE_TEXT,
                 )
-                if failure_result.decision == HookDecision.STOP:
-                    await self._stop_post_tool_hook(failure_result.reason)
+                self._complete_forced_tool_replay(
+                    tool_call,
+                    tool_name,
+                    tool_input,
+                )
                 return result
+            tool_response = (
+                transform.published_output
+                if transform is not None and transform.started.is_set()
+                else self._extract_current_tool_response(tool_use_id)
+            )
             await self._handle_post_tool_use(
                 span_id=span_id,
                 tool_name=tool_name,
@@ -2636,7 +2731,7 @@ class ToolGuardMixin:
                 tool_use_id=tool_use_id,
                 tool_response=tool_response,
                 trace_tool_output=trace_tool_output,
-                include_null_response=runtime is not None
+                include_null_response=transform is not None
                 and tool_response is None,
             )
 
@@ -2655,32 +2750,31 @@ class ToolGuardMixin:
         except PreToolUseTerminalStop:
             raise
         except Exception as e:
+            buffered_failure = bool(
+                transform is not None and transform.tool_failed,
+            )
+            error = TOOL_EXECUTION_FAILURE_TEXT if buffered_failure else str(e)
             failure_check = getattr(
                 self,
                 "_conversation_check_tool_failure",
                 None,
             )
-            if failure_check is not None:
+            if failure_check is not None and not buffered_failure:
                 failure_check(e)
-            failure_hook_result = await self._emit_tool_hook(
-                HookEventName.POST_TOOL_USE_FAILURE,
-                tool_name=tool_name,
-                tool_input=tool_input,
-                tool_use_id=str(tool_call.get("id") or ""),
-                error=str(e),
-            )
-            await self._record_tool_hook_result(
-                failure_hook_result,
-                event_name=HookEventName.POST_TOOL_USE_FAILURE,
-            )
-            self._observe_post_tool_hook(
+            await self._handle_post_tool_failure(
                 tool_call,
-                HookEventName.POST_TOOL_USE_FAILURE,
-                failure_hook_result,
+                tool_name,
+                tool_input,
+                span_id,
+                error,
             )
-            await self._emit_tool_trace_end(span_id, None, error=str(e))
-            if failure_hook_result.decision == HookDecision.STOP:
-                await self._stop_post_tool_hook(failure_hook_result.reason)
+            if buffered_failure:
+                self._complete_forced_tool_replay(
+                    tool_call,
+                    tool_name,
+                    tool_input,
+                )
+                return None
             raise
 
     async def _decide_guard_action(

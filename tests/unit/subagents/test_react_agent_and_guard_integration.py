@@ -22,8 +22,10 @@ from swe.agents.skill_tool_registry import (
 )
 from swe.agents.tool_guard_mixin import (
     ToolGuardMixin,
+    _ToolResultRewrite,
     _goal_tool_may_write_environment,
 )
+from swe.agents.tool_output_budget_mixin import bind_tool_result_transform
 from swe.app.subagents import PermissionPolicy
 from swe.security.tool_guard.models import (
     GuardFinding,
@@ -1083,6 +1085,96 @@ async def test_plan_interaction_tool_metadata_is_printed_and_persisted(
         ]
         == "customer_operation_plan"
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        "retained",
+        "replaced",
+        "structured_failure",
+        "rewrite_failure",
+        "rewrite_exception",
+        "exception",
+        "cancelled",
+    ],
+)
+async def test_buffered_plan_card_follows_published_result(
+    tmp_path: Path,
+    outcome: str,
+) -> None:
+    agent = _FakePlanInteractionReasoningAgent(tmp_path)
+    original_toolkit = agent.toolkit
+
+    class Toolkit:
+        async def call_tool_function(self, tool_call):
+            async def chunks():
+                async for chunk in await original_toolkit.call_tool_function(
+                    tool_call,
+                ):
+                    if outcome == "structured_failure":
+                        chunk.content = {
+                            "isError": True,
+                            "error_type": "tool_failure",
+                        }
+                    yield chunk
+                    if outcome == "exception":
+                        raise RuntimeError("private tool error")
+                    if outcome == "cancelled":
+                        raise asyncio.CancelledError()
+
+            return chunks()
+
+    class Runtime:
+        async def transform_tool_output(self, context, *, workspace_dir):
+            output = context.tool_response
+            if outcome == "rewrite_exception":
+                raise RuntimeError("private rewrite error")
+            if outcome in {"replaced", "rewrite_failure"}:
+                return (
+                    [{"type": "text", "text": "safe output"}],
+                    outcome == "rewrite_failure",
+                )
+            return output, False
+
+    class Context:
+        def model_copy(self, *, update):
+            return SimpleNamespace(**update)
+
+    agent.toolkit = Toolkit()
+    call = {
+        "id": "plan",
+        "name": "ask_plan_clarification",
+        "input": {"prompt": "private plan"},
+    }
+    transform = _ToolResultRewrite(Runtime(), Context(), tmp_path, False)
+    with bind_tool_result_transform(transform):
+        if outcome in {"exception", "cancelled", "rewrite_exception"}:
+            error = (
+                asyncio.CancelledError
+                if outcome == "cancelled"
+                else RuntimeError
+            )
+            with pytest.raises(error):
+                await agent._run_plan_interaction_tool_call(call, call["name"])
+        else:
+            await agent._run_plan_interaction_tool_call(call, call["name"])
+
+    messages = [agent.memory.content[-1][0], *agent.printed]
+    for message in messages:
+        assert ("plan_interaction_card" in message.metadata) is (
+            outcome == "retained"
+        )
+    assert getattr(
+        agent,
+        "_plan_interaction_turn_boundary_reached",
+        False,
+    ) is (outcome == "retained")
+    if outcome != "retained":
+        assert "private plan" not in str(
+            [(m.content, m.metadata) for m in messages],
+        )
 
 
 @pytest.mark.asyncio
