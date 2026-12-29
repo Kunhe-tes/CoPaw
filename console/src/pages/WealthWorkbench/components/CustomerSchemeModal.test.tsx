@@ -25,7 +25,7 @@ const skills = [
   { skillId: "b", skillName: "保险方案", resultId: "rb" },
 ];
 const customer = { custUid: "c", name: "客户甲", skillList: skills };
-const empty = { code: "", result: false, data: null };
+const empty = { code: "BEE10001", result: false, data: null };
 const ready = { code: "200", data: { name: "示例报告" } };
 const onClose = vi.fn();
 const query = vi.fn();
@@ -95,7 +95,7 @@ it("无技能或缺少报告编号不请求也不生成", async () => {
       onClose={onClose}
     />,
   );
-  expect(screen.getByText("暂无经营方案")).toBeInTheDocument();
+  expect(screen.getByText("当前技能暂无经营方案")).toBeInTheDocument();
   rerender(
     <CustomerSchemeModal
       customer={{
@@ -113,7 +113,8 @@ it("无技能或缺少报告编号不请求也不生成", async () => {
 it("组合场景默认选首个子技能，使用运行时配置，空数据等待点击", async () => {
   vi.stubGlobal("__env__", { wealthSchemeTemplateId: 505 });
   open("insurance-merge-755");
-  expect(await button("生成方案")).toBeInTheDocument();
+  expect(await button("立即生成方案")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "全屏查看" })).toBeNull();
   expect(query).toHaveBeenCalledOnce();
   expect(query).toHaveBeenCalledWith({ resultId: "ra", templateId: 505 });
   expect(htmlPreviewEventsApi.generateHtml).not.toHaveBeenCalled();
@@ -121,9 +122,42 @@ it("组合场景默认选首个子技能，使用运行时配置，空数据等�
   expect(dynamicRenderApi.getTemplateList).not.toHaveBeenCalled();
 });
 
+it("切换技能后仍展示手动生成提示", async () => {
+  open();
+  await screen.findByText("首次查看时，请先生成方案。生成后可在此查看。");
+  tab("保险方案");
+  await screen.findByText("首次查看时，请先生成方案。生成后可在此查看。");
+  expect(htmlPreviewEventsApi.generateHtml).not.toHaveBeenCalled();
+});
+
 it.each(["123", 0, -1, 1.2, undefined])("非法配置 %s 时使用 337", (value) => {
   vi.stubGlobal("__env__", { wealthSchemeTemplateId: value });
   expect(getSchemeTemplateId()).toBe(337);
+});
+
+it("全屏和还原保留当前方案，不重复查询或记查看", async () => {
+  query.mockResolvedValue(ready);
+  open("b");
+  const frame = await screen.findByTitle("经营方案内容");
+  loadReport(frame);
+  fireEvent.click(await button("全屏查看"));
+  expect(screen.queryByRole("tablist")).toBeNull();
+  expect(screen.getByTitle("经营方案内容")).toBe(frame);
+  fireEvent.click(await button("退出全屏"));
+  expect(screen.getByRole("tab", { name: "保险方案" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  fireEvent.click(await button("全屏查看"));
+  act(() => {
+    const doc = (frame as HTMLIFrameElement).contentDocument!;
+    doc.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+  });
+  expect(await button("全屏查看")).toBeInTheDocument();
+  expect(screen.getByTitle("经营方案内容")).toBe(frame);
+  expect(query).toHaveBeenCalledOnce();
+  expect(htmlPreviewEventsApi.recordClick).toHaveBeenCalledOnce();
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 it("已有报告渲染成功后只统计实际查看的技能，同一会话去重", async () => {
@@ -165,17 +199,55 @@ it("旧标签页迟到响应不会覆盖当前方案", async () => {
   open();
   await waitFor(() => expect(query).toHaveBeenCalledOnce());
   tab("保险方案");
-  expect(await button("生成方案")).toBeInTheDocument();
+  expect(await button("立即生成方案")).toBeInTheDocument();
   await act(async () => finish());
   expect(screen.queryByTitle("经营方案内容")).toBeNull();
   expect(htmlPreviewEventsApi.recordClick).not.toHaveBeenCalled();
 });
 
-it("查询权限异常不能生成，点击重查后允许恢复", async () => {
-  query.mockResolvedValueOnce({ code: "403", data: null });
+it.each(["", "200", "403", "500"])(
+  "首次查询 code=%s 且 data 为 null 时只能重新查询",
+  async (code) => {
+    query.mockResolvedValueOnce({ code, data: null });
+    open();
+    expect(await button("重新查询")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "立即生成方案" })).toBeNull();
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(htmlPreviewEventsApi.generateHtml).not.toHaveBeenCalled();
+  },
+);
+
+it("BEE10001 优先于 data 判断，生成后仍无方案可再次手动生成", async () => {
+  query
+    .mockResolvedValueOnce({ code: "BEE10001", data: {} })
+    .mockResolvedValueOnce({ code: "BEE10001", data: null });
+  vi.mocked(htmlPreviewEventsApi.generateHtml)
+    .mockResolvedValueOnce({ needsGeneration: false })
+    .mockResolvedValueOnce({ needsGeneration: true });
   open();
+  await screen.findByRole("heading", { name: "该客户尚未生成经营方案" });
+  expect(htmlPreviewEventsApi.generateHtml).not.toHaveBeenCalled();
+  fireEvent.click(await button("立即生成方案"));
+  await waitFor(() => expect(query).toHaveBeenCalledTimes(2));
+  await screen.findByRole("heading", { name: "该客户尚未生成经营方案" });
+  fireEvent.click(await button("立即生成方案"));
+  await screen.findByText("方案正在后台生成");
+  expect(htmlPreviewEventsApi.generateHtml).toHaveBeenCalledTimes(2);
+  expect(htmlPreviewEventsApi.generateHtml).toHaveBeenLastCalledWith(
+    { resultId: "ra" },
+    expect.any(Function),
+  );
+  expect(htmlPreviewEventsApi.recordClick).not.toHaveBeenCalled();
+});
+
+it("查询请求失败后可重新查询", async () => {
+  query.mockRejectedValueOnce(new Error("network error"));
+  open();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "暂时无法加载当前技能的方案，请稍后重试。",
+  );
   fireEvent.click(await button("重新查询"));
-  expect(await button("生成方案")).toBeInTheDocument();
+  expect(await button("立即生成方案")).toBeInTheDocument();
   expect(query).toHaveBeenCalledTimes(2);
   expect(htmlPreviewEventsApi.generateHtml).not.toHaveBeenCalled();
 });
@@ -189,7 +261,7 @@ it("主动生成后只查询对应报告，骨架回填完成后记查看并发�
     .spyOn(stream, "reportModuleHtml")
     .mockResolvedValue({ returnCode: "SUC0000" });
   open();
-  fireEvent.click(await button("生成方案"));
+  fireEvent.click(await button("立即生成方案"));
   await waitFor(() =>
     expect(htmlPreviewEventsApi.generateHtml).toHaveBeenCalledWith(
       { resultId: "ra" },
@@ -224,7 +296,7 @@ it("生成中切换需确认，取消保留当前技能，确认后忽略旧请�
       }),
   );
   open();
-  fireEvent.click(await button("生成方案"));
+  fireEvent.click(await button("立即生成方案"));
   await waitFor(() =>
     expect(htmlPreviewEventsApi.generateHtml).toHaveBeenCalledOnce(),
   );
@@ -233,7 +305,7 @@ it("生成中切换需确认，取消保留当前技能，确认后忽略旧请�
   expect(query).toHaveBeenCalledOnce();
   tab("保险方案");
   fireEvent.click(await button("中断并切换"));
-  expect(await button("生成方案")).toBeInTheDocument();
+  expect(await button("立即生成方案")).toBeInTheDocument();
   await act(async () => finish());
   expect(query).toHaveBeenCalledTimes(2);
   expect(query).toHaveBeenLastCalledWith({ resultId: "rb", templateId: 337 });
@@ -244,10 +316,10 @@ it("后台生成不重复触发，重新查询只读取报告", async () => {
     needsGeneration: true,
   });
   open();
-  fireEvent.click(await button("生成方案"));
+  fireEvent.click(await button("立即生成方案"));
   expect(await screen.findByText("方案正在后台生成")).toBeInTheDocument();
   fireEvent.click(await button("重新查询"));
-  expect(await button("生成方案")).toBeInTheDocument();
+  expect(await button("立即生成方案")).toBeInTheDocument();
   expect(htmlPreviewEventsApi.generateHtml).toHaveBeenCalledOnce();
 });
 
@@ -257,7 +329,7 @@ it("模块请求失败时允许重新查询，不记成功查看", async () => {
     new Error("offline"),
   );
   open();
-  fireEvent.click(await button("生成方案"));
+  fireEvent.click(await button("立即生成方案"));
   loadReport(await screen.findByTitle("经营方案内容", {}, { timeout: 5000 }));
   expect(await screen.findByText("报告模块加载失败")).toBeInTheDocument();
   expect(htmlPreviewEventsApi.recordClick).not.toHaveBeenCalled();
@@ -274,7 +346,7 @@ it("同一技能按报告编号去重并能切换至不同报告", async () => {
       onClose={onClose}
     />,
   );
-  await button("生成方案");
+  await button("立即生成方案");
   const tabs = screen.getAllByRole("tab");
   expect(tabs).toHaveLength(2);
   fireEvent.click(tabs[1]);
@@ -316,6 +388,11 @@ it("模板初始化失败后可重试", async () => {
     data: [],
   });
   open();
+  await screen.findByRole("heading", { name: "报告模板不可用" });
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "暂时无法加载方案模板，请稍后重试。",
+  );
+  expect(htmlPreviewEventsApi.recordClick).not.toHaveBeenCalled();
   fireEvent.click(await button("重新查询"));
   expect(await screen.findByTitle("经营方案内容")).toBeInTheDocument();
   expect(dynamicRenderApi.getTemplateList).toHaveBeenCalledTimes(2);
@@ -326,7 +403,7 @@ it("骨架查询异常后切换再返回，保留模块且只生成一次", asyn
     .mockResolvedValueOnce(empty)
     .mockResolvedValueOnce({ code: "500", data: null })
     .mockResolvedValueOnce(ready)
-    .mockResolvedValueOnce(empty)
+    .mockResolvedValueOnce({ code: "200", data: null })
     .mockResolvedValue(ready);
   const fill = vi
     .spyOn(stream, "streamModuleGenerate")
@@ -335,8 +412,8 @@ it("骨架查询异常后切换再返回，保留模块且只生成一次", asyn
     returnCode: "SUC0000",
   });
   open();
-  fireEvent.click(await button("生成方案"));
-  await screen.findByText("方案加载失败，请重试", {}, { timeout: 5000 });
+  fireEvent.click(await button("立即生成方案"));
+  await screen.findByText("方案加载失败", {}, { timeout: 5000 });
   tab("保险方案");
   loadReport(await screen.findByTitle("经营方案内容"));
   expect(fill).not.toHaveBeenCalled();

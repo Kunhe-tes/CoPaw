@@ -15,6 +15,7 @@ export interface SchemeSession {
 
 type State =
   | { phase: "loading" | "empty" | "generating" | "pending" }
+  | { phase: "loadError"; reason: "query" | "template" }
   | { phase: "error"; message: string; resetTemplate?: boolean }
   | { phase: "report"; html: string; modules: ModuleResultItem[] };
 
@@ -29,9 +30,10 @@ export function useSchemeReport(
 ) {
   const { initialize, templateList, renderTemplate } = useDynamicRender();
   const [state, setState] = useState<State>({ phase: "loading" });
-  const [generate, setGenerate] = useState(false);
+  const [generationAttempt, setGenerationAttempt] = useState(0);
 
   useEffect(() => {
+    const generate = generationAttempt > 0;
     let cancelled = false;
     let timer: number | undefined;
 
@@ -42,10 +44,17 @@ export function useSchemeReport(
       );
       if (cancelled) return;
       const { code, data } = response;
-      if (data === null && (code === "" || String(code) === "200")) {
-        if (!generate && !modules.length) {
-          setState({ phase: "empty" });
-        } else if (generate && attempt < MAX_CHECKS) {
+      if (code === "BEE10001") {
+        session.pending.delete(resultId);
+        setState({ phase: "empty" });
+        return;
+      }
+      if (
+        (generate || session.pending.has(resultId)) &&
+        data === null &&
+        (code === "" || String(code) === "200")
+      ) {
+        if (generate && attempt < MAX_CHECKS) {
           schedule(modules, attempt + 1);
         } else {
           setState({ phase: "pending" });
@@ -65,11 +74,7 @@ export function useSchemeReport(
           (t: TemplateInfo) => t.templateId === templateId,
         )
       ) {
-        setState({
-          phase: "error",
-          message: "报告模板不可用，请稍后重试",
-          resetTemplate: true,
-        });
+        setState({ phase: "loadError", reason: "template" });
         return;
       }
       const html = await renderTemplate(templateId, data);
@@ -86,8 +91,7 @@ export function useSchemeReport(
     }
 
     function fail() {
-      if (!cancelled)
-        setState({ phase: "error", message: "方案加载失败，请重试" });
+      if (!cancelled) setState({ phase: "loadError", reason: "query" });
     }
 
     function schedule(modules: ModuleResultItem[], attempt: number) {
@@ -110,6 +114,7 @@ export function useSchemeReport(
         // 查询和点击之间方案可能已生成。
         await query([], MAX_CHECKS);
       } else if (!result.moduleResultList?.length) {
+        session.pending.set(resultId, []);
         setState({ phase: "pending" });
       } else {
         session.pending.set(resultId, result.moduleResultList);
@@ -126,7 +131,7 @@ export function useSchemeReport(
     session,
     resultId,
     templateId,
-    generate,
+    generationAttempt,
     initialize,
     templateList,
     renderTemplate,
@@ -137,7 +142,7 @@ export function useSchemeReport(
     generate: () => {
       if (state.phase !== "empty") return;
       setState({ phase: "generating" });
-      setGenerate(true);
+      setGenerationAttempt((attempt) => attempt + 1);
     },
   };
 }

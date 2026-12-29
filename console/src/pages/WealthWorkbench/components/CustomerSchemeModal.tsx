@@ -1,4 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  FullscreenOutlined,
+  FullscreenExitOutlined,
+  ReloadOutlined,
+} from "@ant-design/icons";
+import { Sparkles } from "lucide-react";
 import { Button, Empty, Modal, Result, Spin, Tabs } from "antd";
 import { DynamicRenderProvider } from "@/components/agentscope-chat/DynamicRenderContext";
 import { useModuleStreamFill } from "@/components/agentscope-chat/FilePreviewModal/useModuleStreamFill";
@@ -6,6 +12,8 @@ import { htmlPreviewEventsApi } from "@/api/modules/htmlPreviewEvents";
 import type { Customer, CustomerSkillResult } from "../types";
 import { getSchemeTemplateId } from "../schemeTemplate";
 import { type SchemeSession, useSchemeReport } from "./useSchemeReport";
+import emptyImage from "./scheme-empty.svg";
+import loadErrorImage from "./scheme-load-error.svg";
 import styles from "./CustomerSchemeModal.module.less";
 
 interface Props {
@@ -15,6 +23,8 @@ interface Props {
 }
 
 interface ReportProps {
+  fullscreen: boolean;
+  onFullscreenChange: (fullscreen: boolean) => void;
   session: SchemeSession;
   resultId: string;
   templateId: number;
@@ -24,6 +34,8 @@ interface ReportProps {
 }
 
 function SchemeReport({
+  fullscreen,
+  onFullscreenChange,
   session,
   resultId,
   templateId,
@@ -32,7 +44,18 @@ function SchemeReport({
   onRetry,
 }: ReportProps) {
   const { state, generate } = useSchemeReport(resultId, templateId, session);
+  const fullscreenLabel = fullscreen ? "退出全屏" : "全屏查看";
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  useEffect(() => {
+    if (!fullscreen) return;
+    const doc = iframeRef.current?.contentDocument;
+    function handleEscape(event: KeyboardEvent) {
+      if (event.key === "Escape") onFullscreenChange(false);
+    }
+    doc?.addEventListener("keydown", handleEscape);
+    return () => doc?.removeEventListener("keydown", handleEscape);
+  }, [fullscreen, onFullscreenChange]);
+
   const modules = state.phase === "report" ? state.modules : undefined;
   const { startFill, isFilling } = useModuleStreamFill({
     iframeRef,
@@ -76,15 +99,6 @@ function SchemeReport({
     onViewed();
   }, [loaded, isFilling, fillError, onViewed]);
 
-  if (state.phase === "empty") {
-    return (
-      <Empty description="当前技能暂无经营方案">
-        <Button type="primary" onClick={generate}>
-          生成方案
-        </Button>
-      </Empty>
-    );
-  }
   if (state.phase === "pending") {
     return (
       <Result
@@ -93,6 +107,47 @@ function SchemeReport({
         subTitle="请稍后重新查询"
         extra={<Button onClick={() => onRetry(false)}>重新查询</Button>}
       />
+    );
+  }
+  if (state.phase === "loadError" || state.phase === "empty") {
+    const empty = state.phase === "empty";
+    const missingTemplate =
+      state.phase === "loadError" && state.reason === "template";
+    const errorTitle = missingTemplate ? "报告模板不可用" : "方案加载失败";
+    const errorDescription = missingTemplate
+      ? "暂时无法加载方案模板，请稍后重试。"
+      : "暂时无法加载当前技能的方案，请稍后重试。";
+    return (
+      <div className={styles.schemeStatus}>
+        <img
+          src={empty ? emptyImage : loadErrorImage}
+          alt=""
+          width={150}
+          height={104}
+        />
+        <div role={empty ? "status" : "alert"}>
+          <h2>{empty ? "该客户尚未生成经营方案" : errorTitle}</h2>
+          <p>
+            {empty
+              ? "首次查看时，请先生成方案。生成后可在此查看。"
+              : errorDescription}
+          </p>
+        </div>
+        <Button
+          type="primary"
+          icon={
+            empty ? (
+              <Sparkles size={16} aria-hidden="true" />
+            ) : (
+              <ReloadOutlined aria-hidden="true" />
+            )
+          }
+          style={{ color: "#fff" }}
+          onClick={empty ? generate : () => onRetry(missingTemplate)}
+        >
+          {empty ? "立即生成方案" : "重新查询"}
+        </Button>
+      </div>
     );
   }
   if (state.phase === "error" || fillError) {
@@ -147,13 +202,29 @@ function SchemeReport({
     else setLoaded(true);
   }
   return (
-    <iframe
-      ref={iframeRef}
-      className={styles.report}
-      title="经营方案内容"
-      srcDoc={state.html}
-      onLoad={onLoad}
-    />
+    <>
+      <iframe
+        ref={iframeRef}
+        className={styles.report}
+        title="经营方案内容"
+        srcDoc={state.html}
+        onLoad={onLoad}
+      />
+      {loaded && !busy && (
+        <Button
+          type={fullscreen ? "default" : "text"}
+          className={
+            fullscreen ? styles.exitFullscreen : styles.fullscreenButton
+          }
+          aria-label={fullscreenLabel}
+          title={fullscreenLabel}
+          icon={
+            fullscreen ? <FullscreenExitOutlined /> : <FullscreenOutlined />
+          }
+          onClick={() => onFullscreenChange(!fullscreen)}
+        />
+      )}
+    </>
   );
 }
 
@@ -162,6 +233,7 @@ export default function CustomerSchemeModal({
   initialSkillId,
   onClose,
 }: Props) {
+  const [fullscreen, setFullscreen] = useState(false);
   const [session] = useState<SchemeSession>(() => ({ pending: new Map() }));
   const tabs = new Map<string, CustomerSkillResult>();
   for (const skill of customer.skillList ?? []) {
@@ -223,16 +295,43 @@ export default function CustomerSchemeModal({
     <>
       <Modal
         open
-        centered
-        width="min(1368px, 95vw)"
-        title="客户经营方案"
+        closable={!fullscreen}
+        centered={!fullscreen}
+        width={fullscreen ? "100%" : "min(1368px, 95vw)"}
+        style={
+          fullscreen
+            ? { top: 0, margin: 0, paddingBottom: 0, maxWidth: "100%" }
+            : undefined
+        }
+        styles={
+          fullscreen
+            ? {
+                content: {
+                  height: "100vh",
+                  padding: 0,
+                  border: 0,
+                  borderRadius: 0,
+                  boxSizing: "border-box",
+                },
+                body: { height: "100%" },
+              }
+            : undefined
+        }
+        aria-label="客户经营方案"
         className={styles.modal}
         footer={null}
-        onCancel={() => requestLeave()}
+        onCancel={(event) => {
+          if (fullscreen && event.type === "keydown") setFullscreen(false);
+          else requestLeave();
+        }}
       >
-        <div className={styles.panel}>
-          {active && (
+        <div
+          className={styles.panel}
+          style={fullscreen ? { height: "100%" } : undefined}
+        >
+          {active && !fullscreen && (
             <Tabs
+              style={{ marginRight: 72 }}
               activeKey={selected[0]}
               onChange={requestLeave}
               items={entries.map(([key, skill]) => ({
@@ -245,11 +344,15 @@ export default function CustomerSchemeModal({
             <div className={styles.content}>
               {!active || !resultId || /^(null|undefined)$/i.test(resultId) ? (
                 <Empty
-                  description={active ? "当前技能缺少报告编号" : "暂无经营方案"}
+                  description={
+                    active ? "当前技能缺少报告编号" : "当前技能暂无经营方案"
+                  }
                 />
               ) : (
                 <SchemeReport
                   key={JSON.stringify([selected[0], retry])}
+                  fullscreen={fullscreen}
+                  onFullscreenChange={setFullscreen}
                   session={session}
                   resultId={resultId}
                   templateId={templateId}
