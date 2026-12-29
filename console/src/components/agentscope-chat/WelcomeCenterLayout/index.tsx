@@ -76,7 +76,7 @@ interface WelcomeCenterLayoutProps {
   quickMenuItems?: React.ReactNode | React.ReactNode[];
   prefixItems?: React.ReactNode | React.ReactNode[];
   onSubmit: (data: IAgentScopeRuntimeWebUIInputData) => void | Promise<void>;
-  onScenarioPresetSubmit?: (scenarioPresetId: string) => void;
+  onScenarioPresetSubmit?: (scenarioPresetId: string | null) => void;
   skillMentions?: SkillMentionsData;
   restoreDraft?: RuntimeInputRestorePayload;
 }
@@ -128,7 +128,9 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
   const [loadingCase, setLoadingCase] = useState(false);
   const [mentionMenuContainer, setMentionMenuContainer] =
     useState<HTMLDivElement | null>(null);
-  const [selectedScenario, setSelectedScenario] = useState<{
+  // An edited draft can keep its capability and resources without a highlighted scene.
+  const [scenarioBinding, setScenarioBinding] = useState<{
+    highlighted: boolean;
     capability: ScenarioPresetCapability;
     scenario: ScenarioPresetScenario;
   } | null>(null);
@@ -243,8 +245,8 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
     const submittedInputValue = inputValueRef.current;
     const submittedRestoreRevision = restoreRevisionRef.current;
     const promptDraft = submittedInputValue.trim();
-    const capabilityMarker = selectedScenario
-      ? `@${selectedScenario.capability.name}`
+    const capabilityMarker = scenarioBinding
+      ? `@${scenarioBinding.capability.name}`
       : "";
     const query = [capabilityMarker, promptDraft].filter(Boolean).join(" ");
     if (!query) return;
@@ -273,9 +275,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
         return;
       }
 
-      if (selectedScenario) {
-        onScenarioPresetSubmit?.(selectedScenario.scenario.id);
-      }
+      onScenarioPresetSubmit?.(scenarioBinding?.scenario.id ?? null);
       const submittedData = typeof next === "object" ? next : inputData;
       const submission = onSubmit({
         ...submittedData,
@@ -304,7 +304,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
     inputDisabled,
     onScenarioPresetSubmit,
     onSubmit,
-    selectedScenario,
+    scenarioBinding,
     setCurrentFileList,
     setCurrentInputValue,
     browserTabs,
@@ -328,6 +328,20 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
     [inputDisabled, setCurrentInputValue],
   );
 
+  const deselectScenario = useCallback(
+    (reason: "browse" | "toggle") => {
+      if (!scenarioBinding) return;
+      if (inputValueRef.current === scenarioBinding.scenario.prompt_draft) {
+        setCurrentInputValue("");
+      } else if (reason === "toggle") {
+        setScenarioBinding({ ...scenarioBinding, highlighted: false });
+        return;
+      }
+      setScenarioBinding(null);
+    },
+    [scenarioBinding, setCurrentInputValue],
+  );
+
   const handleScenarioSelect = useCallback(
     ({
       capability,
@@ -336,10 +350,18 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
       capability: ScenarioPresetCapability;
       scenario: ScenarioPresetScenario;
     }) => {
-      setSelectedScenario({ capability, scenario });
+      if (scenarioBinding?.scenario.id === scenario.id) {
+        if (scenarioBinding.highlighted) {
+          deselectScenario("toggle");
+        } else {
+          setScenarioBinding({ ...scenarioBinding, highlighted: true });
+        }
+        return;
+      }
+      setScenarioBinding({ capability, scenario, highlighted: true });
       setCurrentInputValue(scenario.prompt_draft);
     },
-    [setCurrentInputValue],
+    [deselectScenario, scenarioBinding, setCurrentInputValue],
   );
 
   // Handle "看案例" click - fetch detail from API
@@ -515,9 +537,11 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
 
         <ScenarioPresetSelector
           disabled={inputDisabled || isSubmitting}
-          onBrowseChange={() => setSelectedScenario(null)}
+          onBrowseChange={() => deselectScenario("browse")}
           onSelect={handleScenarioSelect}
-          selectedScenarioId={selectedScenario?.scenario.id}
+          selectedScenarioId={
+            scenarioBinding?.highlighted ? scenarioBinding.scenario.id : undefined
+          }
         >
           {({
             capability,
@@ -560,16 +584,16 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
                 </div>
               )}
 
-              {skillMentions || selectedScenario ? (
+              {skillMentions || scenarioBinding ? (
                 <SkillTokenEditor
                   aria-label="消息"
                   className="welcome-input-placeholder welcome-skill-editor"
                   disabled={inputDisabled || isSubmitting}
                   fixedToken={
-                    selectedScenario
+                    scenarioBinding
                       ? {
-                          text: `@${selectedScenario.capability.name}`,
-                          onRemove: () => setSelectedScenario(null),
+                          text: `@${scenarioBinding.capability.name}`,
+                          onRemove: () => setScenarioBinding(null),
                         }
                       : undefined
                   }
@@ -629,7 +653,7 @@ export default function WelcomeCenterLayout(props: WelcomeCenterLayoutProps) {
                     inputDisabled ||
                     dictating ||
                     isSubmitting ||
-                    (!inputValue.trim() && !selectedScenario)
+                    (!inputValue.trim() && !scenarioBinding)
                   }
                   type="button"
                 >
