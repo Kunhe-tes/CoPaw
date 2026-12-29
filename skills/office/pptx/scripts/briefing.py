@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Editable 16:9 briefing layouts with native PowerPoint objects."""
 
+import argparse
 import math
 import numbers
 import os
@@ -1623,7 +1624,8 @@ def _publish_outputs(deck_outputs):
             shutil.rmtree(stage_dir, ignore_errors=True)
 
 
-def build_demo():
+def build_demo(out_dir="."):
+    output_dir = Path(out_dir)
     deck = presentation()
     cover(
         deck,
@@ -1654,7 +1656,7 @@ def build_demo():
     )
     options(
         deck,
-        "按三个阶段扩大试点",
+        "按两个方案扩大试点",
         [
             ("维持", "低", "风险小", "继续观察"),
             ("扩大", "中", "覆盖更快", "补充培训"),
@@ -1687,13 +1689,30 @@ def build_demo():
         "示例数据，按月统计已办结业务。",
     )
     _publish_outputs(
-        ((deck, "汇报.pptx"), (analysis, "数据分析示例.pptx")),
+        (
+            (deck, output_dir / "汇报.pptx"),
+            (analysis, output_dir / "数据分析示例.pptx"),
+        ),
     )
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="生成示例演示文稿（默认写入当前工作目录）",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("."),
+        help="输出目录（需已存在，默认为当前工作目录）",
+    )
+    args = parser.parse_args(argv)
     try:
-        build_demo()
+        build_demo(args.out_dir)
     except (OSError, ValueError) as exc:
         print(f"生成示例失败: {exc}", file=sys.stderr)
         raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

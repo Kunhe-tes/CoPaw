@@ -4,6 +4,9 @@
  * 经营方案/触达记录两类弹窗，执行列外链跳转电访与客户洞察。
  */
 import {
+  lazy,
+  Suspense,
+  useCallback,
   useEffect,
   useId,
   useLayoutEffect,
@@ -12,8 +15,13 @@ import {
   useState,
 } from "react";
 import { Navigate, useNavigate, useSearchParams } from "react-router-dom";
-import { Tooltip } from "antd";
-import { ArrowRight, ChevronDown, RotateCw } from "lucide-react";
+import { Spin, Tooltip } from "antd";
+import {
+  ArrowRight,
+  ChevronDown,
+  RotateCw,
+  UserRoundMinus,
+} from "lucide-react";
 import cx from "classnames";
 import DOMPurify from "dompurify";
 import styles from "../index.module.less";
@@ -33,11 +41,11 @@ import { SceneFilter } from "./SceneFilter";
 import { RemoveCustomerForm, type RemoveReason } from "./RemoveCustomerForm";
 import { InsuranceTracking } from "./InsuranceTracking";
 import { JoinTracking } from "./InsuranceTracking/JoinTracking";
-import joinStyles from "./InsuranceTracking/JoinTracking.module.less";
 import {
   contactStatusOf,
   type ContactStatusFilterValue,
 } from "./contactStatus";
+import { getSchemeTemplateId } from "../schemeTemplate";
 import { buildInsightUrl, buildTelUrl, fetchSchemeSignature } from "../api";
 import { useCanAccess, useWealthStore } from "../store";
 import type { Customer } from "../types";
@@ -221,16 +229,15 @@ function reportTaskClick(
   };
   const skills = c.skillList?.length ? c.skillList : [undefined];
   for (const skill of skills) {
-    const hasTemplateResult = skill?.templateId != null && !!skill.resultId;
     htmlPreviewEventsApi
       .recordClick({
         ...payload,
         cron_task_id: skill?.jobId || undefined,
         trace_id: skill?.traceId || undefined,
         file_name: skill?.filename || undefined,
-        ...(hasTemplateResult && {
+        ...(skill?.resultId && {
           template_type: "sub",
-          template_id: skill.templateId,
+          template_id: skill.templateId ?? getSchemeTemplateId(),
           result_id: skill.resultId,
         }),
       })
@@ -336,6 +343,13 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
   const lastLoadedPageRef = useRef<TaskPageKind | null>(null);
   const lastLoadedViewRef = useRef(view);
   const groupTablesId = useId();
+  const [scheme, setScheme] = useState<{
+    customer: Customer;
+    initialSkillId?: string;
+    scope: string;
+  } | null>(null);
+  const closeScheme = useCallback(() => setScheme(null), []);
+  useEffect(closeScheme, [closeScheme, nameScope]);
   /**
    * 经营方案 iframe 自增序列：作为 _t 时间戳附加到 URL 强制刷新加载，
    * 同时用作 <CustomerSchemePreview> 的 key 强制重挂载，从而重置内部的
@@ -641,6 +655,15 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
     });
   };
 
+  // 保险核心跟踪保留 showScheme，普通任务只查看本行实际命中的技能。
+  const showTaskScheme = (customer: Customer) => {
+    setScheme({
+      customer,
+      initialSkillId: isBiz ? customer.skillId : undefined,
+      scope: nameScope,
+    });
+  };
+
   /** 移除客户：每次选择只更新当前弹窗，确认后由 store 防重复提交并刷新名单。 */
   const showRemoveCustomer = (
     c: Customer,
@@ -742,6 +765,16 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
 
   return (
     <div className={cx(styles.tasksLayout, isBiz && styles.business)}>
+      {scheme?.scope === nameScope && (
+        <Suspense fallback={<Spin fullscreen />}>
+          <CustomerSchemeModal
+            key={scheme.customer.id}
+            customer={scheme.customer}
+            initialSkillId={scheme.initialSkillId}
+            onClose={closeScheme}
+          />
+        </Suspense>
+      )}
       {isBiz && (
         <aside className={`${styles.panel} ${styles.taskTree}`}>
           <div className={styles.taskTreeHeading}>
@@ -1047,6 +1080,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                             ? styles.completedTable
                             : styles.opportunityTable,
                           styles.metricsTable,
+                          showJoinTracking && styles.trackingTable,
                           showScenes && styles.sceneTable,
                           page === "today" &&
                             !isBiz &&
@@ -1229,7 +1263,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                   <td className={styles.schemeCol}>
                                     <button
                                       className={`${styles.btn} ${styles.primary} ${styles.schemeButton}`}
-                                      onClick={() => showScheme(c)}
+                                      onClick={() => showTaskScheme(c)}
                                     >
                                       查看经营方案
                                       <ArrowRight
@@ -1243,12 +1277,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                   {doneView ? (
                                     c.time
                                   ) : (
-                                    <div
-                                      className={cx(
-                                        styles.contactActions,
-                                        showJoinTracking && joinStyles.actions,
-                                      )}
-                                    >
+                                    <div className={styles.contactActions}>
                                       <button
                                         className={`${styles.btn} ${styles.primary}`}
                                         onClick={() =>
@@ -1280,6 +1309,11 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                         )}
                                         onClick={() => showRemoveCustomer(c)}
                                       >
+                                        <UserRoundMinus
+                                          className={styles.removeIcon}
+                                          size={14}
+                                          aria-hidden="true"
+                                        />
                                         移除
                                       </button>
                                       {showJoinTracking && (
@@ -1405,3 +1439,7 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
     </div>
   );
 }
+
+const CustomerSchemeModal = lazy(
+  () => import("../components/CustomerSchemeModal"),
+);

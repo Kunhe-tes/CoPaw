@@ -10,11 +10,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import ScenarioPresetsPage from "./index";
 import { scenarioPresetApi } from "@/api/modules/scenarioPreset";
 
-vi.mock("@/hooks/useAppMessage", () => ({
-  useAppMessage: () => ({
-    message: { error: vi.fn(), success: vi.fn(), warning: vi.fn() },
-  }),
-}));
+vi.mock("@/hooks/useAppMessage", () => {
+  const message = { error: vi.fn(), success: vi.fn(), warning: vi.fn() };
+  return { useAppMessage: () => ({ message }) };
+});
 vi.mock("@/stores/iframeStore", () => ({
   useIframeStore: (selector: (state: { source: string }) => unknown) =>
     selector({ source: "source-a" }),
@@ -87,7 +86,9 @@ describe("ScenarioPresetsPage", () => {
     expect(
       screen.getByRole("button", { name: /新建能力域/ }),
     ).toBeInTheDocument();
-    expect(screen.queryByText("场景预设管理")).toBeNull();
+    expect(
+      screen.getByRole("navigation", { name: "面包屑" }),
+    ).toHaveTextContent("系统设置场景预设管理");
   });
 
   it("renders the hierarchical catalog as rows", async () => {
@@ -135,6 +136,38 @@ describe("ScenarioPresetsPage", () => {
 
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "保存更改" })).toBeDisabled(),
+    );
+  });
+
+  it("keeps expanded edits in the draft until explicitly saved", async () => {
+    vi.mocked(scenarioPresetApi.getAdminCatalog).mockResolvedValue({
+      nodes: scenarioNodes,
+    });
+    vi.mocked(scenarioPresetApi.getBindings).mockResolvedValue({
+      bindings: [],
+    });
+    vi.mocked(scenarioPresetApi.updateNode).mockResolvedValueOnce(
+      scenarioNodes[2],
+    );
+    render(<ScenarioPresetsPage />);
+    fireEvent.click(await screen.findByText("小红书标题生成"));
+    fireEvent.change(await screen.findByLabelText("提示草稿"), {
+      target: { value: "初稿" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /展开编辑/ }));
+    const editor = await screen.findByLabelText("展开的提示草稿");
+    expect(editor).toHaveValue("初稿");
+    const draft = "生成标题并说明推荐理由。".repeat(100);
+    fireEvent.change(editor, { target: { value: draft } });
+    fireEvent.click(screen.getByRole("button", { name: "完成编辑" }));
+    expect(screen.getByLabelText("提示草稿")).toHaveValue(draft);
+    expect(scenarioPresetApi.updateNode).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "保存更改" }));
+    await waitFor(() =>
+      expect(scenarioPresetApi.updateNode).toHaveBeenCalledWith(
+        "scenario-1",
+        expect.objectContaining({ prompt_draft: draft }),
+      ),
     );
   });
 

@@ -305,6 +305,7 @@ class TestProviderAPIModelConfig:
             mock_manager.update_model_config.return_value = ModelRuntimeConfig(
                 supported_reasoning_efforts=["high"],
                 default_reasoning_effort="high",
+                default_enable_thinking=False,
             )
             mock_pm_class.get_or_create_instance = AsyncMock(
                 return_value=mock_manager,
@@ -316,17 +317,20 @@ class TestProviderAPIModelConfig:
                 json={
                     "supported_reasoning_efforts": ["high"],
                     "default_reasoning_effort": "high",
+                    "default_enable_thinking": False,
                 },
             )
 
             assert response.status_code == 200
             assert response.json()["default_reasoning_effort"] == "high"
+            assert response.json()["default_enable_thinking"] is False
             mock_manager.update_model_config.assert_called_once_with(
                 "openai",
                 "gpt-5",
                 {
                     "supported_reasoning_efforts": ["high"],
                     "default_reasoning_effort": "high",
+                    "default_enable_thinking": False,
                 },
             )
 

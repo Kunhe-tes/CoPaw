@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Form } from "antd";
-import { X } from "lucide-react";
+import { BookmarkCheck, BookmarkPlus, X } from "lucide-react";
 import {
   joinInsuranceTracking,
   customerAssets,
@@ -195,6 +195,8 @@ export function JoinTracking({
   onAdded: (custUid: string, alreadyTracked?: boolean) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const tracked = customer.traced === 1;
+  const TrackingIcon = tracked ? BookmarkCheck : BookmarkPlus;
   const buttonRef = useRef<HTMLButtonElement>(null);
   // 弹窗放在工作台根节点，避免执行列的紧凑按钮样式影响表单和底栏。
   const portalHost =
@@ -212,7 +214,12 @@ export function JoinTracking({
         }
         onClick={() => setOpen(true)}
       >
-        {customer.traced === 1 ? "已加入跟踪" : "加入跟踪"}
+        <TrackingIcon
+          className={workbenchStyles.trackingIcon}
+          size={14}
+          aria-hidden="true"
+        />
+        {tracked ? "已加入跟踪" : "加入跟踪"}
       </button>
       {open &&
         portalHost &&

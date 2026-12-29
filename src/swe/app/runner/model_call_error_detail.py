@@ -25,6 +25,7 @@ class ModelCallFailureKind(StrEnum):
     PROVIDER_STATUS = "provider_status"
     EMPTY_MODEL_OUTPUT = "empty_model_output"
     UNKNOWN_MODEL_CALL = "unknown_model_call"
+    CHAT_MODEL_UNAVAILABLE = "chat_model_unavailable"
 
 
 @dataclass(frozen=True)
@@ -295,6 +296,11 @@ def _summary_for_kind(
         return f"The model provider returned an error status{status}."
     if kind == ModelCallFailureKind.EMPTY_MODEL_OUTPUT:
         return "The model returned Empty Model Output after retry exhaustion."
+    if kind == ModelCallFailureKind.CHAT_MODEL_UNAVAILABLE:
+        return (
+            "The selected Chat model is unavailable. "
+            "Please switch to another model."
+        )
     return "The model call failed before it returned usable output."
 
 
@@ -362,6 +368,23 @@ def build_empty_model_output_detail(
 def extract_model_call_failure_detail(
     exc: BaseException,
 ) -> ModelCallFailureDetail | None:
+    from .chat_model_selection import CHAT_MODEL_UNAVAILABLE_CODE
+
+    chain = _exception_chain(exc)
+    unavailable = next(
+        (
+            item
+            for item in chain
+            if getattr(item, "code", None) == CHAT_MODEL_UNAVAILABLE_CODE
+        ),
+        None,
+    )
+    if unavailable is not None:
+        return _build_detail(
+            kind=ModelCallFailureKind.CHAT_MODEL_UNAVAILABLE,
+            detail_text=str(unavailable),
+        )
+
     failures = _recognizable_failures(exc)
     if not failures:
         return None

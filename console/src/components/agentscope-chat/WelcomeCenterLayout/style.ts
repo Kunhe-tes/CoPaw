@@ -1,25 +1,37 @@
 import { createGlobalStyle } from "antd-style";
 import { DESIGN_TOKENS } from "@/config/designTokens";
 
+const presetButtonHeight = 28;
+const presetButtonRadius = 16;
+// Four rows with three 8px gaps.
+const expandedSceneHeight = 4 * presetButtonHeight + 3 * 8;
+
 export default createGlobalStyle`
 .welcome-center-layout {
   box-sizing: border-box;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   height: 100%;
   width: 100%;
   min-width: 0;
   min-height: 0;
   padding: 40px 20px;
   overflow: auto;
-  justify-content: safe center;
+
+  /* Chromium 108 centers overflowing flex content above the scroll origin.
+     Share only spare height so the greeting stays reachable. */
+  &::before,
+  &::after {
+    content: "";
+    flex: 1 0 0px;
+  }
 
   > * { flex-shrink: 0; }
   gap: 0;
   background: url('/chat-bg.png') center/cover no-repeat;
-  background: linear-gradient(180deg, #E8EEFF 0%, #F1F2F7 40%, #F5F5FA 100%);
+  // background: linear-gradient(180deg, #E8EEFF 0%, #F1F2F7 40%, #F5F5FA 100%);
 }
 
 .welcome-greeting {
@@ -132,15 +144,15 @@ export default createGlobalStyle`
   --segment-active-text: #2957DC;
   --segment-active-border: #D5E0FF;
   --chip-bg: #FFFFFF;
-  --chip-text: #526075;
-  --chip-border: #DDE3EC;
-  --chip-hover-bg: #F4F7FE;
+  --chip-text: #39485E;
+  --chip-border: #DCE2ED;
+  --chip-hover-bg: #F1F6FF;
   --chip-hover-text: #2957DC;
-  --chip-hover-border: #C7D6FF;
-  --chip-active-bg: #EEF4FF;
-  --chip-active-text: #2957DC;
-  --chip-active-border: #C7D6FF;
-  --chip-active-hover-bg: #E4ECFF;
+  --chip-hover-border: #BBCEFF;
+  --chip-active-bg: #EEF3FF;
+  --chip-active-text: #2854DB;
+  --chip-active-border: ${DESIGN_TOKENS.colorPrimary};
+  --chip-active-hover-bg: #DFE9FF;
   --chip-pressed-bg: #DBE6FF;
   box-sizing: border-box;
   width: ${DESIGN_TOKENS.inputCardWidth + 40}px;
@@ -186,12 +198,6 @@ export default createGlobalStyle`
   overflow-x: auto;
   padding: 3px;
   scrollbar-width: thin;
-}
-
-.scenario-preset-domain-selector.is-single .scenario-preset-domain-track {
-  background: transparent;
-  border-color: transparent;
-  padding: 0;
 }
 
 .scenario-preset-domain-card {
@@ -251,25 +257,36 @@ export default createGlobalStyle`
 }
 
 .scenario-preset-capability-row {
-  margin: 0 -20px;
-  padding: 4px 20px 12px;
+  --chip-bg: #F8F9FC;
+  --chip-text: #323E53;
+  --chip-border: #DCE1EB;
+  --chip-hover-bg: #EDF2FF;
+  --chip-hover-border: #BCCDFD;
+  --chip-active-bg: ${DESIGN_TOKENS.colorPrimary};
+  --chip-active-text: #FFFFFF;
+  --chip-active-border: var(--chip-active-bg);
+  --chip-active-hover-bg: #2854DB;
+  --chip-pressed-bg: var(--chip-active-hover-bg);
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 5px 0 12px;
 }
 
 .scenario-preset-capability-tab,
 .welcome-scene-button {
   background: var(--chip-bg);
   border: 1px solid var(--chip-border);
-  border-radius: 999px;
-  border-bottom-left-radius: 999px;
-  border-bottom-right-radius: 999px;
-  border-top-left-radius: 999px;
-  border-top-right-radius: 999px;
+  border-top-left-radius: ${presetButtonRadius}px;
+  border-top-right-radius: ${presetButtonRadius}px;
+  border-bottom-left-radius: ${presetButtonRadius}px;
+  border-bottom-right-radius: ${presetButtonRadius}px;
   color: var(--chip-text);
   cursor: pointer;
   flex: 0 0 auto;
-  font: inherit;
+  font-family: inherit;
   font-size: 13px;
-  height: 30px;
+  font-weight: 400;
+  height: ${presetButtonHeight}px;
   line-height: 18px;
   padding: 0 12px;
   transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease;
@@ -310,24 +327,26 @@ export default createGlobalStyle`
   }
 }
 
-.welcome-scene-button {
-  background: #E9EDF4;
-  border-color: transparent;
-  font-size: 12px;
-  height: 26px;
-  padding: 0 10px;
+.scenario-preset-capability-tab {
+  box-sizing: border-box;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 
-  &:hover:not(:disabled) {
-    background: #F1F3F6;
-    border-color: transparent;
-    color: var(--chip-text);
+  &:focus-visible {
+    outline-offset: -4px;
+  }
+
+  &.is-active:focus-visible {
+    outline-color: #FFFFFF;
   }
 }
 
 .welcome-scene-strip {
   box-sizing: border-box;
   align-items: start;
-  background: #F7F9FC;
+  background: #F9FAFF;
   border-bottom: 1px solid #E5E7EB;
   border-top-left-radius: 12px;
   border-top-right-radius: 12px;
@@ -339,24 +358,24 @@ export default createGlobalStyle`
   margin: -16px -20px 0;
   min-height: 44px;
   overflow: hidden;
-  padding: 9px 16px;
+  padding: 8px 16px;
 }
 
 .welcome-scene-title {
-  color: ${DESIGN_TOKENS.colorTextDark};
-  line-height: 26px;
+  color: #626F82;
+  line-height: ${presetButtonHeight}px;
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .welcome-scene-list {
   position: relative;
   flex-wrap: wrap;
-  max-height: 26px;
+  max-height: ${presetButtonHeight}px;
   overflow: hidden;
 
   &.is-expanded {
-    max-height: 128px; /* Four 26px rows with 8px gaps */
+    max-height: ${expandedSceneHeight}px;
     overflow-y: auto;
   }
 }
@@ -391,14 +410,14 @@ export default createGlobalStyle`
   font: inherit;
   font-size: 12px;
   font-weight: 500;
-  line-height: 26px;
+  line-height: ${presetButtonHeight}px;
   white-space: nowrap;
 
   &::before {
     content: "";
     position: absolute;
     left: -11px;
-    top: 5px;
+    top: 6px;
     width: 1px;
     height: 16px;
     background: #D5DDEA;
@@ -414,7 +433,7 @@ export default createGlobalStyle`
 }
 
 .welcome-scene-strip.is-measuring .welcome-scene-list {
-  max-height: 26px;
+  max-height: ${presetButtonHeight}px;
   overflow: hidden;
 }
 
@@ -423,6 +442,7 @@ export default createGlobalStyle`
 }
 
 @media (prefers-reduced-motion: no-preference) {
+  .welcome-scene-strip { animation: welcome-scene-reveal 160ms ease; }
   .welcome-scene-toggle .anticon { transition: transform 200ms ease; }
   .welcome-scene-list.is-expanded { animation: welcome-scene-reveal 200ms ease; }
 }

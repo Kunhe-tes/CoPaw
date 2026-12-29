@@ -18,6 +18,7 @@ declare global {
       directAccessUserWhitelist?: string[];
       operationsUsersByBranch?: Record<string, readonly string[]>;
       wealthFirstBbkEnabled?: boolean;
+      wealthSchemeTemplateId?: number;
       wealthLabelsToken?: string;
       wealthExcelDistributionUsers?: readonly string[];
       wealthInsuranceJoinTrackingUsers?: readonly string[];
