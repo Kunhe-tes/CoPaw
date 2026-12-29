@@ -81,7 +81,7 @@ it("lists session metrics without an Agent column", async () => {
   ).not.toBeInTheDocument();
   expect(screen.getByText("1.25")).toBeInTheDocument();
   expect(screen.getByText("模型 3 / 工具 2")).toBeInTheDocument();
-  expect(screen.getByText("1.80K")).toBeInTheDocument();
+  expect(screen.getByText("2K")).toBeInTheDocument();
   expect(screen.getByText("最近 24 小时")).toBeInTheDocument();
   const listRequest = request.mock.calls.find(([path]) =>
     path.includes("sessions?"),

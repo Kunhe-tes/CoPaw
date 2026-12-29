@@ -172,6 +172,9 @@ export interface Customer {
   bbkOrgId?: string;
   /** 客户详情跳转链接（外部 name-list 的 filename，可直接 iframe 渲染） */
   link?: string;
+  /** 保留名单行原始状态和 ID，分技能方案使用 skillList 中的 resultId。 */
+  hasPlan?: boolean | null;
+  custLogResultId?: string | null;
   dynamicFields?: CustomerField[];
   groupFields?: CustomerField[];
 }

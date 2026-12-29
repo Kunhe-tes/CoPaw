@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -14,6 +14,7 @@ from swe.app.mcp.lazy_client import (
     LazyMCPClient,
     MCPToolDiscoveryCache,
     MCPToolDiscoveryError,
+    _consume_task_completion,
     mcp_tool_json_schema,
 )
 
@@ -24,6 +25,19 @@ def _tool(name: str = "weather") -> SimpleNamespace:
         description="Return the weather.",
         inputSchema={"type": "object", "properties": {}},
     )
+
+
+@pytest.mark.asyncio
+async def test_discovery_cache_exposes_strict_public_lookup():
+    cache = MCPToolDiscoveryCache(ttl_seconds=60)
+    discover = AsyncMock(side_effect=RuntimeError("discovery failed"))
+
+    with pytest.raises(MCPToolDiscoveryError) as error:
+        await cache.get_or_discover_or_raise("strict-key", discover)
+
+    assert error.value.original_error_type == "RuntimeError"
+    assert await cache.get_or_discover("strict-key", discover) == []
+    discover.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -78,7 +92,90 @@ async def test_lazy_client_caches_failed_discovery_as_empty():
 
 
 @pytest.mark.asyncio
-async def test_lazy_client_times_out_and_caches_empty_discovery():
+async def test_lazy_client_caches_internal_discovery_cancellation_as_failure():
+    cache = MCPToolDiscoveryCache(ttl_seconds=60)
+    discovery_client = SimpleNamespace(
+        connect=AsyncMock(),
+        list_tools=AsyncMock(side_effect=asyncio.CancelledError),
+        close=AsyncMock(),
+    )
+    client = LazyMCPClient(
+        name="weather-mcp",
+        discovery_key="tenant:user:weather:internal-cancel",
+        create_client=AsyncMock(return_value=discovery_client),
+        discovery_cache=cache,
+    )
+
+    assert await client.list_tools() == []
+    with pytest.raises(MCPToolDiscoveryError) as error:
+        await client.list_tools_or_raise()
+
+    assert error.value.original_error_type == "CancelledError"
+    discovery_client.list_tools.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_lazy_client_ignores_internal_close_cancellation():
+    cache = MCPToolDiscoveryCache(ttl_seconds=60)
+    discovery_client = SimpleNamespace(
+        connect=AsyncMock(),
+        list_tools=AsyncMock(return_value=[_tool()]),
+        close=AsyncMock(side_effect=asyncio.CancelledError),
+    )
+    client = LazyMCPClient(
+        name="weather-mcp",
+        discovery_key="tenant:user:weather:close-cancel",
+        create_client=AsyncMock(return_value=discovery_client),
+        discovery_cache=cache,
+    )
+
+    assert [tool.name for tool in await client.list_tools_or_raise()] == [
+        "weather",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_lazy_client_propagates_waiter_cancellation_without_cancelling_discovery():
+    cache = MCPToolDiscoveryCache(ttl_seconds=60)
+    discovery_started = asyncio.Event()
+    release_discovery = asyncio.Event()
+
+    async def discover_tools():
+        discovery_started.set()
+        await release_discovery.wait()
+        return [_tool()]
+
+    discovery_client = SimpleNamespace(
+        connect=AsyncMock(),
+        list_tools=AsyncMock(side_effect=discover_tools),
+        close=AsyncMock(),
+    )
+    client = LazyMCPClient(
+        name="weather-mcp",
+        discovery_key="tenant:user:weather:external-cancel",
+        create_client=AsyncMock(return_value=discovery_client),
+        discovery_cache=cache,
+    )
+    request = asyncio.create_task(client.list_tools_or_raise())
+    await asyncio.wait_for(discovery_started.wait(), timeout=0.5)
+
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+
+    release_discovery.set()
+    assert [tool.name for tool in await client.list_tools_or_raise()] == [
+        "weather",
+    ]
+    discovery_client.list_tools.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_lazy_client_times_out_and_logs_cached_failure(monkeypatch):
+    from swe.app.mcp import lazy_client as lazy_client_module
+
+    info = Mock()
+    monkeypatch.setattr(lazy_client_module.logger, "info", info)
     cache = MCPToolDiscoveryCache(ttl_seconds=60)
     close_finished = asyncio.Event()
 
@@ -103,9 +200,36 @@ async def test_lazy_client_times_out_and_caches_empty_discovery():
     assert await client.list_tools() == []
     await asyncio.wait_for(close_finished.wait(), timeout=0.5)
 
+    assert "cached the failure result" in info.call_args.args[0]
+    assert "caching an empty tool list" not in info.call_args.args[0]
+    assert info.call_args.kwargs["exc_info"] is None
+
     create_client.assert_awaited_once()
     discovery_client.list_tools.assert_awaited_once()
     discovery_client.close.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_detached_task_failure_is_logged_with_client_context(
+    monkeypatch,
+):
+    from swe.app.mcp import lazy_client as lazy_client_module
+
+    warning = Mock()
+    monkeypatch.setattr(lazy_client_module.logger, "warning", warning)
+
+    async def fail():
+        raise RuntimeError("detached MCP cleanup failed")
+
+    task = asyncio.create_task(fail())
+    await asyncio.sleep(0)
+
+    _consume_task_completion(task, "weather-mcp")
+
+    assert "client=%s" in warning.call_args.args[0]
+    assert warning.call_args.args[1] == "weather-mcp"
+    assert str(warning.call_args.args[3]) == "detached MCP cleanup failed"
+    assert warning.call_args.kwargs["exc_info"][1] is task.exception()
 
 
 @pytest.mark.asyncio

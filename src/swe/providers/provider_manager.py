@@ -1284,15 +1284,29 @@ class ProviderManager:
                 is_builtin=is_builtin,
                 skip_if_exists=skip_if_exists,
             )
-            self._update_mtime(provider_path)
-            return
-        with open(provider_path, "w", encoding="utf-8") as f:
-            json.dump(provider.model_dump(), f, ensure_ascii=False, indent=2)
+        else:
+            with open(provider_path, "w", encoding="utf-8") as f:
+                json.dump(
+                    provider.model_dump(),
+                    f,
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            try:
+                os.chmod(provider_path, 0o600)
+            except OSError:
+                pass
         try:
-            os.chmod(provider_path, 0o600)
+            self._update_mtime(provider_path)
         except OSError:
-            pass
-        self._update_mtime(provider_path)
+            # The file has already been saved. Retry freshness tracking on refresh.
+            self._file_freshness_tokens.pop(str(provider_path), None)
+            self._mark_freshness_due()
+            logger.warning(
+                "Could not track saved provider %s",
+                provider.id,
+                exc_info=True,
+            )
 
     async def _save_provider_async(
         self,

@@ -1025,10 +1025,30 @@ def contents(deck):
                     NotImplementedError,
                 ):
                     shape_type = None
-                if local_name == "pic" or shape_type in (
+                media_type = None
+                element = getattr(shape, "_element", None)
+                if local_name == "pic" and element is not None:
+                    for node in element.iter():
+                        if element_local_name(node) in (
+                            "videoFile",
+                            "audioFile",
+                            "quickTimeFile",
+                            "media",
+                        ):
+                            media_type = "MEDIA"
+                            break
+                is_media = (
+                    shape_type
+                    in (MSO_SHAPE_TYPE.MEDIA, MSO_SHAPE_TYPE.WEB_VIDEO)
+                    or type_name in ("MEDIA", "WEB_VIDEO")
+                    or media_type is not None
+                )
+                if is_media:
+                    entry_type = "shape"
+                elif shape_type in (
                     MSO_SHAPE_TYPE.PICTURE,
                     MSO_SHAPE_TYPE.LINKED_PICTURE,
-                ):
+                ) or local_name == "pic":
                     entry_type = "picture"
                 elif (
                     local_name == "cxnSp" or shape_type == MSO_SHAPE_TYPE.LINE
@@ -1041,6 +1061,7 @@ def contents(deck):
                 else:
                     shape_type_value = (
                         auto_shape_type_name(shape)
+                        or media_type
                         or type_name
                         or local_name
                         or "UNKNOWN"
@@ -1230,6 +1251,9 @@ def _file_mode_from_umask():
 
 
 def save(deck, output):
+    output = Path(output)
+    if output.suffix.lower() != ".pptx":
+        raise ValueError(f"输出文件必须使用 .pptx 后缀: {output}")
     data = BytesIO()
     deck.save(data)
     check = Presentation(data)
@@ -1237,7 +1261,6 @@ def save(deck, output):
         contents(deck),
     ):
         raise ValueError("幻灯片回读不一致")
-    output = Path(output)
     parent = output.parent if str(output.parent) else Path(".")
     if not parent.exists() or not parent.is_dir():
         raise FileNotFoundError(f"输出目录不存在: {parent}")
@@ -1478,32 +1501,37 @@ def update_runs(runs, after):  # pylint: disable=too-many-statements
 
 
 REQUIRED_EDIT_KEYS = ("page", "id", "before", "after")
+ALLOWED_EDIT_KEYS = frozenset(REQUIRED_EDIT_KEYS)
 
 
 def replace(deck, edits):
     if not isinstance(edits, list) or not edits:
-        raise ValueError("请提供非空修改列表")
-    targets = set()
+        raise ValueError("修改内容必须是非空 JSON 列表")
+    targets = {}
     for index, edit in enumerate(edits, 1):
         if not isinstance(edit, dict):
-            raise ValueError(f"第 {index} 项修改必须是对象")
+            raise ValueError(f"第 {index} 项修改必须是 JSON 对象")
         missing = [key for key in REQUIRED_EDIT_KEYS if key not in edit]
         if missing:
             raise ValueError(
                 f"第 {index} 项修改缺少字段: {', '.join(missing)}",
+            )
+        unknown = [key for key in edit if key not in ALLOWED_EDIT_KEYS]
+        if unknown:
+            raise ValueError(
+                f"第 {index} 项修改包含未知字段: "
+                + ", ".join(str(key) for key in unknown),
             )
         page, number = edit["page"], edit["id"]
         if not isinstance(page, int) or isinstance(page, bool):
             raise ValueError(f"第 {index} 项修改的 page 必须是整数")
         if not isinstance(number, int) or isinstance(number, bool):
             raise ValueError(f"第 {index} 项修改的 id 必须是整数")
-        if not isinstance(edit["before"], str) or not isinstance(
-            edit["after"],
-            str,
-        ):
-            raise ValueError(
-                f"第 {index} 项修改的 before 和 after 必须是字符串",
-            )
+        for field in ("before", "after"):
+            if not isinstance(edit[field], str):
+                raise ValueError(
+                    f"第 {index} 项修改的 {field} 必须是字符串",
+                )
         if any(
             char != "\t" and (ord(char) < 0x20 or ord(char) == 0x7F)
             for char in edit["after"]
@@ -1513,28 +1541,46 @@ def replace(deck, edits):
             )
         if not 1 <= page <= len(deck.slides):
             raise ValueError(
-                f"页码越界: {page}（共 {len(deck.slides)} 页）",
+                f"第 {index} 项修改的页码越界: {page}"
+                f"（共 {len(deck.slides)} 页）",
             )
         if (page, number) in targets:
-            raise ValueError(f"重复目标: 第 {page} 页对象 {number}")
-        targets.add((page, number))
+            raise ValueError(
+                f"第 {index} 项修改重复指定目标: 第 {page} 页对象 {number}"
+                f"（已在第 {targets[(page, number)]} 项修改中指定）",
+            )
+        targets[(page, number)] = index
         shapes = list(walk(deck.slides[page - 1].shapes))
         matches = [s for s in shapes if s.shape_id == number]
-        if len(matches) != 1:
-            raise ValueError(f"核对第 {page} 页的文本框 {number} 及原文")
+        if not matches:
+            raise ValueError(
+                f"第 {index} 项修改在第 {page} 页未找到对象 {number}",
+            )
+        if len(matches) > 1:
+            raise ValueError(
+                f"第 {index} 项修改在第 {page} 页匹配到多个对象 {number}",
+            )
         shape = matches[0]
         if not shape.has_text_frame:
             raise ValueError(
-                f"第 {page} 页的对象 {number} 不是文本框，不支持替换文本",
+                f"第 {index} 项修改的对象 {number} 不是文本框（第 {page} 页）",
             )
         if shape.text != edit["before"]:
-            raise ValueError(f"核对第 {page} 页的文本框 {number} 及原文")
+            raise ValueError(
+                f"第 {index} 项修改的原文不匹配: 第 {page} 页对象 {number} "
+                f"期望 {edit['before']!r}，实际 {shape.text!r}",
+            )
         paragraphs = shape.text_frame.paragraphs
         if len(paragraphs) != 1:
-            raise ValueError("仅支持单段文本框")
+            raise ValueError(
+                f"第 {index} 项修改仅支持单段文本框: 第 {page} 页对象 {number}",
+            )
         p = paragraphs[0]
         if "".join(run.text for run in p.runs) != shape.text:
-            raise ValueError("文本包含特殊域或换行")
+            raise ValueError(
+                f"第 {index} 项修改的文本包含特殊域或换行: "
+                f"第 {page} 页对象 {number}",
+            )
         runs = p.runs or (p.add_run(),)
         update_runs(runs, edit["after"])
 
@@ -1552,7 +1598,7 @@ READ_ERRORS = (
 )
 
 
-def report_overlap(first, second, page_number):
+def report_overlap(first, second, page_number, emit=print):
     (
         first_shape,
         first_left,
@@ -1583,7 +1629,7 @@ def report_overlap(first, second, page_number):
         overlap_width,
         overlap_height,
     ):
-        print(
+        emit(
             json.dumps(
                 {
                     "warning": "文本对象几何重叠，请检查是否有意叠放",
@@ -1600,7 +1646,7 @@ def report_overlap(first, second, page_number):
         object_ids = [first_shape.shape_id, second_shape.shape_id]
     else:
         object_ids = [second_shape.shape_id, first_shape.shape_id]
-    print(
+    emit(
         json.dumps(
             {
                 "warning": "文本对象与其他对象几何重叠，请检查是否有意叠放",
@@ -1612,7 +1658,13 @@ def report_overlap(first, second, page_number):
     )
 
 
-def report_page_warnings(slide, page_number, slide_width, slide_height):
+def report_page_warnings(
+    slide,
+    page_number,
+    slide_width,
+    slide_height,
+    emit=print,
+):
     shapes = [
         item
         for item in walk_with_geometry_and_segments(slide.shapes)
@@ -1625,7 +1677,7 @@ def report_page_warnings(slide, page_number, slide_width, slide_height):
             or left + width > slide_width
             or top + height > slide_height
         ):
-            print(
+            emit(
                 json.dumps(
                     {
                         "warning": "对象超出幻灯片画布",
@@ -1637,7 +1689,32 @@ def report_page_warnings(slide, page_number, slide_width, slide_height):
             )
     for index, first in enumerate(shapes):
         for second in shapes[index + 1 :]:
-            report_overlap(first, second, page_number)
+            report_overlap(first, second, page_number, emit)
+
+
+def load_presentation(parser, input_path):
+    """Open a .pptx deck, reporting missing or legacy files in Chinese."""
+    path = Path(input_path)
+    if path.suffix.lower() == ".ppt":
+        parser.error(
+            f"无法读取演示文稿: {input_path}"
+            "（仅支持 .pptx，请先将旧版 .ppt 另存为 .pptx）",
+        )
+    if not path.exists():
+        parser.error(f"无法读取演示文稿: {input_path}（文件不存在）")
+    if not path.is_file():
+        parser.error(f"无法读取演示文稿: {input_path}（不是文件）")
+    try:
+        deck = Presentation(input_path)
+        for slide in deck.slides:
+            _ = slide.shapes
+        return deck
+    except READ_ERRORS:
+        parser.error(
+            f"无法读取演示文稿: {input_path}"
+            "（不是有效的 .pptx 文件或文件已损坏；"
+            "旧版 .ppt 请先另存为 .pptx）",
+        )
 
 
 def main():
@@ -1647,20 +1724,17 @@ def main():
     parser.add_argument("--out")
     parser.add_argument("--page", type=int)
     args = parser.parse_args()
-    try:
-        deck = Presentation(args.input)
-        for slide in deck.slides:
-            _ = slide.shapes
-    except READ_ERRORS as exc:
-        parser.error(f"无法读取演示文稿: {args.input}（{exc}）")
+    deck = load_presentation(parser, args.input)
     try:
         if args.page is not None and not 1 <= args.page <= len(deck.slides):
-            parser.error(f"页码越界: {args.page}（共 {len(deck.slides)} 页）")
+            parser.error(
+                f"页码越界: {args.page}（共 {len(deck.slides)} 页）",
+            )
         if args.edits or args.out:
             if not args.edits or not args.out:
                 parser.error("请同时提供 --edits 和 --out")
             try:
-                edits_text = args.edits.read_text(encoding="utf-8")
+                edits_text = args.edits.read_text(encoding="utf-8-sig")
             except (OSError, UnicodeError) as exc:
                 parser.error(f"无法读取修改文件: {args.edits}（{exc}）")
             try:
@@ -1677,19 +1751,23 @@ def main():
                 BadZipFile,
                 XMLSyntaxError,
                 NotImplementedError,
-            ) as exc:
-                parser.error(f"无法读取演示文稿: {args.input}（{exc}）")
+            ):
+                parser.error(
+                    f"无法读取演示文稿: {args.input}"
+                    "（不是有效的 .pptx 文件或文件已损坏）",
+                )
             except (ValueError, OSError, TypeError) as exc:
                 parser.error(str(exc))
             print(args.out, len(deck.slides), "页")
             return
-        print(
-            len(deck.slides),
-            "页，以下为页码、对象 ID、名称、类型、几何位置和内容",
-        )
+        lines = [
+            f"{len(deck.slides)} 页，以下为页码、对象 ID、名称、类型、"
+            "几何位置"
+            f"（画布 {deck.slide_width}×{deck.slide_height} EMU）和内容",
+        ]
         for row in contents(deck):
             if args.page is None or row["page"] == args.page:
-                print(json.dumps(row, ensure_ascii=False))
+                lines.append(json.dumps(row, ensure_ascii=False))
         for page_number, slide in enumerate(deck.slides, 1):
             if args.page is None or page_number == args.page:
                 report_page_warnings(
@@ -1697,9 +1775,15 @@ def main():
                     page_number,
                     deck.slide_width,
                     deck.slide_height,
+                    lines.append,
                 )
-    except READ_ERRORS as exc:
-        parser.error(f"无法读取演示文稿: {args.input}（{exc}）")
+        print("\n".join(lines))
+    except READ_ERRORS:
+        parser.error(
+            f"无法读取演示文稿: {args.input}"
+            "（不是有效的 .pptx 文件或文件已损坏；"
+            "旧版 .ppt 请先另存为 .pptx）",
+        )
 
 
 if __name__ == "__main__":

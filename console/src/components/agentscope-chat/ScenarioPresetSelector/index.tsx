@@ -51,8 +51,16 @@ export default function ScenarioPresetSelector({
       .getEffectiveCatalog()
       .then((result) => {
         if (!active) return;
-        setCatalog(result);
-        const initialDomain = result.domains[0];
+        const domains = result.domains
+          .map((domain) => ({
+            ...domain,
+            capabilities: domain.capabilities.filter(
+              (capability) => capability.scenarios.length > 0,
+            ),
+          }))
+          .filter((domain) => domain.capabilities.length > 0);
+        setCatalog({ domains });
+        const initialDomain = domains[0];
         setSelectedDomainId(initialDomain?.id);
         setSelectedCapabilityId(firstCapability(initialDomain)?.id);
       })
@@ -84,8 +92,9 @@ export default function ScenarioPresetSelector({
   };
 
   const handleCapabilitySelect = (capability: ScenarioPresetCapability) => {
-    if (capability.id === selectedCapabilityId) return;
-    setSelectedCapabilityId(capability.id);
+    setSelectedCapabilityId(
+      capability.id === selectedCapabilityId ? undefined : capability.id,
+    );
     onBrowseChange?.();
   };
 
@@ -103,53 +112,56 @@ export default function ScenarioPresetSelector({
 
   const selectionControls = catalog?.domains.length ? (
     <>
-      <div
-        className={`scenario-preset-domain-selector${
-          catalog.domains.length === 1 ? " is-single" : ""
-        }`}
-        role="tablist"
-        aria-label="能力域"
-      >
-        <div className="scenario-preset-domain-track">
-          {catalog.domains.map((domain) => (
-            <button
-              key={domain.id}
-              aria-selected={selectedDomain?.id === domain.id}
-              className={`scenario-preset-domain-card${
-                selectedDomain?.id === domain.id ? " is-active" : ""
-              }`}
-              disabled={disabled}
-              onClick={() => handleDomainSelect(domain)}
-              role="tab"
-              type="button"
-            >
-              <AppstoreOutlined aria-hidden />
-              <span>{domain.name}</span>
-            </button>
-          ))}
+      {catalog.domains.length > 1 && (
+        <div
+          className="scenario-preset-domain-selector"
+          role="tablist"
+          aria-label="能力域"
+        >
+          <div className="scenario-preset-domain-track">
+            {catalog.domains.map((domain) => (
+              <button
+                key={domain.id}
+                aria-selected={selectedDomain?.id === domain.id}
+                className={`scenario-preset-domain-card${
+                  selectedDomain?.id === domain.id ? " is-active" : ""
+                }`}
+                disabled={disabled}
+                onClick={() => handleDomainSelect(domain)}
+                role="tab"
+                type="button"
+              >
+                <AppstoreOutlined aria-hidden />
+                <span>{domain.name}</span>
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-
+      )}
       <div
         className="scenario-preset-capability-row"
-        role="tablist"
+        role="group"
         aria-label="能力"
       >
-        {selectedDomain?.capabilities.map((capability) => (
-          <button
-            key={capability.id}
-            aria-selected={selectedCapability?.id === capability.id}
-            className={`scenario-preset-capability-tab${
-              selectedCapability?.id === capability.id ? " is-active" : ""
-            }`}
-            disabled={disabled}
-            onClick={() => handleCapabilitySelect(capability)}
-            role="tab"
-            type="button"
-          >
-            {capability.name}
-          </button>
-        ))}
+        {selectedDomain?.capabilities.map((capability) => {
+          const active = selectedCapabilityId === capability.id;
+          return (
+            <button
+              key={capability.id}
+              aria-pressed={active}
+              aria-expanded={active}
+              className={`scenario-preset-capability-tab${
+                active ? " is-active" : ""
+              }`}
+              disabled={disabled}
+              onClick={() => handleCapabilitySelect(capability)}
+              type="button"
+              title={capability.name}
+            >
+              {capability.name}
+            </button>
+          );
+        })}
       </div>
     </>
   ) : null;

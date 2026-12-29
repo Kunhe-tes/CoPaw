@@ -28,17 +28,18 @@ describe("ScenarioPresetSelector", () => {
     expect(container.querySelector(".scenario-preset-selector")).toBeNull();
   });
 
-  it("uses a simplified domain selector when the catalog has only one domain", async () => {
+  it("hides empty branches and toggles the only available capability", async () => {
     getEffectiveCatalog.mockResolvedValueOnce({
       domains: [
         {
           id: "domain-a",
           name: "文档处理",
           capabilities: [
+            { id: "empty", name: "空分类", scenarios: [] },
             {
               id: "capability-a",
               name: "信息提取",
-              scenarios: [],
+              scenarios: [{ id: "s", name: "提取", prompt_draft: "提取" }],
             },
           ],
         },
@@ -47,14 +48,17 @@ describe("ScenarioPresetSelector", () => {
 
     render(<ScenarioPresetSelector onSelect={vi.fn()} />);
 
-    const domainSelector = await screen.findByRole("tablist", {
-      name: "能力域",
-    });
-    expect(domainSelector).toHaveClass("is-single");
-    expect(screen.getByRole("tab", { name: "文档处理" })).toBeInTheDocument();
+    const button = await screen.findByRole("button", { name: "信息提取" });
+    expect(screen.queryByText("文档处理")).toBeNull();
+    expect(screen.queryByText("空分类")).toBeNull();
+    expect(button).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(button);
+    expect(button).toHaveAttribute("aria-pressed", "true");
   });
 
-  it("renders independent domain cards, capability tabs, and the selected capability scenarios", async () => {
+  it("renders independent domain cards, capability buttons, and the selected capability scenarios", async () => {
     getEffectiveCatalog.mockResolvedValueOnce({
       domains: [
         {
@@ -119,7 +123,9 @@ describe("ScenarioPresetSelector", () => {
       await screen.findByRole("tab", { name: "文档处理" }),
     ).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "数据分析" })).toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: "信息提取" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "信息提取" }),
+    ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "提取字段" }),
     ).toBeInTheDocument();
@@ -127,7 +133,7 @@ describe("ScenarioPresetSelector", () => {
       screen.queryByRole("button", { name: "转成表格" }),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("tab", { name: "格式转换" }));
+    fireEvent.click(screen.getByRole("button", { name: "格式转换" }));
     expect(
       screen.getByRole("button", { name: "转成表格" }),
     ).toBeInTheDocument();
@@ -136,6 +142,9 @@ describe("ScenarioPresetSelector", () => {
     ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("tab", { name: "数据分析" }));
+    expect(
+      screen.getByRole("button", { name: "分析趋势" }),
+    ).toBeInTheDocument();
     expect(onBrowseChange).toHaveBeenCalledTimes(2);
   });
 

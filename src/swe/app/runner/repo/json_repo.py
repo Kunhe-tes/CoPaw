@@ -20,6 +20,12 @@ from pydantic import ValidationError
 from swe.runtime_workers import run_runtime_state_work
 
 from .base import BaseChatRepository
+from ..chat_thinking_settings import (
+    entry_from_settings,
+    merge_chat_thinking_settings,
+    settings_from_entry,
+    upsert_chat_thinking_settings_entry,
+)
 from ..expert_binding import (
     EXPERT_BINDING_META_KEY,
     ChatExpertBinding,
@@ -529,6 +535,15 @@ class JsonChatRepository(BaseChatRepository):
                             "Chat changed since patch was read",
                         )
                     updated = spec.model_copy(deep=True)
+                    # An existing explicit selection wins over stale generic
+                    # writes; a Chat following the default may still be pinned.
+                    if existing.model_selection is not None:
+                        updated.model_selection = existing.model_selection
+                    if expected_chat is None:
+                        updated.model_thinking_settings = [
+                            item.model_copy(deep=True)
+                            for item in existing.model_thinking_settings
+                        ]
                     if expected_chat is None and existing.meta.get(
                         MANUAL_CHAT_TITLE_META_KEY,
                     ):
@@ -701,6 +716,219 @@ class JsonChatRepository(BaseChatRepository):
             return None
         self._set_snapshot(snapshot)
         return await self.get_chat(spec.id)
+
+    def _set_chat_model_selection_sync(
+        self,
+        chat_id: str,
+        selection,
+    ):
+        from datetime import datetime, timezone
+
+        with self._write_lock_sync():
+            _, chats_file = self._load_sync()
+            chat = next(
+                (item for item in chats_file.chats if item.id == chat_id),
+                None,
+            )
+            if chat is None:
+                return None, None
+            chat.model_selection = selection.model_copy(deep=True)
+            chat.updated_at = datetime.now(timezone.utc)
+            snapshot = self._save_and_prepare_snapshot_sync(
+                chats_file,
+                already_locked=True,
+            )
+            return snapshot, chat.model_copy(deep=True)
+
+    async def set_chat_model_selection(
+        self,
+        chat_id: str,
+        selection,
+    ) -> ChatSpec | None:
+        snapshot, chat = await run_runtime_state_work(
+            self._set_chat_model_selection_sync,
+            chat_id,
+            selection,
+        )
+        if chat is None:
+            return None
+        self._set_snapshot(snapshot)
+        return chat
+
+    def _set_chat_model_thinking_settings_sync(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        settings,
+    ):
+        from datetime import datetime, timezone
+
+        with self._write_lock_sync():
+            _, chats_file = self._load_sync()
+            chat = next(
+                (item for item in chats_file.chats if item.id == chat_id),
+                None,
+            )
+            if chat is None:
+                return None, None
+            chat.model_thinking_settings = upsert_chat_thinking_settings_entry(
+                chat.model_thinking_settings,
+                provider_id,
+                model,
+                settings,
+            )
+            chat.updated_at = datetime.now(timezone.utc)
+            snapshot = self._save_and_prepare_snapshot_sync(
+                chats_file,
+                already_locked=True,
+            )
+            updated = next(
+                (item for item in chats_file.chats if item.id == chat_id),
+                chat,
+            )
+            return snapshot, updated.model_copy(deep=True)
+
+    async def set_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        settings,
+    ) -> ChatSpec | None:
+        snapshot, chat = await run_runtime_state_work(
+            self._set_chat_model_thinking_settings_sync,
+            chat_id,
+            provider_id,
+            model,
+            settings,
+        )
+        if chat is None:
+            return None
+        self._set_snapshot(snapshot)
+        return chat
+
+    def _ensure_chat_model_thinking_settings_sync(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        defaults,
+    ):
+        from datetime import datetime, timezone
+
+        with self._write_lock_sync():
+            _, chats_file = self._load_sync()
+            chat = next(
+                (item for item in chats_file.chats if item.id == chat_id),
+                None,
+            )
+            if chat is None:
+                return None, None
+            for entry in chat.model_thinking_settings:
+                if entry.provider_id == provider_id and entry.model == model:
+                    return None, entry.model_copy(deep=True)
+            entry = entry_from_settings(provider_id, model, defaults)
+            chat.model_thinking_settings = [
+                *(
+                    item.model_copy(deep=True)
+                    for item in chat.model_thinking_settings
+                ),
+                entry.model_copy(deep=True),
+            ]
+            chat.updated_at = datetime.now(timezone.utc)
+            snapshot = self._save_and_prepare_snapshot_sync(
+                chats_file,
+                already_locked=True,
+            )
+            return snapshot, entry.model_copy(deep=True)
+
+    def _update_chat_model_thinking_settings_sync(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        updates,
+        defaults,
+    ):
+        from datetime import datetime, timezone
+
+        with self._write_lock_sync():
+            _, chats_file = self._load_sync()
+            chat = next(
+                (item for item in chats_file.chats if item.id == chat_id),
+                None,
+            )
+            if chat is None:
+                return None, None
+            existing = next(
+                (
+                    entry
+                    for entry in chat.model_thinking_settings
+                    if entry.provider_id == provider_id
+                    and entry.model == model
+                ),
+                None,
+            )
+            base = settings_from_entry(existing) or defaults
+            settings = merge_chat_thinking_settings(base, updates)
+            chat.model_thinking_settings = upsert_chat_thinking_settings_entry(
+                chat.model_thinking_settings,
+                provider_id,
+                model,
+                settings,
+            )
+            chat.updated_at = datetime.now(timezone.utc)
+            snapshot = self._save_and_prepare_snapshot_sync(
+                chats_file,
+                already_locked=True,
+            )
+            updated = next(
+                (item for item in chats_file.chats if item.id == chat_id),
+                chat,
+            )
+            return snapshot, updated.model_copy(deep=True)
+
+    async def update_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        updates,
+        defaults,
+    ) -> ChatSpec | None:
+        snapshot, chat = await run_runtime_state_work(
+            self._update_chat_model_thinking_settings_sync,
+            chat_id,
+            provider_id,
+            model,
+            updates,
+            defaults,
+        )
+        if chat is None:
+            return None
+        self._set_snapshot(snapshot)
+        return chat
+
+    async def ensure_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        defaults,
+    ):
+        snapshot, entry = await run_runtime_state_work(
+            self._ensure_chat_model_thinking_settings_sync,
+            chat_id,
+            provider_id,
+            model,
+            defaults,
+        )
+        if entry is None:
+            return None
+        if snapshot is not None:
+            self._set_snapshot(snapshot)
+        return entry
 
     async def update_chat_if_unchanged(
         self,

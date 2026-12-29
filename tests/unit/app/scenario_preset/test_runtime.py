@@ -6,7 +6,9 @@ from __future__ import annotations
 import pytest
 import io
 import zipfile
+from types import SimpleNamespace
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 from swe.app.scenario_preset.models import (
     CatalogNode,
@@ -399,7 +401,9 @@ async def test_snapshot_marks_matching_persistent_mcp_client(
 @pytest.mark.asyncio
 async def test_snapshot_marks_failed_lazy_mcp_discovery_unavailable(
     monkeypatch,
+    tmp_path: Path,
 ):
+    from swe.app.scenario_preset import runtime as runtime_module
     from swe.app.runner import runner as runner_module
     from swe.app.mcp.lazy_client import (
         LazyMCPClient,
@@ -439,6 +443,9 @@ async def test_snapshot_marks_failed_lazy_mcp_discovery_unavailable(
 
     service = _Service()
     service.get_submittable_scenario = _mcp_scenario
+    market_client = SimpleNamespace(get_mcp_detail=AsyncMock())
+    warning = Mock()
+    monkeypatch.setattr(runtime_module.logger, "warning", warning)
     config = type(
         "AgentConfig",
         (),
@@ -462,10 +469,62 @@ async def test_snapshot_marks_failed_lazy_mcp_discovery_unavailable(
         scenario_id="scenario",
         agent_id="agent-a",
         agent_config=config,
+        market_client=market_client,
+        session_resource_root=tmp_path / ".scenario_sessions" / "chat-a",
     )
 
     assert snapshot["resources"][0]["status"] == "unavailable"
     assert snapshot["resources"][0]["unavailable_reason"] == "RuntimeError"
+    market_client.get_mcp_detail.assert_not_awaited()
+    assert "error_type=%s" in warning.call_args.args[0]
+    assert warning.call_args.args[-1] == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_snapshot_mcp_discovery_uses_request_tenant_and_user(
+    monkeypatch,
+):
+    from swe.app.runner import runner as runner_module
+    from swe.app.tenant_context import bind_tenant_context
+
+    calls = []
+
+    class LazyClient:
+        async def list_tools_or_raise(self):
+            return []
+
+        async def close(self):
+            return None
+
+    def build_lazy_clients(_config, *, tenant_id, user_id, **_kwargs):
+        calls.append((tenant_id, user_id))
+        return [LazyClient()]
+
+    monkeypatch.setattr(
+        runner_module,
+        "_build_lazy_mcp_clients",
+        build_lazy_clients,
+    )
+
+    from swe.app.scenario_preset.runtime import (
+        _discover_persistent_mcp_tools,
+        _discover_snapshot_mcp_tools,
+    )
+
+    persistent_config = MCPClientConfig(
+        name="Market MCP",
+        command="echo",
+        source="marketplace:mcp-1",
+        market_client_key="market-key",
+    )
+    with bind_tenant_context(tenant_id="tenant-a", user_id="user-a"):
+        await _discover_snapshot_mcp_tools(
+            "mcp-1",
+            {"transport": "stdio", "command": "echo", "env": {}},
+        )
+        await _discover_persistent_mcp_tools("market-mcp", persistent_config)
+
+    assert calls == [("tenant-a", "user-a"), ("tenant-a", "user-a")]
 
 
 @pytest.mark.asyncio

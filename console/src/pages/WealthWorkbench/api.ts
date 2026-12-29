@@ -411,6 +411,8 @@ interface NameListItemView {
   sapId?: string | null;
   bbkOrgId?: string | null;
   filename?: string | null;
+  hasPlan?: boolean | null;
+  custLogResultId?: string | null;
   recomReason?: string | null;
   skillList?: CustomerSkillResult[];
   strongContactTime?: string | null;
@@ -624,14 +626,7 @@ export async function fetchTodayCustomers(
   const groups = await Promise.all(
     uniqueTasks.map(async (t) => ({
       task: t,
-      response: await fetchNameList(
-        t.skillId === MERGED_INSURANCE_SKILL_ID
-          ? INSURANCE_NAME_LIST_SKILLS
-          : [t],
-        sapId,
-        TOUCHED_ALL,
-        options,
-      ),
+      response: await fetchNameList([t], sapId, TOUCHED_ALL, options),
     })),
   );
   const seen = new Set<string>();
@@ -663,6 +658,8 @@ export async function fetchTodayCustomers(
         opportunities: reason ? [reason] : [],
         bbkOrgId: item.bbkOrgId ?? undefined,
         link: item.filename ?? undefined,
+        hasPlan: item.hasPlan,
+        custLogResultId: item.custLogResultId,
         ...customerFields(item, response, task.skillId),
       });
     }
@@ -706,20 +703,13 @@ async function fetchCustomerViewCustomers(
 ): Promise<CustomerListResult> {
   const sceneBySkill = new Map(tasks.map((t) => [t.skillId, t]));
   const mergedInsurance = sceneBySkill.get(MERGED_INSURANCE_SKILL_ID);
-  let skills: NameListSkillInput[] = tasks;
+  // 组合技能由服务端展开。仅用本地映射补充子技能的规划归属，独立场景优先。
   if (mergedInsurance) {
-    // 独立场景出现时保留其规划配置；仅通过合并场景命中的技能沿用合并场景的展示信息。
-    const insuranceSkills = INSURANCE_NAME_LIST_SKILLS.map((skill) => {
-      const scene = sceneBySkill.get(skill.skillId);
-      if (scene) return scene;
-      sceneBySkill.set(skill.skillId, mergedInsurance);
-      return skill;
-    });
-    skills = tasks.flatMap((task) =>
-      task === mergedInsurance ? insuranceSkills : [task],
-    );
+    for (const { skillId } of INSURANCE_NAME_LIST_SKILLS) {
+      if (!sceneBySkill.has(skillId)) sceneBySkill.set(skillId, mergedInsurance);
+    }
   }
-  const response = await fetchNameList(skills, sapId, TOUCHED_ALL, options);
+  const response = await fetchNameList(tasks, sapId, TOUCHED_ALL, options);
   const customers = response.items.map((item) => {
     const skillList = item.skillList ?? [];
     const skillIds = [...new Set(skillList.map((s) => s.skillId))];
@@ -761,6 +751,8 @@ async function fetchCustomerViewCustomers(
       bbkOrgId: item.bbkOrgId ?? undefined,
       opportunities: reason ? [reason] : [],
       link: item.filename ?? undefined,
+      hasPlan: item.hasPlan,
+      custLogResultId: item.custLogResultId,
       ...customerFields(item, response),
     };
   });

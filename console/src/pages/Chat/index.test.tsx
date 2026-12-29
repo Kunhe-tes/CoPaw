@@ -10,6 +10,8 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import ChatPage from "./index";
+import ModelSelector from "./ModelSelector";
+import { useChatModelSelectionStore } from "../../stores/chatModelSelectionStore";
 import { schedulerCronApi } from "@/api/modules/schedulerCron";
 import type { ManagedJob } from "@/api/types/schedulerCron";
 import type { ExpertBindingView, GoalSnapshot } from "@/api/types/chat";
@@ -99,6 +101,15 @@ const mocks = vi.hoisted(() => {
         meta: payload.meta,
       }),
     ),
+    getChatModelSelection: vi.fn(async (_chatId: string) => ({
+      model_selection: null,
+    })),
+    updateChatModelSelection: vi.fn(
+      async (_chatId: string, selection: Record<string, unknown>) => ({
+        model_selection: selection,
+      }),
+    ),
+    modelSelectorProps: null as Record<string, unknown> | null,
     updateSession: vi.fn(async () => undefined),
     clearNavigationParams: vi.fn(),
   };
@@ -321,8 +332,13 @@ vi.mock("../../stores/providerModelStore", () => ({
   useProviderModelStore: (
     selector: (value: {
       loadActiveModelData: typeof mocks.loadActiveModelData;
+      loadModelData?: typeof mocks.loadActiveModelData;
     }) => unknown,
-  ) => selector({ loadActiveModelData: mocks.loadActiveModelData }),
+  ) =>
+    selector({
+      loadActiveModelData: mocks.loadActiveModelData,
+      loadModelData: mocks.loadActiveModelData,
+    }),
 }));
 
 vi.mock("../../stores/iframeStore", () => {
@@ -364,6 +380,8 @@ vi.mock("../../api/modules/chat", () => ({
     getContextUsage: mocks.getContextUsage,
     stopChat: vi.fn(async () => undefined),
     updateChat: mocks.updateChat,
+    getChatModelSelection: mocks.getChatModelSelection,
+    updateChatModelSelection: mocks.updateChatModelSelection,
     uploadFile: vi.fn(),
   },
   sessionApi: {},
@@ -526,7 +544,10 @@ vi.mock("./components/ChatSessionInitializer", () => ({
 
 vi.mock("./ModelSelector", () => ({
   __esModule: true,
-  default: () => null,
+  default: (props: Record<string, unknown>) => {
+    mocks.modelSelectorProps = props;
+    return null;
+  },
 }));
 
 vi.mock("@/components/ConversationQuickNav", () => ({
@@ -665,6 +686,16 @@ vi.mock("@/api/modules/scenarioPreset", () => ({
 
 describe("ChatPage plan mode wiring", () => {
   beforeEach(() => {
+    useChatModelSelectionStore.getState().reset();
+    mocks.modelSelectorProps = null;
+    mocks.getChatModelSelection.mockReset();
+    mocks.getChatModelSelection.mockResolvedValue({ model_selection: null });
+    mocks.updateChatModelSelection.mockReset();
+    mocks.updateChatModelSelection.mockImplementation(
+      async (_chatId, selection) => ({
+        model_selection: selection,
+      }),
+    );
     mocks.taskInfo.mockClear();
     vi.spyOn(schedulerCronApi, "listAll").mockResolvedValue([]);
     mocks.capturedOptions = null;
@@ -724,7 +755,13 @@ describe("ChatPage plan mode wiring", () => {
     mocks.listCronJobs.mockResolvedValue([]);
     mocks.listExperts.mockReset();
     mocks.listExperts.mockResolvedValue([]);
-    mocks.loadActiveModelData.mockClear();
+    mocks.loadActiveModelData.mockReset();
+    mocks.loadActiveModelData.mockImplementation(async () => ({
+      active_llm: {
+        provider_id: "provider-1",
+        model: "model-1",
+      },
+    }));
     mocks.expertSelectorProps = null;
     mocks.getExpertBinding.mockReset();
     mocks.getExpertBinding.mockResolvedValue({
@@ -3024,5 +3061,96 @@ describe("ChatPage plan mode wiring", () => {
       "data-trigger-key",
       "1",
     );
+  });
+
+  it("keeps the chat model selector wired to the resolved Chat while generating", () => {
+    const findComponentProps = (
+      node: React.ReactNode,
+      type: unknown,
+    ): Record<string, unknown> | undefined => {
+      if (!React.isValidElement(node)) return undefined;
+      if (node.type === type) return node.props as Record<string, unknown>;
+      const children = (node.props as { children?: React.ReactNode }).children;
+      for (const child of React.Children.toArray(children)) {
+        const found = findComponentProps(child, type);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    mocks.inputLoading = true;
+    const view = render(<ChatPage />);
+
+    const getSelectorProps = () =>
+      findComponentProps(mocks.capturedOptions?.theme?.rightHeader, ModelSelector);
+    const props = getSelectorProps();
+    expect(props?.chatId).toBe("chat-1");
+    expect(typeof props?.onEnsureChatId).toBe("function");
+    expect(props?.disabled).toBeUndefined();
+
+    mocks.pathname = "/chat";
+    mocks.getChatIdForSession.mockReturnValue(null);
+    mocks.currentSessionId = "123";
+    view.rerender(<ChatPage />);
+    const firstDraft = getSelectorProps();
+    expect(firstDraft?.chatId).toBeNull();
+    expect(firstDraft?.draftIdentity).toBeDefined();
+
+    mocks.currentSessionId = "456";
+    view.rerender(<ChatPage />);
+    const secondDraft = getSelectorProps();
+    expect(secondDraft?.chatId).toBeNull();
+    expect(secondDraft?.draftIdentity).not.toBe(firstDraft?.draftIdentity);
+  });
+
+  it("sends a message using an explicit Chat model without a tenant active model", async () => {
+    mocks.inputDisabled = false;
+    mocks.loadActiveModelData.mockRejectedValue(
+      new Error("no tenant active model"),
+    );
+    useChatModelSelectionStore.getState().setSelection("chat-1", {
+      provider_id: "alt",
+      model: "alt-chat",
+    });
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response("data: {}\n\n", {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    );
+    render(<ChatPage />);
+    await waitFor(() => expect(mocks.capturedOptions?.api?.fetch).toBeTruthy());
+
+    let response: Response | undefined;
+    await act(async () => {
+      response = await mocks.capturedOptions.api.fetch({
+        input: [{ role: "user", content: "hello" }],
+        session_id: "chat-1",
+        chat_id: "chat-1",
+      });
+    });
+
+    expect(response?.status).toBe(200);
+    expect(fetchMock.mock.calls.some(([url]) => url === "/console/chat")).toBe(
+      true,
+    );
+  });
+
+  it("blocks sending without a Chat or tenant active model", async () => {
+    mocks.inputDisabled = false;
+    mocks.loadActiveModelData.mockResolvedValue({ active_llm: null });
+    render(<ChatPage />);
+    await waitFor(() => expect(mocks.capturedOptions?.api?.fetch).toBeTruthy());
+
+    let response: Response | undefined;
+    await act(async () => {
+      response = await mocks.capturedOptions.api.fetch({
+        input: [{ role: "user", content: "hello" }],
+        session_id: "chat-1",
+        chat_id: "chat-1",
+      });
+    });
+
+    expect(response?.status).toBe(400);
+    expect(await response?.text()).toContain("Model not configured");
   });
 });

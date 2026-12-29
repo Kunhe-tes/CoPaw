@@ -7,18 +7,20 @@ import re
 import os
 import sys
 import tempfile
-import zipfile
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
 
 from docx import Document
 from docx.enum.style import WD_STYLE_TYPE
-from docx.opc.exceptions import PackageNotFoundError
+from docx.oxml.exceptions import XmlchemyError
 from docx.oxml.ns import qn
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
 from docx.text.run import Run
+
+import legacy_doc
+from legacy_doc import LegacyDocument
 
 PAGE_BREAK_MARKER = "[分页]"
 PLACEHOLDER_TOKEN = re.compile(r"\{\{.*?\}\}", re.DOTALL)
@@ -46,6 +48,8 @@ def _iter_blocks(container):
             parent = body
         else:
             element = element.body
+    if element is None:
+        return
     yield from _iter_sdt_blocks(element, parent)
 
 
@@ -67,29 +71,59 @@ def _row_tcs(tr):
     return list(_iter_wrapped_children(tr, qn("w:tc")))
 
 
+def _table_structure_error(name, exc):
+    return ValueError(
+        f"DOCX 表格结构无效: {name} 属性无法解析 ({exc})",
+    )
+
+
+def _row_grid_before(tr):
+    try:
+        return tr.grid_before
+    except ValueError as exc:
+        raise _table_structure_error("gridBefore", exc) from exc
+
+
+def _cell_grid_span(tc):
+    try:
+        return tc.grid_span
+    except ValueError as exc:
+        raise _table_structure_error("gridSpan", exc) from exc
+
+
+def _cell_vmerge(tc):
+    try:
+        return tc.vMerge
+    except ValueError as exc:
+        raise _table_structure_error("vMerge", exc) from exc
+
+
 def _tc_grid_offset(tcs, tc):
     offset = 0
     for item in tcs:
         if item is tc:
             return offset
-        offset += item.grid_span
+        offset += _cell_grid_span(item)
     return offset
 
 
 def _row_tc_at_grid_offset(tr, tcs, grid_offset):
-    remaining = grid_offset - tr.grid_before
+    remaining = grid_offset - _row_grid_before(tr)
     for tc in tcs:
         if remaining < 0:
             break
         if remaining == 0:
             return tc
-        remaining -= tc.grid_span
+        remaining -= _cell_grid_span(tc)
     return None
 
 
 def _anchor_tc(rows, row_index, tc, tcs):
-    while tc.vMerge == "continue":
-        grid_offset = rows[row_index].grid_before + _tc_grid_offset(tcs, tc)
+    while _cell_vmerge(tc) == "continue":
+        grid_offset = (
+            _row_grid_before(rows[row_index])
+            + _tc_grid_offset(tcs, tc)
+        )
         row_index -= 1
         if row_index < 0:
             break
@@ -105,11 +139,11 @@ def _anchor_tc(rows, row_index, tc, tcs):
 def _row_cells(table, rows, row_index):
     tr = rows[row_index]
     tcs = _row_tcs(tr)
-    cells = [None] * tr.grid_before
+    cells = [None] * _row_grid_before(tr)
     for tc in tcs:
         anchor = _anchor_tc(rows, row_index, tc, tcs)
         cell = _Cell(anchor, table)
-        for _ in range(anchor.grid_span):
+        for _ in range(_cell_grid_span(anchor)):
             cells.append(cell)
     return cells
 
@@ -264,23 +298,35 @@ def _effective_page_break_before(paragraph):
     value = _ppr_page_break_before(p_pr)
     if value is not None:
         return value
-    styles = getattr(paragraph.part, "styles", None)
-    styles_elm = styles.element if styles is not None else None
+    try:
+        styles = getattr(paragraph.part, "styles", None)
+        styles_elm = styles.element if styles is not None else None
+    except Exception:
+        return False
     p_style = p_pr.find(qn("w:pStyle")) if p_pr is not None else None
     style_elm = None
-    if p_style is not None:
-        style_elm = _style_by_id(
-            styles_elm,
-            p_style.get(qn("w:val")),
-        )
-    elif styles is not None:
-        default_style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
-        if default_style is not None:
-            style_elm = getattr(default_style, "_element", None)
-    value = _style_page_break_before(style_elm, set())
+    try:
+        if p_style is not None:
+            style_elm = _style_by_id(
+                styles_elm,
+                p_style.get(qn("w:val")),
+            )
+        elif styles is not None:
+            default_style = styles.default(WD_STYLE_TYPE.PARAGRAPH)
+            if default_style is not None:
+                style_elm = getattr(default_style, "_element", None)
+    except Exception:
+        style_elm = None
+    try:
+        value = _style_page_break_before(style_elm, set())
+    except Exception:
+        value = None
     if value is not None:
         return value
-    value = _doc_defaults_page_break_before(styles_elm)
+    try:
+        value = _doc_defaults_page_break_before(styles_elm)
+    except Exception:
+        value = None
     if value is not None:
         return value
     return False
@@ -508,6 +554,8 @@ def fill(paragraph, pattern, values, counts):
 
 
 def save(document, output):
+    if Path(output).suffix.lower() != ".docx":
+        raise ValueError(f"输出文件必须使用 .docx 扩展名: {output}")
     data = BytesIO()
     document.save(data)
     if [_paragraph_content_text(p) for p in paragraphs(Document(data))] != [
@@ -529,25 +577,36 @@ def publish_new_file(output, content):
     parent = output.parent
     if not parent.is_dir():
         raise ValueError(f"输出目录不存在: {parent}")
+    write_message = (
+        f"无法写入输出文件: {output}（目录不可写或权限不足）"
+    )
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(
-            dir=parent,
-            prefix=f".{output.name}.",
-            delete=False,
-        ) as target:
-            temporary = Path(target.name)
-            target.write(content)
-            target.flush()
-            os.fsync(target.fileno())
-        os.chmod(temporary, 0o666 & ~_current_umask())
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=parent,
+                prefix=f".{output.name}.",
+                delete=False,
+            ) as target:
+                temporary = Path(target.name)
+                target.write(content)
+                target.flush()
+                os.fsync(target.fileno())
+            os.chmod(temporary, 0o666 & ~_current_umask())
+        except OSError:
+            raise ValueError(write_message) from None
         try:
             os.link(temporary, output)
         except FileExistsError:
             raise ValueError(f"输出文件已存在: {output}") from None
+        except OSError:
+            raise ValueError(write_message) from None
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def target_paragraphs(
@@ -561,21 +620,29 @@ def target_paragraphs(
         return
     tables = _top_level_tables(document)
     if not 1 <= table_index <= len(tables):
-        raise ValueError(f"表格编号越界: {table_index}")
+        raise ValueError(
+            f"表格编号越界: {table_index}（共 {len(tables)} 个顶层表格）",
+        )
     table = tables[table_index - 1]
     rows = _table_rows(table)
     row_numbers = range(len(rows)) if row_index is None else [row_index - 1]
     seen = set()
     for row_number in row_numbers:
         if not 0 <= row_number < len(rows):
-            raise ValueError(f"行号越界: {row_number + 1}")
+            raise ValueError(
+                f"行号越界: {row_number + 1}（表 {table_index} 共 {len(rows)} 行）",
+            )
         cells = _row_cells(table, rows, row_number)
         columns = (
             range(len(cells)) if column_index is None else [column_index - 1]
         )
         for column_number in columns:
             if not 0 <= column_number < len(cells):
-                raise ValueError(f"列号越界: {column_number + 1}")
+                raise ValueError(
+                    f"列号越界: {column_number + 1}"
+                    f"（表 {table_index} 第 {row_number + 1} 行共 "
+                    f"{len(cells)} 列）",
+                )
             cell = cells[column_number]
             if cell is None:
                 continue
@@ -585,8 +652,42 @@ def target_paragraphs(
             yield from paragraphs(cell)
 
 
+def _paragraph_style_name(paragraph):
+    try:
+        style = paragraph.style
+        if style is None:
+            return "Normal"
+        name = style.name
+    except Exception:
+        return "Normal"
+    return name if isinstance(name, str) else "Normal"
+
+
 def show_paragraphs(document, args):
     """Print read-mode paragraphs, optionally scoped to a table."""
+    if isinstance(document, LegacyDocument):
+        if (
+            args.table is not None
+            or args.row is not None
+            or args.column is not None
+        ):
+            raise ValueError("旧版 .doc 不支持表格范围定位")
+        paragraphs = document.paragraphs
+        if args.start > len(paragraphs):
+            print(f"已到末尾（共 {len(paragraphs)} 段）", file=sys.stderr)
+            return
+        lines = []
+        for index, text in enumerate(paragraphs, 1):
+            if index >= args.start + args.limit:
+                lines.append(f"下一段 {index}")
+                break
+            if index >= args.start:
+                lines.append(
+                    f"{index} legacy {json.dumps(text, ensure_ascii=False)}"
+                )
+        if lines:
+            print("\n".join(lines))
+        return
     allowed = None
     if args.table is not None:
         allowed = {
@@ -606,45 +707,82 @@ def show_paragraphs(document, args):
     if args.start > len(located):
         print(f"已到末尾（共 {len(located)} 段）", file=sys.stderr)
         return
+    lines = []
     for index, (p, path) in enumerate(located, 1):
         if index >= args.start + args.limit:
-            print("下一段", index)
+            lines.append(f"下一段 {index}")
             break
         if index >= args.start:
-            fields = [index, p.style.name]
+            fields = [str(index), _paragraph_style_name(p)]
             if path:
                 fields.append(f"[{' > '.join(path)}]")
             fields.append(
                 json.dumps(display_text(p), ensure_ascii=False),
             )
-            print(*fields)
+            lines.append(" ".join(fields))
+    if lines:
+        print("\n".join(lines))
 
 
-def load_document(input_name):
+def load_document(input_name, legacy_rejection=None):
     input_path = Path(input_name)
     if input_path.is_dir():
         raise ValueError(
-            f"输入路径是目录，仅支持 .docx 文件: {input_name}",
+            f"输入路径是目录，仅支持 .docx 或 .doc 文件: {input_name}",
         )
-    if not input_path.is_file():
-        raise ValueError(f"输入文件不存在: {input_name}")
-    if input_path.suffix.lower() != ".docx":
-        raise ValueError(f"仅支持 .docx 文件: {input_name}")
     try:
-        return Document(input_path)
-    except (
-        PackageNotFoundError,
-        zipfile.BadZipFile,
-        OSError,
-        KeyError,
-        SyntaxError,
-    ) as exc:
+        input_resolved = input_path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        if input_path.is_symlink():
+            raise ValueError(
+                f"输入文件符号链接无法解析（可能已损坏或循环）: "
+                f"{input_name}",
+            ) from exc
+        raise ValueError(f"输入文件不存在: {input_name}") from exc
+    if not input_resolved.is_file():
+        raise ValueError(f"输入路径不是文件: {input_name}")
+    input_suffix = input_path.suffix.lower()
+    resolved_suffix = input_resolved.suffix.lower()
+    if input_suffix not in (".docx", ".doc") or resolved_suffix not in (
+        ".docx",
+        ".doc",
+    ):
+        raise ValueError(f"仅支持 .docx 或 .doc 文件: {input_name}")
+    if input_suffix != resolved_suffix:
+        input_abspath = Path(os.path.abspath(input_name))
+        input_target = (
+            f"（实际文件 {input_resolved}）"
+            if input_resolved != input_abspath
+            else ""
+        )
+        raise ValueError(
+            f"输入文件后缀与实际目标不一致: {input_name}{input_target}",
+        )
+    if resolved_suffix == ".doc":
+        if legacy_rejection:
+            legacy_doc.require_legacy_doc(input_resolved)
+            raise ValueError(legacy_rejection)
+        return legacy_doc.load_legacy_document(input_resolved)
+    if legacy_doc.detect_container(input_resolved) == "ole2":
+        raise ValueError(
+            f"输入文件实际为 OLE2 二进制文档（可能是旧版 .doc 或加密文件），"
+            f"无法作为 .docx 读取: {input_name}",
+        )
+    try:
+        document = Document(input_resolved)
+        body = getattr(document._element, "body", None)
+    except Exception as exc:
         raise ValueError(f"无法读取 DOCX 文件: {input_name} ({exc})") from exc
+    if body is None:
+        raise ValueError(
+            f"无法读取 DOCX 文件: {input_name}（缺少 w:body 正文）",
+        )
+    return document
 
 
 def load_fields(fields_path):
     try:
-        fields_text = fields_path.read_text(encoding="utf-8")
+        fields_text = fields_path.read_text(encoding="utf-8-sig")
     except OSError as exc:
         raise ValueError(
             f"无法读取字段文件: {fields_path} ({exc.strerror or exc})",
@@ -705,15 +843,47 @@ def main():  # pylint: disable=too-many-statements
         args.row is not None or args.column is not None
     ) and args.table is None:
         parser.error("--row 和 --column 需要同时指定 --table")
+    legacy_rejection = None
+    if (
+        args.table is not None
+        or args.row is not None
+        or args.column is not None
+    ):
+        legacy_rejection = "旧版 .doc 不支持表格范围定位"
+    elif args.fields or args.out:
+        legacy_rejection = (
+            "旧版 .doc 仅支持读取，不支持编辑或另存；"
+            "请另存为 .docx 后重试"
+        )
     try:
-        document = load_document(args.input)
+        document = load_document(
+            args.input,
+            legacy_rejection=legacy_rejection,
+        )
     except ValueError as exc:
         parser.error(str(exc))
+    if isinstance(document, LegacyDocument):
+        if (
+            args.table is not None
+            or args.row is not None
+            or args.column is not None
+        ):
+            parser.error("旧版 .doc 不支持表格范围定位")
+        if args.fields or args.out:
+            parser.error(
+                "旧版 .doc 仅支持读取，不支持编辑或另存；"
+                "请另存为 .docx 后重试",
+            )
     if not args.fields and not args.out:
         try:
             show_paragraphs(document, args)
         except ValueError as exc:
             parser.error(str(exc))
+        except XmlchemyError as exc:
+            parser.error(
+                f"无法读取 DOCX 文件: {args.input}"
+                f"（文档结构无效: {exc}）",
+            )
         return
     if not args.fields or not args.out:
         parser.error("请同时提供 --fields 和 --out")
@@ -736,6 +906,19 @@ def main():  # pylint: disable=too-many-statements
         expected_count = args.expected_count
         if expected_count is None and args.table is not None:
             expected_count = 1
+        missing = [key for key, count in counts.items() if not count]
+        if missing:
+            if args.table is not None:
+                scope = f"表{args.table}"
+                if args.row is not None:
+                    scope += f" 第{args.row}行"
+                if args.column is not None:
+                    scope += f" 第{args.column}列"
+                raise ValueError(
+                    f"在所选范围（{scope}）内未找到占位符: {missing}。"
+                    "请核对 --table/--row/--column，或去掉范围参数后重试",
+                )
+            raise ValueError(f"未找到占位符: {missing}")
         if expected_count is not None and any(
             count != expected_count for count in counts.values()
         ):
@@ -749,12 +932,14 @@ def main():  # pylint: disable=too-many-statements
                 f"命中次数不符合要求，期望 {expected_count}，"
                 f"实际 {counts}{hint}",
             )
-        missing = [key for key, count in counts.items() if not count]
-        if missing:
-            raise ValueError(f"未找到 {missing}")
         save(document, args.out)
     except (ValueError, FileExistsError, OSError) as exc:
         parser.error(str(exc))
+    except XmlchemyError as exc:
+        parser.error(
+            f"无法编辑 DOCX 文件: {args.input}"
+            f"（文档结构无效: {exc}）",
+        )
     print(args.out, counts)
 
 

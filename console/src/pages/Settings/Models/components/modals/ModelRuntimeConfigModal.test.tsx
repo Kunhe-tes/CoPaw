@@ -11,10 +11,22 @@ import type { ProviderInfo } from "../../../../../api/types";
 import { ModelRuntimeConfigModal } from "./ModelRuntimeConfigModal";
 
 const mocks = vi.hoisted(() => ({
+  registeredFieldNames: new Set<string>(),
   form: {
-    setFieldsValue: vi.fn(),
-    setFieldValue: vi.fn(),
-    validateFields: vi.fn(),
+    setFieldsValue: vi.fn((values: Record<string, unknown>) => {
+      Object.assign(mocks.formValues, values);
+    }),
+    setFieldValue: vi.fn((name: string, value: unknown) => {
+      mocks.formValues[name] = value;
+    }),
+    validateFields: vi.fn(() =>
+      Object.fromEntries(
+        [...mocks.registeredFieldNames].map((name) => [
+          name,
+          mocks.formValues[name],
+        ]),
+      ),
+    ),
   },
   formValues: {} as Record<string, unknown>,
   getModelRuntimeConfig: vi.fn().mockResolvedValue({
@@ -39,17 +51,22 @@ vi.mock("@agentscope-ai/design", () => {
     children,
     label,
     extra,
+    name,
   }: {
     children: React.ReactNode;
     label?: React.ReactNode;
     extra?: React.ReactNode;
-  }) => (
-    <label>
-      {label}
-      {children}
-      {extra}
-    </label>
-  );
+    name?: string;
+  }) => {
+    if (name) mocks.registeredFieldNames.add(name);
+    return (
+      <label>
+        {label}
+        {children}
+        {extra}
+      </label>
+    );
+  };
   const Checkbox = ({ children }: { children: React.ReactNode }) => (
     <label>
       <input type="checkbox" />
@@ -63,6 +80,27 @@ vi.mock("@agentscope-ai/design", () => {
     Checkbox,
     Form,
     InputNumber: () => <input type="number" />,
+    Radio: {
+      Group: ({
+        options,
+      }: {
+        options: Array<{ value: boolean; label: string }>;
+      }) =>
+        options.map(({ value, label }) => (
+          <label key={String(value)}>
+            <input
+              aria-label={label}
+              name="default_enable_thinking"
+              type="radio"
+              value={String(value)}
+              onChange={() =>
+                mocks.form.setFieldValue("default_enable_thinking", value)
+              }
+            />
+            {label}
+          </label>
+        )),
+    },
     Select: ({
       options,
     }: {
@@ -103,7 +141,13 @@ vi.mock("@agentscope-ai/design", () => {
           {children}
         </div>
       ) : null,
-    Switch: () => <input type="checkbox" />,
+    Switch: ({ onChange }: { onChange?: (checked: boolean) => void }) => (
+      <input
+        aria-label="supports thinking switch"
+        type="checkbox"
+        onChange={(event) => onChange?.(event.target.checked)}
+      />
+    ),
   };
 });
 
@@ -151,7 +195,16 @@ describe("ModelRuntimeConfigModal", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+    mocks.registeredFieldNames.clear();
     mocks.formValues = {};
+    mocks.form.validateFields.mockImplementation(() =>
+      Object.fromEntries(
+        [...mocks.registeredFieldNames].map((name) => [
+          name,
+          mocks.formValues[name],
+        ]),
+      ),
+    );
     mocks.getModelRuntimeConfig.mockResolvedValue({
       supports_enable_thinking: false,
       supported_reasoning_efforts: [],
@@ -177,6 +230,38 @@ describe("ModelRuntimeConfigModal", () => {
     expect(screen.getByTestId("modal-title")).toHaveTextContent("gpt-5");
     fireEvent.click(screen.getByRole("button", { name: "返回模型列表" }));
     expect(onBack).toHaveBeenCalledOnce();
+  });
+
+  it("loads a legacy effort as the default so saving other settings preserves it", async () => {
+    mocks.getModelRuntimeConfig.mockResolvedValue({
+      supports_enable_thinking: false,
+      supported_reasoning_efforts: ["low"],
+      enable_thinking: false,
+      default_reasoning_effort: null,
+      reasoning_effort: "low",
+    });
+    mocks.updateModelRuntimeConfig.mockResolvedValue({});
+
+    render(
+      <ModelRuntimeConfigModal
+        provider={provider}
+        modelId="gpt-5"
+        open
+        onClose={vi.fn()}
+      />,
+    );
+
+    await waitFor(() =>
+      expect(mocks.formValues.default_reasoning_effort).toBe("low"),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "确定" }));
+    await waitFor(() =>
+      expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
+        "openai",
+        "gpt-5",
+        expect.objectContaining({ default_reasoning_effort: "low" }),
+      ),
+    );
   });
 
   it("filters default effort options and submits null when the selection is cleared", async () => {
@@ -236,4 +321,45 @@ describe("ModelRuntimeConfigModal", () => {
       null,
     );
   });
+
+  it.each([
+    { label: "开启", value: true },
+    { label: "关闭", value: false },
+  ])(
+    "saves default thinking $label with toggle support disabled",
+    async ({ label, value }) => {
+      mocks.updateModelRuntimeConfig.mockResolvedValue({});
+
+      render(
+        <ModelRuntimeConfigModal
+          provider={provider}
+          modelId="gpt-5"
+          open
+          onClose={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => expect(mocks.form.setFieldsValue).toHaveBeenCalled());
+      const capability = screen.getByRole("checkbox", {
+        name: "supports thinking switch",
+      });
+      expect(capability).not.toBeChecked();
+      fireEvent.click(screen.getByRole("radio", { name: label }));
+      fireEvent.click(capability);
+      fireEvent.click(capability);
+      fireEvent.click(screen.getByRole("button", { name: "确定" }));
+
+      await waitFor(() =>
+        expect(mocks.updateModelRuntimeConfig).toHaveBeenCalledWith(
+          "openai",
+          "gpt-5",
+          expect.objectContaining({
+            supports_enable_thinking: false,
+            default_enable_thinking: value,
+          }),
+        ),
+      );
+      expect(mocks.registeredFieldNames).not.toContain("enable_thinking");
+    },
+  );
 });

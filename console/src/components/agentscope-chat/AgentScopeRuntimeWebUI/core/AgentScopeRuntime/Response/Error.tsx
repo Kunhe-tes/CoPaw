@@ -56,6 +56,10 @@ function parseModelCallDiagnostic(message: string): ModelCallDiagnostic {
     ? "rate_limit"
     : /connection failed/i.test(message)
     ? "connection"
+    : /selected chat model is unavailable|chat model.*unavailable/i.test(
+        message,
+      )
+    ? "chat_model_unavailable"
     : MODEL_CALL_FAILED_CODE;
 
   return {
@@ -85,6 +89,13 @@ function getUserFacingCopy(diagnostic: ModelCallDiagnostic) {
     return {
       message: "模型响应超时，暂时无法生成回复。",
       guidance: "请稍后重新发送消息；如问题持续，请检查模型服务状态。",
+    };
+  }
+
+  if (diagnostic.errorType === "chat_model_unavailable") {
+    return {
+      message: "当前会话选择的模型不可用。",
+      guidance: "请在模型选择器中切换其他模型后重新发送消息。",
     };
   }
 
@@ -222,10 +233,7 @@ export default function Error({
   const { t } = useTranslation();
   if (data.code === "DUPLICATE_QUESTION") {
     return (
-      <Bubble.Interrupted
-        type="error"
-        title={t("error.duplicateQuestion")}
-      />
+      <Bubble.Interrupted type="error" title={t("error.duplicateQuestion")} />
     );
   }
   if (data.code === MODEL_CALL_FAILED_CODE) {

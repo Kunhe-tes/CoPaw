@@ -10,7 +10,19 @@ from datetime import datetime, timezone
 import json
 from typing import Optional
 
-from ..models import ChatPage, ChatSpec, ChatsFile
+from ..models import (
+    ChatModelSelection,
+    ChatModelThinkingSettings,
+    ChatModelThinkingSettingsEntry,
+    ChatPage,
+    ChatSpec,
+    ChatsFile,
+)
+from ..chat_thinking_settings import (
+    merge_chat_thinking_settings,
+    settings_from_entry,
+    upsert_chat_thinking_settings_entry,
+)
 from ..chat_summary import ChatSummary, ChatSummaryPage, validate_summary_page
 from ...channels.schema import DEFAULT_CHANNEL
 
@@ -59,6 +71,115 @@ class BaseChatRepository(ABC):
             return None
         await self.upsert_chat(spec)
         return await self.get_chat(spec.id)
+
+    async def set_chat_model_selection(
+        self,
+        chat_id: str,
+        selection: ChatModelSelection,
+    ) -> Optional[ChatSpec]:
+        """Persist one Chat's explicit model without a version check.
+
+        Concurrent selections for the same Chat are last-writer-wins and must
+        not fail with the generic Chat update conflict.
+        """
+        existing = await self.get_chat(chat_id)
+        if existing is None:
+            return None
+        updated = existing.model_copy(deep=True)
+        updated.model_selection = selection.model_copy(deep=True)
+        updated.updated_at = datetime.now(timezone.utc)
+        update = getattr(self, "update_chat_if_exists", None)
+        if update is None:
+            await self.upsert_chat(updated)
+            return await self.get_chat(chat_id)
+        return await update(updated)
+
+    async def set_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        settings: ChatModelThinkingSettings,
+    ) -> Optional[ChatSpec]:
+        """Persist Chat+model thinking settings as a last-write-wins update."""
+        existing = await self.get_chat(chat_id)
+        if existing is None:
+            return None
+        updated = existing.model_copy(deep=True)
+        updated.model_thinking_settings = upsert_chat_thinking_settings_entry(
+            existing.model_thinking_settings,
+            provider_id,
+            model,
+            settings,
+        )
+        updated.updated_at = datetime.now(timezone.utc)
+        return await self.update_chat_if_exists(updated)
+
+    async def update_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        updates: dict,
+        defaults: ChatModelThinkingSettings,
+    ) -> Optional[ChatSpec]:
+        """Merge a partial Chat+model thinking update under storage locking."""
+        existing = await self.get_chat(chat_id)
+        if existing is None:
+            return None
+        base = (
+            settings_from_entry(
+                next(
+                    (
+                        entry
+                        for entry in existing.model_thinking_settings
+                        if entry.provider_id == provider_id
+                        and entry.model == model
+                    ),
+                    None,
+                ),
+            )
+            or defaults
+        )
+        updated = existing.model_copy(deep=True)
+        updated.model_thinking_settings = upsert_chat_thinking_settings_entry(
+            existing.model_thinking_settings,
+            provider_id,
+            model,
+            merge_chat_thinking_settings(base, updates),
+        )
+        updated.updated_at = datetime.now(timezone.utc)
+        return await self.update_chat_if_exists(updated)
+
+    async def ensure_chat_model_thinking_settings(
+        self,
+        chat_id: str,
+        provider_id: str,
+        model: str,
+        defaults: ChatModelThinkingSettings,
+    ) -> Optional[ChatModelThinkingSettingsEntry]:
+        """Initialize a Chat+model entry once and return the stored values."""
+        existing = await self.get_chat(chat_id)
+        if existing is None:
+            return None
+        for entry in existing.model_thinking_settings:
+            if entry.provider_id == provider_id and entry.model == model:
+                return entry.model_copy(deep=True)
+        updated = existing.model_copy(deep=True)
+        updated.model_thinking_settings = upsert_chat_thinking_settings_entry(
+            existing.model_thinking_settings,
+            provider_id,
+            model,
+            defaults,
+        )
+        updated.updated_at = datetime.now(timezone.utc)
+        result = await self.update_chat_if_exists(updated)
+        if result is None:
+            return None
+        for entry in result.model_thinking_settings:
+            if entry.provider_id == provider_id and entry.model == model:
+                return entry.model_copy(deep=True)
+        return None
 
     # ---- Convenience operations ----
 
@@ -328,7 +449,8 @@ class BaseChatRepository(ABC):
         return [
             ChatSummary.from_chat(chat)
             for chat in await self.filter_chats(
-                user_id=user_id, channel="console"
+                user_id=user_id,
+                channel="console",
             )
             if chat.id in ids
             and (chat.meta.get("source_id") or source_id) == source_id
@@ -383,7 +505,9 @@ class BaseChatRepository(ABC):
                 items=page.items,
                 next_cursor=(
                     encode_cursor(
-                        scope, page.next_cursor, consumed + len(page.items)
+                        scope,
+                        page.next_cursor,
+                        consumed + len(page.items),
                     )
                     if page.next_cursor
                     and consumed + len(page.items) < MAX_SEARCH_RESULTS

@@ -34,10 +34,17 @@
     vertical-align: middle;
   }
   .customerTable.metricsTable {
-    --execution-width: 210px;
+    --execution-width: 280px;
     --scheme-width: 152px;
     @media (min-width: 1700px) {
       --scheme-width: 176px;
+    }
+    .contactActions {
+      gap: 6px;
+      .btn {
+        padding-inline: 13px;
+        gap: 5px;
+      }
     }
     table-layout: auto;
     min-width: 1000px;
@@ -94,6 +101,16 @@
   .customerTable.metricsTable.todayTaskTable {
     min-width: 1100px;
   }
+  .customerTable.metricsTable.trackingTable {
+    --execution-width: 216px;
+    @media (min-width: 1600px) {
+      --execution-width: 228px;
+    }
+    .contactActions {
+      display: inline-grid;
+      grid-template-columns: repeat(2, max-content);
+    }
+  }
   .customerTable.metricsTable.opportunityTable .executionCol {
     position: sticky;
     right: 0;
@@ -124,7 +141,7 @@
   }
   @media (min-width: 1600px) {
     .customerTable.metricsTable {
-      --execution-width: 240px;
+      --execution-width: 296px;
     }
   }
   .customerTable.metricsTable .reason {

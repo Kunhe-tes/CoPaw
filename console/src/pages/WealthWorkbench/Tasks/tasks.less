@@ -307,6 +307,14 @@
       .insightIcon {
         animation: insightPulse 360ms ease-in-out;
       }
+
+      .removeIcon {
+        animation: removeNudge 360ms ease-in-out;
+      }
+
+      .trackingIcon {
+        animation: bookmarkLift 360ms ease-in-out;
+      }
     }
   }
   .btn.schemeButton,
@@ -439,5 +447,23 @@
 @keyframes insightPulse {
   50% {
     transform: scale(1.18);
+  }
+}
+
+@keyframes removeNudge {
+  40% {
+    transform: translateX(-3px);
+  }
+  75% {
+    transform: translateX(1px);
+  }
+}
+
+@keyframes bookmarkLift {
+  45% {
+    transform: translateY(-3px) rotate(8deg);
+  }
+  75% {
+    transform: translateY(1px);
   }
 }

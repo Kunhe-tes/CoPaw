@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """Generate a typed detail ledger and formula-based monthly summary."""
 
+import argparse
+import sys
 from datetime import date
+from pathlib import Path
 
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill
@@ -59,15 +62,34 @@ def ledger_and_monthly_summary():
     return book
 
 
-if __name__ == "__main__":
-    book = ledger_and_monthly_summary()
-    save(
-        book,
-        "台账与月报.xlsx",
-        {
-            "台账": {"A2": "00123", "D4": 150},
-            "月报": {
-                "B2": '=SUMIFS(台账!$D:$D,台账!$B:$B,">="&A2,台账!$B:$B,"<"&EDATE(A2,1))',
-            },
-        },
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="在当前目录或指定目录生成示例工作簿（不覆盖已有文件）",
     )
+    parser.add_argument(
+        "--out-dir",
+        default=".",
+        help="输出目录（默认当前工作目录）",
+    )
+    args = parser.parse_args(argv)
+    output = Path(args.out_dir) / "台账与月报.xlsx"
+    try:
+        book = ledger_and_monthly_summary()
+        save(
+            book,
+            output,
+            {
+                "台账": {"A2": "00123", "D4": 150},
+                "月报": {
+                    "B2": '=SUMIFS(台账!$D:$D,台账!$B:$B,">="&A2,台账!$B:$B,"<"&EDATE(A2,1))',
+                },
+            },
+        )
+    except (OSError, ValueError) as exc:
+        print(f"生成示例失败: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

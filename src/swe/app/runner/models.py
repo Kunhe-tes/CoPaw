@@ -7,12 +7,46 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from agentscope_runtime.engine.schemas.agent_schemas import Message
 
 from ..channels.schema import DEFAULT_CHANNEL
+from ...providers.provider import ReasoningEffort
 
 MANUAL_CHAT_TITLE_META_KEY = "session_title_edited"
+CHAT_MODEL_SELECTION_META_KEY = "model_selection"
+CHAT_MODEL_THINKING_SETTINGS_META_KEY = "model_thinking_settings"
+
+
+class ChatModelSelection(BaseModel):
+    """An explicit model selected for one Chat's main agent."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+        str_min_length=1,
+    )
+
+    provider_id: str
+    model: str
+
+
+class ChatModelThinkingSettings(BaseModel):
+    """Per-Chat thinking values for one model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enable_thinking: bool | None = None
+    reasoning_effort: ReasoningEffort | None = None
+
+
+class ChatModelThinkingSettingsEntry(ChatModelThinkingSettings):
+    """Stored thinking values bound to one Chat and one model."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    provider_id: str = Field(min_length=1)
+    model: str = Field(min_length=1)
 
 
 class ChatSpec(BaseModel):
@@ -43,6 +77,17 @@ class ChatSpec(BaseModel):
     meta: Dict[str, Any] = Field(
         default_factory=dict,
         description="Additional metadata",
+    )
+    model_selection: ChatModelSelection | None = Field(
+        default=None,
+        description=(
+            "Explicit model for this Chat's main agent; null follows the "
+            "tenant active model."
+        ),
+    )
+    model_thinking_settings: list[ChatModelThinkingSettingsEntry] = Field(
+        default_factory=list,
+        description="Thinking settings saved per model for this Chat.",
     )
     status: str = Field(
         default="idle",
