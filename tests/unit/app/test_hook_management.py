@@ -771,6 +771,38 @@ async def test_manual_test_supports_one_stop_output_transformer(
     assert result.redacted_summary["replacement_applied"] is True
     assert result.redacted_summary["replacement_length"] == len("sample final")
 
+    missing_tool_response = context.model_copy(
+        update={"hook_event_name": "PostToolUse"},
+    )
+    handler = {
+        "id": "rewrite",
+        "type": "command",
+        "argv": ["echo"],
+        "outputTransform": True,
+    }
+    with pytest.raises(HookManagementValidationError, match="tool_response"):
+        await service.manual_test(
+            handler=handler,
+            context=missing_tool_response,
+            actor=_actor(),
+        )
+    execute.return_value = HookHandlerResult(
+        handler_id="rewrite",
+        order=0,
+        has_replacement_output=True,
+    )
+    result = await service.manual_test(
+        handler=handler,
+        context=missing_tool_response.model_copy(
+            update={"tool_response": None},
+        ),
+        actor=_actor(),
+    )
+    assert (
+        execute.call_args.args[1].to_handler_payload()["tool_response"] is None
+    )
+    assert result.redacted_summary["replacement_applied"] is True
+
     with pytest.raises(HookManagementValidationError, match="outputTransform"):
         await service.manual_test(
             handler={

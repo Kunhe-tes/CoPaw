@@ -26,6 +26,10 @@ from urllib.parse import urlparse
 from agentscope.formatter import FormatterBase, OpenAIChatFormatter
 from agentscope.model import ChatModelBase, OpenAIChatModel
 
+from .tool_result_rewrite import (
+    TOOL_RESULT_REWRITTEN_METADATA_FIELD,
+    serialize_rewritten_tool_result,
+)
 from .hook_runtime.messages import HOOK_ADDITIONAL_CONTEXT_PREFIX
 from .utils.tool_message_utils import _sanitize_tool_messages
 from ..constant import (
@@ -321,6 +325,21 @@ def _create_file_block_support_formatter(
             thought_signature) is carried through to the API request.
             """
             msgs = _sanitize_tool_messages(msgs)
+            # A rewritten result is arbitrary JSON, even when it resembles
+            # AgentScope content blocks. Do not mutate the stored message.
+            normalized_msgs = []
+            for msg in msgs:
+                if (msg.metadata or {}).get(
+                    TOOL_RESULT_REWRITTEN_METADATA_FIELD,
+                ) is True:
+                    msg = copy.deepcopy(msg)
+                    for block in msg.get_content_blocks():
+                        if block.get("type") == "tool_result":
+                            block["output"] = serialize_rewritten_tool_result(
+                                block.get("output"),
+                            )
+                normalized_msgs.append(msg)
+            msgs = normalized_msgs
 
             reasoning_contents = {}
             extra_contents: dict[str, Any] = {}
@@ -1067,9 +1086,17 @@ async def prepare_model_config_async(
 async def create_model_and_formatter_async(
     agent_id: str | None = None,
     trace_context: dict[str, Any] | None = None,
+    *,
+    model_slot_override: Any | None = None,
 ) -> Tuple[ChatModelBase, FormatterBase]:
     """Prepare configuration/TLS in a worker, install SDK clients on the loop."""
-    prepared = await prepare_model_config_async(agent_id=agent_id)
+    if model_slot_override is None:
+        prepared = await prepare_model_config_async(agent_id=agent_id)
+    else:
+        prepared = await prepare_model_config_async(
+            agent_id=agent_id,
+            model_slot_override=model_slot_override,
+        )
     return create_model_and_formatter(
         agent_id=agent_id,
         trace_context=trace_context,

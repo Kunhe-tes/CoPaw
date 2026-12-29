@@ -63,6 +63,11 @@ class HookResolver:
             context,
             config_sources,
             overlay_entries,
+            output_transform=(
+                False
+                if context.hook_event_name == HookEventName.POST_TOOL_USE
+                else None
+            ),
         )
         handlers = self._deduplicated_handlers(context, matched_handlers)
         return self._build_plan(context, handlers)
@@ -101,6 +106,30 @@ class HookResolver:
             self._deduplicated_handlers(
                 context,
                 matched_handlers,
+                include_source=True,
+            ),
+        )
+
+    def resolve_tool_transformer_plan(
+        self,
+        context: HookContext,
+    ) -> EffectiveHookPlan:
+        if context.hook_event_name != HookEventName.POST_TOOL_USE:
+            return self._build_plan(context, ())
+        sources = self._enabled_config_sources(sort_skill_sources=True)
+        entries = self._active_overlay_entries(config for _, config in sources)
+        matches = self._matching_handlers(
+            context,
+            sources,
+            entries,
+            evaluate_if=False,
+            output_transform=True,
+        )
+        return self._build_plan(
+            context,
+            self._deduplicated_handlers(
+                context,
+                matches,
                 include_source=True,
             ),
         )

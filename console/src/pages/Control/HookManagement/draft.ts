@@ -171,5 +171,13 @@ export function defaultContext(event: HookEventName): Record<string, unknown> {
     ...(event === "Stop"
       ? { assistant_response: "这是用于测试的候选回复。" }
       : {}),
+    ...(event === "PostToolUse"
+      ? {
+          tool_name: "example_tool",
+          tool_use_id: "manual-test-tool-call",
+          tool_input: {},
+          tool_response: { order_id: 123 },
+        }
+      : {}),
   };
 }

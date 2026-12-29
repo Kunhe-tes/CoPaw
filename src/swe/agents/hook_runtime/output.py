@@ -95,6 +95,27 @@ def _validate_stop_transform_output(output: HookOutput) -> str | None:
     return replacement
 
 
+def _validate_tool_transform_output(output: HookOutput) -> None:
+    if output.model_extra or output.decision != "allow":
+        raise ValueError("PostToolUse outputTransform has invalid output")
+    if any(
+        getattr(output, name) is not None
+        for name, _ in _STOP_UNSUPPORTED_TOP_LEVEL_EFFECT_FIELDS
+    ):
+        raise ValueError(
+            "PostToolUse outputTransform has unsupported output fields",
+        )
+    if set(output.hook_specific_output) - {"replacementOutput"}:
+        raise ValueError(
+            "PostToolUse outputTransform has unsupported hookSpecificOutput",
+        )
+    if "replacementOutput" in output.hook_specific_output:
+        json.dumps(
+            output.hook_specific_output["replacementOutput"],
+            allow_nan=False,
+        )
+
+
 def _parse_prompt_judgment_json(text: str) -> Any:
     try:
         return json.loads(text)
@@ -111,10 +132,14 @@ def _validate_hook_output_contract(
     output: HookOutput,
     *,
     is_stop: bool,
+    is_post_tool_use: bool,
     output_transform: bool,
 ) -> str | None:
+    if output_transform and is_post_tool_use:
+        _validate_tool_transform_output(output)
+        return None
     if output_transform and not is_stop:
-        raise ValueError("outputTransform is supported on Stop only")
+        raise ValueError("outputTransform is supported on Stop or PostToolUse")
     if not is_stop:
         return None
     if output_transform:
@@ -189,6 +214,8 @@ def normalize_hook_output(
     replacement_text = _validate_hook_output_contract(
         output,
         is_stop=is_stop,
+        is_post_tool_use=_event_name_value(event_name)
+        == HookEventName.POST_TOOL_USE.value,
         output_transform=output_transform,
     )
     decision, reason = _resolve_hook_decision(output, is_stop=is_stop)
@@ -206,6 +233,12 @@ def normalize_hook_output(
         decision=decision,
         reason=reason,
         replacement_text=replacement_text,
+        has_replacement_output=output_transform
+        and not is_stop
+        and "replacementOutput" in output.hook_specific_output,
+        replacement_output=output.hook_specific_output.get(
+            "replacementOutput",
+        ),
     )
 
 
@@ -218,6 +251,20 @@ def normalize_prompt_judgment_output(
     output_transform: bool = False,
     output_append: bool = False,
 ) -> HookHandlerResult:
+    if (
+        output_transform
+        and _event_name_value(event_name) == HookEventName.POST_TOOL_USE.value
+    ):
+        raw = json.loads(text)
+        if not isinstance(raw, dict):
+            raise ValueError("Prompt hook output must be a JSON object")
+        return normalize_hook_output(
+            handler_id=handler_id,
+            order=order,
+            raw_output=raw,
+            event_name=event_name,
+            output_transform=True,
+        )
     if output_append:
         return normalize_stop_append_output(
             handler_id=handler_id,

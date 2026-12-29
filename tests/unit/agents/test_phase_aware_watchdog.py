@@ -362,3 +362,49 @@ async def test_append_file_runs_blocking_io_off_event_loop(
 
     assert target.read_text(encoding="utf-8-sig") == "base content"
     assert ticks > 0
+
+
+@pytest.mark.asyncio
+async def test_tool_hard_timeout_ends_before_transform_wait(monkeypatch):
+    from swe.agents.tool_output_budget_mixin import bind_tool_result_transform
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+
+    async def transform(_output):
+        pass
+
+    transform.started = asyncio.Event()
+
+    class Base:
+        async def _acting(self, _call):
+            transform.started.set()
+            entered.set()
+            await release.wait()
+            return {"safe": True}
+
+    class Agent(ToolGuardMixin, Base):
+        def __init__(self):
+            self._request_context = {}
+
+        def _tool_has_specific_timeout(self, _name):
+            return False
+
+    monkeypatch.setattr(
+        tool_guard_mixin,
+        "LOCAL_TOOL_EXECUTION_HARD_TIMEOUT",
+        0.01,
+    )
+    with bind_tool_result_transform(transform):
+        task = asyncio.create_task(
+            Agent()._run_tool_call_with_hard_timeout_raw(
+                {"id": "1", "name": "tool", "input": {}},
+                "tool",
+                {},
+            ),
+        )
+        await asyncio.wait_for(entered.wait(), timeout=1)
+        await asyncio.sleep(0.03)
+        assert not task.done()
+        release.set()
+        assert await asyncio.wait_for(task, timeout=1) == {"safe": True}

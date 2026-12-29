@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import stat
 import struct
 import subprocess
@@ -100,6 +101,13 @@ def test_embedded_media_is_reported_as_shape_not_picture(tmp_path: Path):
             if info.filename == "ppt/slides/slide1.xml":
                 xml = data.decode("utf-8")
                 assert "videoFile" in xml
+                xml = re.sub(
+                    r"<p:extLst>.*?</p:extLst>",
+                    "",
+                    xml,
+                    flags=re.DOTALL,
+                )
+                assert "p14:media" not in xml
                 data = xml.replace("videoFile", "audioFile").encode("utf-8")
             target.writestr(info, data)
     audio_proc = _run(SLIDES_SCRIPT, audio_path)
