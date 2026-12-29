@@ -136,10 +136,18 @@ class SystemManagementStore:
                         if row["sync_status"] != "running"
                         else {}
                     ),
+                    # 在途同步的 SWE 配置读取按领取时的路由身份校验；
+                    # 运行中刷新不能换掉它，否则旧请求会被判 404 并留下告警。
+                    **(
+                        {}
+                        if row["sync_status"] == "running"
+                        else {
+                            "route_tenant_id": caller.tenant_id,
+                            "route_agent_id": caller.agent_id,
+                        }
+                    ),
                     "generation": row["generation"] + 1,
                     "last_request_id": request_id,
-                    "route_tenant_id": caller.tenant_id,
-                    "route_agent_id": caller.agent_id,
                     "sync_status": (
                         "running"
                         if row["sync_status"] == "running"

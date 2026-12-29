@@ -167,7 +167,7 @@ class ReportPoolScopeRequest(BaseModel):
 
 
 class ReportPoolSourceRetryRequest(BaseModel):
-    """按当前渠道和所选入队时间范围重试所有技能的失败任务。"""
+    """按当前渠道和所选入队时间范围批量操作所有技能。"""
 
     model_config = ConfigDict(populate_by_name=True)
 

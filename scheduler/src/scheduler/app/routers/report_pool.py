@@ -325,7 +325,7 @@ async def pause_report_pool(
 
 @router.post("/cancel-unfinished", response_model=ReportPoolCancelResponse)
 async def cancel_unfinished_report_pool(
-    body: ReportPoolScopeRequest,
+    body: ReportPoolScopeRequest | ReportPoolSourceRetryRequest,
     caller=Depends(caller_identity),
     db=Depends(get_db_connection),
 ) -> ReportPoolCancelResponse:

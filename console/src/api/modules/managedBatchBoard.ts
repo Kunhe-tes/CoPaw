@@ -346,6 +346,12 @@ export type ReportPoolBatchScope =
       startTime: string;
       endTime: string;
     };
+export type ReportPoolSourceBatchScope = {
+  sourceId: string;
+  scope: "source";
+  startTime: string;
+  endTime: string;
+};
 export interface ReportPoolCancelResponse {
   cancelled: number;
   skipped: number;
@@ -1197,7 +1203,10 @@ export const managedBatchBoard = {
       headers: { "X-Source-Id": source },
       body: JSON.stringify(body),
     }),
-  cancelUnfinishedReportPool: (source: string, body: ReportPoolBatchScope) =>
+  cancelUnfinishedReportPool: (
+    source: string,
+    body: ReportPoolBatchScope | ReportPoolSourceBatchScope,
+  ) =>
     request<ReportPoolCancelResponse>(
       `${REPORT_POOL_SCHEDULER}/cancel-unfinished`,
       {
@@ -1208,14 +1217,7 @@ export const managedBatchBoard = {
     ),
   retryFailedReportPoolBatch: (
     source: string,
-    body:
-      | ReportPoolBatchScope
-      | {
-          sourceId: string;
-          scope: "source";
-          startTime: string;
-          endTime: string;
-        },
+    body: ReportPoolBatchScope | ReportPoolSourceBatchScope,
   ) =>
     request<ReportPoolRetryResponse>(
       `${REPORT_POOL_SCHEDULER}/retry-failed-batch`,
