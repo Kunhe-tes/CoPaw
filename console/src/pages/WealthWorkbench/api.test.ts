@@ -358,7 +358,7 @@ describe("WealthWorkbench api", () => {
       skillFieldList: [
         {
           skillId: TASK.skillId,
-          groupField: ["age", "missing"],
+          groupField: ["AgE", "missing", "age ", "ag"],
           fields: [
             { filedName: "risk", filedNameCn: "风险等级" },
             { filedName: "age", filedNameCn: "年龄" },
@@ -383,8 +383,10 @@ describe("WealthWorkbench api", () => {
       { name: "age", label: "客户年龄", value: "0" },
     ]);
     expect(business.groupFields).toEqual([
-      { name: "age", label: "客户年龄", value: "0" },
+      { name: "AgE", label: "客户年龄", value: "0" },
       { name: "missing", label: "缺失字段", value: "未提供" },
+      { name: "age ", label: "age ", value: "未提供" },
+      { name: "ag", label: "ag", value: "未提供" },
     ]);
     const {
       customers: [customer],
