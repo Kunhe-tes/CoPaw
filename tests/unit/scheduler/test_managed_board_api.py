@@ -167,7 +167,7 @@ async def test_worker_occupants_scopes_totals_and_current_attempt(
         response = await client.get(path, headers=headers)
         assert response.status_code == 200
         data = response.json()
-        assert data["total"] == 2
+        assert data["total"] == 1
         by_tenant = {item["tenant_id"]: item for item in data["items"]}
         assert by_tenant["alice"]["tenant_name"] == "Alice"
         assert by_tenant["alice"]["execution_type"] == "daily_failure_retry"
@@ -182,16 +182,13 @@ async def test_worker_occupants_scopes_totals_and_current_attempt(
             params={"attempt_id": "unknown"},
         )
         assert stale_link.status_code == 404
-        assert by_tenant["bob"]["tenant_name"] == "Bob"
-        assert by_tenant["bob"]["job_name"] == "Old job"
-        assert by_tenant["bob"]["started_at"] is None
-        assert by_tenant["bob"]["execution_type"] == "legacy_batch"
+        assert "bob" not in by_tenant
         page = await client.get(
             path,
             headers=headers,
             params={"provider_id": "legacy", "model_id": "model", "page": 2},
         )
-        assert page.json()["total"] == 1
+        assert page.json()["total"] == 0
         assert page.json()["items"] == []
         forbidden = await client.get(
             path,
@@ -200,14 +197,14 @@ async def test_worker_occupants_scopes_totals_and_current_attempt(
         assert forbidden.status_code == 403
         db.conn.execute("UPDATE swe_cron_execution_runs SET status='queued'")
         pending = await client.get(path, headers=headers)
-        assert pending.json()["total"] == 1
+        assert pending.json()["total"] == 0
         db.conn.execute(
             "UPDATE swe_cron_execution_runs SET status='running', "
             "spec_json=JSON_SET(spec_json,'$.task_type','text')",
         )
         text_only = await client.get(path, headers=headers)
-        assert text_only.json()["total"] == 1
-        assert text_only.json()["items"][0]["tenant_id"] == "bob"
+        assert text_only.json()["total"] == 0
+        assert text_only.json()["items"] == []
 
 
 @pytest.mark.asyncio

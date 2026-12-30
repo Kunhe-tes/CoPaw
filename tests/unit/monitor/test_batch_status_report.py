@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from monitor.app.services.cron.batch_status_report import (
+    batch_ctes,
     collect,
     report_window,
     reportable,
@@ -126,6 +127,30 @@ async def test_snapshot_keeps_initial_batch_timings_during_retry(
     assert batch["started_at"] == "2026-10-16T01:02:30+00:00"
     assert batch["first_finished_at"] == "2026-10-16T01:29:07+00:00"
     assert batch["finished_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_report_excludes_followed_batch_without_parent_definition(
+    callback_setup,
+):
+    db = callback_setup[0]
+    _, batch_id = await failed_batch(callback_setup)
+    await db.execute("UPDATE swe_cron_job_states SET batch_follow_level=3")
+    ctes, params = batch_ctes(
+        "bank",
+        date(2026, 10, 16),
+        datetime(2026, 10, 16, 3, tzinfo=timezone.utc),
+    )
+    query = f"{ctes} SELECT batch_id FROM board_batches"
+    assert await db.fetch_all(query, params) == [{"batch_id": batch_id}]
+
+    await db.execute(
+        "DELETE FROM swe_cron_jobs_v2 WHERE job_id = "
+        "(SELECT job_id FROM swe_cron_managed_trigger_receipts "
+        "WHERE batch_id = %s)",
+        (batch_id,),
+    )
+    assert await db.fetch_all(query, params) == []
 
 
 def test_business_window_preserves_original_day():

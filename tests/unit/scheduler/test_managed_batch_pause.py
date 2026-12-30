@@ -5,8 +5,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from tests.unit.scheduler.test_managed_cron_callbacks import (
-    body,
     callback_setup,
+)  # noqa: F401
+
+from tests.unit.scheduler.test_managed_cron_callbacks import (
+    body,
     create_source,
 )
 from tests.unit.scheduler.test_managed_batch_retry import (
@@ -126,7 +129,7 @@ async def _check_paused_pool_idle_reset(feedback, now):
     )
 
     store = _DispatchStore([])
-    store.scopes = []
+    store.worker_scopes = []
     store.latest_capacity = None
     store.scope_lease_allowed = False
     controller = CronSchedulingService(dispatch_store=store)

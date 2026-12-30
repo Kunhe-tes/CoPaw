@@ -57,7 +57,7 @@ Worker 容量反馈可通过 `idx_managed_trigger_paused` 筛选已暂停批次�
 | swe_cron_managed_mode_items | 三态逐对象同步进度，保留成功/失败，支持混合状态。 |
 | swe_cron_managed_trigger_receipts | 每次平台请求独立保存触发事实和成员/跳过回执；不复用旧回执，callback_key 保留兼容旧列且新写入为空。 |
 
-七张既有依赖表不是本次新建：swe_cron_jobs、swe_cron_executions、swe_cron_dispatch_scope_leases、swe_cron_dispatch_worker_capacity、swe_cron_dispatch_intents、swe_cron_dispatch_model_worker_policy、swe_cron_dispatch_worker_strategy。具体必需列由结构核对 SQL 列全。
+六张既有依赖表不是本次新建：swe_cron_jobs、swe_cron_executions、swe_cron_dispatch_scope_leases、swe_cron_dispatch_worker_capacity、swe_cron_dispatch_model_worker_policy、swe_cron_dispatch_worker_strategy。具体必需列由结构核对 SQL 列全。
 
 智拓使用 Workflow 时还依赖既有的 swe_workflow_bindings 和 swe_workflow_binding_versions，分别保存技能绑定及不可变发布版本。结构核对材料同时包含应用启动必检表和 Workflow 绑定表。绑定表缺失时对照既有 [Workflow SQL](../../scripts/sql/cron_workflow_bindings.sql)，由数据库负责人核对其中每条语句后人工处理。已有绑定表沿用既有字段长度约束。
 
@@ -162,6 +162,8 @@ Worker 容量反馈可通过 `idx_managed_trigger_paused` 筛选已暂停批次�
   "operation_id": "<当前有效注册操作ID>"
 }
 ```
+
+升级后的普通和批回调不再校验 `callback_protocol`。注册仍携带该字段，供滚动发布期间的旧 Scheduler 实例使用。
 
 Header 若存在，不允许与 Body 的租户、来源或 Agent 冲突；管理角色不从 Body 读取。缺 external_job_id/jobId 时读取共库当前普通或批入口绑定，仍检查其存在及注册操作引用。缺触发时间时，以接收时间为物理触发时间，加已保存提前量形成逻辑时间，不反推 cron 或虚构平台计划时间。批入口的散列提前量只影响外部提前触发，批内成员统一受理时就绪，不再按成员偏移等待。可选明确时间仍按原排程规则校验；即使同一流水号或时间重复提交，也不会合并成旧执行。
 

@@ -18,7 +18,7 @@ import type {
 import type { TenantSourceInfo } from "@/api/modules/userInfo";
 import { failureMessage, RequestIdentity } from "./helpers";
 import { useManagedPanel } from "./useManagedPanel";
-import styles from "../CronJobs/index.module.less";
+import styles from "../CronJobForm/index.module.less";
 
 const unfinished = (task: { task: ManagedBroadcastTask | null }) =>
   Boolean(task.task && ["queued", "running"].includes(task.task.status));

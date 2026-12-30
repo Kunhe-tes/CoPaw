@@ -117,8 +117,7 @@ def worker_missing_workflow_auth_sql(run_alias="r", history_alias="h"):
         f"'{error}'" for error in MISSING_WORKFLOW_AUTH_ERRORS
     )
     return " OR ".join(
-        f"LOWER(COALESCE({field},'')) COLLATE utf8mb4_bin "
-        f"IN ({missing_credentials})"
+        f"LOWER(COALESCE({field},'')) " f"IN ({missing_credentials})"
         for field in _main_error_fields(run_alias, history_alias)
     )
 
@@ -142,13 +141,13 @@ def worker_model_failure_sql(run_alias="r", history_alias="h"):
     error_type = f"COALESCE(JSON_UNQUOTE(JSON_EXTRACT({result_json},'$.failure_type')),'')"
     main_error = (
         f"({run_alias}.status='error' "
-        f"AND {error_type} COLLATE utf8mb4_bin <> 'auth_expired' "
+        f"AND {error_type} <> 'auth_expired' "
         f"AND NOT ({_sql_capacity_exclusions(run_alias, history_alias)}))"
     )
     child_error = (
         f"({history_alias}.status='success' "
         f"AND {history_alias}.async_status='error' "
-        f"AND INSTR(COALESCE({history_alias}.error_type,'') COLLATE utf8mb4_bin,'Prompt')>0)"
+        f"AND INSTR(COALESCE({history_alias}.error_type,''),'Prompt')>0)"
     )
     cleared = " OR ".join(
         f"COALESCE({run_alias}.{name},'')='{WORKER_CLEARED}'"

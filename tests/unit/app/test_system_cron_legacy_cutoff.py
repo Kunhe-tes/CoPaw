@@ -3,76 +3,15 @@
 
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
-from fastapi import HTTPException
 import pytest
 
-from swe.app.crons.manager import CronManager
 from swe.app.crons import system_bridge
-from swe.app.routers import internal
 from swe.app.source_system_config.task_scheduler import (
     SourceSchedulerIdentity,
     SourceSystemTaskScheduler,
 )
-
-
-@pytest.mark.asyncio
-async def test_manager_startup_submits_fixed_new_intent_not_old_platform(
-    monkeypatch,
-):
-    manager = object.__new__(CronManager)
-    manager._agent_id = "default"
-    manager._get_external_scheduler_business_identity = lambda spec=None: (
-        "alice",
-        "bank",
-    )
-    manager._scheduler_adapter = SimpleNamespace(
-        register_job=AsyncMock(),
-        update_job=AsyncMock(),
-    )
-    manager._save_system_job_ids = Mock(
-        side_effect=AssertionError("old binding write"),
-    )
-    submit = AsyncMock(return_value={"submission_status": "accepted"})
-    monkeypatch.setattr(system_bridge, "submit_agent_refresh", submit)
-    await manager._register_system_jobs()
-    submit.assert_awaited_once_with("alice", "bank", "default")
-    manager._scheduler_adapter.register_job.assert_not_awaited()
-    manager._scheduler_adapter.update_job.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["heartbeat", "dream"])
-async def test_old_agent_system_callback_rejected_before_workspace_bootstrap(
-    monkeypatch,
-    kind,
-):
-    bootstrap = AsyncMock(side_effect=AssertionError("must not init"))
-    monkeypatch.setattr(internal, "_require_callback_cron_manager", bootstrap)
-    with pytest.raises(HTTPException) as error:
-        await internal._run_agent_callback(
-            SimpleNamespace(),
-            {},
-            "alice",
-            "bank",
-            "default",
-            kind,
-            "_old",
-        )
-    assert error.value.status_code == 410
-    bootstrap.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "kind",
-    ["cleanup", "task_session_cleanup", "archive_maintenance"],
-)
-async def test_old_source_system_callback_rejected_without_business(kind):
-    with pytest.raises(HTTPException) as error:
-        await internal._run_source_callback(SimpleNamespace(), kind, "bank")
-    assert error.value.status_code == 410
 
 
 @pytest.mark.asyncio

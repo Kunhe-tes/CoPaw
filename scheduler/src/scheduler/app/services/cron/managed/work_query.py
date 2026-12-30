@@ -84,8 +84,7 @@ def _batch_order(*, direct=False):
 
 def _identity_match(left, right):
     return " AND ".join(
-        f"{left}.{key}={right}.{key} AND {left}.{key} COLLATE utf8mb4_bin={right}.{key}"
-        for key in IDENTITY_FIELDS
+        f"{left}.{key}={right}.{key}" for key in IDENTITY_FIELDS
     )
 
 
@@ -123,8 +122,7 @@ def _base(
     sql = (
         f" FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {_identity_match('r', 'd')} "
         f"JOIN swe_cron_job_states s ON {_identity_match('r', 's')}{parent_join} "
-        f"WHERE d.management_owner='scheduler' AND {status} "
-        "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1' "
+        f"WHERE {status} "
         "AND (r.dispatch_lease_until IS NULL OR r.dispatch_lease_until<=%s)"
     )
     moment = (now or utc_now()).replace(tzinfo=timezone.utc)
@@ -269,14 +267,10 @@ class ManagedWorkQuery:
             params.extend(scope[name] for name in SCOPE_FIELDS)
         if full_parents:
             keys = ",".join("(%s,%s,%s,%s)" for _ in full_parents)
-            identity = ",".join(
-                f"{field} COLLATE utf8mb4_bin"
-                for field in PARENT_FIELDS.split(",")
-            )
             sql += (
                 " AND (r.status NOT IN ('queued','dispatch_failed') OR "
                 f"{INVALIDATED} OR NOT EXISTS (SELECT 1 FROM {BATCH_LINK} "
-                f"WHERE {EXECUTION_LINK} AND c.origin='cron' AND ({identity}) IN ({keys})))"
+                f"WHERE {EXECUTION_LINK} AND c.origin='cron' AND ({PARENT_FIELDS}) IN ({keys})))"
             )
             params.extend(
                 (
@@ -330,8 +324,7 @@ class ManagedWorkQuery:
             f"FROM {RUN_TABLE} r JOIN swe_cron_jobs_v2 d ON {_identity_match('r', 'd')} "
             f"JOIN swe_cron_job_states s ON {_identity_match('r', 's')} "
             f"LEFT JOIN {CONTROL} tq ON tq.source_id=r.source_id "
-            "WHERE d.management_owner='scheduler' AND r.dispatch_waiting=1 "
-            "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1' "
+            "WHERE r.dispatch_waiting=1 "
             "AND (r.dispatch_lease_until IS NULL OR r.dispatch_lease_until<=%s) "
             f"AND (r.{GENERATION} IS NULL OR (tq.paused=0 AND tq.generation<=r.{GENERATION})) "
             f"AND {INVALIDATED} AND NOT ({text_run_sql('r')})"
@@ -341,8 +334,8 @@ class ManagedWorkQuery:
             "JOIN swe_cron_managed_batch_members m "
             "ON m.source_id=r.source_id AND m.current_execution_id=r.execution_id "
             "LEFT JOIN swe_cron_batch_dependencies bd "
-            "ON bd.batch_id COLLATE utf8mb4_bin=m.batch_id "
-            "AND bd.source_id COLLATE utf8mb4_bin=m.source_id AND bd.status<>'ready' "
+            "ON bd.batch_id=m.batch_id "
+            "AND bd.source_id=m.source_id AND bd.status<>'ready' "
             "LEFT JOIN swe_cron_managed_trigger_receipts p "
             "ON p.batch_id=m.batch_id AND p.source_id=m.source_id AND p.source_id=r.source_id "
             "AND p.kind='batch' AND p.status='accepted' AND p.batch_paused=1 "

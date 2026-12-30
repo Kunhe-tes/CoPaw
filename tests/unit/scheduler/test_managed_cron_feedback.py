@@ -7,8 +7,10 @@ from datetime import datetime, timedelta
 import pytest
 
 from scheduler.app.services.cron.managed.settlement import ExecutionSettlement
+from tests.unit.scheduler.test_managed_cron_executions import (
+    execution_setup,
+)  # noqa: F401
 
-from tests.unit.scheduler.test_managed_cron_executions import execution_setup
 from tests.unit.scheduler.test_managed_cron_settlement import (
     completed as settle_fixture,
 )
@@ -299,7 +301,7 @@ async def test_feedback_waits_for_async_and_counts_observed_completion_once(
 
 
 @pytest.mark.asyncio
-async def test_worker_scopes_require_scheduler_job_without_protocol_marker(
+async def test_worker_scopes_read_execution_runs_without_protocol_marker(
     execution_setup,
 ):
     from scheduler.app.services.cron.managed.feedback import (
@@ -342,10 +344,8 @@ async def test_worker_scopes_require_scheduler_job_without_protocol_marker(
     await db.execute("UPDATE swe_cron_jobs_v2 SET task_type='text'")
     assert await feedback.scopes(now_utc=now) == []
     await db.execute("UPDATE swe_cron_jobs_v2 SET task_type='agent'")
-    await db.execute("UPDATE swe_cron_jobs_v2 SET management_owner='legacy'")
-    assert await feedback.scopes(now_utc=now) == []
     await db.execute(
-        "UPDATE swe_cron_jobs_v2 SET management_owner='scheduler', agent_id='different-agent'",
+        "UPDATE swe_cron_jobs_v2 SET agent_id='different-agent'",
     )
     assert await feedback.scopes(now_utc=now) == []
 
@@ -386,7 +386,7 @@ async def test_feedback_is_scope_isolated_and_uses_settled_time_not_primary_time
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("legacy_scope_exists", [False, True])
-async def test_one_capacity_controller_merges_old_and_new_feedback_once(
+async def test_capacity_controller_uses_managed_feedback_once(
     execution_setup,
     legacy_scope_exists,
 ):
@@ -423,7 +423,7 @@ async def test_one_capacity_controller_merges_old_and_new_feedback_once(
         ExecutionRequest("batch", "next", scheduled_at=now),
     )
     legacy = _DispatchStore([])
-    legacy.scopes = (
+    legacy.worker_scopes = (
         [
             WorkerScope(
                 source_id="bank",
@@ -458,11 +458,11 @@ async def test_one_capacity_controller_merges_old_and_new_feedback_once(
     assert len(legacy.capacity) == 1
     decision = legacy.capacity[0]
     assert decision["source_id"] == "bank"
-    assert decision["success_count"] == 9
+    assert decision["success_count"] == 0
     assert decision["failure_count"] == 1
     assert decision["subtask_success_count"] == 0
     assert decision["subtask_failure_count"] == 1
-    assert decision["error_rate"] == 0.1
+    assert decision["error_rate"] == 1
     assert decision["effective_workers"] == 2
     assert not await runtime.adjust_worker_capacity_if_due(
         now_utc=now + timedelta(seconds=2),
@@ -488,7 +488,7 @@ async def test_partial_feedback_failure_never_publishes_half_a_capacity_decision
     db, _, _ = execution_setup
     await completed(execution_setup)
     legacy = _DispatchStore([])
-    legacy.scopes = [
+    legacy.worker_scopes = [
         WorkerScope(
             source_id="bank",
             provider_id="tenant-provider",
@@ -513,66 +513,3 @@ async def test_partial_feedback_failure_never_publishes_half_a_capacity_decision
         )
     assert "sensitive_password" not in str(error.value)
     assert legacy.capacity == []
-
-
-@pytest.mark.asyncio
-async def test_failed_parallel_feedback_reaps_the_other_read(execution_setup):
-    import asyncio
-    from datetime import datetime, timezone
-    from scheduler.app.services.cron.managed.feedback import (
-        ManagedCapacityFeedback,
-    )
-    from scheduler.app.services.cron.scheduling_service import (
-        CronSchedulingService,
-        WorkerScope,
-    )
-    from tests.unit.scheduler.test_cron_scheduling_service import (
-        _DispatchStore,
-    )
-
-    db, _, _ = execution_setup
-    await completed(execution_setup)
-    legacy = _DispatchStore([])
-    legacy.scopes = [
-        WorkerScope(
-            source_id="bank",
-            provider_id="tenant-provider",
-            model_id="tenant-model",
-        ),
-    ]
-    legacy.latest_capacity = None
-    started, cleaned, release = (
-        asyncio.Event(),
-        asyncio.Event(),
-        asyncio.Event(),
-    )
-
-    async def slow_old(**_kwargs):
-        started.set()
-        try:
-            await release.wait()
-            return {}
-        finally:
-            cleaned.set()
-
-    async def failed_new(**_kwargs):
-        await started.wait()
-        raise ConnectionError("private_connection_details")
-
-    legacy.summarize_recent_completion_feedback = slow_old
-    new = ManagedCapacityFeedback(db)
-    new.summarize = failed_new
-    runtime = CronSchedulingService(dispatch_store=legacy)
-    runtime.bind_managed_feedback(new)
-    try:
-        with pytest.raises(
-            RuntimeError,
-            match="cron_managed_feedback_unavailable",
-        ):
-            await runtime.adjust_worker_capacity_if_due(
-                now_utc=datetime.now(timezone.utc),
-            )
-        assert cleaned.is_set()
-    finally:
-        release.set()
-        await asyncio.sleep(0)

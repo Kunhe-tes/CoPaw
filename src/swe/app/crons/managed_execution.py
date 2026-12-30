@@ -6,7 +6,7 @@ import json
 import logging
 from uuid import uuid4
 
-from ..b3_headers import B3_TRACE_ID_META_KEY
+from ..b3_headers import B3_TRACE_ID_META_KEY, CRON_FROZEN_B3_META_KEY
 from .managed_results import ExecutionOutcome, TERMINAL, run_lease_expired
 from .models import CronJobSpec
 from .managed_models import load_managed_spec
@@ -200,6 +200,7 @@ class ManagedExecutionService:
     @staticmethod
     def _dispatch_meta(run, spec, live_headers):
         meta = json.loads(run["dispatch_meta_json"])
+        meta[CRON_FROZEN_B3_META_KEY] = True
         headers = {
             str(name).lower(): str(value)
             for name, value in (live_headers or {}).items()

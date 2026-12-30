@@ -16,13 +16,7 @@ const apiMocks = vi.hoisted(() => ({
   deleteChat: vi.fn(),
 }));
 
-const cronJobApiMocks = vi.hoisted(() => ({
-  listCronJobs: vi.fn(),
-}));
 const schedulerMocks = vi.hoisted(() => ({ listAll: vi.fn() }));
-vi.mock("@/api/modules/cronMigration", () => ({
-  cronMigrationApi: { ownership: vi.fn().mockResolvedValue([]) },
-}));
 vi.mock("@/api/modules/schedulerCron", () => ({
   schedulerCronApi: schedulerMocks,
 }));
@@ -38,12 +32,6 @@ vi.mock("../../../api", () => ({
   },
 }));
 
-vi.mock("../../../api/modules/cronjob", () => ({
-  cronJobApi: {
-    listCronJobs: cronJobApiMocks.listCronJobs,
-    listCronJobsForContext: cronJobApiMocks.listCronJobs,
-  },
-}));
 
 vi.mock("../../../utils/identity", () => ({
   getUserId: vi.fn(() => "user-1"),
@@ -154,8 +142,6 @@ describe("SessionApi identity mapping", () => {
     apiMocks.listChatSummaries.mockReset();
     apiMocks.getChat.mockReset();
     apiMocks.deleteChat.mockReset();
-    cronJobApiMocks.listCronJobs.mockReset();
-    cronJobApiMocks.listCronJobs.mockResolvedValue([]);
     apiMocks.listChats.mockResolvedValue([]);
     apiMocks.listChatSummaries.mockImplementation(async () => {
       const items = await apiMocks.listChats();
@@ -185,7 +171,6 @@ describe("SessionApi identity mapping", () => {
   });
 
   it("任务源永不返回也不阻塞会话首屏及翻页，分页不触发任务查询", async () => {
-    cronJobApiMocks.listCronJobs.mockReturnValue(new Promise(() => {}));
     schedulerMocks.listAll.mockReturnValue(new Promise(() => {}));
     apiMocks.listChatSummaries
       .mockResolvedValueOnce({
@@ -208,7 +193,6 @@ describe("SessionApi identity mapping", () => {
     expect((await api.loadMoreSessions()).map((session) => session.id)).toEqual(
       ["one", "two"],
     );
-    expect(cronJobApiMocks.listCronJobs).not.toHaveBeenCalled();
     expect(schedulerMocks.listAll).not.toHaveBeenCalled();
   });
 
@@ -222,19 +206,19 @@ describe("SessionApi identity mapping", () => {
         meta: {
           session_kind: "task",
           task_job_id: "gone",
-          management_owner: "legacy",
+          management_owner: "scheduler",
         },
       },
     ]);
     const api = new SessionApi();
     expect(await api.getSessionList()).toEqual([]);
-    cronJobApiMocks.listCronJobs.mockRejectedValueOnce(new Error("offline"));
-    await chatTaskSourceStore.refresh("legacy");
+    schedulerMocks.listAll.mockRejectedValueOnce(new Error("offline"));
+    await chatTaskSourceStore.refresh("scheduler");
     expect(api.getLoadedSessionView().map((session) => session.id)).toEqual([
       "task-chat",
     ]);
     expect(apiMocks.listChatSummaries).toHaveBeenCalledTimes(1);
-    await chatTaskSourceStore.refresh("legacy");
+    await chatTaskSourceStore.refresh("scheduler");
     expect(api.getLoadedSessionView()).toEqual([]);
   });
 
@@ -2072,9 +2056,8 @@ describe("SessionApi identity mapping", () => {
     ).toHaveLength(1);
   });
 
-  it("filters stale task sessions from later pages", async () => {
+  it("filters stale Scheduler tasks and keeps legacy history on later pages", async () => {
     const sessionApi = new SessionApi();
-    cronJobApiMocks.listCronJobs.mockResolvedValue([]);
     chatTaskSourceStore.activate(currentCronContext());
     await chatTaskSourceStore.refresh();
     apiMocks.listChatSummaries
@@ -2096,9 +2079,19 @@ describe("SessionApi identity mapping", () => {
             display_metadata: {
               session_kind: "task",
               task_job_id: "missing-job",
+              management_owner: "scheduler",
             },
             status: "idle",
             created_at: "2026-01-01T00:00:00Z",
+          },
+          {
+            id: "legacy-task-chat",
+            session_id: "legacy-session",
+            display_metadata: {
+              session_kind: "task",
+              task_job_id: "retired-job",
+              management_owner: "legacy",
+            },
           },
         ],
 
@@ -2109,7 +2102,7 @@ describe("SessionApi identity mapping", () => {
     await sessionApi.getSessionList();
     const list = await sessionApi.loadMoreSessions();
 
-    expect(list).toEqual([]);
+    expect(list.map((session) => session.id)).toEqual(["legacy-task-chat"]);
   });
 });
 

@@ -1,7 +1,7 @@
 import { Button, Tag, Tooltip, Typography } from "antd";
 import { CopyOutlined } from "@ant-design/icons";
 import type { ManagedJob } from "@/api/types/schedulerCron";
-import { getBroadcastParentInfo } from "../CronJobs/components/columns";
+import { getBroadcastParentInfo } from "../CronJobForm/components/columns";
 import { beijingRunTime, RESULT_LABELS } from "./presentation";
 import { copyToClipboard } from "@/utils/clipboard";
 import styles from "./management.module.less";

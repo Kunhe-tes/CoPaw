@@ -76,7 +76,7 @@ def _current_operation(row, operation_id):
 @router.get("/batch-retry-overrides", include_in_schema=False)
 async def batch_retry_overrides(request: Request) -> dict[str, int]:
     """内部调度巡检读取来源覆盖，不合成 Scheduler 的部署默认值。"""
-    from .migration_api import verify_internal_access
+    from .internal_access import verify_internal_access
     from ..source_system_config.store import SourceSystemConfigStoreUnavailable
 
     verify_internal_access(request)

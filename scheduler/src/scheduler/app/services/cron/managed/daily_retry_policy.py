@@ -8,7 +8,6 @@ from zoneinfo import ZoneInfo
 from .failure_policy import is_model_failure, is_terminal_auth_error
 
 MARKER = "daily_failure_retry"
-PROTOCOL = "scheduler_managed_v1"
 UNKNOWN_ERRORS = frozenset(
     {"cron_execution_lease_expired", "cron_dispatch_unconfirmed"},
 )

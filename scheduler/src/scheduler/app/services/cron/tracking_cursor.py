@@ -87,6 +87,6 @@ def boundary_clause(boundary, source, descending):
         return clause, (stamp, stamp) if equality_allowed else (stamp,)
     return (
         f" AND (_time{comparison}%s OR (_time=%s AND "
-        f"(_seq{comparison}%s OR (_seq=%s AND _key COLLATE utf8mb4_bin{comparison}%s))))",
+        f"(_seq{comparison}%s OR (_seq=%s AND _key{comparison}%s))))",
         (stamp, stamp, sequence, sequence, key),
     )

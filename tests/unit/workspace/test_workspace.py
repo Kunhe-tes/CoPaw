@@ -39,7 +39,7 @@ async def test_workspace_components_none_before_start():
         assert workspace.runner is None
         assert workspace.channel_manager is None
         assert workspace.memory_manager is None
-        assert workspace.cron_manager is None
+        assert "cron_manager" not in workspace._service_manager.descriptors
         assert workspace.chat_manager is None
 
 

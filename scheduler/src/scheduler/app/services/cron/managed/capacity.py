@@ -117,7 +117,6 @@ class ManagedCapacityGate:
             self._beijing_now(),
             permit.policy,
             exclude_execution_id=row.get("execution_id"),
-            managed_only=True,
         )
         if permit.scope[1] == "report_pool":
             await cur.execute(

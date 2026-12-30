@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS swe_cron_jobs_v2 (
   spec_json LONGTEXT NOT NULL COMMENT '完整定义及执行资源引用，不含认证凭据',
   run_start_date DATE DEFAULT NULL COMMENT '允许运行开始日期，北京时间，包含当天，空表示不限制',
   run_end_date DATE DEFAULT NULL COMMENT '允许运行结束日期，北京时间，包含当天，空表示不限制',
-  management_owner VARCHAR(32) NOT NULL DEFAULT 'legacy' COMMENT '管理归属，存量快照legacy或新版scheduler',
+  management_owner VARCHAR(32) NOT NULL DEFAULT 'scheduler' COMMENT '管理归属，新版任务统一为scheduler',
   job_origin VARCHAR(32) DEFAULT NULL COMMENT '任务来源，如原生任务或广播子任务',
   creator_user_id VARCHAR(128) NOT NULL COMMENT '任务所属的创建用户',
   plan_id VARCHAR(255) DEFAULT NULL COMMENT '应用规划关联标识',

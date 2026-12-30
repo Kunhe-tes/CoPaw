@@ -1,5 +1,5 @@
 import type { CronJobSpecOutput } from "@/api/types";
-import { buildCronJobSubmitPayload } from "../Control/CronJobs/helpers";
+import { buildCronJobSubmitPayload } from "../Control/CronJobForm/helpers";
 
 export type CronTaskEditFormValues = Parameters<
   typeof buildCronJobSubmitPayload

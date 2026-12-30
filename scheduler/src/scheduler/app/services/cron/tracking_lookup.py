@@ -15,7 +15,6 @@ from .tracking_common import (
     identity_value,
     iso_time,
     json_object,
-    new_protocol,
     public_value,
     select_fields,
     where_identity,
@@ -48,7 +47,6 @@ CANDIDATE_FIELDS = ",".join(
         "tenant_name",
         "task_type",
         "deleted_at",
-        "management_owner",
         *("parent_" + name for name in KEYS),
     ),
 )
@@ -80,7 +78,7 @@ class TrackingLookup:
         )
         histories = await self.reader.rows(
             RUNS,
-            f"SELECT DISTINCT {','.join(KEYS)} FROM {RUNS} WHERE {where} AND {new_protocol()} "
+            f"SELECT DISTINCT {','.join(KEYS)} FROM {RUNS} WHERE {where} "
             "ORDER BY tenant_id,agent_id LIMIT 21",
             params,
         )
@@ -100,13 +98,12 @@ class TrackingLookup:
                 candidates[key] = definition or row
         visible = []
         for key, row in sorted(candidates.items()):
-            if row.get("management_owner", "scheduler") == "scheduler":
-                candidate = self._candidate(row)
-                candidate["relation"] = await self.relation(
-                    TaskIdentity(*key),
-                    row if "management_owner" in row else None,
-                )
-                visible.append(candidate)
+            candidate = self._candidate(row)
+            candidate["relation"] = await self.relation(
+                TaskIdentity(*key),
+                row if "deleted_at" in row else None,
+            )
+            visible.append(candidate)
         overflow = (
             len(visible) > 20 or len(definitions) > 20 or len(histories) > 20
         )
@@ -125,7 +122,7 @@ class TrackingLookup:
             **{name: row[name] for name in KEYS},
             **select_fields(row, "name tenant_name task_type"),
             "deleted": bool(row.get("deleted_at")),
-            "history_only": "management_owner" not in row,
+            "history_only": "deleted_at" not in row,
         }
 
     async def definition(self, identity):
@@ -141,12 +138,10 @@ class TrackingLookup:
         identity = TaskIdentity(tenant_id, self.source, agent_id, job_id)
         definition = await self.definition(identity)
         if definition is not None:
-            if definition.get("management_owner") != "scheduler":
-                raise TrackingNotFound("cron_tracking_not_found")
             return identity, definition
         rows = await self.reader.rows(
             RUNS,
-            f"SELECT execution_id FROM {RUNS} WHERE {where_identity()} AND {new_protocol()} LIMIT 1",
+            f"SELECT execution_id FROM {RUNS} WHERE {where_identity()} LIMIT 1",
             identity.values(),
             required=True,
         )

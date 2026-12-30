@@ -49,11 +49,7 @@ async def binding_context(db, row, body, kind):
     external_id = str(
         body.get("external_job_id") or body.get("jobId") or expected,
     )
-    if (
-        not expected
-        or external_id != expected
-        or body.get("callback_protocol") != PROTOCOL
-    ):
+    if not expected or external_id != expected:
         raise ValueError("cron_callback_binding_invalid")
     operation_id = body.get("operation_id")
     operation = await db.fetch_one(

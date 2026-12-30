@@ -80,15 +80,15 @@ export async function loadRuntimeStatuses(
   ids: string[],
   signal?: AbortSignal,
 ): Promise<RuntimeStatus[]> {
+  if (owner === "legacy") return [];
   const result: RuntimeStatus[] = [];
   const unique = [...new Set(ids)];
-  const root = owner === "legacy" ? "/cron/jobs" : "/scheduler/cron/jobs";
   for (let offset = 0; offset < unique.length; offset += 200) {
     if (signal?.aborted)
       throw new DOMException("Task read cancelled", "AbortError");
     const batch = unique.slice(offset, offset + 200);
     const page = await request<{ items: RuntimeStatus[] }>(
-      `${root}/-/runtime-statuses`,
+      "/scheduler/cron/jobs/-/runtime-statuses",
       {
         method: "POST",
         headers: cronContextHeaders(context),
@@ -108,7 +108,7 @@ export async function loadRuntimeStatuses(
     for (const item of page.items) {
       if (!item || !pending.delete(item.id))
         throw new Error("invalid_task_runtime_identity");
-      validateItem(item, owner === "scheduler");
+      validateItem(item, true);
     }
     result.push(...page.items);
   }

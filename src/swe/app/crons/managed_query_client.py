@@ -148,7 +148,6 @@ class ManagedCronQueryClient:
     def _validate(job, identity, identifiers, id_field="id"):
         if (
             not isinstance(job, dict)
-            or job.get("management_owner") != "scheduler"
             or tuple(
                 job.get(key) for key in ("tenant_id", "source_id", "agent_id")
             )

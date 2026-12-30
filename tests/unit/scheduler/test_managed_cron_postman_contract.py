@@ -35,7 +35,7 @@ def routes():
         managed_cron_broadcast,
         managed_cron_dispatch_state,
     )
-    from swe.app.crons.api import router as old_swe_router
+    from swe.app.crons.workflow_api import router as old_swe_router
 
     app = FastAPI()
     app.include_router(api_router, prefix="/api")

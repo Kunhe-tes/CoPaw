@@ -32,7 +32,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it("两个订阅者共用一轮，悬挂的旧来源不阻塞新来源展示", async () => {
+it("两个订阅者共用一轮新版请求", async () => {
   vi.mocked(loadTaskSource).mockImplementation(
     (owner, context, _signal, key) =>
       owner === "legacy"
@@ -44,14 +44,13 @@ it("两个订阅者共用一轮，悬挂的旧来源不阻塞新来源展示", a
   const first = renderHook(() => useChatTaskSources());
   renderHook(() => useChatTaskSources());
   await waitFor(() => expect(first.result.current.jobs[0]?.id).toBe("new"));
-  expect(loadTaskSource).toHaveBeenCalledTimes(2);
+  expect(loadTaskSource).toHaveBeenCalledTimes(1);
 });
 
 it("Agent 切换立即隔离旧数据，迟到响应不能覆盖新列表", async () => {
   let resolve!: (items: SourcedCronTask[]) => void;
   vi.mocked(loadTaskSource).mockImplementation(
     (owner, context, _signal, key) => {
-      if (owner === "scheduler") return Promise.resolve([]);
       if (context.agent_id === "a")
         return new Promise((done) => {
           resolve = done;
@@ -76,7 +75,7 @@ it("Agent 切换立即隔离旧数据，迟到响应不能覆盖新列表", asyn
 it("来源查询失败保留已知任务，存在性 unknown 且展示错误", async () => {
   vi.mocked(loadTaskSource).mockImplementation(
     async (owner, context, _signal, key) =>
-      owner === "legacy"
+      owner === "scheduler"
         ? [tagTask({ id: "known" } as never, owner, context, key)]
         : [],
   );
@@ -84,10 +83,10 @@ it("来源查询失败保留已知任务，存在性 unknown 且展示错误", a
   await waitFor(() => expect(result.current.jobs).toHaveLength(1));
   vi.mocked(loadTaskSource).mockRejectedValueOnce(new Error("offline"));
   await act(async () => {
-    await result.current.refreshJobs({ owner: "legacy" });
+    await result.current.refreshJobs({ owner: "scheduler" });
   });
   expect(result.current.jobs[0].id).toBe("known");
-  expect(result.current.presence.legacy).toBeNull();
+  expect(result.current.presence.scheduler).toBeNull();
   expect(result.current.error).toContain("保留已知任务");
 });
 
@@ -117,11 +116,11 @@ it("隐藏时停止轮询，多个订阅者恢复只启动一轮", async () => {
   await act(async () => {
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  expect(loadTaskSource).toHaveBeenCalledTimes(2);
+  expect(loadTaskSource).toHaveBeenCalledTimes(1);
   await act(async () => {
     await vi.advanceTimersByTimeAsync(30_000);
   });
-  expect(loadTaskSource).toHaveBeenCalledTimes(2); // Empty known sources need no periodic HTTP.
+  expect(loadTaskSource).toHaveBeenCalledTimes(1); // Empty known sources need no periodic HTTP.
 });
 
 it("认证清空后停止查询，同身份重新认证才恢复且只确认一轮", async () => {
@@ -142,5 +141,5 @@ it("认证清空后停止查询，同身份重新认证才恢复且只确认一�
     window.dispatchEvent(new Event("swe:auth-ready"));
   });
   await waitFor(() => expect(result.current.loaded).toBe(true));
-  expect(loadTaskSource).toHaveBeenCalledTimes(2);
+  expect(loadTaskSource).toHaveBeenCalledTimes(1);
 });

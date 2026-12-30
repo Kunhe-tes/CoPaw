@@ -2,7 +2,7 @@ import dayjs from "dayjs";
 import { Tag } from "antd";
 import { Star } from "lucide-react";
 import type { ManagedBatch } from "@/api/modules/managedBatchBoard";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 
 export const labels: Record<string, string> = {
   received: "已接收",

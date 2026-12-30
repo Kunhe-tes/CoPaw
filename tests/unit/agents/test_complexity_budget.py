@@ -20,7 +20,6 @@ from swe.agents.tool_guard_mixin import ToolGuardMixin
 from swe.app.channels.base import BaseChannel
 from swe.app.channels.zhaohu.channel import ZhaohuChannel
 from swe.app.crons.executor import CronExecutor
-from swe.app.crons.manager import CronManager
 from swe.app.runner.expert_main_admission import (
     _validate_binding_revision,
     _validate_prepared_binding,
@@ -63,9 +62,6 @@ def test_targeted_agent_paths_stay_within_complexity_budget() -> None:
         CronExecutor._build_agent_request,
         CronExecutor._run_agent_stream,
         CronExecutor._deliver_persisted_agent_output,
-        CronManager.run_job,
-        CronManager._record_task_execution_success,
-        CronManager._execute_once,
         ToolGuardMixin._acting_policy_denial,
         ToolGuardMixin._build_approval_extra,
         _extract_session_and_payload,

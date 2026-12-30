@@ -20,10 +20,7 @@ SUBTASK_TERMINAL = "('SUC','FAIL','PART_SUC','TIMEOUT')"
 
 
 def identity_join(left, right):
-    return " AND ".join(
-        f"{left}.{name}={right}.{name} AND {left}.{name} COLLATE utf8mb4_bin={right}.{name}"
-        for name in KEYS
-    )
+    return " AND ".join(f"{left}.{name}={right}.{name}" for name in KEYS)
 
 
 def _done(alias):
@@ -42,21 +39,20 @@ FAILED = "(r.status='error' OR r.settled_status='error')"
 DONE = _done("r")
 ACTIVE = "(r.status IN ('dispatching','accepted','running') OR (r.status='success' AND r.settled_status IS NULL))"
 TEXT_RUN = "(COALESCE(JSON_UNQUOTE(JSON_EXTRACT(r.spec_json,'$.task_type')),'')='text')"
-# 关注等级只在父任务有效时参与筛选；已删除或非 Scheduler 管理的父任务视为不可筛。
+# 关注等级只在父任务有效时参与筛选；已删除或缺失的父任务视为不可筛。
 FOLLOW_LEVEL = (
     f"CASE WHEN c.origin='temp_queue' THEN COALESCE((SELECT CAST(JSON_UNQUOTE(JSON_EXTRACT(tr.dispatch_meta_json,'$.batch_follow_level')) AS UNSIGNED) "
     f"FROM {MEMBERS} tm JOIN {RUNS} tr ON tr.execution_id=tm.current_execution_id "
     "WHERE tm.batch_id=c.batch_id AND tm.source_id=c.source_id LIMIT 1),0) "
-    "WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL "
+    "WHEN p.job_id IS NOT NULL AND p.deleted_at IS NULL "
     "THEN COALESCE(ps.batch_follow_level,0) ELSE NULL END"
 )
 MANIFEST_IDENTITY = " AND ".join(
-    f"JSON_UNQUOTE(JSON_EXTRACT(c.members_json,CONCAT('$[',m.dispatch_order,'].identity[{index}]'))) COLLATE utf8mb4_bin=m.{name}"
+    f"JSON_UNQUOTE(JSON_EXTRACT(c.members_json,CONCAT('$[',m.dispatch_order,'].identity[{index}]')))=m.{name}"
     for index, name in enumerate(KEYS)
 )
 VALID = (
-    "(r.execution_id IS NOT NULL AND d.management_owner='scheduler' AND s.job_id IS NOT NULL AND m.member_id=m.initial_execution_id "
-    "AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1' "
+    "(r.execution_id IS NOT NULL AND d.job_id IS NOT NULL AND s.job_id IS NOT NULL AND m.member_id=m.initial_execution_id "
     "AND r.kind IN ('ordinary','batch') AND r.scheduled_fire_at=c.logical_fire_at "
     "AND JSON_UNQUOTE(JSON_EXTRACT(c.members_json,CONCAT('$[',m.dispatch_order,'].execution_id')))=m.initial_execution_id "
     f"AND {MANIFEST_IDENTITY})"
@@ -67,23 +63,23 @@ c.logical_fire_at,c.physical_fire_at,c.created_at,c.batch_paused,
 CAST(c.members_json AS JSON) AS members_json,
 JSON_UNQUOTE(JSON_EXTRACT(p.spec_json,'$.name')) AS job_name,
 CASE WHEN c.origin='cron' AND ps.dispatch_state='batch_paused' THEN 1 ELSE 0 END AS dispatch_paused,
-CASE WHEN p.management_owner='scheduler' AND p.deleted_at IS NULL
+CASE WHEN p.job_id IS NOT NULL AND p.deleted_at IS NULL
     THEN ps.batch_follow_level END AS batch_follow_level,
-CASE WHEN c.origin='cron' AND p.management_owner='scheduler' AND p.deleted_at IS NULL
+CASE WHEN c.origin='cron' AND p.job_id IS NOT NULL AND p.deleted_at IS NULL
     THEN ps.batch_worker_ratio END AS batch_worker_ratio,
-CASE WHEN c.origin='cron' AND p.management_owner='scheduler' AND p.deleted_at IS NULL
+CASE WHEN c.origin='cron' AND p.job_id IS NOT NULL AND p.deleted_at IS NULL
     AND ps.dispatch_state IN ('batch_enabled','batch_paused')
     THEN 1 ELSE 0 END AS batch_worker_ratio_editable,
-CASE WHEN p.management_owner='scheduler' THEN 0 ELSE 1 END AS invalid_parent
+CASE WHEN p.job_id IS NOT NULL THEN 0 ELSE 1 END AS invalid_parent
 FROM {RECEIPTS} c
 LEFT JOIN swe_cron_jobs_v2 p ON {identity_join('c', 'p')}
 LEFT JOIN swe_cron_job_states ps ON {identity_join('c', 'ps')}
 """
 BATCH_FROM = (
     "FROM board_receipts c "
-    "LEFT JOIN swe_cron_batch_dependencies bd ON c.batch_id=bd.batch_id COLLATE utf8mb4_bin "
-    "AND c.source_id=bd.source_id COLLATE utf8mb4_bin "
-    f"LEFT JOIN {MEMBERS} m ON c.batch_id=m.batch_id AND c.source_id=m.source_id AND c.source_id COLLATE utf8mb4_bin=m.source_id "
+    "LEFT JOIN swe_cron_batch_dependencies bd ON c.batch_id=bd.batch_id "
+    "AND c.source_id=bd.source_id "
+    f"LEFT JOIN {MEMBERS} m ON c.batch_id=m.batch_id AND c.source_id=m.source_id "
     f"LEFT JOIN {RUNS} r ON m.current_execution_id=r.execution_id AND {identity_join('m', 'r')} "
     f"LEFT JOIN swe_cron_jobs_v2 d ON {identity_join('m', 'd')} "
     f"LEFT JOIN swe_cron_job_states s ON {identity_join('m', 's')} "
@@ -139,7 +135,6 @@ CASE WHEN COUNT({INITIAL_FINISH})=COUNT(*)
     THEN MAX({INITIAL_FINISH}) END AS first_finished_at
 FROM {scope_cte} b
 JOIN {MEMBERS} m ON b.batch_id=m.batch_id AND b.source_id=m.source_id
-    AND b.source_id COLLATE utf8mb4_bin=m.source_id
 LEFT JOIN {RUNS} i ON m.initial_execution_id=i.execution_id AND {identity_join('m', 'i')}
 GROUP BY b.receipt_id
 """
@@ -186,12 +181,11 @@ def batch_where(
 ):
     clauses = [
         "c.source_id=%s",
-        "c.source_id COLLATE utf8mb4_bin=%s",
         "c.kind='batch'",
         "c.status='accepted'",
         "c.batch_id IS NOT NULL",
     ]
-    params = [source, source]
+    params = [source]
     for operator, value in ((">=", start), ("<=", end)):
         if value is not None:
             clauses.append(f"c.logical_fire_at{operator}%s")
@@ -204,7 +198,7 @@ def batch_where(
             f"EXISTS (SELECT 1 FROM {MEMBERS} child JOIN {RUNS} cr "
             f"ON child.current_execution_id=cr.execution_id AND {identity_join('child', 'cr')} "
             "WHERE child.batch_id=c.batch_id AND child.source_id=c.source_id "
-            "AND child.source_id COLLATE utf8mb4_bin=c.source_id AND child.member_role='child' "
+            "AND child.member_role='child' "
             "AND CASE WHEN cr.settled_status='error' THEN 'error' "
             "WHEN cr.status='success' AND cr.settled_status IS NULL THEN 'waiting_subtasks' "
             "ELSE cr.status END=%s)",
@@ -327,11 +321,13 @@ def list_query(
 
 def event_selection(source, batch_id):
     """按批索引和执行索引取并集，避免 OR/相关子查询扫描来源的全部历史事件。"""
-    direct = f"SELECT event_id FROM {EVENTS} WHERE source_id=%s AND source_id COLLATE utf8mb4_bin=%s AND batch_id=%s"
-    parts, params = [direct], [source, source, batch_id]
+    direct = (
+        f"SELECT event_id FROM {EVENTS} WHERE source_id=%s AND batch_id=%s"
+    )
+    parts, params = [direct], [source, batch_id]
     for pointer in ("initial_execution_id", "current_execution_id"):
         parts.append(
-            f"SELECT e.event_id FROM {MEMBERS} bm JOIN {EVENTS} e ON bm.{pointer}=e.execution_id WHERE bm.batch_id=%s AND bm.source_id=%s AND bm.source_id COLLATE utf8mb4_bin=%s AND e.source_id=%s AND e.source_id COLLATE utf8mb4_bin=%s",
+            f"SELECT e.event_id FROM {MEMBERS} bm JOIN {EVENTS} e ON bm.{pointer}=e.execution_id WHERE bm.batch_id=%s AND bm.source_id=%s AND e.source_id=%s",
         )
-        params.extend((batch_id, source, source, source, source))
+        params.extend((batch_id, source, source))
     return " UNION ".join(parts), tuple(params)

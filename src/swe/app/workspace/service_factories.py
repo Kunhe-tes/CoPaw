@@ -194,9 +194,8 @@ async def create_agent_config_watcher(ws: "Workspace", _):
     """
     # pylint: disable=protected-access
     channel_mgr = ws._service_manager.services.get("channel_manager")
-    cron_mgr = ws._service_manager.services.get("cron_manager")
 
-    if not (channel_mgr or cron_mgr):
+    if channel_mgr is None:
         return None
 
     from ..agent_config_watcher import AgentConfigWatcher
@@ -205,7 +204,6 @@ async def create_agent_config_watcher(ws: "Workspace", _):
         agent_id=ws.agent_id,
         workspace_dir=ws.workspace_dir,
         channel_manager=channel_mgr,
-        cron_manager=cron_mgr,
         tenant_id=ws.tenant_id,
     )
     ws._service_manager.services["agent_config_watcher"] = watcher

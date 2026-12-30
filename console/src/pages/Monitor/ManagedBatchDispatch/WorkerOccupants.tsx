@@ -16,7 +16,7 @@ import {
   type ManagedWorkerPool,
   type WorkerCleanupTargets,
 } from "@/api/modules/managedBatchBoard";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 import workerStyles from "./workers.module.less";
 import { labels, timeText } from "./format";
 import { useBoardResource } from "./useBoardResource";

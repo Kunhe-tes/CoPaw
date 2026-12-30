@@ -160,17 +160,12 @@ class CronNotificationWorker:
             return False
 
     async def _send_notification(self, row: dict[str, Any]) -> None:
-        """按执行历史的管理归属分流，不以旧仓库查不到作为新版判断。"""
         metadata = notification_metadata(row)
-        job = None
-        agent_id = "default"
-        source_id = str(row.get("source_id") or "")
+        job = await load_notification_spec(self._db, row, metadata)
+        agent_id = metadata["agent_id"]
+        source_id = job.source_id
         tenant_id = str(row.get("tenant_id") or "")
         job_id = str(row.get("job_id") or "")
-        if metadata.get("management_owner") == "scheduler":
-            job = await load_notification_spec(self._db, row, metadata)
-            agent_id = metadata["agent_id"]
-            source_id = job.source_id
         runtime_tenant_id = resolve_runtime_tenant_id(
             tenant_id or None,
             source_id or None,
@@ -179,17 +174,9 @@ class CronNotificationWorker:
             agent_id,
             tenant_id=runtime_tenant_id,
         )
-        if job is None:
-            if workspace.cron_manager is None:
-                raise RuntimeError(f"cron manager unavailable: {tenant_id}")
-            await workspace.cron_manager.send_task_success_notification(job_id)
-        else:
-            await CronNotificationSender.from_workspace(
-                workspace,
-            ).send_task_success_notification(
-                job_id,
-                job=job,
-            )
+        await CronNotificationSender.from_workspace(
+            workspace,
+        ).send_task_success_notification(job_id, job=job)
 
     def _now_utc(self) -> datetime:
         try:

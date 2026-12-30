@@ -151,7 +151,6 @@ class ExecutionWriter:
         )
         if (
             definition is None
-            or definition["management_owner"] != "scheduler"
             or tuple(definition[name] for name in KEYS) != key
         ):
             raise ExecutionNotFound("cron_execution_not_found")

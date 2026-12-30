@@ -621,54 +621,6 @@ async def _initialize_skill_scan_history(
         )
 
 
-async def _initialize_cron_broadcast_children_store(
-    app: FastAPI,
-    db_connection: Any | None,
-) -> None:
-    """初始化定时任务分发用户反查快照存储。"""
-    try:
-        from .crons.broadcast_children_store import CronBroadcastChildrenStore
-
-        cron_broadcast_children_store = CronBroadcastChildrenStore(
-            db_connection,
-        )
-        app.state.cron_broadcast_children_store = cron_broadcast_children_store
-        if cron_broadcast_children_store.is_available:
-            logger.info("Cron broadcast children snapshot storage initialized")
-        else:
-            logger.warning(
-                "Cron broadcast children snapshot storage uses memory fallback",
-            )
-    except Exception as e:
-        logger.warning(
-            "Failed to initialize cron broadcast children storage: %s",
-            e,
-        )
-
-
-async def _initialize_cron_broadcast_task_store(
-    app: FastAPI,
-    db_connection: Any | None,
-) -> None:
-    """初始化定时任务广播分发进度存储。"""
-    try:
-        from .crons.broadcast_task_store import CronBroadcastTaskStore
-
-        cron_broadcast_task_store = CronBroadcastTaskStore(db_connection)
-        app.state.cron_broadcast_task_store = cron_broadcast_task_store
-        if cron_broadcast_task_store.is_available:
-            logger.info("Cron broadcast task storage initialized")
-        else:
-            logger.warning(
-                "Cron broadcast task storage uses memory fallback",
-            )
-    except Exception as e:
-        logger.warning(
-            "Failed to initialize cron broadcast task storage: %s",
-            e,
-        )
-
-
 async def _initialize_skill_readiness(
     app: FastAPI,
     db_connection: Any | None,
@@ -1202,8 +1154,6 @@ async def lifespan(
         # --- 初始化定时任务分发用户反查快照 ---
         await _initialize_approval_audit_store(app, db_connection)
         await _initialize_skill_scan_history(app, db_connection)
-        await _initialize_cron_broadcast_children_store(app, db_connection)
-        await _initialize_cron_broadcast_task_store(app, db_connection)
 
         # --- 初始化技能就绪检查存储 ---
         await _initialize_skill_readiness(

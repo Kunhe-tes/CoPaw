@@ -48,18 +48,16 @@ async def _resolve_one(fetch, key: tuple) -> str:
     if receipt and receipt.get("main_job_id"):
         return receipt["main_job_id"]
     # 唯一性按 (job_id, tenant_id, source_id) 全量判定（LIMIT 2），
-    # 仅当恰好一行且为 Scheduler 管理的未删除任务时采用其父任务。
+    # 仅当恰好一行且为未删除任务时采用其父任务。
     definitions = await fetch.fetch_all(
-        "SELECT management_owner,deleted_at,parent_job_id FROM swe_cron_jobs_v2 "
+        "SELECT deleted_at,parent_job_id FROM swe_cron_jobs_v2 "
         "WHERE job_id=%s AND tenant_id=%s AND source_id=%s LIMIT 2",
         (job_id, sap_id, source_id),
     )
     if len(definitions) == 1:
         definition = definitions[0]
-        if (
-            definition.get("management_owner") == "scheduler"
-            and definition.get("deleted_at") is None
-            and definition.get("parent_job_id")
+        if definition.get("deleted_at") is None and definition.get(
+            "parent_job_id",
         ):
             return definition["parent_job_id"]
     return job_id

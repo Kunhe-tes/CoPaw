@@ -11,6 +11,7 @@ B3_TRACE_ID_HEADER = "X-B3-Traceid"
 B3_SPAN_ID_HEADER = "X-B3-Spanid"
 B3_SAMPLED_HEADER = "X-B3-Sampled"
 B3_TRACE_ID_META_KEY = "b3_trace_id"
+CRON_FROZEN_B3_META_KEY = "cron_use_frozen_b3"
 PASSTHROUGH_HEADERS_META_KEY = "passthrough_headers"
 B3_CONTEXT_META_KEY = "b3_context"
 B3_REQUIRED_HEADER_NAMES = (

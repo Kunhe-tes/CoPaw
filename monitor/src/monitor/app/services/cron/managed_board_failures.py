@@ -45,32 +45,31 @@ _AUTH_SUBSTRING_MATCHES = [
     for pattern in _AUTH_ERROR_SUBSTRINGS
 ]
 _AUTH_EXACT_MATCHES = [
-    f"LOWER(COALESCE({field},'')) COLLATE utf8mb4_bin "
-    f"IN ({_MISSING_WORKFLOW_AUTH_ERRORS_SQL})"
+    f"LOWER(COALESCE({field},'')) " f"IN ({_MISSING_WORKFLOW_AUTH_ERRORS_SQL})"
     for field in _AUTH_ERROR_FIELDS
 ]
 AUTH_ERROR_SQL = " OR ".join((*_AUTH_SUBSTRING_MATCHES, *_AUTH_EXACT_MATCHES))
 
 TYPE_SQL = """CASE
-WHEN settled_error_code COLLATE utf8mb4_bin='cron_async_subtasks_timeout' THEN 'subtask_timeout'
-WHEN settled_error_code COLLATE utf8mb4_bin='cron_async_subtasks_failed' THEN 'subtask_failed'
+WHEN settled_error_code='cron_async_subtasks_timeout' THEN 'subtask_timeout'
+WHEN settled_error_code='cron_async_subtasks_failed' THEN 'subtask_failed'
 WHEN auth_error THEN 'auth_expired'
-WHEN raw_category COLLATE utf8mb4_bin IN (CATEGORIES) THEN raw_category
-WHEN error_code COLLATE utf8mb4_bin IN ('cron_execution_lease_expired','cron_dispatch_unconfirmed') THEN 'outcome_unknown'
-WHEN error_code COLLATE utf8mb4_bin='cron_execution_timeout' THEN 'execution_timeout'
+WHEN raw_category IN (CATEGORIES) THEN raw_category
+WHEN error_code IN ('cron_execution_lease_expired','cron_dispatch_unconfirmed') THEN 'outcome_unknown'
+WHEN error_code='cron_execution_timeout' THEN 'execution_timeout'
 ELSE 'other' END""".replace(
     "CATEGORIES",
     ",".join(f"'{key}'" for key in LABELS),
 )
 
 MESSAGE_SQL = f"""SUBSTR(CASE
-WHEN COALESCE(NULLIF(settled_error_code,''),error_code) COLLATE utf8mb4_bin='{WORKER_CLEARED}' THEN '{WORKER_CLEARED_MESSAGE}'
-WHEN error_code COLLATE utf8mb4_bin='{ACCEPTED_DISPATCH_RETRY_EXHAUSTED}' THEN '{ACCEPTED_DISPATCH_FAILURE_MESSAGE}'
+WHEN COALESCE(NULLIF(settled_error_code,''),error_code)='{WORKER_CLEARED}' THEN '{WORKER_CLEARED_MESSAGE}'
+WHEN error_code='{ACCEPTED_DISPATCH_RETRY_EXHAUSTED}' THEN '{ACCEPTED_DISPATCH_FAILURE_MESSAGE}'
 WHEN TRIM(history_error_message)<>'' THEN history_error_message
 WHEN JSON_TYPE(JSON_EXTRACT(safe_result,'$.error_detail'))='STRING'
  AND TRIM(JSON_UNQUOTE(JSON_EXTRACT(safe_result,'$.error_detail')))<>''
  THEN JSON_UNQUOTE(JSON_EXTRACT(safe_result,'$.error_detail'))
-WHEN COALESCE(NULLIF(settled_error_code,''),error_code) COLLATE utf8mb4_bin='cron_async_subtasks_failed' THEN '子任务执行失败'
+WHEN COALESCE(NULLIF(settled_error_code,''),error_code)='cron_async_subtasks_failed' THEN '子任务执行失败'
 ELSE COALESCE(NULLIF(settled_error_code,''),NULLIF(error_code,''),'未记录失败详情')
 END,1,2048)"""
 
@@ -97,11 +96,11 @@ def summary_query(
         "CASE WHEN JSON_VALID(r.result_json) THEN r.result_json ELSE '{}' END AS safe_result,"
         "h.error_message AS history_error_message,NULLIF(TRIM(h.error_type),'') AS error_type "
         f"FROM selected_batches b JOIN {sql.MEMBERS} m ON b.batch_id=m.batch_id "
-        "AND b.source_id=m.source_id AND b.source_id COLLATE utf8mb4_bin=m.source_id "
+        "AND b.source_id=m.source_id "
         f"JOIN {sql.RUNS} r ON m.current_execution_id=r.execution_id AND {sql.identity_join('m', 'r')} "
         "LEFT JOIN swe_cron_executions h ON h.id=r.history_execution_id "
-        "AND h.tenant_id=r.tenant_id AND h.tenant_id COLLATE utf8mb4_bin=r.tenant_id "
-        "AND h.job_id=r.job_id AND h.job_id COLLATE utf8mb4_bin=r.job_id "
+        "AND h.tenant_id=r.tenant_id "
+        "AND h.job_id=r.job_id "
         f"WHERE b.status<>'unavailable' AND {sql.FAILED}), "
         "failure_values AS (SELECT error_code,settled_error_code,error_type,"
         "JSON_UNQUOTE(JSON_EXTRACT(safe_result,'$.failure_type')) AS raw_category,"
@@ -111,11 +110,10 @@ def summary_query(
         "typed_failures AS (SELECT failure_type,error_message,"
         "CASE WHEN failure_type='subtask_failed' THEN error_type END AS subtask_error_type "
         "FROM classified_failures), "
-        "failure_groups AS (SELECT failure_type COLLATE utf8mb4_bin AS failure_type,"
-        "error_message COLLATE utf8mb4_bin AS error_message,"
-        "subtask_error_type COLLATE utf8mb4_bin AS subtask_error_type,COUNT(*) AS count FROM typed_failures "
-        "GROUP BY failure_type COLLATE utf8mb4_bin,error_message COLLATE utf8mb4_bin,"
-        "subtask_error_type COLLATE utf8mb4_bin) "
+        "failure_groups AS (SELECT failure_type,error_message,subtask_error_type,"
+        "COUNT(*) AS count FROM typed_failures "
+        "GROUP BY failure_type,error_message,"
+        "subtask_error_type) "
         "SELECT relation_guard.unavailable_batches,failure_groups.* FROM relation_guard "
         "LEFT JOIN failure_groups ON 1=1 ORDER BY failure_type,count DESC,error_message"
     )

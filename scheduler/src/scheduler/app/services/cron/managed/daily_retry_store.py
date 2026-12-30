@@ -133,9 +133,8 @@ class DailyRetryCalls:
         identity_value(source)
         await self.ready()
         row = await self.db.fetch_one(
-            f"SELECT * FROM {CALLS} WHERE call_id=%s AND source_id=%s "
-            "AND source_id COLLATE utf8mb4_bin=%s",
-            (call_id, source, source),
+            f"SELECT * FROM {CALLS} WHERE call_id=%s AND source_id=%s",
+            (call_id, source),
         )
         if row is None or row["source_id"] != source:
             raise LookupError("cron_daily_retry_call_not_found")

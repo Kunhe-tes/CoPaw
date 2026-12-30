@@ -172,11 +172,6 @@ def event_values(run, kind, details=None):
 
 async def append_run_event(db, run, kind, details=None):
     """在调用方事实事务内写入，版本不变的重复事实不追加事件。"""
-    if (
-        json.loads(run["dispatch_meta_json"]).get("protocol")
-        != "scheduler_managed_v1"
-    ):
-        return False
     values = event_values(run, kind, details)
     existing = await db.fetch_one(
         f"SELECT event_id FROM {EVENTS} WHERE event_key=%s",

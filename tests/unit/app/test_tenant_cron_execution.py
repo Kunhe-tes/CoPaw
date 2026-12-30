@@ -285,7 +285,7 @@ async def test_prepare_agent_execution_splits_batch_trace_from_b3(
                 "source": (
                     "managed_scheduler" if managed else " dispatch_service "
                 ),
-                "protocol": "scheduler_managed_v1" if managed else "",
+                "cron_use_frozen_b3": managed,
                 "intent_id": 7,
                 "batch_id": " batch-1 ",
                 "dispatch_attempt": 2,
@@ -345,7 +345,7 @@ def test_managed_execution_discards_b3_from_job_definition(upstream_b3):
         },
     )
     persisted_meta = {
-        "protocol": "scheduler_managed_v1",
+        "cron_use_frozen_b3": True,
         "passthrough_headers": {"cron_job_id": job.id, "b3": "live-single"},
     }
     if upstream_b3 is not None:
@@ -494,7 +494,7 @@ def test_malformed_dispatch_identity_is_not_a_batch(dispatch_meta) -> None:
         (
             {
                 "source": "managed_scheduler",
-                "protocol": "scheduler_managed_v1",
+                "cron_use_frozen_b3": True,
                 "cron_execution_key": "managed-run-1",
                 "b3_trace_id": "8267fd70bacf497704fec30eaa353979",
             },

@@ -47,7 +47,7 @@ async def test_scan_once_passes_configured_source_ids(monkeypatch):
 
 def _notification_worker(send, count: int):
     rows = [
-        {"id": i, "job_id": str(i), "tenant_id": "alice", "source_id": ""}
+        {"id": i, "job_id": str(i), "meta": {"management_owner": "scheduler"}}
         for i in range(1, count + 1)
     ]
     monitor_client = SimpleNamespace(
@@ -66,6 +66,7 @@ def _notification_worker(send, count: int):
         batch_size=count,
         app_timezone="UTC",
     )
+    worker._send_notification = lambda row: send(row["job_id"])
     return worker, monitor_client
 
 
@@ -245,7 +246,7 @@ async def test_run_loop_drains_batches_before_idle_wait(monkeypatch):
     first_batch = client.claim_due_notifications.return_value
     client.claim_due_notifications.side_effect = [
         first_batch,
-        [{"id": 3, "job_id": "3", "tenant_id": "alice", "source_id": ""}],
+        [{"id": 3, "job_id": "3", "meta": {"management_owner": "scheduler"}}],
         [],
     ]
     acknowledgement_started = asyncio.Event()

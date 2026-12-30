@@ -162,10 +162,7 @@ class DateMaintenanceService:
         return result
 
     async def _page(self, source, after):
-        joins = " AND ".join(
-            f"d.{name}=s.{name} AND d.{name} COLLATE utf8mb4_bin=s.{name}"
-            for name in IDENTITY_FIELDS
-        )
+        joins = " AND ".join(f"d.{name}=s.{name}" for name in IDENTITY_FIELDS)
         cursor = (
             " AND (d.tenant_id,d.agent_id,d.job_id)>(%s,%s,%s)"
             if after
@@ -173,12 +170,12 @@ class DateMaintenanceService:
         )
         return await self.db.fetch_all(
             "SELECT d.tenant_id,d.agent_id,d.job_id FROM swe_cron_jobs_v2 d "
-            f"JOIN swe_cron_job_states s ON {joins} WHERE d.source_id=%s AND d.source_id COLLATE utf8mb4_bin=%s "
-            "AND d.management_owner='scheduler' AND d.deleted_at IS NULL AND s.management_status='ready' "
+            f"JOIN swe_cron_job_states s ON {joins} WHERE d.source_id=%s "
+            "AND d.deleted_at IS NULL AND s.management_status='ready' "
             "AND (d.run_start_date IS NOT NULL OR d.run_end_date IS NOT NULL OR s.date_window_paused=1 OR s.date_window_sync_required=1)"
             + cursor
             + " ORDER BY d.tenant_id,d.agent_id,d.job_id LIMIT 200",
-            (source, source, *(after or ())),
+            (source, *(after or ())),
         )
 
     async def _one(self, key, now, cache):

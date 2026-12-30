@@ -103,11 +103,10 @@ async def _mark_migrated_histories(db, key, now, fact):
         page = ids[start : start + 200]
         await db.execute(
             "UPDATE swe_cron_executions SET is_read=1,read_at=%s WHERE is_read=0 "
-            "AND job_id=%s AND tenant_id=%s AND job_id COLLATE utf8mb4_bin=%s "
-            "AND tenant_id COLLATE utf8mb4_bin=%s AND id IN ("
+            "AND job_id=%s AND tenant_id=%s AND id IN ("
             + ",".join(["%s"] * len(page))
             + ")",
-            (now, key[3], key[0], key[3], key[0], *page),
+            (now, key[3], key[0], *page),
         )
 
 

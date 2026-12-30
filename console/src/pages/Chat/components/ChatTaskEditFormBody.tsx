@@ -1,7 +1,7 @@
 import { Checkbox, Form, Input, Select } from "@agentscope-ai/design";
 import { TimePicker } from "antd";
 import { useTranslation } from "react-i18next";
-import styles from "../../Control/CronJobs/index.module.less";
+import styles from "../../Control/CronJobForm/index.module.less";
 
 export default function ChatTaskEditFormBody() {
   const { t } = useTranslation();

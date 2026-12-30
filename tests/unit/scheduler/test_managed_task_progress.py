@@ -66,7 +66,6 @@ async def test_progress_real_query_keeps_identity_and_binding(repo):
     from scheduler.app.services.cron.managed.task_progress import progress_page
 
     job(repo, "new", last_run_at="2026-10-10T01:00:01", last_status="success")
-    job(repo, "old", owner="legacy")
     job(repo, "foreign", source="other")
     job(repo, "deleted", deleted=True)
     result = await progress_page(repo, CALLER, date(2026, 10, 10))

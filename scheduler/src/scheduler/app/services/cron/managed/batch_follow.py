@@ -18,9 +18,7 @@ PARENT_DEFINITION_JOIN = " AND ".join(
     f"p.{name}=s.{name}" for name in IDENTITY_FIELDS
 )
 FOLLOWED_PARENT = (
-    f"s.batch_follow_level>={FOLLOWED_LEVEL} "
-    "AND p.management_owner='scheduler' "
-    "AND p.deleted_at IS NULL"
+    f"s.batch_follow_level>={FOLLOWED_LEVEL} " "AND p.deleted_at IS NULL"
 )
 
 
@@ -72,13 +70,12 @@ async def set_batch_follow_level(db, caller, batch_id, level):
     key = tuple(receipt[name] for name in IDENTITY_FIELDS)
     async with transaction(db) as tx:
         parent = await tx.fetch_one(
-            f"SELECT management_owner,deleted_at FROM swe_cron_jobs_v2 WHERE {JOB_WHERE} FOR UPDATE",
+            f"SELECT deleted_at FROM swe_cron_jobs_v2 WHERE {JOB_WHERE} FOR UPDATE",
             key,
         )
         current = await read_batch(tx, caller, batch_id, lock=True)
         if (
             parent is None
-            or parent["management_owner"] != "scheduler"
             or parent["deleted_at"] is not None
             or tuple(current[name] for name in IDENTITY_FIELDS) != key
         ):
@@ -94,14 +91,13 @@ async def set_task_follow_level(db, caller, job_id, level):
     key = caller.job_key(job_id)
     async with transaction(db) as tx:
         parent = await tx.fetch_one(
-            "SELECT tenant_id,source_id,agent_id,job_id,management_owner,"
+            "SELECT tenant_id,source_id,agent_id,job_id,"
             f"deleted_at,parent_job_id FROM swe_cron_jobs_v2 WHERE {JOB_WHERE} FOR UPDATE",
             key,
         )
         if (
             parent is None
             or tuple(parent[name] for name in IDENTITY_FIELDS) != key
-            or parent["management_owner"] != "scheduler"
             or parent["deleted_at"] is not None
             or parent["parent_job_id"]
         ):

@@ -30,7 +30,7 @@ import {
   SCHEDULING_STATES,
   type ManagedListFilters,
 } from "./presentation";
-import styles from "../CronJobs/index.module.less";
+import styles from "../CronJobForm/index.module.less";
 import managementStyles from "./management.module.less";
 
 type Panel =

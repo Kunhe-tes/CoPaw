@@ -1,6 +1,6 @@
 import { useCallback, useState } from "react";
 import { Alert, Modal, Spin, Table, Tag } from "antd";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 import { managedBatchBoard, type ManagedMemberAttempt } from "@/api/modules/managedBatchBoard";
 import { labels, timeText } from "./format";
 import { useBoardResource } from "./useBoardResource";

@@ -201,7 +201,11 @@ async def mark_notification_sent(
         )
         return {"marked": True}
     except Exception as e:
-        logger.error("Failed to mark notification sent: id=%s %s", execution_id, e)
+        logger.error(
+            "Failed to mark notification sent: id=%s %s",
+            execution_id,
+            e,
+        )
         raise HTTPException(status_code=500, detail=str(e))
 
 
@@ -220,5 +224,9 @@ async def mark_notification_failed(
         )
         return {"marked": True}
     except Exception as e:
-        logger.error("Failed to mark notification failed: id=%s %s", execution_id, e)
+        logger.error(
+            "Failed to mark notification failed: id=%s %s",
+            execution_id,
+            e,
+        )
         raise HTTPException(status_code=500, detail=str(e))

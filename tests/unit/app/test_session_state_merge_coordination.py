@@ -6,13 +6,11 @@ import copy
 import json
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from agentscope.message import Msg
 
-from swe.app.crons.manager import CronManager
 from swe.app.runner.context_usage import (
     CONTEXT_USAGE_INVALID_STATE_KEY,
     CONTEXT_USAGE_STATE_KEY,
@@ -282,47 +280,6 @@ async def test_regular_session_save_dedupes_external_approval_message(
 
 
 @pytest.mark.asyncio
-async def test_cron_text_append_preserves_concurrent_agent_update(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    session = _AtomicSessionDouble()
-    runner = _make_runner(monkeypatch, tmp_path, session)
-    manager = CronManager(
-        repo=object(),
-        runner=runner,
-        channel_manager=object(),
-    )
-
-    append_task = asyncio.create_task(
-        manager._append_text_task_message(
-            "session-1",
-            "user-1",
-            "cron preview",
-        ),
-    )
-
-    await asyncio.wait_for(session.merge_started.wait(), timeout=1)
-    update_task = asyncio.create_task(
-        session.update_session_state(
-            "session-1",
-            "agent",
-            _FakeAgent("concurrent agent state").state_dict(),
-            user_id="user-1",
-        ),
-    )
-    await asyncio.sleep(0)
-    session.allow_merge_to_continue.set()
-
-    await asyncio.gather(append_task, update_task)
-
-    assert session.state["agent"]["memory"]["content"]
-    assert session.state["task_messages"][0]["content"][0]["text"] == (
-        "cron preview"
-    )
-
-
-@pytest.mark.asyncio
 async def test_denied_cleanup_uses_atomic_session_mutation_when_available(
     monkeypatch,
     tmp_path: Path,
@@ -530,28 +487,3 @@ async def test_regular_session_save_clears_capture_failure_marker_on_success(
     )
 
     assert CONTEXT_USAGE_INVALID_STATE_KEY not in session.state
-
-
-@pytest.mark.asyncio
-async def test_cron_text_append_requires_only_atomic_mutation(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    session = _MutateOnlySession()
-    runner = _make_runner(monkeypatch, tmp_path, session)
-    manager = CronManager(
-        repo=object(),
-        runner=runner,
-        channel_manager=object(),
-    )
-
-    await manager._append_text_task_message(
-        "session-1",
-        "user-1",
-        "cron preview",
-    )
-
-    assert session.mutate_calls == 1
-    assert session.state["task_messages"][0]["content"][0]["text"] == (
-        "cron preview"
-    )

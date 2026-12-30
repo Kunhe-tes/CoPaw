@@ -1,7 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import type { CronDispatchCapacityItem } from "../../../api/modules/monitor";
-import styles from "../CronBatchDispatch/index.module.less";
-import { workerSampleRows } from "../CronBatchDispatch/workerHistory";
+import styles from "./index.module.less";
+import { workerSampleRows } from "./workerHistory";
 import { timeText } from "./format";
 
 /** 旧版结构化Worker详情布局；不改变容量统计或调节行为。 */

@@ -3,8 +3,11 @@
 
 import pytest
 
+from tests.unit.scheduler.test_managed_cron_callbacks import (
+    callback_setup,
+)  # noqa: F401
+
 from tests.unit.scheduler.test_managed_batch_retry import failed_batch
-from tests.unit.scheduler.test_managed_cron_callbacks import callback_setup
 
 
 @pytest.mark.asyncio
@@ -99,11 +102,8 @@ async def test_cleanup_preserves_main_success_and_requires_confirmation_for_manu
 
 
 @pytest.mark.asyncio
-async def test_clean_legacy_occupants_is_scoped_and_fences_attempts(
-    callback_setup,
-):
+async def test_legacy_cleanup_confirmation_is_rejected(callback_setup):
     from dataclasses import replace
-
     from scheduler.app.services.cron.managed.worker_cleanup import (
         WorkerCleanupTargets,
         cleanup_workers,
@@ -111,72 +111,16 @@ async def test_clean_legacy_occupants_is_scoped_and_fences_attempts(
     )
 
     db, caller, _ = callback_setup
-    db.conn.executescript("""
-        CREATE TABLE swe_cron_dispatch_intents (
-            id INTEGER PRIMARY KEY, attempt_count INT, source_id TEXT COLLATE NOCASE,
-            provider_id TEXT, model_id TEXT, status TEXT, batch_id TEXT,
-            job_id TEXT, tenant_id TEXT, completed_at TEXT, locked_at TEXT,
-            lock_owner TEXT, claim_token TEXT, error_message TEXT, updated_at TEXT,
-            worker_feedback_attempt INT
-        );
-        INSERT INTO swe_cron_dispatch_intents
-            (id,attempt_count,source_id,provider_id,model_id,status,batch_id,job_id,tenant_id)
-        VALUES
-            (1,2,'bank','','','dispatched','old','job','alice'),
-            (2,2,'bank','','','claimed','old','job','alice'),
-            (3,2,'Bank','','','claimed','foreign','job','alice'),
-            (4,2,'bank','','','pending','old','job','alice');
-        CREATE TABLE swe_cron_dispatch_batches (
-            batch_id TEXT, source_id TEXT, total_count INT, completed_count INT,
-            failed_count INT, skipped_count INT, status TEXT, completed_at TEXT,
-            updated_at TEXT, lock_owner TEXT, locked_at TEXT
-        );
-        INSERT INTO swe_cron_dispatch_batches (batch_id,source_id)
-        VALUES ('old','bank'),('foreign','Bank');
-        CREATE TABLE swe_cron_dispatch_events (
-            batch_id TEXT,intent_id INT,source_id TEXT,event_type TEXT,details TEXT,created_at TEXT
-        );
-        ALTER TABLE swe_cron_executions ADD COLUMN dispatch_intent_id INTEGER;
-        ALTER TABLE swe_cron_executions ADD COLUMN dispatch_batch_id TEXT;
-        ALTER TABLE swe_cron_executions ADD COLUMN dispatch_attempt INTEGER;
-        INSERT INTO swe_cron_executions
-            (job_id,tenant_id,status,dispatch_intent_id,dispatch_batch_id,dispatch_attempt)
-        VALUES ('job','alice','success',1,'old',2);
-    """)
     with pytest.raises(PermissionError):
-        await worker_cleanup_targets(db, caller, "default", "default")
+        await worker_cleanup_targets(db, caller, None, None)
     manager = replace(caller, is_manager=True)
-    assert (await worker_cleanup_targets(db, manager, "different", None))[
-        "legacy"
-    ] == []
-    snapshot = await worker_cleanup_targets(db, manager, "default", "default")
-    assert [row["id"] for row in snapshot["legacy"]] == ["1", "2"]
-    await db.execute(
-        "UPDATE swe_cron_dispatch_intents SET attempt_count=3 WHERE id=2",
+    snapshot = await worker_cleanup_targets(db, manager, None, None)
+    assert snapshot == {"managed": [], "legacy": []}
+    targets = WorkerCleanupTargets.model_validate(
+        {
+            "managed": [],
+            "legacy": [{"id": "1", "attempt_count": 2, "batch_id": "old"}],
+        },
     )
-    snapshot["legacy"].append(
-        {"id": "3", "attempt_count": 2, "batch_id": "foreign"},
-    )
-    targets = WorkerCleanupTargets.model_validate(snapshot)
-    assert await cleanup_workers(db, manager, targets) == {
-        "cleared": 1,
-        "skipped": 2,
-    }
-    states = await db.fetch_all(
-        "SELECT status,error_message FROM swe_cron_dispatch_intents ORDER BY id",
-    )
-    assert [row["status"] for row in states] == [
-        "failed",
-        "claimed",
-        "claimed",
-        "pending",
-    ]
-    assert states[0]["error_message"] == "worker清理"
-    history = await db.fetch_one(
-        "SELECT status,error_message FROM swe_cron_executions",
-    )
-    assert history == {"status": "error", "error_message": "worker清理"}
-    batch = await db.fetch_one(
-        "SELECT failed_count,status FROM swe_cron_dispatch_batches WHERE batch_id='old'",
-    )
-    assert batch == {"failed_count": 1, "status": "running"}
+    with pytest.raises(ValueError, match="legacy_worker_cleanup_retired"):
+        await cleanup_workers(db, manager, targets)

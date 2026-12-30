@@ -100,7 +100,7 @@ async def _report_job_level(tx, body: ReportPoolEnqueueRequest) -> int:
         "SELECT agent_id,parent_job_id,parent_tenant_id,parent_source_id,"
         "parent_agent_id FROM swe_cron_jobs_v2 "
         "WHERE job_id=%s AND tenant_id=%s AND source_id=%s "
-        "AND management_owner='scheduler' AND deleted_at IS NULL LIMIT 2",
+        "AND deleted_at IS NULL LIMIT 2",
         params,
     )
     if len(definitions) > 1:
@@ -159,8 +159,8 @@ async def retry_report_pool_batch(
             if body.batch_id:
                 batch = await tx.fetch_one(
                     "SELECT batch_id FROM swe_cron_managed_trigger_receipts "
-                    "WHERE batch_id=%s AND source_id COLLATE utf8mb4_bin=%s "
-                    "AND tenant_id COLLATE utf8mb4_bin=%s "
+                    "WHERE batch_id=%s AND source_id=%s "
+                    "AND tenant_id=%s "
                     "AND kind='batch' AND status='accepted'",
                     (body.batch_id, body.source_id, body.sap_id),
                 )
@@ -171,13 +171,13 @@ async def retry_report_pool_batch(
                     "p.custuid,p.skill_id FROM swe_cron_managed_batch_members m "
                     "JOIN swe_cron_execution_runs r ON "
                     "(r.execution_id=m.initial_execution_id OR r.execution_id=m.current_execution_id) "
-                    "AND r.source_id COLLATE utf8mb4_bin=m.source_id "
-                    "AND r.tenant_id COLLATE utf8mb4_bin=m.tenant_id "
-                    "AND r.agent_id COLLATE utf8mb4_bin=m.agent_id "
-                    "AND r.job_id COLLATE utf8mb4_bin=m.job_id "
+                    "AND r.source_id=m.source_id "
+                    "AND r.tenant_id=m.tenant_id "
+                    "AND r.agent_id=m.agent_id "
+                    "AND r.job_id=m.job_id "
                     "JOIN swe_cron_report_pool_tasks p ON p.sap_id=r.tenant_id "
                     "AND p.source_id=r.source_id AND p.trace_id=r.trace_id AND p.job_id=r.job_id "
-                    "WHERE m.batch_id=%s AND m.source_id COLLATE utf8mb4_bin=%s",
+                    "WHERE m.batch_id=%s AND m.source_id=%s",
                     (body.batch_id, body.source_id),
                 )
                 targets = [

@@ -12,7 +12,7 @@ import { useIframeStore } from "./iframeStore";
 
 export type TaskOwner = "legacy" | "scheduler";
 export type TaskRefreshReason = "manual" | "poll";
-const OWNERS: TaskOwner[] = ["legacy", "scheduler"];
+const OWNERS: TaskOwner[] = ["scheduler"];
 const UNKNOWN: TaskPresence = { legacy: null, scheduler: null };
 const sourceState = () => ({
   items: [] as SourcedCronTask[],
@@ -132,8 +132,8 @@ export class ChatTaskSourceStore {
     const visibility = () =>
       this.setVisible(document.visibilityState !== "hidden");
     const created = () => {
-      this.invalidate("legacy");
-      void this.refresh("legacy");
+      this.invalidate("scheduler");
+      void this.refresh("scheduler");
     };
     const timer = window.setInterval(() => {
       void this.refresh(undefined, "poll");
@@ -221,7 +221,7 @@ export class ChatTaskSourceStore {
   }
 
   private read(owner: TaskOwner, reason: TaskRefreshReason): Promise<void> {
-    if (!this.context || !this.visible || this.mutations[owner])
+    if (owner === "legacy" || !this.context || !this.visible || this.mutations[owner])
       return Promise.resolve();
     if (
       reason === "poll" &&
@@ -265,10 +265,7 @@ export class ChatTaskSourceStore {
           this.publish(owner, {
             optimistic: null,
             membership: null,
-            error:
-              owner === "legacy"
-                ? "旧任务列表暂不可用，保留已知任务"
-                : "新版任务列表暂不可用，保留已知任务",
+            error: "新版任务列表暂不可用，保留已知任务",
           });
       } finally {
         if (this.flights[owner] === flight) {

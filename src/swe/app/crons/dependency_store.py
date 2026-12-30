@@ -50,9 +50,7 @@ JSON_FIELDS = {
     "body": "body_json",
     "success": "success_json",
 }
-SCOPE = (
-    "`tenant_id` COLLATE utf8mb4_bin=%s AND `source_id` COLLATE utf8mb4_bin=%s"
-)
+SCOPE = "`tenant_id`=%s AND `source_id`=%s"
 
 
 class DependencyStoreUnavailable(RuntimeError):
@@ -168,10 +166,10 @@ class CronDependencyStore:
         try:
             row = await self.db.fetch_one(
                 f"SELECT spec_json FROM {JOBS} WHERE {SCOPE} "
-                "AND agent_id COLLATE utf8mb4_bin=%s "
-                "AND job_id COLLATE utf8mb4_bin=%s "
-                "AND creator_user_id COLLATE utf8mb4_bin=%s "
-                "AND management_owner='scheduler' AND deleted_at IS NULL",
+                "AND agent_id=%s "
+                "AND job_id=%s "
+                "AND creator_user_id=%s "
+                "AND deleted_at IS NULL",
                 (
                     identity.tenant_id,
                     identity.source_id,
@@ -191,14 +189,14 @@ class CronDependencyStore:
         try:
             row = await self.db.fetch_one(
                 "SELECT d.snapshot_json FROM swe_cron_batch_dependencies d "
-                "JOIN swe_cron_managed_trigger_receipts r ON r.batch_id=d.batch_id COLLATE utf8mb4_bin "
-                "AND r.source_id=d.source_id COLLATE utf8mb4_bin "
-                "AND r.tenant_id=d.tenant_id COLLATE utf8mb4_bin "
-                "AND r.job_id=d.parent_job_id COLLATE utf8mb4_bin AND r.kind='batch' "
-                "WHERE d.batch_id=%s AND d.tenant_id COLLATE utf8mb4_bin=%s "
-                "AND d.source_id COLLATE utf8mb4_bin=%s "
-                "AND r.agent_id COLLATE utf8mb4_bin=%s "
-                "AND d.parent_job_id COLLATE utf8mb4_bin=%s AND d.status='waiting'",
+                "JOIN swe_cron_managed_trigger_receipts r ON r.batch_id=d.batch_id "
+                "AND r.source_id=d.source_id "
+                "AND r.tenant_id=d.tenant_id "
+                "AND r.job_id=d.parent_job_id AND r.kind='batch' "
+                "WHERE d.batch_id=%s AND d.tenant_id=%s "
+                "AND d.source_id=%s "
+                "AND r.agent_id=%s "
+                "AND d.parent_job_id=%s AND d.status='waiting'",
                 (
                     identity.batch_id,
                     identity.tenant_id,

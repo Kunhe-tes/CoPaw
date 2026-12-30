@@ -4,9 +4,7 @@
 from datetime import datetime, timedelta, timezone
 
 KEYS = ("tenant_id", "source_id", "agent_id", "job_id")
-WHERE = " AND ".join(
-    f"{key}=%s AND {key} COLLATE utf8mb4_bin=%s" for key in KEYS
-)
+WHERE = " AND ".join(f"{key}=%s" for key in KEYS)
 COUNTERS = (
     "sessions_seen",
     "sessions_cleaned",
@@ -35,23 +33,16 @@ class ManagedTaskSessionCleaner:
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     async def _page(self, scope, after):
-        joins = " AND ".join(
-            f"d.{key}=s.{key} AND d.{key} COLLATE utf8mb4_bin=s.{key}"
-            for key in KEYS
-        )
-        clauses = " AND ".join(
-            f"d.{key}=%s AND d.{key} COLLATE utf8mb4_bin=%s"
-            for key in KEYS[:3]
-        )
-        params = tuple(value for value in scope for _ in range(2))
+        joins = " AND ".join(f"d.{key}=s.{key}" for key in KEYS)
+        clauses = " AND ".join(f"d.{key}=%s" for key in KEYS[:3])
         return await self.db.fetch_all(
             "SELECT d.tenant_id,d.source_id,d.agent_id,d.job_id,d.creator_user_id,"
             "s.job_id AS state_job_id,s.task_session_id,s.state_version,s.last_scheduled_run_at "
             f"FROM swe_cron_jobs_v2 d LEFT JOIN swe_cron_job_states s ON {joins} "
             f"WHERE {clauses} "
-            "AND d.management_owner='scheduler' AND d.deleted_at IS NULL AND d.job_id COLLATE utf8mb4_bin>%s "
-            "ORDER BY d.job_id COLLATE utf8mb4_bin LIMIT %s",
-            (*params, after, PAGE_SIZE),
+            "AND d.deleted_at IS NULL AND d.job_id>%s "
+            "ORDER BY d.job_id LIMIT %s",
+            (*scope, after, PAGE_SIZE),
         )
 
     async def cleanup(self, workspace, tenant_id, source_id, policy):
@@ -116,23 +107,20 @@ class ManagedTaskSessionCleaner:
         if latest is not None and _utc(latest) >= cutoff:
             return
         key = tuple(row[name] for name in KEYS)
-        params = tuple(value for value in key for _ in range(2))
-        joins = " AND ".join(
-            f"d.{name}=%s AND d.{name} COLLATE utf8mb4_bin=%s" for name in KEYS
-        )
+        joins = " AND ".join(f"d.{name}=%s" for name in KEYS)
         await self.db.execute(
             "UPDATE swe_cron_job_states SET has_scheduled_result=0,latest_scheduled_preview='',"
             "last_scheduled_run_at=NULL,unread_execution_count=0,state_version=state_version+1,updated_at=%s "
             f"WHERE {WHERE} AND state_version=%s AND task_session_id=%s "
             "AND (last_scheduled_run_at IS NULL OR last_scheduled_run_at<%s) "
             f"AND EXISTS (SELECT 1 FROM swe_cron_jobs_v2 d WHERE {joins} "
-            "AND d.management_owner='scheduler' AND d.deleted_at IS NULL)",
+            "AND d.deleted_at IS NULL)",
             (
                 _utc(self.clock()).replace(tzinfo=None),
-                *params,
+                *key,
                 row["state_version"],
                 row["task_session_id"],
                 cutoff.replace(tzinfo=None),
-                *params,
+                *key,
             ),
         )

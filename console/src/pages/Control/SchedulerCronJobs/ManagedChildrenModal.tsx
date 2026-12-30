@@ -30,7 +30,7 @@ import {
   runChildrenDeletion,
   type ChildrenDeletionPlan,
 } from "./childrenDeletion";
-import styles from "../CronJobs/components/BroadcastChildrenModal.module.less";
+import styles from "../CronJobForm/components/BroadcastChildrenModal.module.less";
 import { dateRangeLabel } from "./dateRange";
 
 const idle = () => false;

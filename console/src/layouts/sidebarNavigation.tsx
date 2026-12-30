@@ -156,11 +156,6 @@ export function createSidebarNavigation(
       icon: <CirclePlay size={size} />,
       children: [
         {
-          key: "cron-jobs",
-          label: t("nav.cronJobs"),
-          icon: <SparkDateLine size={size} />,
-        },
-        {
           key: "scheduler-cron-jobs",
           label: t("nav.cronJobsNew", "定时任务（新）"),
           icon: <SparkDateLine size={size} />,
@@ -234,12 +229,6 @@ export function createSidebarNavigation(
           key: "system-config-page",
           label: t("nav.currentSourceConfig", { defaultValue: "系统特性配置" }),
           icon: <SparkModifyLine size={size} />,
-          visible: visibility.showSourceManagement,
-        },
-        {
-          key: "channel-cron-migration",
-          label: "定时任务迁移",
-          icon: <SparkDateLine size={size} />,
           visible: visibility.showSourceManagement,
         },
         {

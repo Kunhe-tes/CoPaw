@@ -96,10 +96,7 @@ async def _target(db, key, caller=None):
         if key != caller.job_key(key[-1]):
             raise ManagedCronNotFound("cron_temp_task_not_found")
         return await repository._authorized_row(caller, key[-1], True)
-    row = await repository._get_row(key, include_deleted=True)
-    if row["management_owner"] != "scheduler":
-        raise ManagedCronNotFound("cron_temp_task_not_found")
-    return row
+    return await repository._get_row(key, include_deleted=True)
 
 
 def _request_record(request_id, targets, entry, caller, remote_ip):
@@ -267,11 +264,8 @@ def _outcome(outcome, reason=None, row=None, batch_id=None):
 
 
 async def _in_flight(tx, key, definition, generation, overrides):
-    identity = " AND ".join(
-        f"r.{name}=%s AND r.{name} COLLATE utf8mb4_bin=%s"
-        for name in IDENTITY_FIELDS
-    )
-    params = tuple(part for value in key for part in (value, value))
+    identity = " AND ".join(f"r.{name}=%s" for name in IDENTITY_FIELDS)
+    params = tuple(key)
     active = await tx.fetch_one(
         f"SELECT r.* FROM {RUN_TABLE} r WHERE {identity} "
         f"AND (r.status IN ('queued','dispatch_failed') OR {occupied_run_sql('r')}) "

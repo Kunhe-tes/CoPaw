@@ -77,16 +77,13 @@ def _manifest(receipt):
 
 async def _runs(db, items):
     identifiers = [item["execution_id"] for item in items]
-    joins = " AND ".join(
-        f"r.{name}=d.{name} AND r.{name} COLLATE utf8mb4_bin=d.{name}"
-        for name in IDENTITY_FIELDS
-    )
+    joins = " AND ".join(f"r.{name}=d.{name}" for name in IDENTITY_FIELDS)
     result = {}
     for offset in range(0, len(identifiers), 500):
         group = identifiers[offset : offset + 500]
         rows = await db.fetch_all(
             "SELECT r.execution_id,r.tenant_id,r.source_id,r.agent_id,r.job_id,"
-            "r.dispatch_order,r.queue_order,r.kind,r.dispatch_meta_json,d.management_owner "
+            "r.dispatch_order,r.queue_order,r.kind,r.dispatch_meta_json "
             f"FROM swe_cron_execution_runs r JOIN swe_cron_jobs_v2 d ON {joins} "
             "WHERE r.execution_id IN (" + ",".join("%s" for _ in group) + ")",
             tuple(group),
@@ -101,9 +98,7 @@ def _validate_run(item, run):
         valid = (
             run is not None
             and _key(run) == tuple(item["identity"])
-            and run["management_owner"] == "scheduler"
             and isinstance(meta, dict)
-            and meta.get("protocol") == "scheduler_managed_v1"
         )
     except (ValueError, TypeError, KeyError) as exc:
         raise BatchRelationUnavailable("cron_batch_execution_invalid") from exc

@@ -119,7 +119,7 @@ async def batch_platform_spec(db, key, spec):
     row = await db.fetch_one(
         "SELECT MAX(offset_minutes) AS advance FROM swe_cron_jobs_v2 "
         "WHERE parent_tenant_id=%s AND parent_source_id=%s AND parent_agent_id=%s "
-        "AND parent_job_id=%s AND management_owner='scheduler' AND deleted_at IS NULL",
+        "AND parent_job_id=%s AND deleted_at IS NULL",
         key,
     )
     advance = int(row["advance"] or 0)

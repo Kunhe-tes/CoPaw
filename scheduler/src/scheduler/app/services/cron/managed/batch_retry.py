@@ -60,15 +60,12 @@ class BatchRetryGrant:
             job_id,
         ) != self.key:
             raise PermissionError("cron_batch_retry_forbidden")
-        where = " AND ".join(
-            f"d.{name}=%s AND d.{name} COLLATE utf8mb4_bin=%s"
-            for name in IDENTITY_FIELDS
-        )
+        where = " AND ".join(f"d.{name}=%s" for name in IDENTITY_FIELDS)
         row = await db.fetch_one(
             f"{_SELECT} WHERE {where} FOR UPDATE",
-            tuple(value for part in self.key for value in (part, part)),
+            self.key,
         )
-        if row is None or row["management_owner"] != "scheduler":
+        if row is None:
             raise ExecutionConflict("cron_job_not_ready")
         return row
 

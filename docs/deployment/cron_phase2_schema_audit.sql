@@ -637,16 +637,6 @@ FROM (
   UNION ALL
   SELECT 'swe_cron_dispatch_worker_capacity' AS table_name, 'created_at' AS column_name
   UNION ALL
-  SELECT 'swe_cron_dispatch_intents' AS table_name, 'id' AS column_name
-  UNION ALL
-  SELECT 'swe_cron_dispatch_intents' AS table_name, 'source_id' AS column_name
-  UNION ALL
-  SELECT 'swe_cron_dispatch_intents' AS table_name, 'provider_id' AS column_name
-  UNION ALL
-  SELECT 'swe_cron_dispatch_intents' AS table_name, 'model_id' AS column_name
-  UNION ALL
-  SELECT 'swe_cron_dispatch_intents' AS table_name, 'status' AS column_name
-  UNION ALL
   SELECT 'swe_cron_dispatch_model_worker_policy' AS table_name, 'source_id' AS column_name
   UNION ALL
   SELECT 'swe_cron_dispatch_model_worker_policy' AS table_name, 'provider_id' AS column_name
@@ -891,7 +881,6 @@ WHERE table_schema=DATABASE()
   'swe_cron_executions',
   'swe_cron_dispatch_scope_leases',
   'swe_cron_dispatch_worker_capacity',
-  'swe_cron_dispatch_intents',
   'swe_cron_dispatch_model_worker_policy',
   'swe_cron_dispatch_worker_strategy',
   'swe_workflow_bindings',
@@ -920,7 +909,6 @@ WHERE table_schema=DATABASE()
   'swe_cron_executions',
   'swe_cron_dispatch_scope_leases',
   'swe_cron_dispatch_worker_capacity',
-  'swe_cron_dispatch_intents',
   'swe_cron_dispatch_model_worker_policy',
   'swe_cron_dispatch_worker_strategy',
   'swe_workflow_bindings',
@@ -946,7 +934,6 @@ WHERE table_schema=DATABASE()
   'swe_cron_executions',
   'swe_cron_dispatch_scope_leases',
   'swe_cron_dispatch_worker_capacity',
-  'swe_cron_dispatch_intents',
   'swe_cron_dispatch_model_worker_policy',
   'swe_cron_dispatch_worker_strategy',
   'swe_workflow_bindings',

@@ -15,21 +15,21 @@ import type {
 import { useExecutionModelOptions } from "@/hooks/useExecutionModelOptions";
 import { cronDependencyApi } from "@/api/modules/cronDependencies";
 import type { CronDependency } from "@/api/types/cronDependency";
-import { CronJobFormBody } from "../CronJobs/components/CronJobFormBody";
-import { DEFAULT_FORM_VALUES } from "../CronJobs/components/constants";
+import { CronJobFormBody } from "../CronJobForm/components/CronJobFormBody";
+import { DEFAULT_FORM_VALUES } from "../CronJobForm/components/constants";
 import {
   buildSkillSelectOptions,
   type SkillSelectOption,
-} from "../CronJobs/helpers";
+} from "../CronJobForm/helpers";
 import {
   buildManagedCronFormValues,
   buildManagedCronSubmitPayload,
   type ManagedCronFormValues,
 } from "./scheduleForm";
 import { detailToJob, failureMessage, RequestIdentity } from "./helpers";
-import styles from "../CronJobs/index.module.less";
+import styles from "../CronJobForm/index.module.less";
 import { ManagedDateRangeField } from "./ManagedDateRangeField";
-import { isBroadcastChildJob } from "../CronJobs/components/columns";
+import { isBroadcastChildJob } from "../CronJobForm/components/columns";
 import { ManagedModeSettings } from "./ManagedModeModal";
 import { MODE_LABELS } from "./helpers";
 

@@ -26,7 +26,7 @@ import {
   type ManagedSkippedMember,
   type ReportPoolMemberStatus,
 } from "../../../api/modules/managedBatchBoard";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 import { labels, statusTag, settledStatusTag, timeText } from "./format";
 import hoverStyles from "./hoverDetails.module.less";
 import detailTriggerStyles from "./memberSubtasks.module.less";

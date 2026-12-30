@@ -5,14 +5,12 @@ Each Workspace represents a standalone agent workspace with its own:
 - Runner (request processing)
 - ChannelManager (communication channels)
 - BaseMemoryManager (conversation memory)
-- CronManager (scheduled tasks)
 
 All existing single-agent components are reused without modification.
 """
 
 import asyncio
 import logging
-import os
 from pathlib import Path
 from typing import Optional
 
@@ -26,12 +24,6 @@ from .service_factories import (
 from ..runner import AgentRunner
 from ..runner.task_tracker import TaskTracker
 from ..answer_turn import AnswerTurnCoordinator, TurnIdentity
-from ..crons.manager import CronManager
-from ..crons.scheduler_adapter import (
-    NoopSchedulerAdapter,
-    RealSchedulerAdapter,
-)
-from ..crons.repo.json_repo import JsonJobRepository
 from ...config.config import load_agent_config
 from ...agents.memory.reme_light_memory_manager import (
     ReMeLightMemoryManager,
@@ -116,31 +108,6 @@ class _WorkspaceSubAgentPort:
         )
 
 
-def _build_scheduler_adapter():
-    """根据环境变量构造调度平台适配器。
-
-    有 SWE_CRON_SCHEDULER_BASE_URL 时返回 RealSchedulerAdapter，
-    否则返回 NoopSchedulerAdapter（本地/测试环境）。
-    """
-    base_url = os.environ.get("SWE_CRON_SCHEDULER_BASE_URL", "").strip()
-    if not base_url:
-        return NoopSchedulerAdapter()
-
-    def _env(key: str, default: str = "") -> str:
-        return os.environ.get(key, default).strip()
-
-    job_group_str = _env("SWE_CRON_SCHEDULER_JOB_GROUP", "0")
-    return RealSchedulerAdapter(
-        base_url=base_url,
-        job_group=int(job_group_str) if job_group_str else 0,
-        author=_env("SWE_CRON_SCHEDULER_AUTHOR"),
-        alarm_email=_env("SWE_CRON_SCHEDULER_ALARM_EMAIL"),
-        client_no=_env("SWE_CRON_SCHEDULER_CLIENT_NO"),
-        client_key=_env("SWE_CRON_SCHEDULER_CLIENT_KEY"),
-        client_remark=_env("SWE_CRON_SCHEDULER_CLIENT_REMARK"),
-    )
-
-
 def _resolve_memory_class(backend: str) -> type:
     """Return the memory manager class for the given backend name."""
     if backend == "remelight":
@@ -155,7 +122,6 @@ class Workspace:
     - Runner: Processes agent requests
     - ChannelManager: Manages communication channels
     - BaseMemoryManager: Manages conversation memory
-    - CronManager: Manages scheduled tasks
 
     All components use existing single-agent code without modification.
     """
@@ -231,11 +197,6 @@ class Workspace:
         """Get channel manager instance from ServiceManager."""
         return self._service_manager.services.get("channel_manager")
 
-    @property
-    def cron_manager(self):
-        """Get cron manager instance from ServiceManager."""
-        return self._service_manager.services.get("cron_manager")
-
     # Non-service state
     @property
     def task_tracker(self) -> TaskTracker:
@@ -267,20 +228,6 @@ class Workspace:
         # Pass to runner for /daemon restart command
         if self.runner is not None:
             self.runner._manager = manager  # pylint: disable=protected-access
-
-    def _get_user_timezone(self) -> str:
-        """Get user timezone from config.
-
-        Returns:
-            User timezone string (e.g., "Asia/Shanghai") or "UTC" as fallback.
-        """
-        from ...config.utils import load_config
-
-        try:
-            config = load_config()
-            return config.user_timezone or "UTC"
-        except Exception:
-            return "UTC"
 
     def _create_answer_turn_coordinator(self) -> AnswerTurnCoordinator:
         """Wire the per-workspace answer-turn ports around its Runner."""
@@ -399,47 +346,6 @@ class Workspace:
             ),
         )
 
-        # Priority 40: Cron manager
-        sm.register(
-            ServiceDescriptor(
-                name="cron_manager",
-                service_class=CronManager,
-                init_args=lambda ws: {  # pylint: disable=protected-access
-                    "repo": JsonJobRepository(
-                        str(ws.workspace_dir / "jobs.json"),
-                    ),
-                    "runner": ws._service_manager.services["runner"],
-                    "chat_manager": ws._service_manager.services.get(
-                        "chat_manager",
-                    ),
-                    "channel_manager": ws._service_manager.services.get(
-                        "channel_manager",
-                    ),
-                    "timezone": ws._get_user_timezone(),
-                    "agent_id": ws.agent_id,
-                    "tenant_id": ws.tenant_id,
-                    "scheduler_adapter": _build_scheduler_adapter(),
-                    "source_system_config_service": (
-                        ws._source_system_config_service
-                    ),
-                    "workflow_config_store": ws._workflow_config_store,
-                    "continuous_governance_service": (
-                        ws._continuous_governance_service
-                    ),
-                },
-                post_init=lambda ws, cron: setattr(
-                    cron,
-                    "reset_runtime",
-                    ws.reset_runtime,
-                ),
-                start_method="start",
-                stop_method="stop",
-                priority=40,
-                concurrent_init=False,
-            ),
-        )
-
-        # 新版系统刷新不再依赖旧 CronManager，旧用户任务仍由上面的服务恢复。
         sm.register(
             ServiceDescriptor(
                 name="system_cron_refresh",

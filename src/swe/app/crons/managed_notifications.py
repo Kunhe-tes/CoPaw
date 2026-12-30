@@ -46,7 +46,7 @@ async def load_notification_spec(db, row, metadata):
         f"{definition_keys} "
         f"FROM swe_cron_execution_runs r JOIN swe_cron_jobs_v2 d ON {joins} "
         f"WHERE r.execution_id=%s AND r.history_execution_id=%s AND {clauses} "
-        "AND r.status='success' AND d.management_owner='scheduler' "
+        "AND r.status='success' "
         "AND d.deleted_at IS NULL",
         (execution_id, int(row["id"]), *key),
     )

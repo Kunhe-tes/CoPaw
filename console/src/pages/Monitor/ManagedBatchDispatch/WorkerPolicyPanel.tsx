@@ -29,7 +29,7 @@ import {
   type WorkerPolicyWindow,
 } from "../../../api/modules/managedBatchBoard";
 import type { CronDispatchPolicyItem } from "../../../api/modules/monitor";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 import workerStyles from "./workers.module.less";
 import { useBoardResource } from "./useBoardResource";
 import WorkerStrategyCatalog from "./WorkerStrategyCatalog";

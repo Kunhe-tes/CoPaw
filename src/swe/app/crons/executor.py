@@ -21,6 +21,7 @@ from ..b3_headers import (
     B3_CONTEXT_META_KEY,
     B3_TRACE_ID_HEADER,
     B3_TRACE_ID_META_KEY,
+    CRON_FROZEN_B3_META_KEY,
     PASSTHROUGH_HEADERS_META_KEY,
     without_b3_trace_id,
 )
@@ -196,7 +197,7 @@ def _resolve_dispatch_trace_ids(
             _is_dispatch_service_batch(dispatch_meta)
             or (
                 b3_trace_id
-                and dispatch_meta.get("protocol") == "scheduler_managed_v1"
+                and dispatch_meta.get(CRON_FROZEN_B3_META_KEY) is True
             )
         )
         else b3_trace_id
@@ -227,8 +228,9 @@ def _apply_dispatch_passthrough_headers(
 ) -> None:
     headers = _dispatch_passthrough_headers(dispatch_meta)
     trace_id = _dispatch_b3_trace_id(dispatch_meta)
-    if dispatch_meta.get("protocol") == "scheduler_managed_v1":
-        req["cron_dispatch_protocol"] = "scheduler_managed_v1"
+    req.pop(CRON_FROZEN_B3_META_KEY, None)
+    if dispatch_meta.get(CRON_FROZEN_B3_META_KEY) is True:
+        req[CRON_FROZEN_B3_META_KEY] = True
         req.pop(B3_TRACE_ID_META_KEY, None)
         req.pop(B3_CONTEXT_META_KEY, None)
         channel_meta = req.get("channel_meta")
@@ -388,7 +390,8 @@ class CronExecutor:
     ) -> _ExecutionContext:
         dispatch_meta: Dict[str, Any] = dict(job.dispatch.meta or {})
         execution_meta = execution_dispatch_meta or {}
-        if execution_meta.get("protocol") == "scheduler_managed_v1":
+        dispatch_meta.pop(CRON_FROZEN_B3_META_KEY, None)
+        if execution_meta.get(CRON_FROZEN_B3_META_KEY) is True:
             dispatch_meta.pop(B3_TRACE_ID_META_KEY, None)
         dispatch_meta.update(execution_meta)
         workspace_dir_value = dispatch_meta.get("workspace_dir")

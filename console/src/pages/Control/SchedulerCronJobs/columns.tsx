@@ -6,7 +6,7 @@ import { MoreOutlined, QuestionCircleOutlined } from "@ant-design/icons";
 import type { TFunction } from "i18next";
 import type { ManagedJob } from "@/api/types/schedulerCron";
 import type { ExecutionModelOption } from "@/hooks/useExecutionModelOptions";
-import { isBroadcastChildJob } from "../CronJobs/components/columns";
+import { isBroadcastChildJob } from "../CronJobForm/components/columns";
 import {
   DELETE_PARENT_BLOCKED_MESSAGE,
   isBatchDispatchMode,
@@ -21,7 +21,7 @@ import {
   schedulingReasons,
 } from "./presentation";
 import { ExecutionResult, TaskIdentity } from "./ManagedJobCells";
-import styles from "../CronJobs/index.module.less";
+import styles from "../CronJobForm/index.module.less";
 import layout from "./management.module.less";
 
 export interface ManagedJobPanel {

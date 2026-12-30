@@ -74,10 +74,10 @@ def require_manager(caller):
 async def read_batch(db, caller, batch_id, *, lock=False):
     require_manager(caller)
     row = await db.fetch_one(
-        f"SELECT * FROM {RECEIPTS} WHERE source_id=%s AND source_id COLLATE utf8mb4_bin=%s "
+        f"SELECT * FROM {RECEIPTS} WHERE source_id=%s "
         "AND batch_id=%s AND kind='batch' AND status='accepted'"
         + (" FOR UPDATE" if lock else ""),
-        (caller.source_id, caller.source_id, batch_id),
+        (caller.source_id, batch_id),
     )
     if row is None or row["source_id"] != caller.source_id:
         raise LookupError("cron_batch_not_found")
@@ -85,18 +85,11 @@ async def read_batch(db, caller, batch_id, *, lock=False):
 
 
 async def member_rows(db, receipt, *, lock=False, member_ids=None):
-    joins = " AND ".join(
-        f"m.{name}=r.{name} AND m.{name} COLLATE utf8mb4_bin=r.{name}"
-        for name in IDENTITY_FIELDS
-    )
+    joins = " AND ".join(f"m.{name}=r.{name}" for name in IDENTITY_FIELDS)
     definitions = " AND ".join(
-        f"m.{name}=d.{name} AND m.{name} COLLATE utf8mb4_bin=d.{name}"
-        for name in IDENTITY_FIELDS
+        f"m.{name}=d.{name}" for name in IDENTITY_FIELDS
     )
-    states = " AND ".join(
-        f"m.{name}=s.{name} AND m.{name} COLLATE utf8mb4_bin=s.{name}"
-        for name in IDENTITY_FIELDS
-    )
+    states = " AND ".join(f"m.{name}=s.{name}" for name in IDENTITY_FIELDS)
     selection = (
         ""
         if member_ids is None
@@ -107,7 +100,7 @@ async def member_rows(db, receipt, *, lock=False, member_ids=None):
         + ",".join(f"r.{name}" for name in RUN_FIELDS)
         + ",m.member_id,m.version AS member_version,m.business_attempt,"
         "m.initial_execution_id,m.current_execution_id,m.member_role,m.dispatch_order AS member_order,"
-        "d.definition_version AS current_definition_version,d.management_owner,"
+        "d.definition_version AS current_definition_version,"
         "d.spec_json AS current_spec_json,s.job_id AS current_state_job_id,"
         "s.queue_invalidation_version AS current_queue_invalidation_version,"
         "s.temp_queue_invalidation_version AS current_temp_queue_invalidation_version,"
@@ -141,15 +134,13 @@ def _valid_member(row, expected):
     try:
         return (
             row["execution_id"] is not None
-            and row["management_owner"] == "scheduler"
+            and row["current_definition_version"] is not None
             and row["current_state_job_id"] is not None
             and tuple(row[name] for name in IDENTITY_FIELDS)
             == expected[row["initial_execution_id"]]
             and row["member_id"] == row["initial_execution_id"]
             and row["kind"] in {"ordinary", "batch"}
             and row["scheduled_fire_at"] is not None
-            and json.loads(row["dispatch_meta_json"]).get("protocol")
-            == "scheduler_managed_v1"
         )
     except (ValueError, TypeError, KeyError, AttributeError):
         return False

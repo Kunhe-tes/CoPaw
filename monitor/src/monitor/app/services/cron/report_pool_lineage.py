@@ -283,7 +283,7 @@ def main_job_id_sql(alias: str) -> str:
         "AND c.job_id IS NOT NULL AND c.job_id<>'' "
         "ORDER BY c.created_at DESC, c.receipt_id DESC LIMIT 1), "
         "(SELECT CASE WHEN COUNT(*)=1 THEN MAX(CASE "
-        "WHEN d.management_owner='scheduler' AND d.deleted_at IS NULL "
+        "WHEN d.deleted_at IS NULL "
         "AND TRIM(d.parent_job_id)<>'' THEN d.parent_job_id END) END "
         f"FROM swe_cron_jobs_v2 d WHERE d.source_id={alias}.source_id "
         f"AND d.tenant_id={alias}.sap_id AND d.job_id={alias}.job_id), {alias}.job_id)"

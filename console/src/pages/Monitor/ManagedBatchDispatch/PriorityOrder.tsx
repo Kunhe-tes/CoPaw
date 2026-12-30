@@ -1,7 +1,7 @@
 import { Tooltip } from "antd";
 import { getBbkDisplayName } from "../../../constants/bbk";
 import type { ManagedBatchMember } from "../../../api/modules/managedBatchBoard";
-import styles from "../CronBatchDispatch/index.module.less";
+import styles from "./index.module.less";
 
 /** 沿用旧版中文优先详情，顺位仍取新版受理时冻结值。 */
 export default function PriorityOrder({ item }: { item: ManagedBatchMember }) {

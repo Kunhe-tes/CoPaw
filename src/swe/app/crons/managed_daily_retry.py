@@ -50,7 +50,6 @@ async def newer_success_exists(db, run):
     row = await db.fetch_one(
         "SELECT execution_id FROM swe_cron_execution_runs "
         f"WHERE {WHERE} AND queue_order>%s AND kind IN ('ordinary','batch') "
-        "AND JSON_UNQUOTE(JSON_EXTRACT(dispatch_meta_json,'$.protocol'))='scheduler_managed_v1' "
         "AND status='success' AND settled_status='success' LIMIT 1",
         (*key, run["queue_order"]),
     )

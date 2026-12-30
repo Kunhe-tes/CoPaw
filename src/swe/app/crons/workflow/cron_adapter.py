@@ -20,6 +20,7 @@ from swe.tracing.output_index import index_trace_output
 from ..execution_result import ExecutionResult
 from ..auth_state import resolve_auth_token_for_execution
 from ..models import CronJobSpec
+from ...b3_headers import CRON_FROZEN_B3_META_KEY
 from ...tenant_context import bind_tenant_context
 from .engine import WorkflowCallError, WorkflowEngine, WorkflowOutcome
 from .models import WorkflowConfig, WorkflowValueMapping
@@ -148,8 +149,8 @@ class WorkflowCronExecutor:
         if job.task_type != "workflow" or not job.workflow_binding_id:
             raise ValueError("workflow job requires workflow_binding_id")
         meta = dict(dispatch_meta or {})
-        managed = meta.get("protocol") == "scheduler_managed_v1"
-        b3_trace_id = meta.get("b3_trace_id") if managed else None
+        use_frozen_b3 = meta.get(CRON_FROZEN_B3_META_KEY) is True
+        b3_trace_id = meta.get("b3_trace_id") if use_frozen_b3 else None
         trace = self._trace_manager()
         trace_id = ""
         span_id = ""
@@ -202,7 +203,11 @@ class WorkflowCronExecutor:
                         "job_id": job.id,
                         "cron_job_id": job.id,
                         "trace_id": trace_id,
-                        **({"b3_trace_id": b3_trace_id} if managed else {}),
+                        **(
+                            {"b3_trace_id": b3_trace_id}
+                            if use_frozen_b3
+                            else {}
+                        ),
                         "tenant_id": job.tenant_id,
                         "source_id": job.source_id,
                         "user_id": target.user_id,

@@ -10,9 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from swe.app.crons.workflow.config_store import WorkflowConfigStore
-from swe.app.crons.models import CronJobSpec
-from swe.app.crons.api import _bind_workflow_config
-from swe.app.crons.api import publish_workflow_binding
+from swe.app.crons.workflow_api import publish_workflow_binding
 from fastapi import HTTPException
 
 
@@ -86,32 +84,6 @@ async def test_binding_cannot_be_used_from_another_source():
             2,
             source_id="another-source",
         )
-
-
-@pytest.mark.asyncio
-async def test_workflow_job_binds_first_skill_configuration():
-    class _Store:
-        async def resolve_first_skill(self, source_id, skill_ids):
-            assert (source_id, skill_ids) == ("RMASSIST", "skill-a,skill-b")
-            return type("Binding", (), {"binding_id": "binding-1"})()
-
-    job = CronJobSpec.model_validate(
-        {
-            "id": "job-1",
-            "name": "workflow",
-            "source_id": "RMASSIST",
-            "schedule": {"cron": "0 9 * * *"},
-            "task_type": "workflow",
-            "skill_ids": "skill-a,skill-b",
-            "dispatch": {
-                "target": {"user_id": "user-1", "session_id": "session-1"},
-            },
-        },
-    )
-
-    bound = await _bind_workflow_config(job, _Store())
-
-    assert bound.workflow_binding_id == "binding-1"
 
 
 @pytest.mark.asyncio

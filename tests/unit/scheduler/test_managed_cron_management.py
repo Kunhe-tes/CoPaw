@@ -519,14 +519,11 @@ async def test_update_only_publishes_prepared_version_and_keeps_runtime(setup):
 
 
 @pytest.mark.asyncio
-async def test_update_source_with_children_and_legacy_takeover_are_rejected(
+async def test_update_source_with_children_is_rejected(
     setup,
 ):
     from scheduler.app.services.cron.managed.management import (
         ManagementConflict,
-    )
-    from scheduler.app.services.cron.managed.contracts import (
-        ManagedCronNotFound,
     )
 
     db, _, _, caller, service = setup
@@ -543,9 +540,6 @@ async def test_update_source_with_children_and_legacy_takeover_are_rejected(
     }
     with pytest.raises(ManagementConflict):
         await service.update(caller, created["job_id"], command)
-    db.add("legacy", owner="legacy")
-    with pytest.raises(ManagedCronNotFound):
-        await service.update(caller, "legacy", command)
 
 
 @pytest.mark.asyncio

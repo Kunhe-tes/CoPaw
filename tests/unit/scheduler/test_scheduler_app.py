@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
 """Scheduler service app tests."""
 
-import inspect
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -19,27 +18,23 @@ def test_scheduler_app_is_separate_service() -> None:
 async def test_production_service_has_retired_legacy_dispatch(monkeypatch):
     from httpx import ASGITransport, AsyncClient
 
-    from scheduler.app.routers.cron import router
+    from scheduler.app.routers import api_router
     from scheduler.app.services.cron import scheduling_service
 
     monkeypatch.setattr(scheduling_service, "_scheduling_service", None)
     app = FastAPI()
-    app.include_router(router)
+    app.include_router(api_router)
     async with AsyncClient(
         transport=ASGITransport(app=app),
         base_url="http://test",
     ) as client:
         response = await client.post("/scheduler/cron/callback", json={})
-    assert response.status_code == 410
+    assert response.status_code == 404
     service = scheduling_service.get_cron_scheduling_service()
-    assert await service.dispatch_ready_once() == 0
 
-    legacy_dispatch = AsyncMock(side_effect=AssertionError("old dispatch"))
     capacity_loop = AsyncMock()
-    monkeypatch.setattr(service, "_run_dispatch_loop", legacy_dispatch)
     monkeypatch.setattr(service, "_run_capacity_loop", capacity_loop)
     await service.run_loop(stop_event=AsyncMock())
-    legacy_dispatch.assert_not_awaited()
     capacity_loop.assert_awaited_once()
 
 
@@ -51,7 +46,11 @@ async def test_production_capacity_reads_only_managed_feedback(monkeypatch):
 
     monkeypatch.setattr(scheduling_service, "_scheduling_service", None)
     service = scheduling_service.get_cron_scheduling_service()
-    scope = dict(source_id="source", provider_id="provider", model_id="model")
+    scope = {
+        "source_id": "source",
+        "provider_id": "provider",
+        "model_id": "model",
+    }
     current = {"claimed_count": 1, "running_count": 7}
     managed = MagicMock(
         scopes=AsyncMock(return_value=[scope]),

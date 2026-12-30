@@ -10,7 +10,6 @@ from .tracking_common import (
     TrackingReader,
     json_field,
     json_object,
-    new_protocol,
     same_identity,
     select_fields,
     iso_time,
@@ -131,7 +130,7 @@ class TrackingTimeline:
             + event_filter
             + after
             + f" ORDER BY _time {direction},_seq {direction},"
-            f"_key COLLATE utf8mb4_bin {direction} LIMIT %s"
+            f"_key {direction} LIMIT %s"
         )
         params = (
             *source.params,
@@ -228,7 +227,7 @@ class TrackingTimeline:
         identity = execution.identity
         rows = await execution.reader.rows(
             RUNS,
-            f"SELECT * FROM {RUNS} WHERE {where_identity()} AND {new_protocol()} "
+            f"SELECT * FROM {RUNS} WHERE {where_identity()} "
             f"AND {json_field('dispatch_meta_json', 'trigger_receipt_id')}=%s LIMIT 2",
             (*identity.values(), receipt["receipt_id"]),
         )

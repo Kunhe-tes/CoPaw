@@ -7,14 +7,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from swe.app.crons.manager import CronManager
 from swe.app.crons.notification_sender import CronNotificationSender
 from swe.app.crons.models import CronJobSpec
 from swe.app.crons.notification_worker import CronNotificationWorker
-from swe.app.crons.repo.json_repo import JsonJobRepository
 from tests.unit.scheduler.test_managed_cron_executions import (
     enqueue,
-    execution_setup,
+    execution_setup,  # noqa: F401
 )
 
 
@@ -46,10 +44,9 @@ def _spec(task_type="agent"):
 
 
 @pytest.fixture
-def notification_setup(tmp_path, monkeypatch):
-    """保留真实 JSON 仓库与通知入口，只替换外部发送和数据库连接。"""
-    manager = object.__new__(CronManager)
-    manager._repo = JsonJobRepository(tmp_path / "jobs.json")
+def notification_setup(monkeypatch):
+    """Use the real sender and substitute the delivery and database boundaries."""
+    manager = CronNotificationSender(None)
     manager._push_task_success_notification = AsyncMock()
     monkeypatch.setattr(
         CronNotificationSender,
@@ -58,7 +55,7 @@ def notification_setup(tmp_path, monkeypatch):
     )
     agents = SimpleNamespace(
         get_agent=AsyncMock(
-            return_value=SimpleNamespace(cron_manager=manager),
+            return_value=SimpleNamespace(),
         ),
     )
     client = SimpleNamespace(
@@ -140,7 +137,6 @@ async def test_managed_notification_uses_frozen_snapshot_without_jobs_json(
 
     assert await _worker(notification_setup)._send_one(row)
 
-    assert not manager._repo.path.exists()
     manager._push_task_success_notification.assert_awaited_once_with(
         spec,
         raise_on_error=True,
@@ -150,30 +146,8 @@ async def test_managed_notification_uses_frozen_snapshot_without_jobs_json(
     client.mark_notification_failed.assert_not_awaited()
     query, params = db.fetch_one.await_args.args
     assert "r.history_execution_id=%s" in query
-    assert "d.management_owner='scheduler'" in query
     assert "d.deleted_at IS NULL" in query
     assert params == ("run-1", 101, "alice", "bank", "research", "job-1")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("owner", [None, "legacy"])
-async def test_legacy_notification_still_uses_jobs_json(
-    notification_setup,
-    owner,
-):
-    manager, agents, client, db, row = notification_setup
-    row["meta"] = json.dumps({"management_owner": owner})
-    await manager._repo.upsert_job(_spec())
-
-    assert await _worker(notification_setup)._send_one(row)
-
-    db.fetch_one.assert_not_awaited()
-    assert agents.get_agent.await_args.args == ("default",)
-    manager._push_task_success_notification.assert_awaited_once_with(
-        _spec(),
-        raise_on_error=True,
-    )
-    client.mark_notification_sent.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -186,7 +160,6 @@ async def test_managed_notification_failure_never_falls_back_to_legacy(
     failure,
 ):
     manager, agents, client, db, row = notification_setup
-    await manager._repo.upsert_job(_spec())
     if failure == "missing":
         db.fetch_one.return_value = None
     elif failure == "database":
@@ -274,14 +247,8 @@ async def test_managed_notification_snapshot_reader_with_real_sql(
         match="managed_cron_notification_not_found",
     ):
         await load_notification_spec(db, row, {**meta, "agent_id": "foreign"})
-    db.conn.execute("UPDATE swe_cron_jobs_v2 SET management_owner='legacy'")
-    with pytest.raises(
-        ValueError,
-        match="managed_cron_notification_not_found",
-    ):
-        await load_notification_spec(db, row, meta)
     db.conn.execute(
-        "UPDATE swe_cron_jobs_v2 SET management_owner='scheduler', deleted_at='2026-10-20'",
+        "UPDATE swe_cron_jobs_v2 SET deleted_at='2026-10-20'",
     )
     with pytest.raises(
         ValueError,
@@ -346,7 +313,6 @@ async def test_managed_notification_requires_database_without_file_fallback(
     notification_setup,
 ):
     manager, agents, client, _, row = notification_setup
-    await manager._repo.upsert_job(_spec())
     worker = _worker(notification_setup)
     worker._db = None
 

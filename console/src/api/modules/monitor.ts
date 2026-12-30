@@ -1020,45 +1020,8 @@ export const monitorApi = {
     );
   },
 
-  getCronDispatchBatches: async (
-    page = 1,
-    pageSize = 20,
-    filters?: CronDispatchDateFilters,
-  ): Promise<CronDispatchBatchesResponse> => {
-    const params = new URLSearchParams();
-    params.append("page", page.toString());
-    params.append("page_size", pageSize.toString());
-    appendDefinedParams(params, filters);
-    const query = params.toString();
-    return request(`/monitor/cron/dispatch/batches?${query}`);
-  },
 
-  getCronDispatchBatchDetail: async (
-    batchId: string,
-    filters?: {
-      intent_page?: string;
-      intent_limit?: string;
-      intent_query?: string;
-      intent_role?: string;
-      intent_status?: string;
-      event_page?: string;
-      event_limit?: string;
-    },
-  ): Promise<CronDispatchBatchDetailResponse> => {
-    return request(
-      `/monitor/cron/dispatch/batches/${encodeURIComponent(
-        batchId,
-      )}${buildQuery(filters)}`,
-    );
-  },
 
-  getCronDispatchWorkers: async (
-    filters?: Omit<CronDispatchDateFilters, "status"> & {
-      capacity_cursor?: string;
-    },
-  ): Promise<CronDispatchWorkersResponse> => {
-    return request(`/monitor/cron/dispatch/workers${buildQuery(filters)}`);
-  },
 
   getCronOverviewStats: async (
     filters?: CronJobOverviewDateFilters,

@@ -1027,7 +1027,7 @@ def seed_main_job_resolution():
         skill_id="SK1",
     )
     db.add_job_v2("SELF2", parent_job_id="PARENT-JOB")
-    # C3：legacy 归属不参与兜底。
+    # C3：归属不再参与兜底，parent_job_id 仍可作为主任务。
     db.add_task(
         103,
         custuid="C3",
@@ -1191,7 +1191,7 @@ async def test_main_job_resolution_prefers_chain_and_falls_back():
     items = item_by_cust(result)
     assert items["C1"]["main_job_id"] == "MAIN-JOB"
     assert items["C2"]["main_job_id"] == "PARENT-JOB"
-    assert items["C3"]["main_job_id"] == "SELF3"
+    assert items["C3"]["main_job_id"] == "LEGACY-PARENT"
     assert items["C4"]["main_job_id"] == "SELF4"
     assert items["C5"]["main_job_id"] == "DUP5"
     assert items["C6"]["main_job_id"] == "EMPTY6"

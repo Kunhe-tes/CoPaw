@@ -43,7 +43,8 @@ export function useCronReportRead(props: Props): void {
     const mark = async () => {
       const hint =
         snapshot.knownTaskId === id &&
-        snapshot.knownOrigin?.accessKey === accessKey
+        snapshot.knownOrigin?.owner === "scheduler" &&
+        snapshot.knownOrigin.accessKey === accessKey
           ? snapshot.knownOrigin
           : null;
       const origin = hint ?? (await resolveTaskOrigin(context, id));

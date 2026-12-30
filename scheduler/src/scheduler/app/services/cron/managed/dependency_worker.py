@@ -162,11 +162,10 @@ class DependencyWorker:
             "FROM swe_cron_jobs_v2 j JOIN swe_cron_job_states s ON "
             "j.tenant_id=s.tenant_id AND j.source_id=s.source_id "
             "AND j.agent_id=s.agent_id AND j.job_id=s.job_id "
-            "WHERE j.tenant_id COLLATE utf8mb4_bin=%s "
-            "AND j.source_id COLLATE utf8mb4_bin=%s "
-            "AND j.agent_id COLLATE utf8mb4_bin=%s "
-            "AND j.job_id COLLATE utf8mb4_bin=%s"
-            + (" FOR UPDATE" if lock else ""),
+            "WHERE j.tenant_id=%s "
+            "AND j.source_id=%s "
+            "AND j.agent_id=%s "
+            "AND j.job_id=%s" + (" FOR UPDATE" if lock else ""),
             (
                 row["tenant_id"],
                 row["source_id"],

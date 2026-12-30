@@ -26,18 +26,8 @@ export function filterStaleTaskSessions<T extends SessionLike>(
         activeTaskJobIds.scheduler === null ||
         activeTaskJobIds.scheduler.has(taskJobId)
       );
-    if (owner === "legacy")
-      return (
-        activeTaskJobIds.legacy === null ||
-        activeTaskJobIds.legacy.has(taskJobId)
-      );
-    // 老会话没有归属标记；任一来源未确认时保守保留，不能用失败清单删会话。
-    return (
-      activeTaskJobIds.legacy === null ||
-      activeTaskJobIds.scheduler === null ||
-      activeTaskJobIds.legacy.has(taskJobId) ||
-      activeTaskJobIds.scheduler.has(taskJobId)
-    );
+    // Old task sessions remain accessible as history after retirement.
+    return true;
   });
 }
 import type { TaskPresence } from "@/api/types/cronTaskSource";

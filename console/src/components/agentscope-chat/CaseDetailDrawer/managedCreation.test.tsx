@@ -9,7 +9,6 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import CaseDetailDrawer from ".";
 import { schedulerCronApi } from "@/api/modules/schedulerCron";
-import { cronJobApi } from "@/api/modules/cronjob";
 import type { FeaturedCase } from "@/api/types/featuredCases";
 import type { ManagedJobDetail } from "@/api/types/schedulerCron";
 import type { ScheduledTaskPopupProps } from "@/components/ScheduledTaskPopup";
@@ -49,9 +48,6 @@ vi.mock("@/api/modules/schedulerCron", () => ({
     detail: vi.fn(),
     retry: vi.fn(),
   },
-}));
-vi.mock("@/api/modules/cronjob", () => ({
-  cronJobApi: { createCronJob: vi.fn() },
 }));
 vi.mock("@/components/ScheduledTaskPopup", () => ({
   default: (props: ScheduledTaskPopupProps) => {
@@ -138,7 +134,6 @@ it("精选案例入口实际调用Scheduler，准备完成后才刷新新旧任�
     }),
     expect.any(String),
   );
-  expect(cronJobApi.createCronJob).not.toHaveBeenCalled();
   document.removeEventListener("taskCreated", created);
 });
 

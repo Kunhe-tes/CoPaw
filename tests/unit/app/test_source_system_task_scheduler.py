@@ -344,26 +344,22 @@ async def test_source_cleanup_runs_all_scope_managers_for_source() -> None:
                 {"tenant_id": "tenant-b", "source_id": "source-a"},
             ]
 
-    class FakeCronManager:
-        def __init__(self, name: str) -> None:
-            self.name = name
-
-        async def run_task_session_cleanup(self) -> dict[str, int | bool]:
-            cleaned.append(self.name)
-            return {
-                "enabled": True,
-                "sessions_seen": 1,
-                "sessions_cleaned": 1,
-                "sessions_skipped_locked": 0,
-                "runs_removed": 2,
-                "messages_removed": 3,
-            }
+    async def cleanup(workspace, tenant_id, source_id):
+        assert source_id == "source-a"
+        assert tenant_id in {"tenant-a", "tenant-b"}
+        cleaned.append(workspace.name)
+        return {
+            "enabled": True,
+            "sessions_seen": 1,
+            "sessions_cleaned": 1,
+            "sessions_skipped_locked": 0,
+            "runs_removed": 2,
+            "messages_removed": 3,
+        }
 
     class FakeManager:
         async def get_agent(self, agent_id: str, tenant_id: str | None = None):
-            return SimpleNamespace(
-                cron_manager=FakeCronManager(f"{tenant_id}:{agent_id}"),
-            )
+            return SimpleNamespace(name=f"{tenant_id}:{agent_id}")
 
     scheduler = SourceSystemTaskScheduler(
         binding_store=InMemoryBindingStore(),
@@ -374,7 +370,10 @@ async def test_source_cleanup_runs_all_scope_managers_for_source() -> None:
         agent_id="default",
     )
 
-    result = await scheduler.run_task_session_cleanup(source_id="source-a")
+    result = await scheduler.run_task_session_cleanup(
+        source_id="source-a",
+        managed_cleanup=cleanup,
+    )
 
     assert cleaned == [
         f"{encode_scope_id('tenant-a', 'source-a')}:default",

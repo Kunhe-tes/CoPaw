@@ -57,8 +57,8 @@ class SkipRemainingConflict(Exception):
 _SKIPPABLE = (
     "status='queued' AND dispatch_attempt=0 AND dispatch_owner='' "
     "AND dispatch_lease_until IS NULL AND accepted_at IS NULL AND started_at IS NULL "
-    "AND (execution_id,tenant_id COLLATE utf8mb4_bin,source_id COLLATE utf8mb4_bin,"
-    "agent_id COLLATE utf8mb4_bin,job_id COLLATE utf8mb4_bin) IN ("
+    "AND (execution_id,tenant_id,source_id,"
+    "agent_id,job_id) IN ("
     "SELECT m.current_execution_id,m.tenant_id,m.source_id,m.agent_id,m.job_id "
     f"FROM {MEMBERS} m WHERE m.source_id=%s AND m.batch_id=%s "
     "AND m.business_attempt=1 AND m.initial_execution_id=m.current_execution_id "

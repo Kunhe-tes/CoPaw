@@ -13,11 +13,10 @@ pool AS (
            r.created_at,r.settled_at,r.settled_status,
            NULLIF(JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.previous_execution_id')),'null') AS previous_execution_id
     FROM {sql.RUNS} r CROSS JOIN bounds b
-    WHERE r.source_id=%s AND r.source_id COLLATE utf8mb4_bin=%s
-      AND r.provider_id=%s AND r.provider_id COLLATE utf8mb4_bin=%s
-      AND r.model_id=%s AND r.model_id COLLATE utf8mb4_bin=%s
+    WHERE r.source_id=%s
+      AND r.provider_id=%s
+      AND r.model_id=%s
       AND r.created_at<b.until_time
-      AND JSON_UNQUOTE(JSON_EXTRACT(r.dispatch_meta_json,'$.protocol'))='scheduler_managed_v1'
       AND NOT {sql.TEXT_RUN}
       AND (r.kind='batch' OR (r.kind='ordinary' AND EXISTS (
           SELECT 1 FROM {sql.MEMBERS} m WHERE m.source_id=r.source_id
@@ -71,10 +70,7 @@ async def worker_trends(db, source, provider, model, start, end):
             until.isoformat(" "),
             seconds,
             source,
-            source,
             provider,
-            provider,
-            model,
             model,
         ),
     )

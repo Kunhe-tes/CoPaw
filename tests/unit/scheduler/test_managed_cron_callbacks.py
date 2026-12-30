@@ -116,9 +116,11 @@ def body(db, created, *, kind="ordinary", trigger="platform-log-1"):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("has_b3_header", [False, True])
+@pytest.mark.parametrize("has_protocol", [False, True])
 async def test_ordinary_http_callback_dispatches_after_registration(
     callback_setup,
     has_b3_header,
+    has_protocol,
 ):
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -147,6 +149,8 @@ async def test_ordinary_http_callback_dispatches_after_registration(
     )
     upstream_b3 = "8267fd70bacf497704fec30eaa353979"
     params = body(db, created)
+    if not has_protocol:
+        params.pop("callback_protocol")
     params["trace_id"] = "platform-body-id"
     headers = {"x-user-id": "alice", "x-source-id": "bank"}
     if has_b3_header:
