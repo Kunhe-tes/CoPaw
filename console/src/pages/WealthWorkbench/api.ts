@@ -561,14 +561,23 @@ function customerFields(
   const order = [...new Set(fields.map((field) => field.filedName))];
   // 旧接口没有字段配置时仍可展示客户自己的指标。
   if (!fields.length) order.push(...values.keys());
-  const toField = (name: string) => {
-    const field = values.get(name);
+  const toField = (name: string, grouping = false) => {
+    // 分组优先使用同名字段，保留配置原名作为分组键。
+    const matches = (key: string) => key.toLowerCase() === name.toLowerCase();
+    const lookup = <T>(map: Map<string, T>) => {
+      if (!grouping || map.has(name)) return map.get(name);
+      for (const [key, value] of map) {
+        if (matches(key)) return value;
+      }
+    };
+    const field = lookup(values);
     return {
       name,
       label:
-        labels.get(name) ||
+        lookup(labels) ||
         field?.filedNameCn ||
         fields.find((f) => f.filedName === name)?.filedNameCn ||
+        (grouping && fields.find((f) => matches(f.filedName))?.filedNameCn) ||
         name,
       value:
         field?.filedValue == null || field.filedValue === ""
@@ -577,8 +586,10 @@ function customerFields(
     };
   };
   return {
-    dynamicFields: order.filter((name) => values.has(name)).map(toField),
-    groupFields: (skill?.groupField ?? []).map(toField),
+    dynamicFields: order
+      .filter((name) => values.has(name))
+      .map((name) => toField(name)),
+    groupFields: (skill?.groupField ?? []).map((name) => toField(name, true)),
   };
 }
 
