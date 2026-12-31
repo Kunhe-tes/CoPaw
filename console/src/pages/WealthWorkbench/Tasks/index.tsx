@@ -4,6 +4,7 @@
  * 经营方案/触达记录两类弹窗，执行列外链跳转电访与客户洞察。
  */
 import {
+  Fragment,
   lazy,
   Suspense,
   useCallback,
@@ -395,6 +396,8 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
         group.category === "保险" &&
         group.nodes.some((node) => node.sceneId === selectedSkillId),
     );
+
+  const ActionRow = showJoinTracking ? "div" : Fragment;
 
   // 规划变更/移除后选中节点可能失效：回退到树的第一个节点
   useEffect(() => {
@@ -1278,65 +1281,69 @@ export default function Tasks({ page }: { page: TaskPageKind }) {
                                     c.time
                                   ) : (
                                     <div className={styles.contactActions}>
-                                      <button
-                                        className={`${styles.btn} ${styles.primary}`}
-                                        onClick={() =>
-                                          openOutboundLink("dial", c)
-                                        }
-                                      >
-                                        <Icon
-                                          name="phone"
-                                          className={styles.dialIcon}
-                                        />
-                                        电访
-                                      </button>
-                                      <button
-                                        className={styles.btn}
-                                        onClick={() =>
-                                          openOutboundLink("insight", c)
-                                        }
-                                      >
-                                        <Icon
-                                          name="user"
-                                          className={styles.insightIcon}
-                                        />
-                                        客户洞察
-                                      </button>
-                                      <button
-                                        className={cx(
-                                          styles.btn,
-                                          styles.removeCustomerButton,
-                                        )}
-                                        onClick={() => showRemoveCustomer(c)}
-                                      >
-                                        <UserRoundMinus
-                                          className={styles.removeIcon}
-                                          size={14}
-                                          aria-hidden="true"
-                                        />
-                                        移除
-                                      </button>
-                                      {showJoinTracking && (
-                                        <JoinTracking
-                                          customer={c}
-                                          onAdded={(
-                                            custUid,
-                                            alreadyTracked,
-                                          ) => {
-                                            markInsuranceCustomerTraced(
+                                      <ActionRow>
+                                        <button
+                                          className={`${styles.btn} ${styles.primary}`}
+                                          onClick={() =>
+                                            openOutboundLink("dial", c)
+                                          }
+                                        >
+                                          <Icon
+                                            name="phone"
+                                            className={styles.dialIcon}
+                                          />
+                                          电访
+                                        </button>
+                                        <button
+                                          className={styles.btn}
+                                          onClick={() =>
+                                            openOutboundLink("insight", c)
+                                          }
+                                        >
+                                          <Icon
+                                            name="user"
+                                            className={styles.insightIcon}
+                                          />
+                                          客户洞察
+                                        </button>
+                                      </ActionRow>
+                                      <ActionRow>
+                                        <button
+                                          className={cx(
+                                            styles.btn,
+                                            styles.removeCustomerButton,
+                                          )}
+                                          onClick={() => showRemoveCustomer(c)}
+                                        >
+                                          <UserRoundMinus
+                                            className={styles.removeIcon}
+                                            size={14}
+                                            aria-hidden="true"
+                                          />
+                                          移除
+                                        </button>
+                                        {showJoinTracking && (
+                                          <JoinTracking
+                                            customer={c}
+                                            onAdded={(
                                               custUid,
-                                            );
-                                            setInsuranceRefreshKey(
-                                              (value) => value + 1,
-                                            );
-                                            toast(
-                                              alreadyTracked
-                                                ? "该客户已在保险核心跟踪中"
-                                                : "已加入保险核心跟踪",
-                                            );
-                                          }}
-                                        />
-                                      )}
+                                              alreadyTracked,
+                                            ) => {
+                                              markInsuranceCustomerTraced(
+                                                custUid,
+                                              );
+                                              setInsuranceRefreshKey(
+                                                (value) => value + 1,
+                                              );
+                                              toast(
+                                                alreadyTracked
+                                                  ? "该客户已在保险核心跟踪中"
+                                                  : "已加入保险核心跟踪",
+                                              );
+                                            }}
+                                          />
+                                        )}
+                                      </ActionRow>
                                     </div>
                                   )}
                                 </td>

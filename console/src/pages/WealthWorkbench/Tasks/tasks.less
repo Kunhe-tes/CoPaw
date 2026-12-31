@@ -328,22 +328,22 @@
   .contactActions .btn.primary {
     background: linear-gradient(110deg, #1489ff, #0772ff);
   }
+  .contactActions .removeIcon,
+  .contactActions .trackingIcon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 14px;
+  }
+  .contactActions .btn:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--blue);
+  }
   .contactActions .btn.removeCustomerButton {
-    min-width: 0;
-    padding: 4px 12px;
     color: var(--red);
     background: #fff5f5;
     border-color: #edc7c9;
 
     &:hover:enabled {
       background: #ffeded;
-    }
-    &:focus-visible {
-      box-shadow: inset 0 0 0 1px var(--blue);
-    }
-    @media (min-width: 1600px) {
-      padding: 6px 12px;
-      font-size: 14px;
     }
   }
   .contactActions .icon {

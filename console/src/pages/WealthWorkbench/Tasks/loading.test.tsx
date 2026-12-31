@@ -799,11 +799,25 @@ it.each([
         <Tasks page="today" />
       </MemoryRouter>,
     );
+    const remove = screen.getByRole("button", { name: "移除" });
+    expect(remove.querySelector("svg")).toBeInTheDocument();
+    const actions = remove.closest("td")!.firstElementChild!;
     if (label) {
+      expect(
+        Array.from(actions.children, (row) =>
+          Array.from(row.children, (action) => action.textContent),
+        ),
+      ).toEqual([
+        ["电访", "客户洞察"],
+        ["移除", label],
+      ]);
       const button = screen.getByRole("button", { name: label });
       if (traced !== 0) expect(button).toBeDisabled();
       else expect(button).toBeEnabled();
     } else {
+      expect(
+        Array.from(actions.children, (action) => action.textContent),
+      ).toEqual(["电访", "客户洞察", "移除"]);
       expect(
         screen.queryByRole("button", { name: /加入跟踪/ }),
       ).not.toBeInTheDocument();
