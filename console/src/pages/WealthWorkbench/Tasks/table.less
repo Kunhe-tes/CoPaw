@@ -107,8 +107,21 @@
       --execution-width: 228px;
     }
     .contactActions {
-      display: inline-grid;
-      grid-template-columns: repeat(2, max-content);
+      display: inline-flex;
+      flex-direction: column;
+
+      > div {
+        display: flex;
+        gap: inherit;
+      }
+
+      .btn {
+        flex: 0 0 auto;
+      }
+
+      > div > :last-child {
+        flex-grow: 1;
+      }
     }
   }
   .customerTable.metricsTable.opportunityTable .executionCol {
